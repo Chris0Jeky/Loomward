@@ -1,5 +1,7 @@
 <script module lang="ts">
+  import type { ExplorerContext } from './context';
   export const meta = { title: 'Explorer', order: 30 };
+  let savedContext: ExplorerContext | null = null;
   // Remember only that a disconnected scoped search needs a new choice, never a session-sealed ID.
   let scopedSearchOpen = false;
 </script>
@@ -11,6 +13,7 @@
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
   import { fallbackStep, onRefetchError, resolveTrail, type Crumb } from './refetch';
+  import { restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
   import { planFind, PRESETS, type FindPlan, type FindRequest } from '../../lib/search/find';
@@ -22,11 +25,17 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { Basis, EntryPage, EntryRow, NodeId, NodeDetail, Root, SearchHit, SearchPage } from '../../lib/contracts.gen';
 
-  type Sort = 'size_desc' | 'name_asc' | 'modified_desc';
   interface Recovery { lost: string; saved: Crumb[]; focus: HTMLElement | null }
 
   const PAGE = 50;
   const SIZES: [string, string][] = [['Any size', ''], ['1 MiB or more', '1048576'], ['100 MiB or more', '104857600'], ['1 GiB or more', '1073741824']];
+  const mountedConnection = session.connectionEpoch;
+  const previous = restoreContext(savedContext, mountedConnection);
+  savedContext = null;
+  const entry = new URLSearchParams(route.search);
+  const restored = entry.get('q') || entry.get('node') ? null : previous.context;
+  const chooseScope = scopedSearchOpen || previous.needsScope;
+  scopedSearchOpen = chooseScope || !!(restored?.searching && (restored.submittedRootId || restored.scopeBlocked));
 
   let detail = $state<NodeDetail | null>(null);
   let inspectError = $state('');
@@ -48,36 +57,36 @@
     } catch (e) { if (mine === inspection) inspectError = session.handle(e); }
   }
   let starts = $state<Crumb[]>([]);
-  let trail = $state<Crumb[]>([]);
+  let trail = $state<Crumb[]>(restored?.trail ?? []);
   let rows = $state<EntryRow[]>([]);
   let selected = $state<CopyItem[]>([]);
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
   let budgetHit = $state(false);
-  let basis = $state<Basis>('logical');
-  let sort = $state<Sort>('size_desc');
-  let query = $state('');
-  let kind = $state<'any' | 'file' | 'dir'>('any');
-  let extension = $state('');
-  let minBytes = $state('');
-  let searching = $state(scopedSearchOpen);
+  let basis = $state<Basis>(restored?.basis ?? 'logical');
+  let sort = $state<Sort>(restored?.sort ?? 'size_desc');
+  let query = $state(restored?.query ?? '');
+  let kind = $state<'any' | 'file' | 'dir'>(restored?.kind ?? 'any');
+  let extension = $state(restored?.extension ?? '');
+  let minBytes = $state(restored?.minBytes ?? '');
+  let searching = $state(restored?.searching ?? chooseScope);
   let rootChoices = $state<Root[]>([]);
-  let rootChoice = $state<string | null>(scopedSearchOpen ? null : '');
-  let submittedRoot = $state<Root | null>(null);
-  let scopeBlocked = $state(scopedSearchOpen);
+  let rootChoice = $state<string | null>(restored ? restored.rootChoice : chooseScope ? null : '');
+  let submittedRootId = $state<string | null>(restored?.submittedRootId ?? null);
+  const submittedRoot = $derived(rootChoices.find(r => r.root_id === submittedRootId) ?? null);
+  let scopeBlocked = $state(restored?.scopeBlocked ?? chooseScope);
   let rootsLoading = $state(false);
   let rootProblem = $state('');
   let rootsRequest = 0;
   let rootsAbort: AbortController | null = null;
-  const mountedConnection = session.connectionEpoch;
-  let reconnectScopePending = scopedSearchOpen;
+  let reconnectScopePending = chooseScope;
   /** The request of the search that is showing, frozen when it started so Load more repeats it (relative times included). */
-  let sent: FindRequest | null = null;
+  let sent: FindRequest | null = restored?.sent ?? null;
   /** The box text of the search that is showing. */
-  let ran = $state('');
+  let ran = $state(restored?.ran ?? '');
   /** The plan of the search that is showing (#1073): its chips and notes describe these results, not the draft in the box. */
-  let shown = $state<FindPlan | null>(null);
+  let shown = $state<FindPlan | null>(restored?.shown ?? null);
   /** The box text as it is being typed, parsed on every keystroke: chips and notices follow it. */
   const plan = $derived(planFind(query, { extension, kind, minBytes }, Date.now()));
   /** Per-row search facts (match tier, highlights, root-relative path), by node ID. */
@@ -107,7 +116,7 @@
   let pageGen: string | null = null;
 
   /** IDs that have listed successfully: the saved breadcrumbs a later `not_found` falls back from. */
-  let seenIds = new Set<NodeId>();
+  let seenIds = new Set<NodeId>(restored?.trail.map(c => c.id) ?? []);
 
   const here = $derived(trail[trail.length - 1]);
 
@@ -115,7 +124,7 @@
   async function fetchPage(cursor: string | null, signal: AbortSignal): Promise<{ result: Page }> {
     const c = session.client!;
     if (searching) {
-      const { result } = await c.call('search.query', { root_id: submittedRoot?.root_id ?? null, ...sent!, limit: PAGE, cursor }, { signal });
+      const { result } = await c.call('search.query', { root_id: submittedRootId, ...sent!, limit: PAGE, cursor }, { signal });
       // No generation: a search cursor is a keyset over the live index, so a root's generation moving
       // between pages (every watcher run) is no reason to restart the results from the top.
       return { result: { generation: null, items: result.hits.map((h) => h.row), next_cursor: result.next_cursor, total: null, budget_hit: result.budget_hit, search: result } };
@@ -178,7 +187,7 @@
   }
 
   async function show(append = false, restarted = false, recovery?: Recovery): Promise<void> {
-    if (!session.client || (!searching && !here) || (searching && (scopeBlocked || (submittedRoot && rootsLoading)))) return;
+    if (!session.client || (!searching && !here) || (searching && (scopeBlocked || (submittedRootId && rootsLoading)))) return;
     if (!append) {
       inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
       abort?.abort();
@@ -290,9 +299,9 @@
       return false;
     }
     sent = fresh.request;
-    submittedRoot = chosen ?? null;
+    submittedRootId = chosen?.root_id ?? null;
     scopeBlocked = false;
-    scopedSearchOpen = !!submittedRoot;
+    scopedSearchOpen = !!submittedRootId;
     shown = fresh;
     ran = query.trim();
     searching = true;
@@ -313,7 +322,7 @@
   function clearSearch() {
     searching = false;
     scopedSearchOpen = false;
-    scopeBlocked = false; submittedRoot = null;
+    scopeBlocked = false; submittedRootId = null;
     gen++; abort?.abort(); clearResults(); busy = false;
     query = '';
     extension = '';
@@ -408,9 +417,9 @@
       if (mine === rootsRequest) rootsLoading = false;
     }
     if (rootChoice && !rootChoices.some(r => r.root_id === rootChoice)) rootChoice = null;
-    if (searching && submittedRoot && !rootChoices.some(r => r.root_id === submittedRoot?.root_id)) {
+    if (searching && submittedRootId && !rootChoices.some(r => r.root_id === submittedRootId)) {
       gen++; abort?.abort(); clearResults(); busy = false;
-      submittedRoot = null;
+      submittedRootId = null;
       scopeBlocked = true;
     }
   }
@@ -429,6 +438,11 @@
   }
 
   $effect(() => () => {
+    savedContext = session.state === 'connected' && mountedConnection === session.connectionEpoch
+      ? $state.snapshot({ connection: mountedConnection, trail, basis, sort, query, kind, extension, minBytes,
+        rootChoice, searching, submittedRootId, scopeBlocked, sent: searching ? sent : null,
+        ran: searching ? ran : '', shown: searching ? shown : null })
+      : null;
     gen++; rootsRequest++; rootsAbort?.abort(); startsRequest++; startsAbort?.abort(); inspection++; inspectAbort?.abort(); abort?.abort();
     if (session.state === 'connected' && mountedConnection === session.connectionEpoch) scopedSearchOpen = false;
   });
@@ -557,6 +571,7 @@
     <p class="where" aria-label="Applied search scope">
       {#if scopeBlocked}Search paused: choose an available scope and search again.
       {:else if submittedRoot}Scope: <VisibleName name={submittedRoot.display_path.text} />{#if submittedRoot.display_path.truncated} <span class="tag warn">truncated</span>{/if}
+       {:else if submittedRootId}Refreshing the submitted scope…
       {:else}Scope: All granted roots{/if}
     </p>
     {#if shown?.chips.length}
