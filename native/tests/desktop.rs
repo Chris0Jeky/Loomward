@@ -223,6 +223,20 @@ fn disclosure_dialog_accept_and_decline_paths() {
 }
 
 #[test]
+fn disclosure_names_codex_cli_without_changing_the_stored_recipient() {
+    let s = summary("synthetic", None);
+    let text = disclosure_text(&s);
+    assert_eq!(
+        text.lines().next(),
+        Some("Recipient: OpenAI via Codex CLI (model gpt-6.2-sol, reasoning medium)")
+    );
+    assert_eq!(
+        serde_json::to_value(&s).unwrap()["recipient"],
+        json!("codex_cli_gpt_6_1_sol")
+    );
+}
+
+#[test]
 fn disclosure_text_renders_every_item_with_hidden_characters_escaped() {
     let names = [
         "invoice\u{202E}txt.exe",
