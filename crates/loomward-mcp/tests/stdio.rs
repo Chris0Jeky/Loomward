@@ -807,6 +807,15 @@ mod live {
             assert_eq!(plan["space"]["fits"], true);
             assert_eq!(plan["execution"], "owner_approval_required");
             assert_eq!(plan["shape"], "new folder only");
+            // The synthetic destination is not on a USB bus: no time profile, no slow warning.
+            assert!(plan["items"][0]["copy_seconds"].is_null(), "{plan}");
+            assert!(plan["total"]["copy_seconds"].is_null(), "{plan}");
+            assert!(plan["time_basis"].as_str().unwrap().contains("unknown"));
+            assert!(!plan["warnings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|w| w["code"] == "slow_destination" || w["code"] == "small_files"));
             for custody in [&plan["items"][0], &plan["total"]] {
                 assert_eq!(custody["copies_after_plan"], 1, "{plan}");
                 assert!(custody["last_content_verified_at"].is_null(), "{plan}");
