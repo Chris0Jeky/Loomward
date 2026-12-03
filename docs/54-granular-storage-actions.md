@@ -7,7 +7,7 @@ LW-147 to LW-154. Only LW-147 has an implemented slice so far (section 3).
 
 ## 1. What happened
 
-Between late November and early December 2026 an agent session moved cold data off two nearly full internal disks
+Over about three weeks to early December 2026 an agent session moved cold data off two nearly full internal disks
 onto the external archive disk of [48](48-external-disk-and-agent-storage.md) section 2, using ad-hoc scripts outside
 Loomward (the interim path of docs/48 section 6). Many other agent lanes shared the same disks and coordinated through
 a plain-text notice board. The scripts and their logs are evidence of the pain points; they are not product code and
