@@ -1777,5 +1777,98 @@
       "LW-041"
     ],
     "body_file": "backlog/issues/LW-146.md"
+  },
+  {
+    "id": "LW-147",
+    "title": "[LW-147] Preview copy time, small-file cost and slow destinations in archive plans",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "in_progress",
+    "depends_on": [
+      "LW-136"
+    ],
+    "body_file": "backlog/issues/LW-147.md"
+  },
+  {
+    "id": "LW-148",
+    "title": "[LW-148] Usage evidence from an application's own records, with honest coverage",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-138",
+      "LW-028"
+    ],
+    "body_file": "backlog/issues/LW-148.md"
+  },
+  {
+    "id": "LW-149",
+    "title": "[LW-149] File-level placement through application-aware path adapters",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-083"
+    ],
+    "body_file": "backlog/issues/LW-149.md"
+  },
+  {
+    "id": "LW-150",
+    "title": "[LW-150] Consumer-aware readiness before a move",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-149"
+    ],
+    "body_file": "backlog/issues/LW-150.md"
+  },
+  {
+    "id": "LW-151",
+    "title": "[LW-151] Move transaction: retirement with not-before, holds, unchanged source and a way back",
+    "milestone": "M4",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-042",
+      "LW-135",
+      "LW-152"
+    ],
+    "body_file": "backlog/issues/LW-151.md"
+  },
+  {
+    "id": "LW-152",
+    "title": "[LW-152] Restore dry run from an archive manifest",
+    "milestone": "M3",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-136"
+    ],
+    "body_file": "backlog/issues/LW-152.md"
+  },
+  {
+    "id": "LW-153",
+    "title": "[LW-153] Plain-language grouped decisions over an archive plan",
+    "milestone": "M3",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-148"
+    ],
+    "body_file": "backlog/issues/LW-153.md"
+  },
+  {
+    "id": "LW-154",
+    "title": "[LW-154] Volume reservations visible to plans",
+    "milestone": "M4",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-078"
+    ],
+    "body_file": "backlog/issues/LW-154.md"
   }
 ]
