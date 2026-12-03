@@ -58,5 +58,6 @@ Chapters 00-22 preserve the initial project. Chapters 23-40 expand it. Start wit
 - [51: Research programme: the 2026-10-25 storage report reconciled, and six months of work](51-research-programme.md)
 - [52: Reclaim planner: a read-only plan for a nearly full system disk](52-reclaim-planner.md)
 - [53: Hyper-V crash campaign for the copy gate (G5)](53-hyperv-crash-campaign.md)
+- [54: Granular storage actions: lessons from three weeks of manual moves](54-granular-storage-actions.md)
 
 [Expansion research references](EXPANSION-SOURCES.md) · [Backlog](../backlog/INDEX.md) · [Contract index](../contracts/v2/README.md) · [Handoff](../handoff/START-HERE.md)
