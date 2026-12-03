@@ -33,6 +33,37 @@ fn space(total: Option<u64>, destination: &Value) -> Value {
         "fits_basis":"logical bytes plus reserve; cluster rounding and folder entries are not counted, so the copy's own preflight may still refuse"})
 }
 
+// Copy-time preview (LW-147, docs/54 section 3). One write plus one verification read of every
+// byte, plus a per-file overhead that dominates folders of many small files.
+// ponytail: one uncalibrated profile for USB hard disks (owner-observed 2026-11: about 60 MB/s
+// on large files, 1.5-2.5 MB/s on folders of ~60,000 small files); LW-144 replaces it with
+// measured per-storage-class costs, and other buses stay unknown until then.
+const USB_BYTES_PER_SEC: (u64, u64) = (120_000_000, 40_000_000);
+const USB_MS_PER_FILE: (u64, u64) = (5, 40);
+const TIME_BASIS_USB: &str = "copy_seconds is a low-high range for one write plus one verification read on an external USB hard disk (assumed 40-120 MB/s, 5-40 ms per file). It is an uncalibrated estimate, not a measurement, and the source disk's own speed is not counted.";
+const TIME_BASIS_UNKNOWN: &str =
+    "copy_seconds is unknown: Loomward has no throughput profile for this destination's bus yet.";
+const SMALL_FILES: (u64, u64) = (10_000, 1 << 20);
+
+/// Low and high copy seconds, or null when bytes, files or the destination's profile are unknown.
+fn copy_seconds(bytes: Option<u64>, files: Option<u64>, destination: &Value) -> Value {
+    let (Some(bytes), Some(files), true) = (bytes, files, destination["external"] == true) else {
+        return Value::Null;
+    };
+    let secs = |bw: u64, ms: u64| {
+        (u128::from(bytes) * 2).div_ceil(u128::from(bw))
+            + (u128::from(files) * u128::from(ms)).div_ceil(1000)
+    };
+    json!({"low":secs(USB_BYTES_PER_SEC.0, USB_MS_PER_FILE.0).to_string(),
+        "high":secs(USB_BYTES_PER_SEC.1, USB_MS_PER_FILE.1).to_string()})
+}
+
+fn many_small_files(bytes: Option<u64>, files: Option<u64>) -> bool {
+    bytes
+        .zip(files)
+        .is_some_and(|(b, f)| f >= SMALL_FILES.0 && b / f < SMALL_FILES.1)
+}
+
 #[derive(Default)]
 struct Details {
     modified: bool,
@@ -244,7 +275,15 @@ impl Host {
                 .zip(item_files)
                 .and_then(|(a, b)| a.checked_add(b));
             coverage_complete &= row["coverage"] == "complete" && scan["coverage"] == "complete";
-            let mut item = json!({"reference":reference,"name":row["name"],"kind":row["kind"],"bytes":byte_value(item_bytes),"files":item_files,"coverage":row["coverage"],"scan":scan,"freshness":observed});
+            let mut item = json!({"reference":reference,"name":row["name"],"kind":row["kind"],"bytes":byte_value(item_bytes),"files":item_files,"coverage":row["coverage"],"scan":scan,"freshness":observed,"copy_seconds":copy_seconds(item_bytes,item_files,&destination)});
+            if many_small_files(item_bytes, item_files) {
+                warning(
+                    &mut warnings,
+                    reference,
+                    "small_files",
+                    "Many small files: per-file overhead dominates, so this copies far below the disk's speed.",
+                );
+            }
             if source.is_some_and(|source| source["online"] == false) {
                 warning(
                     &mut warnings,
@@ -328,10 +367,18 @@ impl Host {
             }
             items.push(item);
         }
-        let mut total = json!({"bytes":byte_value(total_bytes),"files":total_files,"coverage":if coverage_complete {"complete"} else {"partial"},"freshness":freshness});
+        let mut total = json!({"bytes":byte_value(total_bytes),"files":total_files,"coverage":if coverage_complete {"complete"} else {"partial"},"freshness":freshness,"copy_seconds":copy_seconds(total_bytes,total_files,&destination)});
         total_details.output(&mut total);
         custody_fields(&mut total);
         sole_copy_warning(&mut warnings, references.to_vec());
+        if destination["external"] == true {
+            warning(
+                &mut warnings,
+                &Value::Null,
+                "slow_destination",
+                "Destination is an external USB disk: an application that opens these files from there loads them at USB-disk speed, and they are unavailable while the disk is detached.",
+            );
+        }
         if destination["online"] == false {
             warning(
                 &mut warnings,
@@ -340,7 +387,7 @@ impl Host {
                 "Destination volume is offline; its free space is a stored observation.",
             );
         }
-        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_bytes,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 requires C6, G5, G9 and the owner's Q1-Q3 decisions and approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","custody_basis":CUSTODY_BASIS});
+        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_bytes,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 requires C6, G5, G9 and the owner's Q1-Q3 decisions and approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","custody_basis":CUSTODY_BASIS,"time_basis":if destination["external"] == true {TIME_BASIS_USB} else {TIME_BASIS_UNKNOWN}});
         if let Some(name) = args.get("folder_name") {
             out["folder_name"] = name.clone();
         }
@@ -475,6 +522,43 @@ mod tests {
             assert_eq!(out["modified_range"]["complete"], false);
             assert_eq!(out["attribute_assessment_complete"], false);
         }
+    }
+
+    #[test]
+    fn copy_time_is_a_range_for_usb_and_unknown_otherwise() {
+        let usb = json!({"external":true});
+        // 60,000 files of 50 kB: per-file overhead dominates (owner-observed 1.5-2.5 MB/s).
+        let small = copy_seconds(Some(3_000_000_000), Some(60_000), &usb);
+        assert_eq!(small, json!({"low":"350","high":"2550"}));
+        // One 100 GB file: bandwidth dominates.
+        let big = copy_seconds(Some(100_000_000_000), Some(1), &usb);
+        assert_eq!(big, json!({"low":"1668","high":"5001"}));
+        assert_eq!(
+            copy_seconds(Some(0), Some(0), &usb),
+            json!({"low":"0","high":"0"})
+        );
+        assert_eq!(
+            copy_seconds(Some(u64::MAX), Some(u64::MAX), &usb)["high"],
+            ((u128::from(u64::MAX) * 2).div_ceil(40_000_000)
+                + (u128::from(u64::MAX) * 40).div_ceil(1000))
+            .to_string()
+        );
+        for destination in [
+            json!({"external":false}),
+            json!({}),
+            json!({"external":"yes"}),
+        ] {
+            assert!(copy_seconds(Some(1), Some(1), &destination).is_null());
+        }
+        assert!(copy_seconds(None, Some(1), &usb).is_null());
+        assert!(copy_seconds(Some(1), None, &usb).is_null());
+        assert!(many_small_files(Some(3_000_000_000), Some(60_000)));
+        assert!(!many_small_files(Some(3_000_000_000), Some(9_999)));
+        assert!(!many_small_files(Some(100_000_000_000), Some(60_000)));
+        assert!(!many_small_files(None, Some(60_000)));
+        assert!(!many_small_files(Some(0), Some(0)));
+        assert!(TIME_BASIS_USB.contains("not a measurement"));
+        assert!(TIME_BASIS_UNKNOWN.contains("unknown"));
     }
 
     #[test]
