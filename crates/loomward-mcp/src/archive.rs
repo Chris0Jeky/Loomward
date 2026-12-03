@@ -40,7 +40,7 @@ fn space(total: Option<u64>, destination: &Value) -> Value {
 // measured per-storage-class costs, and other buses stay unknown until then.
 const USB_BYTES_PER_SEC: (u64, u64) = (120_000_000, 40_000_000);
 const USB_MS_PER_FILE: (u64, u64) = (5, 40);
-const TIME_BASIS_USB: &str = "copy_seconds is a low-high range for one write plus one verification read on an external USB hard disk (assumed 40-120 MB/s, 5-40 ms per file). It is an uncalibrated estimate, not a measurement, and the source disk's own speed is not counted.";
+const TIME_BASIS_USB: &str = "copy_seconds is a low-high range for one write plus one verification read on an external USB disk, using a USB hard-disk profile (assumed 40-120 MB/s, 5-40 ms per file; USB SSDs and flash may be faster). It is an uncalibrated estimate, not a measurement, and the source disk's own speed is not counted.";
 const TIME_BASIS_UNKNOWN: &str =
     "copy_seconds is unknown: Loomward has no throughput profile for this destination's bus yet.";
 const SMALL_FILES: (u64, u64) = (10_000, 1 << 20);
