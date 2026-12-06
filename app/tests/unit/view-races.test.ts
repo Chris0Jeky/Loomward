@@ -887,8 +887,11 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     searching: false, query: '', extension: '', minBytes: '', kind: 'any', basis: 'logical', sort: 'size_desc',
     next: null as string | null, total: null, error: '', busy: false,
     notice: '', gone: null as { lost: string; now: string | null } | null,
-    collectionChoices: [] as Collection[], submittedCollection: null as Collection | null, collectionProgress: null as CollectionCoverage | null,
-    rootChoices: [] as Root[], rootChoice: '' as string | null, submittedRoot: null as Root | null,
+    // The view keeps only the submitted IDs; the scopes are `$derived` from the current choice lists.
+    collectionChoices: [] as Collection[], submittedCollectionId: null as string | null, collectionProgress: null as CollectionCoverage | null,
+    get submittedCollection(): Collection | null { return this.collectionChoices.find(c => c.collection_id === this.submittedCollectionId) ?? null; },
+    rootChoices: [] as Root[], rootChoice: '' as string | null, submittedRootId: null as string | null,
+    get submittedRoot(): Root | null { return this.rootChoices.find(r => r.root_id === this.submittedRootId) ?? null; },
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
