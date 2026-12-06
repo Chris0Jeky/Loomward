@@ -13,7 +13,7 @@
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
   import { fallbackStep, onRefetchError, resolveTrail, type Crumb } from './refetch';
-  import { restoreContext, type Sort } from './context';
+  import { contextToSave, restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
   import { collectionCoverage, searchableCollections, type CollectionCoverage } from './collection-search';
@@ -33,6 +33,8 @@
   const mountedConnection = session.connectionEpoch;
   const previous = restoreContext(savedContext, mountedConnection);
   savedContext = null;
+  /** The connection the view's state belongs to; it follows a reconnect once the view has revalidated. */
+  let contextConnection = mountedConnection;
   const entry = new URLSearchParams(route.search);
   // A link (`?q=`, `?node=`, `?collection=`) states its own context, so it wins over the saved one.
   const restored = entry.get('q') || entry.get('node') || entry.get('collection') ? null : previous.context;
@@ -468,13 +470,12 @@
   }
 
   $effect(() => () => {
-    savedContext = session.state === 'connected' && mountedConnection === session.connectionEpoch
-      ? $state.snapshot({ connection: mountedConnection, trail, basis, sort, query, kind, extension, minBytes,
-        rootChoice, searching, submittedRootId, submittedCollectionId, scopeBlocked, sent: searching ? sent : null,
-        ran: searching ? ran : '', shown: searching ? shown : null })
-      : null;
+    savedContext = contextToSave($state.snapshot({ trail, basis, sort, query, kind, extension, minBytes,
+      rootChoice, searching, submittedRootId, submittedCollectionId, scopeBlocked, sent: searching ? sent : null,
+      ran: searching ? ran : '', shown: searching ? shown : null }), contextConnection, session.connectionEpoch,
+      session.state === 'connected');
     gen++; rootsRequest++; rootsAbort?.abort(); startsRequest++; startsAbort?.abort(); inspection++; inspectAbort?.abort(); abort?.abort();
-    if (session.state === 'connected' && mountedConnection === session.connectionEpoch) scopedSearchOpen = false;
+    if (session.state === 'connected' && contextConnection === session.connectionEpoch) scopedSearchOpen = false;
   });
 
   // The session starts, or the engine says data may be stale (reconnect, tree.invalidated, roots.changed):
@@ -521,6 +522,8 @@
       const node = params.get('node'), observed = params.get('generation');
       if (!node) appliedNode = null;
       void reload().then(() => {
+        // Stale identifiers were cleared above and the trail revalidated: the state now belongs to this connection.
+        if (current && connection === session.connectionEpoch) contextConnection = connection;
         if (current && collectionLink && collectionLink !== appliedCollection) {
           if (reconnecting) { appliedCollection = collectionLink; return; }
           appliedCollection = collectionLink;

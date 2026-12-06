@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { restoreContext, type ExplorerContext } from '../../src/views/explorer/context';
+import { contextToSave, restoreContext, type ExplorerContext } from '../../src/views/explorer/context';
 
 function saved(): ExplorerContext {
   const sent = { text: 'report', extension: 'pdf', min_bytes: null, max_bytes: null,
@@ -50,5 +50,23 @@ describe('Explorer context for one connection', () => {
 
   it('starts without a saved context', () => {
     expect(restoreContext(null, 7)).toEqual({ context: null, needsScope: false });
+  });
+});
+
+describe('Explorer context saved on unmount', () => {
+  const state = () => { const { connection: _c, ...rest } = saved(); return rest; };
+
+  it('keeps context established on a connection that replaced the mount-time one', () => {
+    const kept = contextToSave(state(), 8, 8, true);
+    expect(kept).toMatchObject({ connection: 8, query: 'unsubmitted draft', submittedRootId: 'rt_submitted' });
+    expect(restoreContext(kept, 8).context).toMatchObject({ query: 'unsubmitted draft' });
+  });
+
+  it('discards context that was not yet re-established after the connection changed', () => {
+    expect(contextToSave(state(), 7, 8, true)).toBeNull();
+  });
+
+  it('discards context while disconnected', () => {
+    expect(contextToSave(state(), 7, 7, false)).toBeNull();
   });
 });

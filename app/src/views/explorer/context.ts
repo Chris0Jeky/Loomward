@@ -29,3 +29,14 @@ export function restoreContext(saved: ExplorerContext | null, connection: number
     && (saved.submittedRootId !== null || saved.submittedCollectionId !== null || saved.scopeBlocked);
   return { context, needsScope };
 }
+
+/**
+ * The context to keep when the view unmounts: only while connected, and only when the view's state was
+ * (re-)established on the current connection. After an engine restart the view clears its scoped
+ * identifiers and revalidates its trail; once that settles, `established` follows the new connection,
+ * so context the reader builds afterwards is kept instead of being rejected for the mount-time epoch.
+ */
+export function contextToSave(state: Omit<ExplorerContext, 'connection'>, established: number,
+  current: number, connected: boolean): ExplorerContext | null {
+  return connected && established === current ? { ...state, connection: current } : null;
+}
