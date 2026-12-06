@@ -677,9 +677,17 @@ def check_explorer_context(browser, shots: Path | None = None) -> None:
         engine.stop()
 
 
-def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
+def open_fresh_explorer(page: Page, engine: FakeEngine) -> None:
+    """Start Explorer in a new document. A goto that changes only the fragment keeps the page, and Explorer
+    restores its remembered context on every remount in the same connection, so a check that needs a
+    fresh view cannot rely on it."""
+    page.goto('about:blank')
     page.goto(f'{engine.base}/#token={TOKEN}')
     page.evaluate("location.hash = '#/explorer'")
+
+
+def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     expect(rows(page)).to_have_count(50)
 
@@ -740,8 +748,7 @@ def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
     crumbs = page.locator('main nav[aria-label="Location"]')
     notice = page.locator('#explorer-notice')
     engine.nested = True
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     for n in (1, 2, 3):
         page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True).click()
@@ -820,8 +827,7 @@ def check_explorer_reissued_ids(page: Page, engine: FakeEngine) -> None:
     crumbs = page.locator('main nav[aria-label="Location"]')
     notice = page.locator('#explorer-notice')
     engine.nested = True
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     for n in (1, 2, 3):
         folder = page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True)
         folder.focus()
@@ -882,8 +888,7 @@ def check_explorer_reissued_ids(page: Page, engine: FakeEngine) -> None:
 def check_explorer_starts(page: Page, engine: FakeEngine) -> None:
     # the first tree.slice is slow and a tree.invalidated starts a second, fast one: the old answer must not win
     engine.slice_queue = [(1.5, 'Old Root'), (0.0, 'Fake Root')]
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     page.wait_for_timeout(300)
     engine.invalidate()
