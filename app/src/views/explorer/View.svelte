@@ -1,5 +1,7 @@
 <script module lang="ts">
+  import type { ExplorerContext } from './context';
   export const meta = { title: 'Explorer', order: 30 };
+  let savedContext: ExplorerContext | null = null;
   // Remember only that a disconnected scoped search needs a new choice, never a session-sealed ID.
   let scopedSearchOpen = false;
 </script>
@@ -11,6 +13,7 @@
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
   import { fallbackStep, onRefetchError, resolveTrail, type Crumb } from './refetch';
+  import { contextToSave, restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
   import { collectionCoverage, searchableCollections, type CollectionCoverage } from './collection-search';
@@ -23,11 +26,20 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { Collection, CollectionSearchPage, Basis, EntryPage, EntryRow, NodeId, NodeDetail, Root, SearchHit, SearchPage } from '../../lib/contracts.gen';
 
-  type Sort = 'size_desc' | 'name_asc' | 'modified_desc';
   interface Recovery { lost: string; saved: Crumb[]; focus: HTMLElement | null }
 
   const PAGE = 50;
   const SIZES: [string, string][] = [['Any size', ''], ['1 MiB or more', '1048576'], ['100 MiB or more', '104857600'], ['1 GiB or more', '1073741824']];
+  const mountedConnection = session.connectionEpoch;
+  const previous = restoreContext(savedContext, mountedConnection);
+  savedContext = null;
+  /** The connection the view's state belongs to; it follows a reconnect once the view has revalidated. */
+  let contextConnection = mountedConnection;
+  const entry = new URLSearchParams(route.search);
+  // A link (`?q=`, `?node=`, `?collection=`) states its own context, so it wins over the saved one.
+  const restored = entry.get('q') || entry.get('node') || entry.get('collection') ? null : previous.context;
+  const chooseScope = scopedSearchOpen || previous.needsScope;
+  scopedSearchOpen = chooseScope || !!(restored?.searching && (restored.submittedRootId || restored.submittedCollectionId || restored.scopeBlocked));
 
   let detail = $state<NodeDetail | null>(null);
   let inspectError = $state('');
@@ -49,40 +61,41 @@
     } catch (e) { if (mine === inspection) inspectError = session.handle(e); }
   }
   let starts = $state<Crumb[]>([]);
-  let trail = $state<Crumb[]>([]);
+  let trail = $state<Crumb[]>(restored?.trail ?? []);
   let rows = $state<EntryRow[]>([]);
   let selected = $state<CopyItem[]>([]);
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
   let budgetHit = $state(false);
-  let basis = $state<Basis>('logical');
-  let sort = $state<Sort>('size_desc');
-  let query = $state('');
-  let kind = $state<'any' | 'file' | 'dir'>('any');
-  let extension = $state('');
-  let minBytes = $state('');
-  let searching = $state(scopedSearchOpen);
+  let basis = $state<Basis>(restored?.basis ?? 'logical');
+  let sort = $state<Sort>(restored?.sort ?? 'size_desc');
+  let query = $state(restored?.query ?? '');
+  let kind = $state<'any' | 'file' | 'dir'>(restored?.kind ?? 'any');
+  let extension = $state(restored?.extension ?? '');
+  let minBytes = $state(restored?.minBytes ?? '');
+  let searching = $state(restored?.searching ?? chooseScope);
   let rootChoices = $state<Root[]>([]);
-  let rootChoice = $state<string | null>(scopedSearchOpen ? null : '');
+  let rootChoice = $state<string | null>(restored ? restored.rootChoice : chooseScope ? null : '');
   let collectionChoices = $state<Collection[]>([]);
-  let submittedCollection = $state<Collection | null>(null);
+  let submittedCollectionId = $state<string | null>(restored?.submittedCollectionId ?? null);
+  const submittedCollection = $derived(collectionChoices.find(c => c.collection_id === submittedCollectionId) ?? null);
   let collectionProgress = $state<CollectionCoverage | null>(null);
-  let submittedRoot = $state<Root | null>(null);
-  let scopeBlocked = $state(scopedSearchOpen);
+  let submittedRootId = $state<string | null>(restored?.submittedRootId ?? null);
+  const submittedRoot = $derived(rootChoices.find(r => r.root_id === submittedRootId) ?? null);
+  let scopeBlocked = $state(restored?.scopeBlocked ?? chooseScope);
   let rootsLoading = $state(false);
   let rootProblem = $state('');
   let collectionProblem = $state('');
   let rootsRequest = 0;
   let rootsAbort: AbortController | null = null;
-  const mountedConnection = session.connectionEpoch;
-  let reconnectScopePending = scopedSearchOpen;
+  let reconnectScopePending = chooseScope;
   /** The request of the search that is showing, frozen when it started so Load more repeats it (relative times included). */
-  let sent: FindRequest | null = null;
+  let sent: FindRequest | null = restored?.sent ?? null;
   /** The box text of the search that is showing. */
-  let ran = $state('');
+  let ran = $state(restored?.ran ?? '');
   /** The plan of the search that is showing (#1073): its chips and notes describe these results, not the draft in the box. */
-  let shown = $state<FindPlan | null>(null);
+  let shown = $state<FindPlan | null>(restored?.shown ?? null);
   /** The box text as it is being typed, parsed on every keystroke: chips and notices follow it. */
   const plan = $derived(planFind(query, { extension, kind, minBytes }, Date.now()));
   /** Per-row search facts (match tier, highlights, root-relative path), by node ID. */
@@ -114,7 +127,7 @@
   let pageGen: string | null = null;
 
   /** IDs that have listed successfully: the saved breadcrumbs a later `not_found` falls back from. */
-  let seenIds = new Set<NodeId>();
+  let seenIds = new Set<NodeId>(restored?.trail.map(c => c.id) ?? []);
 
   const here = $derived(trail[trail.length - 1]);
 
@@ -122,11 +135,11 @@
   async function fetchPage(cursor: string | null, signal: AbortSignal): Promise<{ result: Page }> {
     const c = session.client!;
     if (searching) {
-      if (submittedCollection) {
-        const { result } = await c.call('collections.search', { collection_id: submittedCollection.collection_id, ...sent!, limit: PAGE, cursor }, { signal });
+      if (submittedCollectionId) {
+        const { result } = await c.call('collections.search', { collection_id: submittedCollectionId, ...sent!, limit: PAGE, cursor }, { signal });
         return { result: { generation: null, items: result.hits.map(h => h.row), next_cursor: result.next_cursor, total: null, budget_hit: result.budget_hit, collection: result } };
       }
-      const { result } = await c.call('search.query', { root_id: submittedRoot?.root_id ?? null, ...sent!, limit: PAGE, cursor }, { signal });
+      const { result } = await c.call('search.query', { root_id: submittedRootId, ...sent!, limit: PAGE, cursor }, { signal });
       // No generation: a search cursor is a keyset over the live index, so a root's generation moving
       // between pages (every watcher run) is no reason to restart the results from the top.
       return { result: { generation: null, items: result.hits.map((h) => h.row), next_cursor: result.next_cursor, total: null, budget_hit: result.budget_hit, search: result } };
@@ -189,7 +202,7 @@
   }
 
   async function show(append = false, restarted = false, recovery?: Recovery): Promise<void> {
-    if (!session.client || (!searching && !here) || (searching && (scopeBlocked || (submittedRoot && rootsLoading)))) return;
+    if (!session.client || (!searching && !here) || (searching && (scopeBlocked || ((submittedRootId || submittedCollectionId) && rootsLoading)))) return;
     if (!append) {
       inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
       abort?.abort();
@@ -309,10 +322,10 @@
     }
     findNotice = '';
     sent = fresh.request;
-    submittedRoot = chosen ?? null;
-    submittedCollection = collection ?? null;
+    submittedRootId = chosen?.root_id ?? null;
+    submittedCollectionId = collection?.collection_id ?? null;
     scopeBlocked = false;
-    scopedSearchOpen = !!submittedRoot || !!submittedCollection;
+    scopedSearchOpen = !!submittedRootId || !!submittedCollectionId;
     shown = fresh;
     ran = query.trim();
     searching = true;
@@ -334,7 +347,7 @@
     findNotice = '';
     searching = false;
     scopedSearchOpen = false;
-    scopeBlocked = false; submittedRoot = null; submittedCollection = null;
+    scopeBlocked = false; submittedRootId = null; submittedCollectionId = null;
     gen++; abort?.abort(); clearResults(); busy = false;
     query = '';
     extension = '';
@@ -436,9 +449,9 @@
       if (mine === rootsRequest) rootsLoading = false;
     }
     if (rootChoice && !rootChoices.some(r => r.root_id === rootChoice) && !collectionChoices.some(c => c.collection_id === rootChoice)) rootChoice = null;
-    if (searching && ((submittedRoot && !rootChoices.some(r => r.root_id === submittedRoot?.root_id)) || (submittedCollection && !collectionChoices.some(c => c.collection_id === submittedCollection?.collection_id)))) {
+    if (searching && ((submittedRootId && !rootChoices.some(r => r.root_id === submittedRootId)) || (submittedCollectionId && !collectionChoices.some(c => c.collection_id === submittedCollectionId)))) {
       gen++; abort?.abort(); clearResults(); busy = false;
-      submittedRoot = null; submittedCollection = null;
+      submittedRootId = null; submittedCollectionId = null;
       scopeBlocked = true;
     }
   }
@@ -451,14 +464,18 @@
     const starting = loadStarts(undefined, !!(trail.length || searching));
     const [loaded] = await Promise.all([starting, loadRoots()]);
     if (mine === gen && (trail.length || searching)) {
-      if (searching ? scopeBlocked || !!(submittedCollection ? collectionProblem : rootProblem) : !loaded) busy = false;
+      if (searching ? scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem) : !loaded) busy = false;
       else await show();
     }
   }
 
   $effect(() => () => {
+    savedContext = contextToSave($state.snapshot({ trail, basis, sort, query, kind, extension, minBytes,
+      rootChoice, searching, submittedRootId, submittedCollectionId, scopeBlocked, sent: searching ? sent : null,
+      ran: searching ? ran : '', shown: searching ? shown : null }), contextConnection, session.connectionEpoch,
+      session.state === 'connected');
     gen++; rootsRequest++; rootsAbort?.abort(); startsRequest++; startsAbort?.abort(); inspection++; inspectAbort?.abort(); abort?.abort();
-    if (session.state === 'connected' && mountedConnection === session.connectionEpoch) scopedSearchOpen = false;
+    if (session.state === 'connected' && contextConnection === session.connectionEpoch) scopedSearchOpen = false;
   });
 
   // The session starts, or the engine says data may be stale (reconnect, tree.invalidated, roots.changed):
@@ -483,8 +500,8 @@
     untrack(() => {
       if (selectionConnection !== connection) {
         selectionConnection = connection; selected = [];
-        if (submittedCollection || submittedRoot || scopedSearchOpen) {
-          rootChoice = null; submittedCollection = null; submittedRoot = null; scopeBlocked = true;
+        if (submittedCollectionId || submittedRootId || scopedSearchOpen) {
+          rootChoice = null; submittedCollectionId = null; submittedRootId = null; scopeBlocked = true;
           gen++; abort?.abort(); clearResults();
         }
       }
@@ -505,6 +522,8 @@
       const node = params.get('node'), observed = params.get('generation');
       if (!node) appliedNode = null;
       void reload().then(() => {
+        // Stale identifiers were cleared above and the trail revalidated: the state now belongs to this connection.
+        if (current && connection === session.connectionEpoch) contextConnection = connection;
         if (current && collectionLink && collectionLink !== appliedCollection) {
           if (reconnecting) { appliedCollection = collectionLink; return; }
           appliedCollection = collectionLink;
@@ -614,6 +633,7 @@
       {#if scopeBlocked}Search paused: choose an available scope and search again.
       {:else if submittedCollection}Scope: <VisibleName name={submittedCollection.name} /> · direct members only; names use a case-insensitive literal substring.
       {:else if submittedRoot}Scope: <VisibleName name={submittedRoot.display_path.text} />{#if submittedRoot.display_path.truncated} <span class="tag warn">truncated</span>{/if}
+      {:else if submittedRootId || submittedCollectionId}Refreshing the submitted scope…
       {:else}Scope: All granted roots{/if}
     </p>
     {#if shown?.chips.length}

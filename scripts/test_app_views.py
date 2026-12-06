@@ -484,9 +484,210 @@ def check_explorer_mock(page: Page, base: str, shoot) -> None:
     expect(page.locator('main nav[aria-label="Location"]')).to_be_visible()
 
 
-def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
+def check_explorer_context(browser, shots: Path | None = None) -> None:
+    """Returning to Explorer restores controls, never cached rows or stale scope authority."""
+    class ContextEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.calls: list[dict] = []
+            self.revision = 1
+            self.held = None
+
+        def result(self, req):
+            command, payload = req['command'], req.get('payload') or {}
+            self.calls.append({'command': command, 'payload': dict(payload)})
+            revision = self.revision
+            held = None
+            if command == 'search.query' and payload.get('text') == 'held' and self.held:
+                held, self.held = self.held, None
+                held[0].set()
+                if not held[1].wait(9):
+                    return ('deadline_exceeded', 'context fixture search gate expired')
+            if command == 'node.inspect' and payload.get('node_id') == 'nd_linked_context':
+                result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
+                result['row']['node_id'] = 'nd_linked_context'
+                result['row']['name'] = 'Linked context target'
+                return result
+            result = super().result(req)
+            if command == 'search.query' and isinstance(result, dict):
+                for hit in result['hits']:
+                    hit['root_id'] = payload.get('root_id') or 'rt_fake'
+                    hit['row']['name'] = f"{payload['text'].upper()}-{hit['row']['name']}-v{revision}"
+            if held:
+                held[2].set()
+            return result
+
+    engine = ContextEngine()
+    engine.roots.append(engine.fake_root('Synthetic A'))
+    engine.roots.append(engine.fake_root('Synthetic B'))
+    root_a, root_b = [root['root_id'] for root in engine.roots]
+    engine.start()
+    context = browser.new_context(viewport={'width': 1360, 'height': 900})
+    context.set_default_timeout(8000)
+    if shots:
+        context.tracing.start(screenshots=True, snapshots=True)
+    page = context.new_page()
+    searches = lambda: [call['payload'] for call in engine.calls if call['command'] == 'search.query']
+    release = None
+
+    def away():
+        page.locator('nav[aria-label="Views"] a[href="#/health"]').click()
+        expect(page.locator('main h1')).not_to_have_text('Explorer')
+
+    def back():
+        page.locator('nav[aria-label="Views"] a[href="#/explorer"]').click()
+        expect(page.locator('main h1')).to_have_text('Explorer')
+        expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
+
+    try:
+        page.goto(f'{engine.base}/#token={TOKEN}')
+        page.evaluate("location.hash = '#/explorer'")
+        expect(rows(page)).to_have_count(50)
+        box = page.get_by_placeholder('Search names')
+        scope = page.get_by_label('Search scope', exact=True)
+        kind = page.get_by_role('combobox', name=re.compile(r'^Kind\b'))
+        size = page.get_by_role('combobox', name=re.compile(r'^Size\b'))
+        sort = page.get_by_role('combobox', name=re.compile(r'^Sort\b'))
+        scope.select_option(root_a)
+        box.fill('paged ext:txt modified:<1d')
+        page.get_by_role('button', name='Search', exact=True).click()
+        expect(page.get_by_text('PAGED-PAGED-ONE.txt-v1', exact=True)).to_be_visible()
+        submitted = searches()[-1].copy()
+        ok(submitted['root_id'] == root_a and submitted['modified_after'] is not None,
+           'M75 control: a real browser submitted a scoped search with frozen time bounds')
+        page.get_by_role('button', name='Load more', exact=True).click()
+        expect(rows(page)).to_have_count(2)
+        rows(page).first.get_by_role('checkbox').check()
+        box.fill('unsubmitted ext:pdf')
+        scope.select_option(root_b)
+        kind.select_option('dir')
+        page.get_by_label('Extension', exact=True).fill('png')
+        size.select_option('1073741824')
+        away()
+        engine.revision = 2
+        before = len(searches())
+        back()
+        ok(box.input_value() == 'unsubmitted ext:pdf', 'M75 navigation retains the unapplied draft')
+        expect(scope).to_have_value(root_b)
+        expect(kind).to_have_value('dir')
+        expect(page.get_by_label('Extension', exact=True)).to_have_value('png')
+        expect(size).to_have_value('1073741824')
+        expect(page.get_by_label('Applied search scope')).to_contain_text('Synthetic A')
+        expect(page.get_by_role('list', name='Filters applied to these results')).to_contain_text('Extension: .txt')
+        expect(page.get_by_text('PAGED-PAGED-ONE.txt-v2', exact=True)).to_be_visible()
+        expect(rows(page)).to_have_count(1)
+        expect(rows(page).first.get_by_role('checkbox')).not_to_be_checked()
+        ok(searches()[before:] == [submitted], 'M75 return refetches the submitted first page, not the draft or cursor')
+        if shots:
+            page.screenshot(path=str(shots / 'explorer-context-search-1360.png'), full_page=True)
+
+        # Browsing retains location/basis; a folder removed while away uses the existing ancestor fallback.
+        engine.nested = True
+        page.get_by_role('button', name='Clear search', exact=True).click()
+        crumbs = page.locator('main nav[aria-label="Location"]')
+        for depth in (1, 2):
+            page.locator('main table.tbl').get_by_role('button', name=f'dir-{depth}', exact=True).click()
+            expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
+        page.get_by_role('button', name='Allocated', exact=True).click()
+        sort.select_option('name_asc')
+        expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
+        away()
+        back()
+        expect(crumbs.get_by_role('button', name='dir-2', exact=True)).to_have_attribute('aria-current', 'location')
+        expect(page.get_by_role('button', name='Allocated', exact=True)).to_have_attribute('aria-pressed', 'true')
+        expect(sort).to_have_value('name_asc')
+        away()
+        engine.gone.add('nd_dir_2')
+        back()
+        expect(page.locator('#explorer-notice')).to_contain_text('dir-2 is no longer in the catalogue')
+        expect(crumbs.get_by_role('button', name='dir-1', exact=True)).to_have_attribute('aria-current', 'location')
+        engine.gone.clear()
+
+        scope.select_option(root_a)
+        box.fill('fast')
+        page.get_by_role('button', name='Search', exact=True).click()
+        expect(page.get_by_text('FAST-FAST-RESULT.txt-v2', exact=True)).to_be_visible()
+        away()
+        engine.roots = [root for root in engine.roots if root['root_id'] != root_a]
+        before = len(searches())
+        back()
+        expect(page.get_by_label('Applied search scope')).to_contain_text('Search paused')
+        expect(rows(page).get_by_role('checkbox')).to_have_count(0)
+        ok(len(searches()) == before, 'M75 revoked scope is blocked without a wider search')
+
+        # A real SSE identity change while another view is open must invalidate cached identifiers.
+        scope.select_option(root_b)
+        box.fill('fast')
+        page.get_by_role('button', name='Search', exact=True).click()
+        expect(page.get_by_text('FAST-FAST-RESULT.txt-v2', exact=True)).to_be_visible()
+        away()
+        wait_until(page, lambda: bool(engine.subscribers))
+        engine.roots[0]['display_path']['text'] = 'Synthetic B after reconnect'
+        engine.seq += 1
+        engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'stream.lagged',
+                        'at': '2026-10-31T12:00:00Z', 'catalog_rev': None, 'state_rev': None,
+                        'data': {'reason': 'epoch_changed', 'dropped': None, 'resync': ['roots']}})
+        expect(page.locator('main').get_by_text('Synthetic B after reconnect', exact=True).first).to_be_visible()
+        before = len(searches())
+        back()
+        expect(page.get_by_label('Applied search scope')).to_contain_text('Search paused')
+        expect(scope.locator('option:checked')).to_have_text('Choose a search scope')
+        ok(len(searches()) == before, 'M75 reconnect while away requires a new explicit scope')
+
+        scope.select_option(root_b)
+        box.fill('fast')
+        page.get_by_role('button', name='Search', exact=True).click()
+        expect(page.get_by_text('FAST-FAST-RESULT.txt-v2', exact=True)).to_be_visible()
+        away()
+        page.evaluate("location.hash = '#/explorer?q=paged'")
+        expect(page.get_by_text('PAGED-PAGED-ONE.txt-v2', exact=True)).to_be_visible()
+        ok(searches()[-1]['root_id'] is None and box.input_value() == 'paged', 'M75 an explicit query link overrides remembered context')
+        away()
+        before = len(searches())
+        page.evaluate("location.hash = '#/explorer?node=nd_linked_context'")
+        expect(page.get_by_role('heading', name='Linked context target', exact=True)).to_be_visible()
+        ok(len(searches()) == before, 'M75 an explicit node link does not restore an old search')
+
+        # The old component's delayed answer cannot replace a fresh return or mutate its saved controls.
+        scope.select_option(root_b)
+        arrived, release, finished = threading.Event(), threading.Event(), threading.Event()
+        engine.held = (arrived, release, finished)
+        box.fill('held')
+        page.get_by_role('button', name='Search', exact=True).click()
+        wait_until(page, arrived.is_set)
+        away()
+        engine.revision = 3
+        back()
+        expect(page.get_by_text('HELD-FAST-RESULT.txt-v3', exact=True)).to_be_visible()
+        release.set()
+        wait_until(page, finished.is_set)
+        page.wait_for_timeout(150)
+        expect(page.get_by_text('HELD-FAST-RESULT.txt-v2', exact=True)).to_have_count(0)
+        expect(page.get_by_text('HELD-FAST-RESULT.txt-v3', exact=True)).to_be_visible()
+        expect(box).to_have_value('held')
+        print('PASS Explorer context: draft/submitted, fresh rows, nested basis, revocation, reconnect, links and late replies')
+    finally:
+        if release:
+            release.set()
+        if engine.held:
+            engine.held[1].set()
+        if shots:
+            context.tracing.stop(path=str(shots / 'explorer-context-trace.zip'))
+        context.close()
+        engine.stop()
+
+
+def open_fresh_explorer(page: Page, engine: FakeEngine) -> None:
+    """Start Explorer in a new document. A goto that changes only the fragment keeps the page, and Explorer
+    restores its remembered context on every remount in the same connection, so a check that needs a
+    fresh view cannot rely on it."""
+    page.goto('about:blank')
     page.goto(f'{engine.base}/#token={TOKEN}')
     page.evaluate("location.hash = '#/explorer'")
+
+
+def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     expect(rows(page)).to_have_count(50)
 
@@ -547,8 +748,7 @@ def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
     crumbs = page.locator('main nav[aria-label="Location"]')
     notice = page.locator('#explorer-notice')
     engine.nested = True
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     for n in (1, 2, 3):
         page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True).click()
@@ -627,8 +827,7 @@ def check_explorer_reissued_ids(page: Page, engine: FakeEngine) -> None:
     crumbs = page.locator('main nav[aria-label="Location"]')
     notice = page.locator('#explorer-notice')
     engine.nested = True
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     for n in (1, 2, 3):
         folder = page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True)
         folder.focus()
@@ -689,8 +888,7 @@ def check_explorer_reissued_ids(page: Page, engine: FakeEngine) -> None:
 def check_explorer_starts(page: Page, engine: FakeEngine) -> None:
     # the first tree.slice is slow and a tree.invalidated starts a second, fast one: the old answer must not win
     engine.slice_queue = [(1.5, 'Old Root'), (0.0, 'Fake Root')]
-    page.goto(f'{engine.base}/#token={TOKEN}')
-    page.evaluate("location.hash = '#/explorer'")
+    open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
     page.wait_for_timeout(300)
     engine.invalidate()
@@ -2232,6 +2430,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
     check_health_forget_unused(page.context.browser)
     check_health_forget_identity(page.context.browser)
     check_explorer_mock(page, base, shoot)
+    check_explorer_context(page.context.browser, shots)
     engine = FakeEngine()
     engine.start()
     try:
