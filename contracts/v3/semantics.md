@@ -63,7 +63,9 @@ re-send as stated.
 | Command | May have committed? | Retained action key | Read (step 2) | Replay (step 3) |
 |---|---|---|---|---|
 | `feedback.record` | Yes | `client_event_id`, forever: an identical replay returns the original result with `idempotent_replay: true` | `learning.status`, `learning.queue` | Not needed: the durable key makes a resend with the same `client_event_id` safe. Reuse with different content is `invalid_request` |
+| `learning.set_deferred` | Yes | Durable `client_event_id`: identical preference and original `expected_state_rev` return the original receipt, before the revision check | `learning.queue` in review/deferred mode | Retry the same choice and original revision only after an unknown outcome. A new choice requires the latest queue revision. |
 | `volumes.declare_tier` | Yes | `request_id`, 10 min | `volumes.list` | Re-declare only with `expected_state_rev` from that read |
+| `volumes.declare_reserve` | Yes | `request_id`, 10 min | `tiers.model` | An identical retry replays its retained result. A new declaration requires `expected_state_rev` from the current model read. |
 | `collections.create` | Yes | `request_id`, 10 min | `collections.list`; a duplicate name is `invalid_request` with `detail.existing_id` | Not needed: the name is the key |
 | `collections.update_members` | Yes | `request_id`, 10 min | `collections.members` | Re-send adds and removes only with `expected_state_rev` from that read; set operations are not idempotent against intervening changes |
 | `roots.revoke`, `grants.revoke` | Yes | Revocation is monotone: revoking a revoked grant returns the original `revoked_at` | `roots.list`, `grants.list` | Re-send is safe |
@@ -148,6 +150,25 @@ features were redacted, or the durable reference is unresolved or excluded. Read
 redaction, refit, repair or grant mutations. A forgotten root's records disappear, and an
 undelivered history response is withheld across revocation or forget using the existing
 delivery-fence refusal (`permission_denied`, `forgotten_result`).
+
+`learning.set_deferred` records only an explicit owner review preference, keyed to a durable
+object reference and its active grant. It requires envelope `expected_state_rev`; a new request
+at a stale revision refuses with `stale_generation`, `state_rev_changed`, without partial writes.
+The receipt binds `client_event_id`, desired `deferred` boolean and original revision. Exact replay
+of the original opaque ID remains a receipt read; replay with a new session ID additionally proves
+the same current native reference and active original grant. Changed content is `invalid_request`.
+Reference creation, preference, revision and receipt commit together. Labels, features, teacher
+rows, model state and grants are unchanged. Forget cascades the preference and its receipts;
+revocation removes the preference. Unresolved, retired, excluded and reused references cannot
+transfer it to another object or reveal a stale name.
+
+`learning.queue` defaults to mode `review`; explicit mode `deferred` shows only eligible deferred
+objects. The selector is applied before the 10,000-candidate budget and ranking, and is bound into
+the cursor along with root and both revisions. Both modes retain the 100-item page bound and withhold
+pending responses across root revoke/forget. The UI provides **Not now**, **Deferred** and **Bring back**.
+Refresh, page close, nonresponse and elapsed time never create a preference or label. There is no
+automatic expiry. Older services can continue ordinary review and history without the extension.
+Quiet windows, interruption budgets, batches and broader feedback evaluation remain LW-026 work.
 
 `learning.refit` produces a persisted **candidate**, without promotion (LW-027). Status and queue
 use the latest candidate for advice only; `calibrated` and `autonomy_allowed` remain false. Scores
@@ -310,6 +331,16 @@ report `personal_metadata_unsupported`. There is no synthetic fallback for perso
 | `state_rev` | One `state.db` instance | Every committed `state.db` transaction that changes owner data: feedback, collections and members, tier declarations, grants, backup evidence (monotonic, never reused) | `ResponseMeta.state_rev`, `EventEnvelope.state_rev`, request precondition `expected_state_rev` |
 
 Rules:
+
+- `volumes.declare_reserve` is owner-only on HTTP/Tauri, requires `expected_state_rev`, and
+  records an absolute decimal byte string (uint64), including explicit `"0"`; `null` clears
+  the preference. A stale revision writes nothing. It changes only Loomward state, never grants
+  or files. Preferences bind to stable native volume identity, survive restart and remain
+  separate from observed capacity. In `tiers.model`, `declared_reserve_bytes: null` means unset
+  and effective `reserve_bytes` is explicitly zero; omission of the new field means an older
+  producer. Reserve values and their declaration revision bind saved simulations; a revision
+  makes older scenarios stale and a concurrent revision refuses saving. No eligibility rule
+  or effect gate changes. An older service cannot accept this new command.
 
 - `expected_generation` is accepted only for commands anchored in exactly one root (`tree.*`, `node.inspect`,
   `projects.find`, `stats.breakdown` on a root or node anchor, and `collections.update_members` with exactly
@@ -714,8 +745,9 @@ durable reference. NTFS and ReFS never fall back to this mode.
 
 ## Collections (local preferences)
 
-The four `collections.*` commands work in synthetic and personal sessions. They read catalogue
-metadata and write only Loomward's FULL-synchronous state store. Membership is meaning, never a
+The five `collections.*` commands, including [direct member search](#direct-collection-member-search-1124),
+work in synthetic and personal sessions. They read catalogue metadata and write only Loomward's
+FULL-synchronous state store. Membership is meaning, never a
 root grant, disclosure approval or file effect; no content is read, moved, copied or linked.
 Names are exact, case-sensitive keys (1-64 characters, no controls); a duplicate returns
 `invalid_request` with `detail.existing_id`. At most 256 collections are stored; further creates
@@ -1104,7 +1136,10 @@ minus covered-root allocation, or `null` when the coverage or physics is unknown
 
 Reads never request aggregate repairs. Stale roots make the plan partial and their candidate
 sizes unknown. Work-budget exhaustion sets `budget_hit` and `partial`; an empty group then says
-nothing about what the volume holds. Deadline expiry still returns `deadline_exceeded`.
+nothing about what the volume holds. Near the read deadline the plan stops early instead of failing: it returns the
+candidates established so far with `budget_hit` and `partial` set, and a candidate whose size was not established
+stays unknown (#1156). Steps that cannot be cut part-way (opening the snapshot, the Recycle Bin query, sealing and
+projecting the result) can still overrun and return `deadline_exceeded`.
 The plan itself performs no link-count pass: reclaimable bytes are `null` with a reason, never
 zero, unless `reclaim.observe` (below) stored a verified verdict for the candidate. The Recycle Bin query is metadata-only and made only for a volume-root grant;
 otherwise its size is unknown. `owner_step` and relocation settings are display text only:
@@ -1224,20 +1259,26 @@ the previous scan"). The result names that `baseline` and the `latest` completed
 `finished_at`, `mode` and whether it was `complete`: a clean full traversal), so a client words the date from
 the run, not from the clock. With fewer than two completed full-root runs and no `baseline_run`, `outcome` is
 `no_baseline`: the baseline and every figure are null and the lists are empty. That is "no earlier scan", never
-zero, and it is what a re-granted root reports until it has been scanned twice.
+zero, and it is what a re-granted root reports until it has been scanned twice. An explicitly requested
+failed or cancelled run also returns `no_baseline`, with `partial: true` and `baseline_not_completed`;
+its unfinished observations cannot establish a comparison. The outcome/baseline/figure/list coupling is
+enforced by both schema and DTO: `ok` requires a baseline and non-null counts and logical bytes, while
+allocation can remain unknown.
 
 For `ok`, `new_files` and `new_dirs` count the rows born after the baseline in the root's visible tree
 (entries the scan saw but did not follow, and directories pending removal, are never counted, as for
 `stats.breakdown`); `logical_bytes` sums the new files and `allocated_bytes` is null as soon as one new
 file's allocation is unknown (`allocation_unknown_files` says how many), never a partial sum. `largest_files`
 are the `limit` largest new files by logical size (row order breaking ties); `largest_folders` are new
-folders whose parent is not new, largest first, each with its whole recorded size now and its coverage.
+folders whose parent is not new (or is the granted root), largest first, each with its whole recorded size
+now and its coverage. The granted root itself is not a new folder. Excluded flags and excluded or
+absent-pending directory states prune that directory and all descendants from both totals and rankings.
 `node_id`s open in Explorer like any other. All figures come from one bounded pass over the root's files; a
 root too large for the work budget is `resource_budget` and an expired deadline `deadline_exceeded`, never a
 short count.
 
-`partial` is true, with `partial_reasons`, when the figures are not a clean answer: `baseline_not_completed`
-(the baseline run was cancelled or failed), `baseline_incomplete` (it finished without being a clean full
+`partial` is true, with `partial_reasons`, when an explicitly requested baseline is unusable
+(`baseline_not_completed`) or the figures are not a clean answer: `baseline_incomplete` (it finished without being a clean full
 traversal, or has no recorded counter), `coverage_partial`, `scan_running` (rows a running scan has listed so
 far are included), `catalogue_repairing` (folder sizes are not current) and `changes_since_scan` (the watcher
 saw changes after the scan, so the figures describe an earlier state). Anything an earlier run could not
@@ -1285,25 +1326,37 @@ app side of `loomward-native covers`). It starts a `coverage` job (`JobResult`, 
 `jobs.get`, `jobs.cancel`; `job.root_id` is A's) and is owner-only on Tauri and HTTP: client principals are
 refused, and neither command is in any client allowlist. It is a mutation of the job registry, so
 `request_id` is idempotent for ten minutes like `duplicates.inspect`. One coverage read runs at a time:
-a start while a job is live is `busy` with `detail.job_id`, and a start while a cancelled job's read is
-still finishing in the background is `busy` with reason `read_still_finishing` (retryable, no `job_id`).
+a start while a job is live, including cancellation draining, is `busy` with `detail.job_id`.
+The short admission race before a job is published returns retryable `busy` with reason
+`coverage_starting` and no `job_id`. Each job reserves one shared scan-enumeration worker until
+its runner returns, including cancellation, refusal and panic cleanup.
 
 Both roots must be distinct, active, granted roots of the session's own dataset class, admitted exactly as
 a duplicates inspection admits one (q-10: registered lab roots in a synthetic session, owner-granted
 folders in a personal one; liveness and, for personal roots, today's path fences). The same root twice is
 `invalid_request` (reason `roots_must_differ`). Overlapping grants are refused when granted; one folder
 inside the other is `invalid_request` (reason `roots_overlap`) should it ever be seen. The job calls the
-engine's `observe_coverage` and `loomward_operations::containment::containment` unchanged: B is listed
+engine's `observe_coverage_with_progress` and `loomward_operations::containment::containment`: B is listed
 without content, then A is hashed only for sizes B has, then B only for sizes among A's hashed files, and
 A is listed once more so that a file that moved meanwhile loses its verdict. Only each file's default data
 stream is read. `budget_bytes` (default 1 GiB) and `budget_secs` (default 60, at most 3600) are shared by
-all passes; at most 200,000 entries per folder are listed. The job reports no phase progress: it is
-`queued`, `running`, then terminal.
+all passes; at most 200,000 entries per folder are listed. Once a read pass starts, the optional
+`job.coverage_progress` names its `phase`: `listing_destination`, `hashing_source`,
+`hashing_destination`, then `rechecking_source`. Each transition advances `job.rev` and publishes
+`job.state`; `jobs.get` and `jobs.list` retain the latest snapshot. The phase is an observed pass,
+not a completion estimate: file/byte totals, work remaining and percentages are unknown. Queued
+jobs and older services omit the field. A terminal job may retain its last phase, which must not
+be presented as work still running.
 
-`jobs.cancel` ends the job `cancelled` at once and it keeps no result. The read already in progress cannot
-be interrupted (the engine call takes no per-job cancel flag), so it keeps reading until it finishes or
-spends its time budget and its output is discarded; the slot stays busy until it ends. A refused read (an unsupported volume, a revoked grant, an identity change) fails the
-job with the reason only, never a path.
+`jobs.cancel` acknowledges as `cancel_requested` and signals the actual reader. Every pass observes
+the job flag and both root revocation flags. Pending content I/O is cancelled and drained; synchronous
+metadata calls and cancellation draining still depend on the filesystem driver returning. The job
+stays live and holds its worker and coverage slot until the read returns, then becomes `cancelled`.
+Cancellation freezes the last phase; it never advances progress while draining the read.
+It exposes no result, and no detached reader remains behind a terminal cancelled job. A refused read
+(an unsupported volume, a revoked grant, an identity change) fails the job with the reason only,
+never a path. The completed-job check also prevents a result stored just before cancellation from
+being retrieved.
 
 `coverage.result { job_id }` answers the finished job's `CoverageReport`, kept for ten minutes (newest
 eight). A job that is not `completed` (running, cancelled, failed) or has expired answers `not_found`. Revoking, forgetting or
@@ -1358,3 +1411,34 @@ never manage `ask:` (use `ask.grant`/`ask.revoke`) or the teacher's `grants.*` c
 Before creating a grant that includes `path`, the Agent access panel displays: "The agent's host
 may send what it reads to its model provider. Loomward cannot see or control that."
 The connection command is `claude mcp add loomward -- "%LOCALAPPDATA%\Loomward\loomward-mcp.exe" --client <name>`.
+
+### Direct collection-member search (#1124)
+
+`features.collection_search: true` advertises the additive owner-local `collections.search` read.
+Absence (older engines) or false means unavailable. It is not available to client principals or MCP,
+and leaves `search.query` federated-field refusal and ranked-index gates unchanged. The required
+collection ID selects one existing human collection; malformed, missing, unavailable or stale scope
+never means all roots. Label views refuse this operation.
+
+The request carries the v1 kind, one extension, logical size and modified-time predicates. Name text
+is a case-insensitive literal substring, including one-character text and punctuation; no wildcard,
+regex, ranking or descendant expansion. Empty text permits filter-only search or all direct members.
+Dates and size bounds are inclusive; unknown values cannot satisfy a bound; reversed ranges refuse.
+Direct durable membership and current root grants are resolved before result slots are counted.
+Unavailable members contribute no metadata or guessed matches. Directory entries do not include
+descendants and use already-recorded aggregate size and completeness.
+
+Each page examines at most 2,000 memberships and returns at most 100 hits. `total_members` counts
+unfiltered durable memberships; it is not a matching total. `examined_members` and
+`unavailable_members` count this page's examined references only. Clients may sum them across a
+cursor chain, resetting on a new search or stale cursor. An empty hit page can have `next_cursor`:
+continue it to inspect the remaining membership window. `budget_hit` means the examination bound
+was reached with more memberships remaining. `partial` reports unavailable, incomplete or stale
+observations; no-match does not establish absence in unavailable metadata.
+Deadline expiry refuses the page and stops work; no cursor is silently advanced on an error.
+
+Order is stable durable member ID. Opaque cursors bind operation, all filters, collection ID,
+service session, catalogue revision and state revision (including grants and memberships). Page
+limit may change. A concurrent publication or preference change during hydration discards the
+page. Collection search reads metadata only, never opens a member's contents, creates a grant,
+changes membership, activates a provider or changes catalogue schema.

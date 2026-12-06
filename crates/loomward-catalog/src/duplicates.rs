@@ -33,15 +33,15 @@ pub struct CandidateSpace {
 }
 /// Shared by candidate selection and the space count so they cannot drift apart: ?1 root, ?2 size
 /// floor, ?3 excluded flags; `{cols}` is the file columns `eligible` carries (the count needs none
-/// of the identity or name columns). visible_dir supplies the grant/tombstone rules; excluded
-/// ancestors also shield old rows.
+/// of the identity or name columns). `{size_cols}` selects either the sizes alone or their integer
+/// totals. visible_dir supplies the grant/tombstone rules; excluded ancestors also shield old rows.
 const ELIGIBLE_SIZES: &str = "WITH RECURSIVE shielded(id) AS (
     SELECT id FROM dir WHERE root_id=?1 AND (listing_state='excluded' OR flags & ?3 != 0)
     UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id),
     eligible AS (SELECT {cols}, d.root_id FROM file f JOIN dir d ON d.id=f.dir_id
     JOIN visible_dir v ON v.id=d.id WHERE d.root_id=?1 AND d.id NOT IN (SELECT id FROM shielded)
     AND f.flags & ?3 = 0 AND f.logical>=?2 AND f.logical>0),
-    sizes AS (SELECT logical FROM eligible GROUP BY logical HAVING count(*)>=2)";
+    sizes AS (SELECT {size_cols} FROM eligible GROUP BY logical HAVING count(*)>=2)";
 const SPACE_WORK_BUDGET: u64 = 32_000_000;
 /// Count the candidate space without reading content. A count interrupted by its work budget or the
 /// deadline is `None`, unknown, never zero: the candidates already selected are unaffected. Any other
@@ -55,21 +55,24 @@ fn candidate_space(
     budget: u64,
 ) -> Result<Option<CandidateSpace>> {
     let _guard = WorkGuard::new(conn, budget, deadline)?;
-    match conn
-        .query_row(
-            &format!(
-                "{}
-                SELECT count(*), coalesce(sum(logical),0) FROM eligible WHERE logical IN (SELECT logical FROM sizes)",
-                ELIGIBLE_SIZES.replace("{cols}", "f.logical, f.flags")
-            ),
-            params![root, floor, flags],
-            |r| {
-                Ok(CandidateSpace {
-                    files: r.get::<_, i64>(0)? as u64,
-                    bytes: r.get::<_, i64>(1)? as u64,
-                })
-            },
-        ) {
+    // Sum once per size group, then sum those groups. Integer SUM retains overflow errors;
+    // logical * count(*) would silently promote an overflowing product to REAL in SQLite.
+    match conn.query_row(
+        &format!(
+            "{}
+                SELECT coalesce(sum(files),0), coalesce(sum(bytes),0) FROM sizes",
+            ELIGIBLE_SIZES
+                .replace("{cols}", "f.logical")
+                .replace("{size_cols}", "count(*) AS files, sum(logical) AS bytes")
+        ),
+        params![root, floor, flags],
+        |r| {
+            Ok(CandidateSpace {
+                files: r.get::<_, i64>(0)? as u64,
+                bytes: r.get::<_, i64>(1)? as u64,
+            })
+        },
+    ) {
         Ok(space) => Ok(Some(space)),
         Err(e) => {
             let e = Error::from(e);
@@ -83,10 +86,10 @@ fn candidate_space(
 }
 /// Completed candidate-space counts shared by every reader of one `Catalog` (the service opens a fresh
 /// reader per request, so a per-reader cache would never hit). Keyed on (root, size floor); each entry
-/// carries the (root generation, root subtree revision) it was counted at (#1035 item 1).
+/// carries the (catalogue instance, root generation, root subtree revision) it was counted at.
 pub(crate) type SpaceCache =
     std::sync::Arc<std::sync::Mutex<HashMap<(i64, i64), (Stamp, CandidateSpace)>>>;
-type Stamp = (Option<i64>, i64);
+type Stamp = (String, Option<i64>, i64);
 /// The count at the root's current revision: served from `cache` only when the stamp read in this
 /// snapshot equals the stamp it was counted at; otherwise computed. Aggregates under repair and a
 /// running scan are never cached or served, and an unknown count (`None`) is never stored.
@@ -107,13 +110,17 @@ fn space_at_revision(
         [root],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let stamp = (crate::query::revisions(conn, Some(root))?[0].1, rev);
+    let stamp = (
+        crate::query::instance(conn)?,
+        crate::query::revisions(conn, Some(root))?[0].1,
+        rev,
+    );
     let cacheable = valid && !crate::query::live(conn, root)?;
     if cacheable {
         if let Some((at, space)) = cache
             .lock()
             .ok()
-            .and_then(|c| c.get(&(root, floor)).copied())
+            .and_then(|c| c.get(&(root, floor)).cloned())
         {
             if at == stamp {
                 return Ok(Some(space));
@@ -163,7 +170,7 @@ impl Reader {
             let mut stmt = conn.prepare(&format!("{}
                 SELECT f.dir_id,f.logical,f.file_id,f.created_ft,f.modified_ft,f.changed_ft,f.attrs,g.volume_key,f.name
                 FROM eligible f JOIN sizes s ON s.logical=f.logical JOIN root_grant g ON g.id=f.root_id
-                ORDER BY f.logical,f.id LIMIT ?4", ELIGIBLE_SIZES.replace("{cols}", "f.*")))?;
+                ORDER BY f.logical,f.id LIMIT ?4", ELIGIBLE_SIZES.replace("{cols}", "f.*").replace("{size_cols}", "logical")))?;
             let rows = stmt.query_map(params![root, floor.max(1) as i64, flags, cap as i64 + 1], |r| Ok((
                 r.get::<_, i64>(0)?, r.get::<_, String>(8)?, DuplicateCandidate { relative: String::new(), logical: r.get::<_, i64>(1)? as u64,
                 file_id: r.get(2)?, created: r.get(3)?, modified: r.get(4)?, changed: r.get(5)?, attributes: r.get(6)?, volume_key: r.get(7)? }
@@ -305,7 +312,7 @@ mod tests {
     }
 
     /// A completed run listing `files` in the root directory.
-    fn catalog_with(files: Vec<Observation>) -> (tempfile::TempDir, Catalog, i64) {
+    fn catalog_with(files: Vec<Observation>) -> (tempfile::TempDir, Catalog, i64, i64) {
         let temp = tempfile::tempdir().unwrap();
         let c = Catalog::open(temp.path(), "synthetic").unwrap();
         let WriteReply::Root {
@@ -359,7 +366,7 @@ mod tests {
                 finished_at_ns: 1,
             })
             .unwrap();
-        (temp, c, root_id)
+        (temp, c, root_id, grant_id)
     }
 
     fn pairs(n: u64) -> Vec<Observation> {
@@ -370,7 +377,7 @@ mod tests {
 
     #[test]
     fn a_count_failure_that_is_not_a_budget_stop_surfaces_as_an_error() {
-        let (temp, c, root) = catalog_with(pairs(40));
+        let (temp, c, root, _) = catalog_with(pairs(40));
         // Two same-size files whose logical sum overflows i64: only the count sums sizes, so
         // selection still succeeds and the count's SQL error must reach the caller.
         rusqlite::Connection::open(temp.path().join("catalog.db"))
@@ -402,7 +409,7 @@ mod tests {
 
     #[test]
     fn a_count_interrupted_inside_the_full_path_leaves_entries_intact_and_the_read_committed() {
-        let (_temp, c, root) = catalog_with(pairs(40));
+        let (_temp, c, root, _) = catalog_with(pairs(40));
         let mut reader = c.reader().unwrap();
         // The revision cache would serve the second call; this test needs the count to run.
         reader.space_cache = None;
@@ -436,7 +443,7 @@ mod tests {
 
     #[test]
     fn a_cached_count_is_served_until_a_write_changes_the_revision() {
-        let (temp, c, root) = catalog_with(pairs(40));
+        let (temp, c, root, grant_id) = catalog_with(pairs(40));
         let mut reader = c.reader().unwrap();
         let counted = |r: &mut Reader| r.duplicate_candidates(root, 1, 200).unwrap().space;
         assert_eq!(counted(&mut reader).map(|s| s.files), Some(40));
@@ -453,17 +460,17 @@ mod tests {
         other.space_cache = None;
         assert_eq!(counted(&mut other).map(|s| s.files), Some(0));
         // A real write (a second run listing new files) bumps the root's revision and generation.
-        let (dir_id, grant): (i64, i64) = raw
+        let dir_id: i64 = raw
             .query_row(
-                "SELECT d.id,d.root_id FROM dir d WHERE d.root_id=?1 AND d.parent_id IS NULL",
+                "SELECT d.id FROM dir d WHERE d.root_id=?1 AND d.parent_id IS NULL",
                 [root],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .unwrap();
         let w = c.writer();
         let WriteReply::Run(run) = w
             .call(WriteCommand::BeginRun {
-                grant_id: grant,
+                grant_id,
                 mode: "full".into(),
                 strategy: "fixture".into(),
                 started_at_ns: 2,
@@ -500,6 +507,247 @@ mod tests {
         assert_eq!(after.map(|s| s.files), Some(10));
         // Stored under the new revision, so a repeat is a hit and agrees.
         assert_eq!(counted(&mut c.reader().unwrap()), after);
+    }
+
+    fn cached_space(reader: &Reader, root: i64, floor: i64, budget: u64) -> Option<CandidateSpace> {
+        let flags =
+            EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 9) | crate::IDENTITY_UNVERIFIED;
+        space_at_revision(
+            reader.space_cache.as_ref(),
+            &reader.conn,
+            root,
+            floor,
+            flags,
+            None,
+            budget,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_new_catalogue_instance_cannot_reuse_an_equal_generation_and_revision() {
+        let (temp, c, root, _) = catalog_with(pairs(40));
+        let reader = c.reader().unwrap();
+        assert_eq!(
+            cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                .unwrap()
+                .files,
+            40
+        );
+        let raw = rusqlite::Connection::open(temp.path().join("catalog.db")).unwrap();
+        // Model replacement under a live Catalog without changing either existing stamp field.
+        raw.execute("UPDATE file SET logical=100000+id", [])
+            .unwrap();
+        raw.execute(
+            "UPDATE meta SET value='replacement-instance' WHERE key='instance_id'",
+            [],
+        )
+        .unwrap();
+        let other = c.reader().unwrap();
+        assert_eq!(
+            cached_space(&other, root, 1, SPACE_WORK_BUDGET)
+                .unwrap()
+                .files,
+            0
+        );
+    }
+
+    #[test]
+    fn live_and_invalid_aggregate_guards_bypass_without_replacing_the_cached_count() {
+        for live in [false, true] {
+            let (temp, c, root, _) = catalog_with(pairs(40));
+            let reader = c.reader().unwrap();
+            assert_eq!(
+                cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                    .unwrap()
+                    .files,
+                40
+            );
+            let raw = rusqlite::Connection::open(temp.path().join("catalog.db")).unwrap();
+            raw.execute("UPDATE file SET logical=100000+id", [])
+                .unwrap();
+            // Neither operation changes generation or subtree_rev. Exercise each guard alone.
+            let (block, unblock) = if live {
+                (
+                    "UPDATE scan_run SET state='running'",
+                    "UPDATE scan_run SET state='completed'",
+                )
+            } else {
+                (
+                    "UPDATE dir SET dirty_rev=agg_valid_rev+1",
+                    "UPDATE dir SET dirty_rev=agg_valid_rev",
+                )
+            };
+            raw.execute(block, []).unwrap();
+            assert_eq!(
+                cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                    .unwrap()
+                    .files,
+                0
+            );
+            raw.execute(unblock, []).unwrap();
+            // The old entry survives: the guarded answer was neither served nor stored.
+            assert_eq!(
+                cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                    .unwrap()
+                    .files,
+                40
+            );
+        }
+    }
+
+    #[test]
+    fn interrupted_counts_are_not_cached_and_floors_have_separate_entries() {
+        let (_temp, c, root, _) = catalog_with(pairs(40));
+        let reader = c.reader().unwrap();
+        assert_eq!(cached_space(&reader, root, 1, 1), None);
+        assert!(reader
+            .space_cache
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                .unwrap()
+                .files,
+            40
+        );
+        // Sizes 20..29 each have two files; the floor is inclusive.
+        assert_eq!(
+            cached_space(&reader, root, 20, SPACE_WORK_BUDGET),
+            Some(CandidateSpace {
+                files: 20,
+                bytes: 490
+            })
+        );
+        assert_eq!(
+            cached_space(&reader, root, 30, SPACE_WORK_BUDGET),
+            Some(CandidateSpace { files: 0, bytes: 0 })
+        );
+        assert_eq!(cached_space(&reader, root, 1, 1).unwrap().files, 40);
+    }
+
+    #[test]
+    fn different_roots_cannot_share_a_cached_count() {
+        let (temp, c, root, _) = catalog_with(pairs(40));
+        let WriteReply::Root {
+            dir_id,
+            root_id: second,
+            ..
+        } = c
+            .writer()
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "second".into(),
+                display_name: "Second".into(),
+                display_path: "Synthetic second root".into(),
+                root_file_id: Some(vec![1; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let raw = rusqlite::Connection::open(temp.path().join("catalog.db")).unwrap();
+        raw.execute("INSERT INTO file(dir_id,name,logical,allocated,attrs,born_run,seen_run) SELECT ?1,name,logical,allocated,attrs,born_run,seen_run FROM file ORDER BY id LIMIT 6", [dir_id]).unwrap();
+        // Equal stamps make the root key, rather than the revision, distinguish these answers.
+        raw.execute("UPDATE root SET generation=1", []).unwrap();
+        raw.execute(
+            "UPDATE dir SET subtree_rev=1,dirty_rev=1,agg_valid_rev=1",
+            [],
+        )
+        .unwrap();
+        let reader = c.reader().unwrap();
+        assert_eq!(
+            cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                .unwrap()
+                .files,
+            40
+        );
+        assert_eq!(
+            cached_space(&reader, second, 1, SPACE_WORK_BUDGET),
+            Some(CandidateSpace {
+                files: 6,
+                bytes: 66
+            })
+        );
+        assert_eq!(cached_space(&reader, root, 1, 1).unwrap().files, 40);
+    }
+
+    #[test]
+    fn a_count_interrupted_by_its_deadline_is_unknown_and_not_cached() {
+        let (_temp, c, root, _) = catalog_with(pairs(400));
+        let reader = c.reader().unwrap();
+        let flags =
+            EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 9) | crate::IDENTITY_UNVERIFIED;
+        let stopped = space_at_revision(
+            reader.space_cache.as_ref(),
+            &reader.conn,
+            root,
+            1,
+            flags,
+            Some(std::time::Instant::now()),
+            SPACE_WORK_BUDGET,
+        )
+        .unwrap();
+        assert_eq!(stopped, None);
+        assert!(reader
+            .space_cache
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            cached_space(&reader, root, 1, SPACE_WORK_BUDGET)
+                .unwrap()
+                .files,
+            400
+        );
+    }
+
+    #[test]
+    fn hardlink_suspected_updates_do_not_change_candidate_eligibility() {
+        let (temp, c, root, _) = catalog_with(pairs(40));
+        let mut reader = c.reader().unwrap();
+        let before = reader.duplicate_candidates(root, 1, 200).unwrap();
+        let raw = rusqlite::Connection::open(temp.path().join("catalog.db")).unwrap();
+        // rebuild_multilink changes this bit without a dirty mark. It must remain outside
+        // candidate selection's excluded mask, or the cache needs an additional invalidation.
+        raw.execute("UPDATE file SET flags=flags | ?1", [HARDLINK_SUSPECTED])
+            .unwrap();
+        let cached = reader.duplicate_candidates(root, 1, 200).unwrap();
+        reader.space_cache = None;
+        let fresh = reader.duplicate_candidates(root, 1, 200).unwrap();
+        assert_eq!(
+            before.space,
+            Some(CandidateSpace {
+                files: 40,
+                bytes: 780
+            })
+        );
+        assert_eq!(cached.space, before.space);
+        assert_eq!(fresh.space, before.space);
+        assert_eq!(cached.entries.len(), 40);
+        assert_eq!(fresh.entries.len(), 40);
+    }
+
+    #[test]
+    fn overflow_between_size_groups_is_an_error_too() {
+        let (temp, c, root, _) = catalog_with(pairs(4));
+        let raw = rusqlite::Connection::open(temp.path().join("catalog.db")).unwrap();
+        // Each pair fits in i64; their combined total does not. Never use REAL multiplication.
+        raw.execute("UPDATE file SET logical=CASE WHEN id<=2 THEN 3000000000000000000 ELSE 3000000000000000001 END", []).unwrap();
+        let mut reader = c.reader().unwrap();
+        assert!(matches!(
+            reader.duplicate_candidates(root, 1, 200),
+            Err(Error::Sql(_))
+        ));
     }
 
     #[test]
@@ -712,24 +960,59 @@ mod tests {
         (temp, c, root_id)
     }
 
-    /// #1035 item 1, measurement (release build, `--ignored --nocapture`): what the second catalogue
-    /// pass costs on a 130k-file synthetic root. Four timings per shape, interleaved over ten runs
-    /// after one warm-up: the full call with the cache off, the call with the count cut off at its
-    /// first progress tick (selection only), the count alone, and the full call served from the cache.
+    /// #1104/#1035 measurement: compare the frozen pre-grouping count with the current count on
+    /// one populated synthetic catalogue per shape. One paired warm-up precedes ten paired runs;
+    /// the first query alternates, so each query leads five measured pairs. Both bypass the result
+    /// cache and retain the production work budget. The existing full/selection/cached timings
+    /// remain separate. First uncached observations are sequential on the same database, which
+    /// setup or the preceding query may have warmed: never a cold-disk or end-to-end benchmark.
     ///
-    /// Result (Windows 11, release, 2026-10-30, 10 runs after a warm-up, medians; two sessions agree
-    /// within about 10%): all files sharing one size, full call 134-141 ms against 82-94 ms for
-    /// selection alone, so the count adds 47-52 ms (50-64%). With 20,000 distinct sizes the full call
-    /// is 734-743 ms against 153-162 ms, so the count adds 572-590 ms (353-385%). The second shape is
-    /// over the 100 ms line, hence the per-revision cache; a cached call is back at selection cost
-    /// (84 and 163 ms). The first call after a write still pays the count.
+    /// Historical PRE-GROUPING evidence (Windows 11, release, 2026-10-30, ten runs after a warm-up,
+    /// reported medians; two sessions agreed within about 10%): one-size full calls were 134-141 ms
+    /// against 82-94 ms for selection alone, adding 47-52 ms (50-64%). With 20,000 sizes, full calls
+    /// were 734-743 ms against 153-162 ms, adding 572-590 ms (353-385%). Cached full calls were
+    /// 84 and 163 ms. Those observations motivated the revision cache; the first call after a write
+    /// still paid the count. They are not measurements of the current grouped query or this runner.
     #[test]
-    #[ignore = "#1035 synthetic 130k-file timing; run with --release --ignored --nocapture"]
+    #[ignore = "#1104 synthetic 130k-file timing; run with --release --ignored --nocapture"]
     fn measure_the_candidate_space_count_at_130k() {
         use std::time::{Duration, Instant};
+        // Exact reference count from main ff9add48774c3adac07e58f021926180116898ec.
+        // Keep its projection and membership lookup: both affect SQLite's query plan.
+        const REFERENCE_SQL: &str = "WITH RECURSIVE shielded(id) AS (
+    SELECT id FROM dir WHERE root_id=?1 AND (listing_state='excluded' OR flags & ?3 != 0)
+    UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id),
+    eligible AS (SELECT f.logical, f.flags, d.root_id FROM file f JOIN dir d ON d.id=f.dir_id
+    JOIN visible_dir v ON v.id=d.id WHERE d.root_id=?1 AND d.id NOT IN (SELECT id FROM shielded)
+    AND f.flags & ?3 = 0 AND f.logical>=?2 AND f.logical>0),
+    sizes AS (SELECT logical FROM eligible GROUP BY logical HAVING count(*)>=2)
+    SELECT count(*), coalesce(sum(logical),0) FROM eligible WHERE logical IN (SELECT logical FROM sizes)";
+        fn timed_count(
+            conn: &rusqlite::Connection,
+            root: i64,
+            flags: u32,
+            reference: bool,
+        ) -> (CandidateSpace, Duration) {
+            let start = Instant::now();
+            let space = if reference {
+                let _guard = WorkGuard::new(conn, SPACE_WORK_BUDGET, None).unwrap();
+                conn.query_row(REFERENCE_SQL, params![root, 1, flags], |r| {
+                    Ok(CandidateSpace {
+                        files: r.get::<_, i64>(0)? as u64,
+                        bytes: r.get::<_, i64>(1)? as u64,
+                    })
+                })
+                .expect("reference query must finish within the unchanged work budget")
+            } else {
+                candidate_space(conn, root, 1, flags, None, SPACE_WORK_BUDGET)
+                    .unwrap()
+                    .expect("grouped query must finish within the unchanged work budget")
+            };
+            (space, start.elapsed())
+        }
         fn stats(label: &str, mut t: Vec<Duration>) -> Duration {
             t.sort();
-            let median = t[t.len() / 2];
+            let median = (t[(t.len() - 1) / 2] + t[t.len() / 2]) / 2;
             println!(
                 "  {label:<16} median {:>8.1} ms  min {:>8.1}  max {:>8.1}",
                 median.as_secs_f64() * 1e3,
@@ -747,13 +1030,60 @@ mod tests {
                 10 + (k % 20_000) as u64
             }),
         ];
-        for (name, size) in shapes {
+        println!(
+            "candidate-space comparison: SQLite {}, OS {}, arch {}, debug_assertions={}, work_budget={SPACE_WORK_BUDGET}",
+            rusqlite::version(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            cfg!(debug_assertions)
+        );
+        println!(
+            "Reference: ff9add48774c3adac07e58f021926180116898ec; current: production grouped query."
+        );
+        println!(
+            "First observations share one freshly populated database; OS/SQLite caches are not flushed."
+        );
+        println!(
+            "Warm counts bypass the result cache; 10 paired runs after one paired warm-up, alternating query order."
+        );
+        println!(
+            "Timings depend on runner hardware/load; no timing threshold or cold-disk/end-to-end claim."
+        );
+        for (shape, (name, size)) in shapes.into_iter().enumerate() {
             let (_t, c, root) = big_catalog(130_000, size);
             let mut reader = c.reader().unwrap();
+            let expected = CandidateSpace {
+                files: 130_000,
+                bytes: (0..130_000).map(size).sum(),
+            };
+            // Alternate the first-observation order between shapes, and print it explicitly.
+            for reference in [shape == 0, shape != 0] {
+                let (first, elapsed) = timed_count(&reader.conn, root, flags, reference);
+                assert_eq!(
+                    first, expected,
+                    "first count, {name}, reference={reference}"
+                );
+                println!(
+                    "130,000 files, {name}, first uncached {} count {:.1} ms, space {first:?}",
+                    if reference { "reference" } else { "grouped" },
+                    elapsed.as_secs_f64() * 1e3
+                );
+            }
             let (mut full, mut selection, mut count, mut cached) = (vec![], vec![], vec![], vec![]);
+            let mut reference_count = vec![];
             let mut space = None;
             let shared = reader.space_cache.take();
             for run in 0..11 {
+                let (mut old, mut grouped) = (Duration::ZERO, Duration::ZERO);
+                for reference in [run % 2 == 0, run % 2 != 0] {
+                    let (result, elapsed) = timed_count(&reader.conn, root, flags, reference);
+                    assert_eq!(result, expected, "{name}, run={run}, reference={reference}");
+                    if reference {
+                        old = elapsed;
+                    } else {
+                        grouped = elapsed;
+                    }
+                }
                 reader.space_cache = None;
                 let t = Instant::now();
                 let with = reader.duplicate_candidates(root, 1, 200).unwrap();
@@ -761,30 +1091,33 @@ mod tests {
                 let t = Instant::now();
                 let without = reader.duplicate_candidates_with(root, 1, 200, 1).unwrap();
                 let b = t.elapsed();
-                let t = Instant::now();
-                let alone =
-                    candidate_space(&reader.conn, root, 1, flags, None, SPACE_WORK_BUDGET).unwrap();
-                let s = t.elapsed();
                 reader.space_cache = shared.clone();
                 let t = Instant::now();
                 let hit = reader.duplicate_candidates(root, 1, 200).unwrap();
                 let h = t.elapsed();
                 assert!(hit.space.is_some() && hit.space == with.space);
-                assert!(with.space.is_some() && without.space.is_none() && alone == with.space);
+                assert_eq!(with.space, Some(expected));
+                assert!(without.space.is_none());
                 assert_eq!(with.entries.len(), without.entries.len());
                 space = with.space;
                 if run > 0 {
                     full.push(a);
                     selection.push(b);
-                    count.push(s);
+                    reference_count.push(old);
+                    count.push(grouped);
                     cached.push(h);
                 }
             }
             println!("130,000 files, {name}, space {space:?}");
             let f = stats("full call", full);
             let sel = stats("selection only", selection);
-            let cnt = stats("count alone", count);
+            let old = stats("reference count", reference_count);
+            let cnt = stats("grouped count", count);
             stats("cached full call", cached);
+            println!(
+                "  grouped/reference median ratio {:.3}; exact parity checked on every count",
+                cnt.as_secs_f64() / old.as_secs_f64()
+            );
             println!(
                 "  count adds {:.1} ms = {:.0}% over selection only (count alone {:.1} ms)",
                 (f.as_secs_f64() - sel.as_secs_f64()) * 1e3,

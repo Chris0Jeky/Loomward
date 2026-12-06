@@ -8,8 +8,8 @@ function saved(): ExplorerContext {
     connection: 7, trail: [{ id: 'nd_root', name: 'Root' }, { id: 'nd_docs', name: 'Docs' }],
     basis: 'allocated', sort: 'name_asc', query: 'unsubmitted draft', extension: 'txt',
     kind: 'dir', minBytes: '1073741824', rootChoice: 'rt_draft', searching: true,
-    submittedRootId: 'rt_submitted', scopeBlocked: false, sent, ran: 'report modified:<1d',
-    shown: { request: sent, chips: ['Extension: .pdf'], notices: [], unconstrained: false },
+    submittedRootId: 'rt_submitted', submittedCollectionId: null, scopeBlocked: false, sent, ran: 'report modified:<1d',
+    shown: { request: sent, chips: ['Extension: .pdf'], notices: [], unconstrained: false, blocked: null },
   };
 }
 
@@ -39,6 +39,13 @@ describe('Explorer context for one connection', () => {
     expect(restoreContext(global, 8)).toEqual({ context: null, needsScope: false });
     const browsing = saved(); browsing.searching = false;
     expect(restoreContext(browsing, 8)).toEqual({ context: null, needsScope: false });
+  });
+
+  it('keeps a submitted collection scope for the same connection and never widens it after a reconnect', () => {
+    const value = saved();
+    value.submittedRootId = null; value.submittedCollectionId = 'co_submitted'; value.rootChoice = 'co_submitted';
+    expect(restoreContext(value, 7).context).toMatchObject({ submittedCollectionId: 'co_submitted', submittedRootId: null, rootChoice: 'co_submitted' });
+    expect(restoreContext(value, 8)).toEqual({ context: null, needsScope: true });
   });
 
   it('starts without a saved context', () => {

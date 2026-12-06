@@ -72,6 +72,35 @@ describe('covers wording', () => {
     expect(coversRefusal(error('permission_denied', 'grant_not_active'))).toContain('Nothing was read');
     expect(coversRefusal(error('internal_error', 'plain'))).toBe('plain');
   });
+  it('shows each observed phase with elapsed time and an unknown remaining workload', () => {
+    const at = Date.parse('2026-10-30T09:00:07Z');
+    for (const [phase, label] of [
+      ['listing_destination', 'Listing folder B'],
+      ['hashing_source', 'Reading file contents in folder A'],
+      ['hashing_destination', 'Reading file contents in folder B'],
+      ['rechecking_source', 'Rechecking folder A for changes'],
+    ] as const) {
+      const text = statusText(job({ coverage_progress: { phase } }), null, false, at, 60);
+      expect(text).toContain(label);
+      expect(text).toContain('7 s elapsed');
+      expect(text).toContain('60 s read budget');
+      expect(text).toContain('Work remaining is unknown');
+      expect(text).not.toMatch(/%|no finer progress|at most/);
+    }
+    expect(statusText(job(), null, false, at, 60)).toContain('The service reports no finer progress');
+  });
+  it('keeps cancellation visible without treating the last phase as ongoing work after completion', () => {
+    const coverage_progress = { phase: 'hashing_source' as const };
+    const at = Date.parse('2026-10-30T09:00:07Z');
+    const cancelling = statusText(job({ state: 'cancel_requested', coverage_progress }), null, false, at, 60);
+    expect(cancelling).toContain('Cancelling');
+    expect(cancelling).toContain('Last phase: Reading file contents in folder A');
+    expect(cancelling).toContain('Waiting for the current read to finish');
+    const cancelled = statusText(job({ state: 'cancelled', coverage_progress }), null, false, at, 60);
+    expect(cancelled).toContain('Cancelled. No verdict was produced');
+    expect(cancelled).not.toMatch(/Reading file contents|still be finishing|background/);
+    expect(statusText(job({ state: 'completed', coverage_progress }), report(), false, at, 60)).toBe('');
+  });
 });
 
 async function mock() {
@@ -85,6 +114,90 @@ async function mock() {
 }
 
 describe('covers store', () => {
+  it('keeps the latest phase when older job events arrive and drops it for a new run', () => {
+    const store = new Covers();
+    store.apply(job({ rev: 3, coverage_progress: { phase: 'hashing_destination' } }));
+    store.apply(job({ rev: 2, coverage_progress: { phase: 'hashing_source' } }));
+    expect(store.job?.coverage_progress?.phase).toBe('hashing_destination');
+    store.apply(job({ state: 'cancel_requested', rev: 4, coverage_progress: { phase: 'hashing_destination' } }));
+    store.apply(job({ rev: 3, coverage_progress: { phase: 'hashing_source' } }));
+    expect(store.job?.state).toBe('cancel_requested');
+    expect(store.job?.coverage_progress?.phase).toBe('hashing_destination');
+    store.apply(job({ job_id: 'jb_2', seq: 2, state: 'queued' }));
+    expect(store.job?.coverage_progress).toBeUndefined();
+  });
+  it('keeps a failed result readable again after a successful job-list resync', async () => {
+    const finished = job({ state: 'completed' });
+    const call = vi.fn(async (command: string) => {
+      if (command === 'jobs.list') return { result: { jobs: [finished] } };
+      throw error('internal_error', 'Synthetic result read failed');
+    });
+    session.client = { call } as unknown as Client;
+    const store = new Covers();
+    store.apply(finished);
+    await vi.waitFor(() => expect(store.canRetryResult).toBe(true));
+    await store.sync();
+    expect(store.problem).toBe('Synthetic result read failed');
+    expect(store.canRetryResult).toBe(true);
+    expect(call.mock.calls.map(([command]) => command)).toEqual(['coverage.result', 'jobs.list']);
+  });
+
+  it('retries a failed result read without starting another content check', async () => {
+    const call = vi.fn().mockRejectedValueOnce(error('internal_error', 'Synthetic result read failed')).mockResolvedValue({ result: report() });
+    session.client = { call } as unknown as Client;
+    const store = new Covers();
+    store.apply(job({ state: 'completed' }));
+    await vi.waitFor(() => expect(store.problem).toBe('Synthetic result read failed'));
+    expect(store.canRetryResult).toBe(true);
+    await store.retryResult();
+    expect(store.report).toEqual(report());
+    expect(store.problem).toBe('');
+    expect(store.canRetryResult).toBe(false);
+    expect(call.mock.calls.map(([command]) => command)).toEqual(['coverage.result', 'coverage.result']);
+  });
+
+  it('coalesces repeated result retries and never retries an expired result', async () => {
+    let resolve!: (value: { result: CoverageReport }) => void;
+    const pending = new Promise<{ result: CoverageReport }>(r => { resolve = r; });
+    const call = vi.fn().mockRejectedValueOnce(error('internal_error', 'Synthetic result read failed')).mockReturnValueOnce(pending);
+    session.client = { call } as unknown as Client;
+    const store = new Covers();
+    store.apply(job({ state: 'completed' }));
+    await vi.waitFor(() => expect(store.problem).toBe('Synthetic result read failed'));
+    const retry = store.retryResult();
+    await store.retryResult();
+    expect(store.resultPending).toBe(true);
+    expect(call).toHaveBeenCalledTimes(2);
+    resolve({ result: report() }); await retry;
+    expect(store.resultPending).toBe(false);
+    const expired = new Covers();
+    call.mockRejectedValueOnce(error('not_found', 'Synthetic expired result'));
+    expired.apply(job({ state: 'completed' }));
+    await vi.waitFor(() => expect(expired.resultPending).toBe(false));
+    const before = call.mock.calls.length;
+    await expired.retryResult();
+    expect(expired.canRetryResult).toBe(false);
+    expect(call).toHaveBeenCalledTimes(before);
+    expect(expired.report).toBeNull();
+  });
+
+  it('drops an old result-read failure after a newer coverage job succeeds', async () => {
+    let reject!: (error: Error) => void;
+    const pending = new Promise<never>((_, fail) => { reject = fail; });
+    const fresh = report({ job_id: 'jb_2' });
+    const call = vi.fn().mockReturnValueOnce(pending).mockResolvedValue({ result: fresh });
+    session.client = { call } as unknown as Client;
+    const store = new Covers();
+    store.apply(job({ state: 'completed' }));
+    store.apply(job({ job_id: 'jb_2', seq: 2, state: 'completed' }));
+    await vi.waitFor(() => expect(store.report).toEqual(fresh));
+    reject(error('internal_error', 'Obsolete result failure'));
+    await Promise.resolve(); await Promise.resolve();
+    expect(store.problem).toBe('');
+    expect(store.report).toEqual(fresh);
+    expect(store.canRetryResult).toBe(false);
+  });
+
   it('starts, follows the job and fetches the report once it completes', async () => {
     const { store } = await mock();
     await store.start('rt_mock_10', 'rt_mock_11', { bytes: '1073741824', secs: 60 });
@@ -96,6 +209,21 @@ describe('covers store', () => {
     expect(store.report!.not_covered[0]!.node_id).toMatch(/^nd_/);
     // Covered files are counts only.
     expect(JSON.stringify(store.report)).not.toContain('"covered":[');
+  });
+  it('follows synthetic phase events and stops advancing them when cancellation is requested', async () => {
+    const { store } = await mock();
+    await store.start('rt_mock_10', 'rt_mock_11');
+    expect(store.job?.coverage_progress).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.job?.coverage_progress?.phase).toBe('listing_destination');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(store.job?.coverage_progress?.phase).toBe('hashing_source');
+    await store.cancel();
+    const phase = store.job?.coverage_progress;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(store.job?.state).toBe('cancelled');
+    expect(store.job?.coverage_progress).toEqual(phase);
+    expect(store.report).toBeNull();
   });
   it('shows a finished answer when the other direction was read completely', async () => {
     const { store } = await mock();

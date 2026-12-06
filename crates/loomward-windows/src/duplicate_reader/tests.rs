@@ -42,9 +42,11 @@ fn shortcut_reader_is_capped_feature_gated_and_shell_only() {
     }
     for entry in std::fs::read_dir(workspace.join("crates")).unwrap() {
         let path = entry.unwrap().path();
-        if !["loomward-shell", "loomward-windows"]
-            .iter()
-            .any(|name| path.ends_with(name))
+        // Only crate directories: plain files such as crates/AGENTS.md belong to no crate.
+        if path.is_dir()
+            && !["loomward-shell", "loomward-windows"]
+                .iter()
+                .any(|name| path.ends_with(name))
         {
             check(&path);
         }
@@ -102,9 +104,10 @@ fn content_reader_is_feature_gated_and_engine_only() {
         check_manifest(&workspace.join("Cargo.toml"));
         for entry in std::fs::read_dir(workspace.join("crates")).unwrap() {
             let path = entry.unwrap().path();
-            if !["loomward-engine", "loomward-windows"]
-                .iter()
-                .any(|name| path.ends_with(name))
+            if path.is_dir()
+                && !["loomward-engine", "loomward-windows"]
+                    .iter()
+                    .any(|name| path.ends_with(name))
             {
                 check(&path);
             }
@@ -1352,5 +1355,24 @@ mod native {
             run(temp.path(), &entries).skipped[0].reason,
             Reason::InvalidPath
         );
+    }
+}
+
+#[test]
+fn tree_meter_observes_each_cancellation_source_without_masking_the_others() {
+    for cancelled in 0..3 {
+        let flags: Vec<_> = (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
+        let mut meter = Meter::new(Budget::test());
+        meter.cancel = Some(flags[0].clone());
+        meter.other_cancels = flags[1..].to_vec();
+        assert_eq!(meter.check(), Ok(()));
+        flags[cancelled].store(true, Ordering::Release);
+        assert_eq!(
+            meter.check(),
+            Err(Reason::Cancelled),
+            "flag {cancelled} was ignored"
+        );
+        assert_eq!(meter.reserve(1), Err(Reason::Cancelled));
+        assert_eq!(meter.read, 0);
     }
 }

@@ -37,11 +37,11 @@ const EPOCH = 'e_mock_epoch';
 /** Which revision scopes (semantics.md section 5) a command's response is read at: catalogue, state.db, both, or neither. */
 const REVS: Partial<Record<string, 'c' | 's' | 'cs'>> = {
   'reclaim.plan': 'cs',
-  'collections.list': 'cs', 'collections.create': 'cs', 'collections.members': 'cs', 'collections.update_members': 'cs',
+  'collections.search': 'cs', 'collections.list': 'cs', 'collections.create': 'cs', 'collections.members': 'cs', 'collections.update_members': 'cs',
   'node.inspect': 'cs', 'threads.meaning': 'cs',
   'health.get': 'c', 'tree.children': 'c', 'search.query': 'c', 'stats.breakdown': 'c',
   'roots.list': 'cs', 'tree.slice': 'cs', 'placement.candidates': 'cs', 'placement.simulate': 'cs',
-  'proposals.list': 'cs', 'proposals.get': 'cs', 'volumes.declare_tier': 'cs',
+  'proposals.list': 'cs', 'proposals.get': 'cs', 'volumes.declare_tier': 'cs', 'volumes.declare_reserve': 'cs',
   'roots.revoke': 'cs', 'roots.forget': 'cs', 'backups.list': 's', 'backups.forget': 's', 'alerts.list': 's', 'alerts.configure': 's', 'clutter.developer': 'cs', 'projects.find': 'cs', 'insight.folder': 'cs', 'changes.new_since': 'cs', 'grants.list': 's', 'grants.revoke': 's', 'volumes.list': 's', 'tiers.model': 's',
 };
 
@@ -358,7 +358,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
         observation: { metadata_scan: true, duplicate_content_read: false, process_observation: true, gpu_observation: false, disk_io_observation: false, teacher_disclosure: false },
         effects: { file_move: false, file_delete: false, file_rename: false, file_write: false, content_read: false, process_kill: false, process_suspend: false, process_priority: false, memory_trim: false, uninstall: false, elevation: false },
       },
-      features: { grant_picker: false, disclosure_dialog: false, teacher_available: false, telemetry_available: true, gpu_available: true, diagnostics_save: false, federated_search: false },
+      features: { grant_picker: false, disclosure_dialog: false, teacher_available: false, telemetry_available: true, gpu_available: true, diagnostics_save: false, federated_search: false, collection_search: true },
       limits: { max_request_bytes: 65536, max_slice_nodes: 6000, max_page_items: 200 },
     }),
     'health.get': (): Health => ({
@@ -469,7 +469,8 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   Object.assign(handlers, createClientMock(now, fail, () => handlers['roots.list']!({}) as RootList));
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
-    (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev);
+    (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,
+    (n) => ({ root_id: rootId(topOf(n)[0]!), path: { text: topOf(n).slice(1).map(a => a.name).join('\\'), truncated: false } }));
   const retained = new Map<string, { binding: string; at: number; response: Promise<ResponseEnvelope> }>();
   const respond = async (req: RequestEnvelope): Promise<ResponseEnvelope> => {
     const base = { protocol: 'loomward/3' as const, request_id: req.request_id };
@@ -487,7 +488,8 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
         }
         if (req.expected_generation !== GENERATION) fail('stale_generation', 'Project observations changed; find projects again.');
       }
-      if (req.command === 'roots.forget'  && req.expected_state_rev != null && String(req.expected_state_rev) !== collections.stateRev()) {
+      if (req.command === 'volumes.declare_reserve' && req.expected_state_rev == null) fail('invalid_request', 'expected_state_rev is required.');
+      if ((req.command === 'roots.forget' || req.command === 'volumes.declare_reserve') && req.expected_state_rev != null && String(req.expected_state_rev) !== collections.stateRev()) {
         failWith('stale_generation', 'state.db changed since your read; re-read and ask the owner again', { reason: 'state_rev_changed' });
       }
       const result = await (req.command.startsWith('collections.') ? collections.handle(req) : h!((req.payload ?? {}) as Record<string, unknown>)) as Record<string, unknown>;
@@ -507,7 +509,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   return {
     mode: 'mock',
     call: async (req) => {
-      if (req.command !== 'collections.create' && req.command !== 'collections.update_members') return respond(req);
+      if (!['collections.create', 'collections.update_members', 'volumes.declare_reserve'].includes(req.command)) return respond(req);
       const binding = JSON.stringify([req.command, req.payload, req.expected_state_rev, req.expected_generation]);
       const saved = retained.get(req.request_id);
       if (saved && now().getTime() - saved.at < 600_000) {

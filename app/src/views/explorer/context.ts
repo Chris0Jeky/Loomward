@@ -14,6 +14,8 @@ export interface ExplorerContext extends FindControls {
   rootChoice: string | null;
   searching: boolean;
   submittedRootId: string | null;
+  /** The collection a submitted direct-member search was scoped to; exclusive with `submittedRootId`. */
+  submittedCollectionId: string | null;
   scopeBlocked: boolean;
   sent: FindRequest | null;
   ran: string;
@@ -22,7 +24,8 @@ export interface ExplorerContext extends FindControls {
 
 export function restoreContext(saved: ExplorerContext | null, connection: number) {
   const context = saved?.connection === connection ? saved : null;
-  // Reconnecting while another view is open must not widen a previously scoped search.
-  const needsScope = !context && !!saved?.searching && (saved.submittedRootId !== null || saved.scopeBlocked);
+  // Reconnecting while another view is open must not widen a previously scoped search (root or collection).
+  const needsScope = !context && !!saved?.searching
+    && (saved.submittedRootId !== null || saved.submittedCollectionId !== null || saved.scopeBlocked);
   return { context, needsScope };
 }

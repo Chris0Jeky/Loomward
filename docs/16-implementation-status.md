@@ -518,3 +518,348 @@ The owner attached a WD Elements USB disk (`H:`) for backup and archive. Design:
 - #894 (E7): `loomward-mcp` ships beside the desktop executable; the desktop shares the state lock helper and retries for 15 s with an honest busy message.
 
 Measured on Windows 11 build 26300, non-elevated, rustc 1.97.1: each PR's named crate suites green; native shell 76 tests plus `--self-test`; app check, 685 unit tests and the Playwright suite. Known red on this host, unchanged code: eight `copy_tests::lab_copy` tests (also on main) and three `duplicate_reader::native::tree` tests when TMP has explicit ACLs. Not verified: a real MCP host end to end, a real scan of `H:`, physical unplug or replug, the installer. C8 remains closed: personal copying still needs C6, G5 (Hyper-V power-cut runs, method chosen 2026-10-25), G9 and the owner's go-ahead. Follow-ups: #865, #886, #887, #888, #895, #898, #903.
+
+
+## Maintenance wave — 2 November 2026 — merged implementation and unresolved CI incident
+
+**Implementation merged after full primary qualification; a later duplicate Windows failure remains
+unresolved in #1129.** Independent post-merge main passed all nine jobs, which does not explain the
+failed duplicate. The implementation main before this
+documentation commit is `f2546383f74feb1028cbc5d66ff6212250f6e893`, tree
+`14e5ec7d86ba30cdefb2a5917b817ccf41334969`. `handoff/CHECKPOINT.json` records this implementation
+SHA as `base_commit`; this documentation does not require its own future commit SHA.
+Original #1109 merged externally, #1127 integrated #1125/#1113/#1118, and #1128 completed the
+deterministic native regression repair. Remaining broader work is explicitly retained below.
+
+The wave began at main `6ac587c1564decf342ca036a0b12bd5270e2ab65`, with 164 open GitHub issues
+and parked PRs #1109, #1113 and #1118. That GitHub inventory is separate from the historical local
+backlog count of 130; neither it nor this wave's app results replaces earlier native measurements.
+
+| Candidate | Exact source | Behavior and landing scope |
+|---|---|---|
+| #1125 | `d7eab8c045caa16dad8244e2526390b06a8614cc` | Destination-reserve preferences; explicit Learning deferral; atomic selected collection-member removal; Explorer search refresh independent of an Atlas failure when root validation succeeds (#1116). |
+| #1127 | `ad725931b2db276416302b5376b1fd56f98d45c1`, tree `fa59a3cf5ab194f1ca93298c2384d1caddb10f24` | Find applied/draft explanations and query boundaries (#1073); Applications sort/order/paging browser proof (#1081, preserving the mock fixes in #1090); cross-client preference refresh without discarding drafts (#1110); retained coverage-result retry only from #1108. |
+| #1128 | `b21b2d9986efd338249f3f7d22cd32626ef9d32b`, tree `14e5ec7d86ba30cdefb2a5917b817ccf41334969` | Deterministic reclaim deadline test (#1126): reach the second-chunk gate, inject an expired deadline at the real observation boundary and retain partial/no-relief assertions. Production budgets remain unchanged. |
+
+Original #1109 merged externally at **04:44:38 UTC on 2 November 2026**. Its merge SHA and the then-current
+main were `280aa69b3f29577f117db20c87532fe69f769a0b`, tree
+`bb8d92234dd7da630666da3dbe989447adc1bc9a`, with parents `6ac587c1564decf342ca036a0b12bd5270e2ab65`
+and `9a8004506fe657895124f29d503c1fcbb7df7f16`. This session did not perform that merge. Issue #1111 was separately confirmed closed as completed at 04:44:49 UTC.
+
+Both original #1125 runs, [PR 41385886994](https://github.com/Chris0Jeky/Loomward/actions/runs/41385886994)
+and [push 41385882882](https://github.com/Chris0Jeky/Loomward/actions/runs/41385882882), passed **9/9**.
+Its standalone merge conflicted with concurrent reserve changes, so its work landed through #1127.
+After retargeting #1127 to `main` without changing head `ad725931b2db276416302b5376b1fd56f98d45c1`,
+[push run 41389070502](https://github.com/Chris0Jeky/Loomward/actions/runs/41389070502) completed **9/9**.
+[Windows job 125096361698](https://github.com/Chris0Jeky/Loomward/actions/runs/41389070502/job/125096361698)
+reported **684 service tests passed, two ignored**, actual standard-user gate exit 0, successful cleanup
+and Clippy. The separate [PR run 41389075842](https://github.com/Chris0Jeky/Loomward/actions/runs/41389075842)
+was 8/9 with no failure at the historical merge check, then completed 9/9 after merge, including
+Windows job `125096344101`. The pre-merge qualification record remains the complete push run.
+
+#1127 merged at **05:07:11 UTC**, actual integration merge
+`ad58c9036931b981c9c47a99fb54dccd50377773`, tree `fa59a3cf5ab194f1ca93298c2384d1caddb10f24`,
+with parents `280aa69b3f29577f117db20c87532fe69f769a0b` and
+`ad725931b2db276416302b5376b1fd56f98d45c1`. This tree matches the qualified candidate.
+The earlier prospective merge `417f7bf58d862bc966c6e5b5e1d2cfe1a0ab8fd4` was only a preview.
+GitHub recognized #1125 as merged at **05:07:13 UTC**, reporting merge SHA `d7eab8c045caa16dad8244e2526390b06a8614cc`;
+it recognized #1113 and #1118 at the same time, reporting `b10e6117ca4804e07d68295e43fba4bc38a4cf4c`.
+These are ancestry-based records of the #1127/ad58 integration, not separate standalone merges.
+
+#1128 was retargeted to `main` with head `b21b2d9986efd338249f3f7d22cd32626ef9d32b` unchanged.
+[PR run 41389080388](https://github.com/Chris0Jeky/Loomward/actions/runs/41389080388) passed **9/9** before
+merge. In [Windows job 125096355148](https://github.com/Chris0Jeky/Loomward/actions/runs/41389080388/job/125096355148),
+`reclaim_observe_budget_inside_a_candidate_is_partial` actually executed with the registered fixture,
+without an elevated skip. The standard-user child exited **0**; the service suite reported
+**684 passed, zero failed, two ignored**. Duplicate
+[push run 41389074739](https://github.com/Chris0Jeky/Loomward/actions/runs/41389074739) was **8/9 without
+failures at merge check**. Its Windows job `125096338660` subsequently failed at **05:43:15 UTC**;
+the cause remains unresolved in #1129. That historical 8/9 snapshot is not its final outcome.
+#1128 merged at **05:39:01 UTC** as `f2546383f74feb1028cbc5d66ff6212250f6e893`, tree
+`14e5ec7d86ba30cdefb2a5917b817ccf41334969`, with actual parents
+`ad58c9036931b981c9c47a99fb54dccd50377773` and `b21b2d9986efd338249f3f7d22cd32626ef9d32b`.
+All three qualified source head/tree pins are unchanged.
+
+**Late failure retained.** The duplicate
+[Windows job 125096338660](https://github.com/Chris0Jeky/Loomward/actions/runs/41389074739/job/125096338660)
+failed after the successful primary gate and merge. The original log remained unavailable with
+**HTTP 404 / BlobNotFound**, including the final read at **11:49:17 UTC**. Job metadata retained an
+in-progress standard-user step and pending later steps without a causal failure. No failed assertion,
+actual child exit, timeout or cleanup result was recovered. Its cause is unclassified; the record does
+not establish an infrastructure issue, timeout, flaky test or failure of the repaired test.
+[Incident #1129](https://github.com/Chris0Jeky/Loomward/issues/1129) remains open.
+
+The exact post-merge main `f2546383f74feb1028cbc5d66ff6212250f6e893` independently passed **9/9 jobs**
+in [run 41395259053](https://github.com/Chris0Jeky/Loomward/actions/runs/41395259053), **attempt 1**,
+completed by **06:19:02 UTC**, including Windows native job `125115444887`. This success does not
+explain or resolve the failed duplicate. #1126's demonstrated repair remains closed; reopen it only
+if recovered evidence or targeted reproduction implicates its test or hook.
+
+The earlier #1127 head `5333cf3cf02e2a2d1761878d2be6fb041b3a191c` / tree
+`2d6cfcb23e34f4a37fe3723bf4ad3bebd9f1b8f3`, #1128 head
+`4dcc727cc12f7932abde558b86e232a2059d4854` / tree
+`83e1b830001dd3c932ef19d540d46cb0e3bb2154`, and the earlier 1,060-test / 74-file
+local result are preserved in the JSON as historical prior evidence.
+
+The collection proof correction compares all durable grant rows across Service reopen while retaining
+the complete same-session wire assertion. The label-view witness identifies the actual combobox;
+read-only and switch-back assertions remain. Coverage retry reads the same completed job, coalesces
+pending requests, preserves the retry through resync, treats expired results as unavailable and restores
+keyboard focus without starting another content read. These are scoped source changes, not new effect
+authority or claims of physical-device acceptance.
+
+**Evidence.** The latest combined app source passed 1,061 tests in 75 files, Svelte/type/viz
+check with zero errors and warnings, and the production build (existing large-bundle advisory retained).
+An earlier integration Python run completed 440 tests with five platform-specific skips on Linux/Python
+3.12. This was not a fresh full native/browser qualification of the final stack. Rust and Windows were
+unavailable locally; the Chromium installer returned an invalid archive. Earlier native counts and
+Windows measurements above remain historical and unchanged.
+
+The initial failed [hosted run 41385000577](https://github.com/Chris0Jeky/Loomward/actions/runs/41385000577)
+is retained. Its browser failure exposed a shared declaration flag blocking a saved-scenario read.
+The repair separates reserve-in-flight state from tier declaration and also fences an older scenario-list
+reply across a reserve write and failed recovery. The original browser assertion was retained.
+The coordinator has confirmed native HTTP/browser job `125086524284` succeeded at exact #1125 head
+`d7eab8c045caa16dad8244e2526390b06a8614cc` in
+[push run 41385882882](https://github.com/Chris0Jeky/Loomward/actions/runs/41385882882/job/125086524284).
+The separate [#1125 PR run 41385886994](https://github.com/Chris0Jeky/Loomward/actions/runs/41385886994)
+now passed all nine jobs at that same exact head. Its
+[Windows job 125086531859](https://github.com/Chris0Jeky/Loomward/actions/runs/41385886994/job/125086531859)
+passed the full standard-user gate, including **684 service tests passed and two ignored**. This
+qualifies the original #1125 PR candidate. The #1127 app follow-ups and #1128 native test repair
+were separately qualified as recorded above; no standalone #1125 merge is claimed. Push run `41385882882` also passed all nine jobs.
+The later coverage witness failed at #1127 head
+`5333cf3cf02e2a2d1761878d2be6fb041b3a191c` in
+[run 41387093488, app job 125090246259](https://github.com/Chris0Jeky/Loomward/actions/runs/41387093488/job/125090246259):
+the error message appeared but **Retry result** did not. The private `fetched` field was plain state;
+`canRetryResult` initially short-circuited before reading reactive `problem` or `resultPending`, so
+clearing `fetched` after the failed read did not invalidate the rendered control. The repair makes
+`fetched` a `$state` field. A regression compiles the actual class with the Svelte client compiler and
+observes it through a real Svelte effect without DOM emulation. With plain `fetched`, the direct getter
+becomes true but the effect remains false and the test fails; with `$state`, the effect changes from
+false to true and all 19 focused coverage tests pass. The browser assertions remain unchanged.
+
+The coordinator confirmed the latest #1128
+[push app job 125096338479 in run 41389074739](https://github.com/Chris0Jeky/Loomward/actions/runs/41389074739/job/125096338479)
+succeeded at exact head `b21b2d9986efd338249f3f7d22cd32626ef9d32b`, including the full mock and
+live browser suite. Its coverage witness retries the same completed job without another
+`coverage.start` and offers no retry for an expired result. This individual app result was supplemented
+by the complete #1128 PR gate and actual merge recorded above. The duplicate push run containing
+this successful app job later failed in Windows job `125096338660`; #1129 retains that unresolved result.
+The coordinator also confirmed #1127's own
+[PR app job 125096344380 in run 41389075842](https://github.com/Chris0Jeky/Loomward/actions/runs/41389075842/job/125096344380)
+passed both mock and full live browser suites at exact head
+`ad725931b2db276416302b5376b1fd56f98d45c1`. This is an individual app-job success;
+its full gate and actual landing are recorded above from the distinct push run.
+The duplicate #1127 PR run subsequently completed 9/9 after merge.
+
+**Recorded closeout.** Issue #1111 closed as completed externally at **04:44:49 UTC**. Following the
+qualified #1127 merge, #1073 closed at **05:07:13**, #1114 and #1081 at **05:07:15**, #1110 at
+**05:07:16**, #1119 at **05:07:17**, and #1116 at **05:07:18 UTC**, all on 2 November 2026.
+#1126 closed as completed at **05:39:03 UTC** following the qualified #1128 merge.
+Broad issues #31 and #36 remain open. #1108's app retry checkbox is now checked with qualified merge
+evidence, while all other items remain open, including cancellation plumbing, registry/native test gaps,
+worker reservation and progress. The
+[source-grounded remaining-work note](https://github.com/Chris0Jeky/Loomward/issues/1108#issuecomment-6569289567)
+remains the boundary of that partial closeout.
+
+**Next-work reconciliation.** Live issue snapshots confirm #738 and #766 are already closed as
+completed. Their stale entries are removed from the current JSON next-work list; the complete prior
+list is archived under `maintenance_2026_11_02.prior_checkpoint_metadata_and_next_work`.
+Current work retains #120 (W0-B measurements), #787 (watch/worker pressure), #414 (large-scale and
+continuous durability/effect qualification), and #24/#101 (manual Windows accessibility/field
+acceptance). It adds remaining #1108 work, #1121 Explorer-context restoration, and #1124 direct
+collection-member search, plus unresolved CI incident #1129. Neither parked source is integrated or
+qualified by this wave. For #1129, recover the original first-attempt log, Actions annotation or runner
+diagnostic; identify the last executed stage and actual failure, including whether the deadline test
+ran; then choose a targeted repair or justified rerun from that evidence. Record the exact source and
+resulting proof while retaining the original failed result and both primary/duplicate outcomes. Keep
+the incident open if the original diagnostics remain unavailable.
+
+For #1121, the recorded commit `1a9bc36810d65bb10ee912ce5ad37491819a98ce` is absent from the
+connected GitHub repository (422, no commit found), and branch `codex/explorer-context-20261031`
+is absent (404, branch not found). No private source packet or named-branch bundle is present in the
+uploaded workspace material. Its [recovery prerequisite](https://github.com/Chris0Jeky/Loomward/issues/1121#issuecomment-6569274159)
+is to supply the retained private source archive/bundle or publish that source before exact-source
+repair and qualification. Its diff size and complete affected-file list remain unverified.
+For #1124, the remote tests-only branch at `e69e695` was verified, and the issue body was corrected
+from local-only. Implementation is still absent and no PR exists; source recovery is not the same
+blocker as #1121. Its implementation and acceptance gates remain future work.
+
+C8 remains closed. Personal copying, provider/model activation, process controls, original-file effects,
+physical-device/WebView2/assistive-technology acceptance and owner-only decisions retain their existing
+gates. Historical results, hard gates and negative evidence remain preserved by this checkpoint.
+
+## Maintenance completion, 5 November 2026
+
+The earlier dated sections remain historical. This wave started from main
+`ff9add48774c3adac07e58f021926180116898ec`. The implementation main before this documentation
+checkpoint is `1d5aaf0fd318bdeb692e9e0ec420f05266db96a9`, tree `29cf9220d575824e1e7e17b3ccf5d0ad8492de42`. Final Coverage head
+`c0ab2262bcfaf5c58fea09e181ca12637a80b72a` was independently reviewed and qualified before merge; its tree exactly matches
+that implementation main. This is an implementation checkpoint, not a release or an opening of C8.
+The final head also received a completed [automated code review with no findings](https://github.com/Chris0Jeky/Loomward/pull/1146#issuecomment-6649035817).
+
+### Landed work and qualification
+
+| Work | PRs and landing | Complete qualification at the final head (run attempt 1) |
+|---|---|---|
+| Direct collection-member search, new-since evidence, duplicate query/cache corrections, model-store advice, Coverage ownership and refreshed Reclaim selection | #1137 integrated #1131, #1132, #1133, #1135 and #1136; merge `37ef170c0202edb2974b46f91ab5ed113ddef776` | [PR 41951591904](https://github.com/Chris0Jeky/Loomward/actions/runs/41951591904) and [push 41951583002](https://github.com/Chris0Jeky/Loomward/actions/runs/41951583002), both 9/9 |
+| Source/destination revoke-and-regrant consent regressions | #1142; merge `ef5236253ad037114f8a59754bf3deb8c924660e` | [PR 41952563671](https://github.com/Chris0Jeky/Loomward/actions/runs/41952563671) and [push 41952559579](https://github.com/Chris0Jeky/Loomward/actions/runs/41952559579), both 9/9 |
+| Typed ACL refusal, Windows diagnostics, Coverage phases and Reclaim ancestry boundaries | #1143 integrated #1138, #1139, #1140 and #1141; merge `5dfcd4c8b29d715a12608113ca5e7162f8bb6810` | [PR 41955056422](https://github.com/Chris0Jeky/Loomward/actions/runs/41955056422) and [push 41955048805](https://github.com/Chris0Jeky/Loomward/actions/runs/41955048805), both 9/9 |
+| Paired Windows duplicate-count measurement and reproducible receipt workflow | #1145; merge `2aceefa0a51cbe8776ec0683f93707a17a3c0a0d` | [PR 41955315627](https://github.com/Chris0Jeky/Loomward/actions/runs/41955315627) and [push 41955308029](https://github.com/Chris0Jeky/Loomward/actions/runs/41955308029), both 9/9; separate [measurement 41955315631](https://github.com/Chris0Jeky/Loomward/actions/runs/41955315631) executed one exact release benchmark |
+| Coverage final directory-query cancellation/uncertainty and Reclaim intermediate-chain regressions | #1146 integrated #1147; merge `1d5aaf0fd318bdeb692e9e0ec420f05266db96a9` | [PR 41960178507](https://github.com/Chris0Jeky/Loomward/actions/runs/41960178507) and [push 41960173043](https://github.com/Chris0Jeky/Loomward/actions/runs/41960173043), both 9/9 |
+
+Each integration preserves the component histories. GitHub's ancestry-based component merge records
+are distinct from the actual main merge commits in the table. The exact heads, trees and receipts are
+recorded in the linked evidence notes and `handoff/CHECKPOINT.json`; standalone failed component
+heads are not presented as independently qualified.
+
+### Executed results and practical limits
+
+The final app jobs passed **1,080 tests in 77 files**, with zero Svelte errors/warnings and successful
+production builds. Linux mock and production HTTP/browser journeys passed. The original collection
+journey used synthetic seeded SQLite inventory with the rebuilt Rust service and production app;
+it exercised pagination, unavailable members, query-bound cursors, inspection, submitted scope,
+selection retention, late/cancelled responses, reconnect and narrow/wide layouts. Its older-engine
+case removed the capability from a live handshake; it did not run an old binary or a native root scan.
+
+Final Linux workspace qualification reported **1,967 passed, 0 failed, 4
+ignored**, including both final-source uncertainty regressions and the intermediate-chain case.
+Final Windows qualification ran under a real standard-user token on NTFS, `TokenElevation=0`, child
+exit 0. It executed the strict **one service / four native** Coverage gates and the existing **four
+ACL / four grant-regrant** gates without setup skips. The full Windows workspace reported
+**2,700 passed, 0 failed, 10 ignored**, including **708
+service tests passed, 0 failed, 2 ignored**. Formatting, all-feature fixture qualification, both
+Clippy gates, the Python matrix and desktop gate passed. Focused invocations overlap the workspace
+and are not added as unique test totals. Platform-specific skips and measurement ignores remain
+explicit in their logs.
+
+The final directory-identity loop stops issuing further synchronous queries once cancellation or
+its time budget becomes visible. It preserves known sizes, earlier errors and honest uncertainty
+through the final source recheck, including deferred absence and empty directories. The worker stays
+owned until the actual reader returns. The fixture holds a query-return boundary after the OS query
+has completed; it does not prove interruption of an in-flight kernel call or a hard cancellation
+latency bound. See [Coverage evidence](../evidence/v3/coverage-identity-cancellation-1144.md).
+
+Two Windows measurements of the 130,000-file / 20,000-size synthetic fixture gave warmed paired
+count medians of **837.2 / 88.0 ms** and **883.1 / 91.3 ms** for the original/grouped queries. The
+same-size fixture gave **71.8 / 51.7 ms** and **75.8 / 54.3 ms**. Both implementations used the
+same database and unchanged work budget in each comparison; every count matched independent totals.
+These observations concern the count query, not cold-cache, real-disk or complete-inspection latency.
+The receipt workflow, first observations, ranges, full-operation timings and downloaded archive
+checksums are in [duplicate evidence](../evidence/v3/duplicate-space-1104-1105.md).
+
+### Negative evidence and CI incident
+
+The tests-first Windows ACL and Coverage failures, both pure final-source uncertainty failures,
+the service query-count failure, schema and operation-vocabulary failures, and formatting failures
+remain recorded. The final integration also exposed a service test reaching directly into the
+content reader. The unchanged architecture guard rejected it; a dev-only engine fixture facade
+repaired the dependency boundary without relaxing the guard or any behavioral assertion.
+
+The diagnostics exit-73 probe kept Actions failed while preserving exactly stdout, stderr and status
+through normal cleanup. Positive artifacts independently record child exit 0 and successful cleanup.
+The original #1129 failure and a newer duplicate Windows failure still have unavailable ordinary logs;
+the newer run has no Windows diagnostics artifact. At 03:05 UTC the public Actions annotations for
+[original job 125096338660](https://github.com/Chris0Jeky/Loomward/actions/runs/41389074739/job/125096338660)
+and [new job 126997824360](https://github.com/Chris0Jeky/Loomward/actions/runs/41951875642/job/126997824360)
+both established **hosted-runner communication loss**. The underlying trigger and last running test
+remain unknown. #1129 stays open; successful paired and integration workflows do not explain those
+failures, and normal cleanup/upload cannot guarantee retention after runner execution is lost.
+See [the complete diagnostics record](../evidence/v3/windows-ci-diagnostics-1129.md).
+
+### Closeout and remaining work
+
+Issues **#1033, #1098, #1101, #1104, #1105, #1108, #1124 and #1144** closed after their scoped
+acceptance and qualification completed. The remaining work is concrete:
+
+- **#1129:** recover or instrument the cause of runner communication loss and the missing execution
+  evidence. The annotation-recovery criterion is complete; the remaining cause criteria are open.
+- **#1121:** the recorded private Explorer-context commit/branch remains absent from connected
+  GitHub and the uploaded source. Exact-source repair needs the retained archive or published branch.
+- **#1037:** Coverage-to-archive planning and the archive verification timestamp still need their
+  separate integration. This wave's cancellation fix is not a durable custody receipt.
+- **#1076:** the synthetic ancestry and intermediate-directory gaps are covered; real-catalogue
+  measurement, category witnesses and broader design questions remain.
+- **#851:** the four real revoke/regrant cases prove that old copy consent cannot start; remaining
+  copy-design questions stay open. A stale approval acknowledgement is not execution permission.
+- **#762:** the old review bundle is narrowed to the final duplicate-read revocation boundary and
+  pairing timed/traced search measurements when a query exhausts its work budget. Historical
+  measurement partners diverged; this does not establish incorrect production search results.
+- **#120, #787, #414, #24/#101:** the existing hardware/scale, worker/watch-pressure, continuous
+  durability/effect, accessibility and field-acceptance gates remain.
+
+Dated status reconciliations also distinguish completed implementation from outstanding evidence in
+**#74** (native lexical adapter delivered; map the remaining original acceptance checklist), **#198**
+(bound-path recovery covered; the requested live native navigation/restart witness is not established
+by fake-engine recovery legs), **#437** (manual save/overwrite witness and real-window 100k/1M churn
+measurement), and **#840** (1M-file forget comparison and legacy-layout crash sweep). These issues stay
+open, and their original reports remain available as history.
+
+The JSON's `backlog_count: 130` refers to the local LW catalogue, not the live GitHub issue count.
+Historical measurements keep their original revisions. Personal copying, provider/model activation,
+original-file effects and owner/manual acceptance retain their existing gates; **C8 remains closed**.
+
+## Agentic development checkpoint, 13 November 2026
+
+The earlier dated sections remain historical. This checkpoint changes how agents work on the repository,
+not product behaviour: no capability, gate or invariant changed, and **C8 remains closed**.
+
+| Change | PR |
+|---|---|
+| Push CI runs on `main` only; a PR head is proved by its `pull_request` run, so each head runs once instead of twice. The same PR carries the Rust 1.100 drift fixes (rustfmt reflow in `loomward-protocol`, clippy `needless_bool` in `loomward-service` reclaim) after hosted `stable` moved on 2026-11-12. | #1150 |
+| Root `AGENTS.md` rewritten to about 2,400 tokens (chars/4) under the 2,500 budget, with in-repo lane rules (STEP 0, per-worktree `target/`, coordinator-owned files, Codex only through `codex_safe.sh`), seam files `app/`, `native/`, `crates/AGENTS.md`, historical banners on the v0.2 entry points, an "Open now" block in `HUMAN_TODO.md`, and the dated wave records moved unchanged from `handoff/CHECKPOINT.json` to `handoff/CHECKPOINT-history.json`; two `loomward-windows` architecture guards now skip plain files under `crates/`. | #1151 |
+| Versioned lane tooling in `scripts/lanes/`: Sol and Terra only through `codex_safe.sh`, no shared `CARGO_TARGET_DIR`, and a serial merge queue that merges a reviewed sha only through `estate_merge.py`. | #1152 |
+
+Evidence for each change, including review verdicts, is in its PR. One smoke lane (`scripts/lanes/lane.sh`, Sol
+under the wrapper's workspace-write sandbox) ran `cargo test -p loomward-core` to 30 passed in its own worktree
+`target/`. The test counts in the 5 November section stay the latest full qualification; this checkpoint did not
+rerun the workspace. The open work list there is unchanged.
+
+## Development wave on the lane tooling, 13 November 2026
+
+First real wave on `scripts/lanes/` (#1152). Driver: Opus 5.5. Implementation: GPT-6.1 Sol high lanes through
+`lane.sh` (each change verified again by the driver outside the Codex sandbox before commit). Review: GPT-6.1 Terra
+high through `review.sh` on every PR, plus the Sonnet `reviewer` agent as the law-2 gate on product changes and the
+Opus `deep-reviewer` on the grant fence (#1166) and the copy consent path (#1174). No capability, safety gate or
+invariant opened; **C8 remains closed**. Measured at main `5ae1d9d8` (13 November, 12:07 UTC); later merges of the
+queued PRs below are recorded in their PRs.
+
+| PR | Change | Issue | Implemented by | State at `5ae1d9d8` |
+|---|---|---|---|---|
+| #1162 | E2E routes are removed only after in-flight handlers finish (`route_call`/`unroute_call`); fixed red main run 43362934378 | - | Opus | merged |
+| #1161 | `rust-toolchain.toml` pins 1.100.0 for CI, release action, Windows test scripts and lanes | #1154 closed | Opus | merged |
+| #1163 | `rmwt.sh` keeps non-empty `.loomward/` state; `wait.sh` reads binary logs | #1155 closed | Sol + Opus | merged |
+| #1164 | Lane TMP/TEMP under `<worktree>/target/lane-tmp` (sandbox cannot write the user Temp) | #1160 (item 2) | Opus | queued, reviewed |
+| #1165 | Automatic refreshes paced per root from their last settle (60 s doubling to 15 min) | #1158 (item 2) | Sol | queued, reviewed |
+| #1166 | Grant fence: tool caches grantable at known cache folders; credential/browser stores always refused | #1157 (items 1-2) | Sol + Opus | queued, reviewed (3 lenses) |
+| #1167 | An unestablished zero aggregate reads unknown, not 0 (`roots.list`, tree, search) | #1159 (items 1-2) | Sol + Opus | queued, reviewed |
+| #1171 | The merge queue tears a lane down after merging it, only if the worktree still holds the PR branch | #1160 (item 1) | Sol + Opus | queued, reviewed |
+| #1172 | `reclaim.plan` returns a partial plan with `budget_hit` at its deadline (1 M-file synthetic: the root inspection took 863 ms computing unused unique totals; metadata-only it takes 0.7 ms) | #1156 | Sol + Opus | queued, reviewed |
+| #1173 | Explicit timed/counted search pairing; duplicate-read revocation linearisation point pinned at the final gate acquisition | #762 | Sol | queued, reviewed |
+| #1174 | `copy.approve` refuses once a preview grant is revoked (synthetic lab copy only) | #851 (approve item) | Sol | queued, reviewed (2 lenses) |
+| #1176 | Grant refusal wording in app, CLI and native docs covers tool stores outside their cache folder | #1170 | Opus | opened after `5ae1d9d8`, reviewed |
+| #1177 | Path-limit enumerate fixtures clean up on every exit path; `rmwt.sh` lists with `core.fscache=false` | #1160 (last item) | Sol + Opus | opened after `5ae1d9d8`, reviewed |
+
+What the lane tooling got wrong, and the fix:
+- The Codex workspace-write sandbox cannot write the user Temp: lanes saw hundreds of sandbox-only failures. #1164.
+- The sandbox lost write access to `target/debug/.cargo-build-lock` mid-lane (per-session sandbox SIDs on the file):
+  the driver must re-run every lane's proving commands outside the sandbox, which caught one compile error. #1168.
+- `wait.sh` printed "Binary file matches" for Codex logs. #1163.
+- The first live teardown on merge (#1171, after #1172 merged) ran `rmwt.sh` and kept the queue going, but
+  `rmwt.sh` exited 3: a test fixture nested beyond the Win32 path limit under the lane temp crashed
+  `git status --ignored` (Git for Windows fscache) and defeated `rm -rf`. #1177 fixes the fixture and the listing.
+- CI-workflow changes need an `estate_gate.py attest` record before `estate_merge.py` accepts them (#1161).
+- Proven end to end: `review.sh` (13 Terra reviews), the `queue.sh` RAM/concurrency gate (7 lanes, never more than
+  3 at once), `merge_queue.py` (merges, `update`, a park on a red check, an estate-merge refusal and its retry).
+  Throughput is bounded by the serial up-to-date rule: about 35 minutes of CI per queued PR.
+
+Already fixed or not lane-able (STEP 0): #1037, #787, #1076 and #120 have only evidence or design items left;
+#1121 needs the private archive. Parked: lane lw1169 (#1169), because its rewrite dropped the 8.3-name case the test
+exists for. Open follow-ups: #1170 (refusal wording after #1166), #1158 items 1 and 3-5, #1159 item 3 and the
+bulk-row gaps, #1156 real-catalogue re-measure and its review follow-ups, #1168, #1169.
+
+Local proof: the driver ran fmt, clippy `-D warnings` and the touched crates' tests for every product PR (counts in
+each PR). Host-load failures that also fail on unmodified main and pass alone: the freshness/f3 family
+(`tests.rs` restart and catch-up tests) and the `tree.slice` repair race. No full workspace qualification was
+rerun; the 5 November section's counts stay the latest full qualification.

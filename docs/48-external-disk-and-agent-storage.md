@@ -157,6 +157,9 @@ and an optional new folder name. Output, computed from the catalogue only:
   (unknown) until a scrub exists. Neither claims verification;
 - the destination identity (label, bus type, volume key) and the new-folder shape of docs/47 (Q3 defaulted to (a) on
   2026-10-24, no owner answer: a new folder only, never into an existing one);
+- cost and impact (LW-147, docs/54 section 3): `copy_seconds` low and high per item and in total, only for an
+  external USB destination and labelled uncalibrated in `time_basis`, otherwise `null`; a `small_files` warning per
+  item and one `slow_destination` warning for a USB destination;
 - `execution`: always `"owner_approval_required"`, with the reason the copy cannot run yet for personal data
   (the copy gate, docs/47 section 11).
 
@@ -230,6 +233,12 @@ across its reads.
   Explorer links where the catalogue holds them. It is owner-only (no client or MCP access), never calls a run
   complete when anything is unknown, and shows nothing per covered file. See `contracts/v3/semantics.md`, "Coverage
   check".
+- A coverage job reserves one worker from the same bounded pool as scans and duplicates. Cancelling
+  acknowledges immediately as `cancel_requested`; the job remains live, keeps its worker and the global
+  coverage slot, and exposes no result while the actual read returns. The read observes the job flag and
+  both roots' revocation flags during all four passes and at final admission. Pending content I/O is
+  cancelled and drained; synchronous metadata calls and cancellation draining still depend on the
+  filesystem driver returning. A terminal cancelled job has no detached coverage reader behind it.
 
 ## 5. What may live on the external disk
 

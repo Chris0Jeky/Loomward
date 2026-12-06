@@ -112,6 +112,38 @@ pub struct LearningQueueRequest {
     pub limit: Int<1, 100>,
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub cursor: Option<Cursor>,
+    /// Omitted means ordinary review, for older callers.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::optional_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub mode: Option<LearningQueueMode>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LearningQueueMode {
+    #[default]
+    Review,
+    Deferred,
+}
+
+/// An owner preference, never a human label or permission. Requires expected_state_rev.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningDeferredRequest {
+    pub node_id: NodeId,
+    pub deferred: bool,
+    pub client_event_id: ClientEventId,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningDeferredResult {
+    pub deferred: bool,
+    pub revision: Generation,
+    pub idempotent_replay: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -258,4 +290,42 @@ pub struct CollectionMemberPage {
     pub next_cursor: Option<Cursor>,
     pub total: Count,
     pub budget_hit: bool,
+}
+
+/// Owner-local deterministic filtering of direct durable collection members.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionSearchRequest {
+    pub collection_id: CollectionId,
+    pub text: Text<256>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub extension: Option<Text<32>>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub min_bytes: Option<Bytes>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub max_bytes: Option<Bytes>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub modified_after: Option<Timestamp>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub modified_before: Option<Timestamp>,
+    pub kind: SearchRequestKind,
+    pub limit: Int<1, 100>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionSearchPage {
+    pub collection_id: CollectionId,
+    pub hits: BoundedVec<SearchHit, 0, 100>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub next_cursor: Option<Cursor>,
+    pub budget_hit: bool,
+    pub total_members: Count,
+    /// Memberships examined on this page, including nonmatches and unavailable entries.
+    pub examined_members: Count,
+    /// Unavailable memberships encountered on this page; never a matching count.
+    pub unavailable_members: Count,
+    pub partial: bool,
 }

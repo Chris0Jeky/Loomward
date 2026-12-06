@@ -13,7 +13,7 @@ nothing. Every balancing or resource output is a simulation or a proposal.
 **Problem.** v0.2 is a tested Python reference with a generic browser UI and an uncompiled-until-today Rust
 foundation. The owner wants all four pillars at once: (a) a native engine that inventories disks far faster than
 WinDirStat with real identity, volume capabilities and a persistent catalogue, under a new signature UI; (b)
-organisation and learning with a Rust-resident student and an optional GPT-6.1 Sol teacher; (c) storage
+organisation and learning with a Rust-resident student and an optional GPT-6.2 Sol teacher; (c) storage
 balancing simulated against the real C:, G: and E: volumes; (d) a read-only resource companion. Plus a lab for
 synthetic, scale and stress testing.
 
@@ -51,7 +51,7 @@ flowchart LR
   fs[(Windows filesystems<br/>C: fast local volume, G: fast local volume, E: slow local volume)]
   os[Windows kernel APIs<br/>volumes, processes, PDH]
   codex[Codex CLI native binary<br/>pinned hash and version]
-  openai[(OpenAI GPT-6.1 Sol<br/>cloud)]
+  openai[(OpenAI GPT-6.2 Sol<br/>cloud)]
   owner -->|views, labels, grants via native dialogs| lw
   agents -->|synthetic lab runs, Playwright over loopback HTTP| lw
   lw -->|read-only metadata enumeration| fs
@@ -522,6 +522,13 @@ CREATE TABLE proposal (
   inputs_digest TEXT NOT NULL, inputs_json TEXT NOT NULL, plan_json TEXT NOT NULL, created_at_ns INTEGER NOT NULL) STRICT;
 ```
 
+The Collections view removes either one member or an explicit selection of up to 500 stable member IDs
+across loaded pages of one human collection. Unresolved members can be selected without resolving a file.
+The update binds the displayed state revision and is atomic; refresh, collection changes and session
+invalidation clear the selection. Late replies cannot relabel a new view, and an uncertain submitted
+update requires a reread without automatic replay. Label views stay read-only; other collections, grants
+and files are unchanged. Selection itself is temporary, while completed membership updates persist.
+
 ### 6.3 Identity rules
 
 - **Node IDs.** `NodeId` = base64url of `(kind, row_id, born_run, catalogue instance)` plus an HMAC tag over those
@@ -720,7 +727,7 @@ records its path, SHA-256 and `--version`, and launches it directly with `Create
 never `cmd.exe`, never data in argv. Fixed argv:
 
 ```text
-<codex.exe> exec -m gpt-6.1-sol -c model_reasoning_effort=medium -s read-only
+<codex.exe> exec -m gpt-6.2-sol -c model_reasoning_effort=medium -s read-only
   --ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check
   --output-schema <request dir>\schema.json -o <request dir>\out.json
   --disable <each tool/feature listed by the pinned version> -

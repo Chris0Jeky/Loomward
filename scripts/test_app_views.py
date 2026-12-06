@@ -19,7 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
-from test_app_server import ThreadingHTTPServer
+from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 
 ROOT = Path(__file__).resolve().parents[1]
 # The same directory test_app.py builds (.loomward/app-e2e). test_app.py also assigns this before running any leg,
@@ -92,8 +92,13 @@ class FakeEngine:
         self.explain_calls: list[str] = []
         self.process_observed_at: str | None = None
         self.backups: list[dict] | None = None  # set: hello says a personal desktop session, and backups.* answer
-        self.backup_answers: list[dict] = []  # backups.import outcomes, in order
+        self.backup_answers: list[dict | tuple[str, str]] = []  # backups.import outcomes, in order
         self.backup_calls: list[dict] = []
+        self.backup_forget_calls: list[dict] = []
+        self.backup_volumes: list[dict] = []
+        self.backup_adapter = 'tauri'
+        self.backup_class = 'personal'
+        self.backup_gate: tuple[threading.Event, threading.Event] | None = None
         self.grant_picker = False  # session.hello features.grant_picker
         self.diagnostics_answers: list[dict] | None = None  # set: hello offers diagnostics_save, diagnostics.save pops these
         self.diagnostics_calls: list[dict] = []
@@ -136,8 +141,8 @@ class FakeEngine:
             effects = {k: False for k in 'file_move file_delete file_rename file_write content_read process_kill process_suspend process_priority memory_trim uninstall elevation'.split()}
             desktop = self.backups is not None
             return {
-                'protocol': 'loomward/3', 'engine_version': 'view-fake', 'adapter': 'tauri' if desktop else 'http',
-                'dataset_class': 'personal' if desktop else 'synthetic', 'session_started_at': '2026-10-01T00:00:00Z',
+                'protocol': 'loomward/3', 'engine_version': 'view-fake', 'adapter': self.backup_adapter if desktop else 'http',
+                'dataset_class': self.backup_class if desktop else 'synthetic', 'session_started_at': '2026-10-01T00:00:00Z',
                 'enumeration_strategy': 'std_read_dir', 'capabilities': {'observation': {'duplicate_content_read': True, 'process_observation': self.process_error is not None}, 'effects': effects},
                 'features': {**{k: k == 'grant_picker' and self.grant_picker for k in ('grant_picker', 'disclosure_dialog', 'teacher_available', 'telemetry_available', 'gpu_available')},
                              'diagnostics_save': self.diagnostics_answers is not None},
@@ -147,13 +152,24 @@ class FakeEngine:
             if cmd == 'backups.list':
                 return {'evidence': self.backups}
             if cmd == 'volumes.list':
-                return {'volumes': []}
+                return {'volumes': self.backup_volumes}
             if cmd == 'backups.import':
                 self.backup_calls.append(req)
+                records = self.backups
                 answer = self.backup_answers.pop(0)
-                if answer['outcome'] == 'imported':
-                    self.backups.append(answer['evidence'])
+                if self.backup_gate:
+                    arrived, release = self.backup_gate
+                    arrived.set()
+                    if not release.wait(8):
+                        return ('internal_error', 'backup fixture gate timed out')
+                if isinstance(answer, dict) and answer['outcome'] == 'imported':
+                    records[:] = [e for e in records if e['repository_label'] != answer['evidence']['repository_label']]
+                    records.append(answer['evidence'])
                 return answer
+            if cmd == 'backups.forget':
+                self.backup_forget_calls.append(req)
+                self.backups[:] = [e for e in self.backups if e['evidence_id'] != p['evidence_id']]
+                return {'evidence_id': p['evidence_id'], 'forgotten_at': '2026-10-01T00:00:00Z'}
         if cmd == 'diagnostics.preview':
             return json.loads((ROOT / 'contracts/v3/examples/commands/diagnostics.preview.result.json').read_text(encoding='utf-8'))
         if cmd == 'diagnostics.save' and self.diagnostics_answers is not None:
@@ -1125,7 +1141,7 @@ def check_tiers(page: Page, base: str, shoot) -> None:
     # an owner what-if produces a proposal that is consent-gated and not executable
     model_row = rows(page).filter(has_text='synthetic-model-store').first
     model_row.get_by_role('combobox').select_option('0.1')
-    model_row.get_by_role('checkbox').check()
+    model_row.get_by_role('checkbox', name=re.compile('^Assume not pinned')).check()
     # 19% of the generic 2 TiB source (389 GiB) is within 184 GiB free plus 212 GiB relief: the target-met path
     page.get_by_label('Free space wanted on the source').fill('19')
     page.get_by_role('button', name='Simulate', exact=True).click()
@@ -1301,6 +1317,183 @@ def check_backups_import(page: Page, engine: FakeEngine) -> None:
         engine.backups = None
 
 
+def check_backups_update(page: Page, engine: FakeEngine, *, baseline: bool = False, transport_fault: bool = False) -> None:
+    """Use stored fictional evidence across documents; no real native picker or repository."""
+    records = json.loads((ROOT / 'contracts/v3/examples/commands/backups.list.result.json').read_text(encoding='utf-8'))['evidence']
+    first, other = records
+    first['required_versions'] = [{'relative_name': 'photos/夏 résumé.txt', 'version': 'sha256:' + 'ab' * 32}]
+    first['proposed_drill']['files'] = first['required_versions']
+    original = json.loads(json.dumps(records))
+    engine.backups = records
+    engine.backup_calls = []; engine.backup_forget_calls = []
+    engine.backup_volumes = json.loads((ROOT / 'contracts/v3/examples/commands/volumes.list.result.json').read_text(encoding='utf-8'))['volumes']
+    label = first['repository_label']
+
+    def reopen() -> None:
+        page.goto('about:blank')
+        page.goto(f'{engine.base}/#token={TOKEN}')
+        page.evaluate("location.hash = '#/backups'")
+        expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+
+    def unchanged(message: str) -> None:
+        ok(engine.backups == original, message)
+        expect(page.get_by_role('heading', name=other['repository_label'], exact=True)).to_be_visible()
+
+    try:
+        reopen()
+        update = page.get_by_role('button', name=f'Update receipt for {label}', exact=True)
+        choose = page.get_by_role('button', name='Choose receipt file', exact=True)
+        expect(choose).to_be_enabled()  # positive control: the real import form is available
+        if baseline:
+            expect(page.get_by_label('Repository label', exact=True)).to_have_value('')
+            expect(page.get_by_label('Snapshot ID', exact=True)).to_have_value('')
+            expect(page.get_by_label('Files you need back', exact=False)).to_have_value('')
+            ok(update.count() == 0, 'EXPECTED_BASELINE_MISSING_UPDATE: stored record and working blank import form have no Update receipt action')
+            unchanged('baseline control retains both stored records')
+            return
+
+        expect(update).to_be_enabled()
+        source = page.get_by_role('combobox', name=re.compile(r'^Source volume'))
+        target = page.get_by_role('combobox', name=re.compile(r'^Backup volume'))
+        source.select_option(engine.backup_volumes[0]['volume_id'])
+        target.select_option(engine.backup_volumes[-1]['volume_id'])
+        update.focus(); update.press('Enter')
+        expect(page.get_by_role('heading', name='Update receipt', exact=True)).to_be_focused()
+        label_input = page.get_by_label('Repository label', exact=True)
+        snapshot = page.get_by_label('Snapshot ID', exact=True)
+        wanted = page.get_by_label('Files you need back', exact=False)
+        expect(label_input).to_have_value(label)
+        expect(label_input).not_to_be_editable()
+        expect(snapshot).to_have_value(first['snapshot_id'])
+        expect(wanted).to_have_value('photos/夏 résumé.txt sha256:' + 'ab' * 32)
+        expect(source).to_have_value(''); expect(target).to_have_value('')
+        expect(source).to_have_attribute('aria-describedby', 'backup-pairing')
+        expect(page.locator('#backup-replacement')).to_contain_text('replaces the stored evidence')
+        unchanged('Update receipt entry changes no evidence or timestamps')
+        ok(not engine.backup_calls and not engine.backup_forget_calls, 'Update receipt entry opens no picker and sends no mutation')
+
+        # Ordinary catalogue refreshes must not erase an edited draft.
+        snapshot.fill('3' * 64)
+        reads = engine.served.get('backups.list', 0)
+        engine.invalidate()
+        wait_until(page, lambda: engine.served.get('backups.list', 0) > reads)
+        expect(choose).to_be_enabled()
+        expect(snapshot).to_have_value('3' * 64)
+
+        engine.backup_answers = [
+            {'outcome': 'cancelled_by_user', 'evidence': None, 'refusal': None},
+            {'outcome': 'refused', 'evidence': None, 'refusal': 'too_large'},
+            ('internal_error', 'synthetic receipt unavailable'),
+        ]
+        choose.click()
+        expect(page.get_by_role('status', name='Backup result')).to_contain_text('Nothing was stored')
+        unchanged('cancel keeps the original evidence')
+        choose.click()
+        expect(page.get_by_role('alert')).to_contain_text('larger than 256 KiB')
+        unchanged('refusal keeps the original evidence')
+        choose.click()
+        expect(page.get_by_role('alert')).to_contain_text('synthetic receipt unavailable')
+        unchanged('service error keeps the original evidence')
+
+        # The dedicated fault proof asserts the exact console error; the broad page keeps its zero-error guard.
+        if transport_fault:
+            def fail_import(route) -> None:
+                if route.request.post_data_json['command'] == 'backups.import':
+                    route.abort('failed')
+                else:
+                    route.continue_()
+            route_call(page, fail_import)
+            try:
+                choose.click()
+                expect(page.get_by_role('status', name='Session status')).to_contain_text('unavailable', ignore_case=True)
+                ok(engine.backups == original, 'pre-dispatch transport error keeps stored evidence')
+            finally:
+                unroute_call(page, fail_import)
+        reopen(); update.click()
+
+        snapshot.fill('3' * 64)
+        wanted.fill('photos/夏 revised.txt sha256:' + 'cd' * 32)
+        replacement = {**first, 'snapshot_id': '3' * 64,
+                       'required_versions': [{'relative_name': 'photos/夏 revised.txt', 'version': 'sha256:' + 'cd' * 32}]}
+        replacement['proposed_drill'] = {**first['proposed_drill'], 'files': replacement['required_versions']}
+        engine.backup_answers = [{'outcome': 'imported', 'evidence': replacement, 'refusal': None}]
+        arrived, release = threading.Event(), threading.Event()
+        engine.backup_gate = (arrived, release)
+        choose.click()
+        wait_until(page, arrived.is_set)
+        try:
+            expect(snapshot).to_be_disabled(); expect(wanted).to_be_disabled()
+            for button in [update, page.get_by_role('button', name='Import a new receipt', exact=True),
+                           page.get_by_role('button', name=f"Forget the evidence for {other['repository_label']}", exact=True)]:
+                expect(button).to_have_attribute('aria-disabled', 'true')
+                button.focus(); button.press('Enter')
+            ok(len(engine.backup_calls) == 4 and not engine.backup_forget_calls, 'pending import excludes update, new and forget actions')
+        finally:
+            release.set(); engine.backup_gate = None
+        expect(page.get_by_role('status', name='Backup result')).to_contain_text('Evidence imported')
+        expect(choose).to_be_enabled()
+        expected_payload = {'repository_label': label, 'snapshot_id': '3' * 64, 'source_volume_id': None, 'target_volume_id': None,
+                            'required': replacement['required_versions'], 'integrity_check': True}
+        ok(engine.backup_calls[-1]['payload'] == expected_payload and engine.backup_calls[-1]['deadline_ms'] == 60000,
+           'replacement request keeps the fixed label, exact versions, unknown volumes and picker deadline, with no path')
+        ok(engine.backups == [other, replacement], 'one successful replacement leaves the unrelated record unchanged')
+        ok(replacement['snapshot_observed_at'] == first['snapshot_observed_at'], 'UI does not refresh an old observation timestamp')
+
+        reopen(); update.click()
+        expect(snapshot).to_have_value(replacement['snapshot_id'])
+        expect(wanted).to_have_value('photos/夏 revised.txt sha256:' + 'cd' * 32)
+        page.set_viewport_size({'width': 390, 'height': 844})
+        ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), 'Update receipt fits a narrow viewport')
+        page.get_by_role('button', name='Import a new receipt', exact=True).click()
+        expect(label_input).to_be_editable()
+        for field in [label_input, snapshot, wanted]:
+            expect(field).to_have_value('')
+        expect(source).to_have_value(''); expect(target).to_have_value('')
+        expect(page.get_by_role('heading', name='Import a receipt', exact=True)).to_be_focused()
+        page.set_viewport_size({'width': 1360, 'height': 900})
+
+        # A changed engine epoch clears the form, and a late old import cannot refill it.
+        update.click()
+        engine.backup_answers = [{'outcome': 'imported', 'evidence': replacement, 'refusal': None}]
+        arrived, release = threading.Event(), threading.Event()
+        engine.backup_gate = (arrived, release)
+        choose.click(); wait_until(page, arrived.is_set)
+        try:
+            engine.backups = [other]
+            engine.seq += 1
+            epoch = 'e_backup_reconnected'
+            engine.publish({'protocol': 'loomward/3', 'epoch': epoch, 'seq': engine.seq, 'event': 'stream.hello',
+                            'at': '2026-10-31T00:00:00Z', 'catalog_rev': None, 'state_rev': None,
+                            'data': {'session_started_at': '2026-10-31T00:00:00Z', 'epoch': epoch,
+                                     'last_seq': engine.seq, 'oldest_replayable_seq': 1, 'dataset_class': 'personal'}})
+            expect(label_input).to_have_value('')
+            expect(page.get_by_role('heading', name=label, exact=True)).to_have_count(0)
+            with page.expect_response(lambda response: response.request.method == 'POST' and response.request.post_data_json['command'] == 'backups.import'):
+                release.set()
+            page.wait_for_timeout(50)
+            expect(page.get_by_role('status', name='Backup result')).to_have_text('')
+            expect(label_input).to_have_value('')
+            ok(engine.backups == [other], 'late reply from the old session does not alter new-session records')
+        finally:
+            release.set(); engine.backup_gate = None
+
+        engine.backups = original
+        for adapter, dataset in [('http', 'personal'), ('tauri', 'synthetic')]:
+            engine.backup_adapter = adapter; engine.backup_class = dataset
+            reopen()
+            expect(update).to_have_count(0)
+            expect(choose).to_have_count(0)
+            expect(page.get_by_text('Importing needs the desktop app in a personal session', exact=False)).to_be_visible()
+        print('PASS Backups Update receipt: exact prefill, explicit replacement, cancel/refusal/error, pending and epoch fences, persisted reload, accessible narrow form and session restrictions')
+    finally:
+        if engine.backup_gate:
+            engine.backup_gate[1].set()
+        engine.backup_gate = None; engine.backups = None; engine.backup_volumes = []
+        engine.backup_adapter = 'tauri'; engine.backup_class = 'personal'
+        page.set_viewport_size({'width': 1360, 'height': 900})
+
+
 def check_diagnostics_save(page: Page, engine: FakeEngine) -> None:
     """The desktop-like engine offers the save: only the digest of what is shown leaves the page."""
     fixture = json.loads((ROOT / 'contracts/v3/examples/commands/diagnostics.preview.result.json').read_text(encoding='utf-8'))
@@ -1371,8 +1564,38 @@ def check_wait_until_dispatches_routes(browser) -> None:
         engine.stop()
 
 
+def check_unroute_waits_for_inflight_handler(browser) -> None:
+    """A handler still awaiting upstream work when its route is removed must finish cleanly (run 43362934378)."""
+    engine = FakeEngine()
+    engine.start()
+    page = browser.new_page()
+    entered = []
+    try:
+        page.goto(engine.base)
+        def slow(route):
+            entered.append(True)
+            page.wait_for_timeout(400)  # yields to the dispatcher, as route.fetch() does
+            route.fulfill(status=200, content_type='text/plain', body='late')
+        url = engine.base + '/slow-probe'
+        route_call(page, slow, url)
+        try:
+            route_call(page, slow, url)
+            raise AssertionError('route_call must refuse a second routed handler')
+        except AssertionError as e:
+            ok('still routed' in str(e), 'route_call refuses a second handler, so the waiting removal cannot drop another')
+        page.evaluate("url => { window.slowProbe = fetch(url).then(r => r.text(), e => 'error: ' + e); }", url)
+        wait_until(page, lambda: bool(entered), timeout_ms=1500)
+        unroute_call(page, slow)
+        page.wait_for_timeout(600)  # a late 'Route is already handled!' would surface on this call
+        ok(page.evaluate('window.slowProbe') == 'late', 'removing a route waits for its in-flight handler to fulfil')
+    finally:
+        page.close()
+        engine.stop()
+
+
 def check_resource_trends(browser) -> None:
     check_wait_until_dispatches_routes(browser)
+    check_unroute_waits_for_inflight_handler(browser)
     engine = FakeEngine()
     engine.process_error = ''
     engine.trend_mode = 'gap'
@@ -2104,6 +2327,82 @@ def check_narrow_wide_fonts(page: Page, base: str) -> None:
     page.set_viewport_size({'width': 1360, 'height': 900})
 
 
+def check_covers_result_retry(browser) -> None:
+    """Retry only a completed job's retained report; never start another content read."""
+    report = json.loads((ROOT / 'contracts/v3/examples/commands/coverage.result.result.json').read_text())
+    job = json.loads((ROOT / 'contracts/v3/examples/commands/coverage.start.result.json').read_text())['job']
+    job.update(state='completed', rev=2, started_at=job['created_at'], finished_at=report['observed_at'])
+
+    class CoversEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.reads = []
+            self.starts = []
+            self.expired = False
+            self.lists = 0
+            self.retry_arrived = threading.Event()
+            self.retry_release = threading.Event()
+
+        def result(self, req):
+            cmd, payload = req['command'], req['payload']
+            if cmd == 'jobs.list' and payload.get('kinds') == ['coverage']:
+                self.lists += 1
+                return {'jobs': [job]}
+            if cmd == 'coverage.start':
+                self.starts.append(payload)
+                return ('permission_denied', 'Synthetic witness forbids a new content read')
+            if cmd == 'coverage.result':
+                self.reads.append(payload)
+                if self.expired:
+                    return ('not_found', 'Synthetic retained report expired')
+                if len(self.reads) == 1:
+                    return ('internal_error', 'Synthetic result read failed')
+                self.retry_arrived.set()
+                if not self.retry_release.wait(8):
+                    return ('internal_error', 'Synthetic retry witness timed out')
+                return report
+            return super().result(req)
+
+    engine = CoversEngine()
+    engine.start()
+    page = browser.new_page()
+    try:
+        page.goto(f'{engine.base}/#token={TOKEN}')
+        page.get_by_role('link', name='Duplicates', exact=True).click()
+        retry = page.get_by_role('button', name='Retry result', exact=True)
+        expect(retry).to_be_visible()
+        expect(page.get_by_role('status').filter(has_text='Synthetic result read failed')).to_be_visible()
+        ok(engine.reads == [{'job_id': job['job_id']}], 'coverage: a failed read retains the completed job without retrying automatically')
+        lists = engine.lists
+        engine.invalidate()
+        wait_until(page, lambda: engine.lists > lists)
+        expect(retry).to_be_visible()
+        retry.focus()
+        retry.press('Enter')
+        wait_until(page, engine.retry_arrived.is_set)
+        expect(retry).to_be_visible()
+        expect(retry).to_be_disabled()
+        engine.retry_release.set()
+        expect(page.locator('main .covers-verdict')).to_contain_text('Partial result:')
+        expect(page.get_by_role('heading', name='Coverage result', exact=True)).to_be_focused()
+        expect(retry).to_have_count(0)
+        ok(engine.reads == [{'job_id': job['job_id']}] * 2 and not engine.starts,
+           'coverage: Retry result reads the same retained job and never starts another check')
+
+        engine.expired = True
+        engine.reads.clear()
+        page.reload()
+        expect(page.get_by_role('status').filter(has_text='its report is no longer available')).to_be_visible()
+        expect(retry).to_have_count(0)
+        expect(page.locator('main .covers-verdict')).to_have_count(0)
+        ok(engine.reads == [{'job_id': job['job_id']}] and not engine.starts,
+           'coverage: not_found stays expired without a retry control or a new content read')
+    finally:
+        engine.retry_release.set()
+        page.close()
+        engine.stop()
+
+
 def run_views(page: Page, base: str, shots: Path | None) -> None:
     """Runs every L13 scenario. `shots` is the evidence directory, or None to skip screenshots."""
     if shots:
@@ -2119,6 +2418,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
         page.set_viewport_size({'width': 1360, 'height': 900})
 
     page.set_viewport_size({'width': 1360, 'height': 900})
+    check_covers_result_retry(page.context.browser)
     check_process_strip(page.context.browser, base, shots)
     check_process_strip_failures(page.context.browser)
     check_resource_trends(page.context.browser)
@@ -2139,6 +2439,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
         check_tiers_refused(page, engine)
         check_tiers_legacy_candidates(page, engine)
         check_backups_import(page, engine)
+        check_backups_update(page, engine)
         check_diagnostics_save(page, engine)
         check_add_folder(page, engine)
     finally:

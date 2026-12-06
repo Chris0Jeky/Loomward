@@ -81,6 +81,9 @@ pub(crate) struct Hooks {
     pub personal_space_wait: Mutex<Option<Duration>>,
     /// #569: the next explicit scan.start that has just cancelled an automatic run fails on retry.
     pub fail_explicit_retry: std::sync::atomic::AtomicBool,
+    /// #1158: deterministic automatic-refresh admission/settlement clock, separate from read deadlines.
+    #[cfg(windows)]
+    pub automatic_clock: Mutex<Option<Instant>>,
     #[cfg(windows)]
     pub fail_automatic_start: std::sync::atomic::AtomicBool,
     /// One-shot: the next automatic start is refused by the resource budget (refunded, not failed).
@@ -100,6 +103,8 @@ pub(crate) struct Hooks {
     pub reclaim_inspect_budget: std::sync::atomic::AtomicBool,
     /// #939: the observation's wall-clock budget instead of ten minutes.
     pub reclaim_budget: Mutex<Option<Duration>>,
+    /// #1126: one-shot deadline for the next candidate link-count chunk, after its gate.
+    pub reclaim_linkcount_deadline: Mutex<Option<Instant>>,
     pub reclaim_selection_limit: std::sync::atomic::AtomicUsize,
     /// #970: names the observation has handed to the link-count pass.
     pub reclaim_names_opened: std::sync::atomic::AtomicUsize,
@@ -671,6 +676,160 @@ fn roots_list_keeps_a_root_mid_scan_with_unknown_totals() {
     assert_eq!(roots["roots"][0]["grant_state"], "active");
 }
 
+/// #1159: finishing a run does not turn an unobserved aggregate into an empty tree.
+#[test]
+fn roots_list_partial_totals_require_observations() {
+    for (listing, files, end, known) in [
+        (None, 0, "cancelled", false),
+        (None, 0, "failed", false),
+        (None, 0, "partial", false),
+        (Some("denied"), 0, "partial", false),
+        (Some("partial"), 0, "partial", false),
+        (Some("partial"), 1, "partial", true),
+        (Some("denied"), 1, "partial", true),
+        (Some("complete"), 0, "partial", false),
+        (Some("complete"), 0, "completed", true),
+    ] {
+        let tmp = temp_root();
+        let svc = open(tmp.path(), DatasetClass::Synthetic);
+        let writer = svc.inner.catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = writer
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Synthetic".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![1; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!("register root")
+        };
+        let WriteReply::Run(run_id) = writer
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            panic!("begin run")
+        };
+        if let Some(state) = listing {
+            writer
+                .call(WriteCommand::DirListing(DirListing {
+                    run_id,
+                    dir_id,
+                    files: (0..files)
+                        .map(|_| Observation::file("ordinary.bin", 7, Some(8)))
+                        .collect(),
+                    dirs: if state == "complete" && end == "partial" {
+                        // A complete root listing cannot establish totals for an unvisited child.
+                        vec![Observation::file("unvisited", 0, Some(0))]
+                    } else {
+                        vec![]
+                    },
+                    state: state.into(),
+                    skipped: 0,
+                    errors: u64::from(state == "denied"),
+                }))
+                .unwrap();
+        }
+        writer
+            .call(WriteCommand::EndRun {
+                run_id,
+                state: end.into(),
+                finished_at_ns: 1,
+            })
+            .unwrap();
+        let (roots, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+        let root = &roots["roots"][0];
+        assert_eq!(
+            root["scan"]["state"],
+            if end == "completed" {
+                "complete"
+            } else {
+                "partial"
+            }
+        );
+        assert_eq!(
+            !root["totals"].is_null(),
+            known,
+            "{listing:?}/{end}: {root}"
+        );
+        let detail = svc
+            .inner
+            .catalog
+            .reader()
+            .unwrap()
+            .inspect(loomward_catalog::NodeKey::Dir(dir_id))
+            .unwrap();
+        assert_eq!(
+            detail.subtree.is_some(),
+            known,
+            "catalogue: {listing:?}/{end}"
+        );
+        assert_eq!(detail.row.files.is_some(), known);
+        assert_eq!(detail.row.logical_bytes.is_some(), known);
+        assert_eq!(detail.row.allocated_bytes.is_some(), known);
+        if listing == Some("denied") {
+            assert_eq!(detail.row.coverage, "denied");
+        }
+        if known {
+            assert_eq!(root["totals"]["files"], files);
+            assert_eq!(root["totals"]["logical_bytes"], (files * 7).to_string());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn scan_worktree_folders_count_ordinary_files_and_keep_partial_counts() {
+    let Some(lab) = lab() else { return };
+    let svc = &lab.svc;
+    svc.inner.freshness.pause_pump();
+    for child in ["worktree-a", "worktree-b", "worktree-c"] {
+        let path = lab.path.join(child);
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("ordinary.bin"), [0; 7]).unwrap();
+        for folder in [".claude", ".codex", ".agent-harness"] {
+            std::fs::create_dir(path.join(folder)).unwrap();
+            std::fs::write(path.join(folder).join("synthetic.bin"), [0; 7]).unwrap();
+        }
+    }
+    for partial in [false, true] {
+        if partial {
+            // The walk's actual name exclusion supplies a deterministic coverage gap.
+            std::fs::create_dir(lab.path.join(".loomward")).unwrap();
+            std::fs::write(lab.path.join(".loomward").join("excluded.bin"), [0; 99]).unwrap();
+        }
+        let job = start(svc, &lab.root, "full");
+        let done = settle(svc, &job);
+        assert_eq!(done["state"], "completed", "{done:?}");
+        assert_eq!(
+            done["coverage"],
+            if partial { "partial" } else { "complete" }
+        );
+        let (roots, _) = ok("roots.list", call(svc, "roots.list", json!({})));
+        let root = &roots["roots"][0];
+        assert_eq!(
+            root["scan"]["coverage"],
+            if partial { "partial" } else { "complete" }
+        );
+        assert_eq!(root["totals"]["files"], 17);
+        assert_eq!(root["totals"]["logical_bytes"], "249");
+        assert_eq!(root["totals"]["complete"], !partial);
+        assert_eq!(root["totals"]["skipped"], u64::from(partial));
+    }
+}
+
 /// #722: several large roots cannot push `roots.list` past its deadline. Each root's unique
 /// totals get a share of the budget; a root past its share reports them unknown, the stored
 /// aggregates stay exact, and a small root is still measured exactly.
@@ -837,6 +996,8 @@ fn placement_fixture(svc: &Service) -> (i64, i64, String) {
 fn placement_request(volume: &str, save: bool) -> Value {
     json!({"source_volume_id":volume,"target_free_bytes":"262144","max_transfer_bytes":"1048576","heat_policy":"unknown_is_ineligible","relief_policy":"verified_only","candidate_basis":"largest_dirs","max_groups":50,"overrides":[],"node_budget":1000,"save":save})
 }
+
+mod reserve;
 
 /// #954: the service's `files()` ignores its generation argument because every read sits in the
 /// one transaction opened with the snapshot. A commit made after that snapshot is invisible to it.
@@ -2880,11 +3041,13 @@ fn every_command_answers_a_complete_envelope_and_core_reads_serve_the_catalogue(
                     | Command::FeedbackHistory
                     | Command::LearningStatus
                     | Command::LearningQueue
+                    | Command::LearningSetDeferred
                     | Command::LearningRefit
                     | Command::ThreadsMeaning
                     | Command::CollectionsList
                     | Command::CollectionsCreate
                     | Command::CollectionsUpdateMembers
+                    | Command::CollectionsSearch
                     | Command::CollectionsMembers
                     | Command::BackupsList
                     | Command::BackupsImport
@@ -4433,15 +4596,15 @@ impl Gate {
         }
     }
     #[cfg(windows)]
-    fn arm(&self) {
+    pub(crate) fn arm(&self) {
         *self.armed.lock().unwrap() = true;
     }
     #[cfg(windows)]
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         *self.armed.lock().unwrap() = false;
     }
     #[cfg(windows)]
-    fn wait_reached(&self) {
+    pub(crate) fn wait_reached(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
         while !self.reached.load(std::sync::atomic::Ordering::SeqCst) {
             assert!(Instant::now() < deadline, "the scan never reached the gate");
@@ -5558,7 +5721,14 @@ fn f3_limited_full_scan_stays_stale_until_an_unlimited_pass() {
         assert_eq!(scan["coverage"], "partial");
         assert!(!scan["finished_at"].is_null(), "{scan:?}");
         assert!(!scan["generation"].is_null(), "{scan:?}");
-        assert_eq!(roots["roots"][0]["totals"]["complete"], false);
+        let totals = &roots["roots"][0]["totals"];
+        let observed_files = job["progress"]["indexed_files"].as_u64().unwrap();
+        if observed_files == 0 {
+            assert!(totals.is_null(), "unestablished aggregate: {totals}");
+        } else {
+            assert_eq!(totals["files"], observed_files);
+            assert_eq!(totals["complete"], false);
+        }
         let (alerts, _) = ok("alerts.list", call(svc, "alerts.list", json!({})));
         let growth = alerts["items"]
             .as_array()

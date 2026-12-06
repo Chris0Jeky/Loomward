@@ -1,9 +1,11 @@
 //! C1 observations through the q-10 reader and validated directory source.
 use super::*;
+#[cfg(any(test, feature = "fixtures"))]
+use crate::duplicate_reader::directory_recheck_fixture as recheck_fixture;
 use crate::enumerate::{DirSource, Flow, ListOutcome, NativeSource};
 use loomward_operations::tree::{Kind, MetadataClass as Class, Node, Observation, Tree};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     mem::ManuallyDrop,
     os::windows::{ffi::OsStringExt, fs::OpenOptionsExt, io::FromRawHandle},
 };
@@ -21,6 +23,10 @@ use windows_sys::{
 
 /// Most entries one tree read may list (the root, every listed directory and every listed file).
 const MAX_TREE_ENTRIES: usize = 200_000;
+
+#[cfg(test)]
+#[path = "tree_recheck_tests.rs"]
+mod recheck_tests;
 
 #[cfg(test)]
 thread_local! {
@@ -44,6 +50,13 @@ fn record_tree_open_accesses(run: impl FnOnce()) -> Vec<u32> {
     accesses
 }
 
+#[cfg(any(test, feature = "fixtures"))]
+fn recheck_point(root: &Path, point: recheck_fixture::Point, relative: &Path, meter: &mut Meter) {
+    if recheck_fixture::fire(root, point, relative) == recheck_fixture::Action::ExpireBudget {
+        meter.deadline = meter.now();
+    }
+}
+
 /// One entry budget: the root and every listed child, files and directories alike, count once.
 /// A request above `MAX_TREE_ENTRIES` is refused as `entry_budget` rather than clamped.
 pub(crate) fn read_tree(
@@ -59,6 +72,7 @@ pub(crate) fn read_tree(
         budget,
         max_entries,
         cancel,
+        &[],
         &|_, _| true,
         &|_, _| true,
     )
@@ -76,6 +90,7 @@ pub(crate) fn read_tree_wanting(
     budget: Budget,
     max_entries: usize,
     cancel: Arc<AtomicBool>,
+    other_cancels: &[Arc<AtomicBool>],
     want: &dyn Fn(&Path, u64) -> bool,
     want_streams: &dyn Fn(&Path, u64) -> bool,
 ) -> Result<(Tree, u64), Reason> {
@@ -86,6 +101,7 @@ pub(crate) fn read_tree_wanting(
         budget,
         max_entries,
         cancel,
+        other_cancels,
         crate::noncached::sector_for_file,
         want,
         want_streams,
@@ -102,12 +118,14 @@ fn read_tree_from(
     budget: Budget,
     max_entries: usize,
     cancel: Arc<AtomicBool>,
+    other_cancels: &[Arc<AtomicBool>],
     geometry: fn(&File) -> io::Result<usize>,
     want: &dyn Fn(&Path, u64) -> bool,
     want_streams: &dyn Fn(&Path, u64) -> bool,
 ) -> Result<(Tree, u64), Reason> {
     let mut meter = Meter::new(budget);
     meter.cancel = Some(cancel);
+    meter.other_cancels = other_cancels.to_vec();
     let mut tree = Tree::default();
     if let Err(reason) = meter.check() {
         tree.nodes.insert(PathBuf::new(), Err(reason.as_str()));
@@ -337,12 +355,76 @@ fn read_tree_from(
         directories.push((path, dir, before));
     }
     // A later edit must not turn an earlier listing into evidence of absence.
-    for (path, dir, before) in directories {
-        if !observe(dir.file()).is_ok_and(|after| signature(&before, &after)) {
+    #[cfg(any(test, feature = "fixtures"))]
+    recheck_point(
+        root,
+        recheck_fixture::Point::BeforeLoop,
+        Path::new(""),
+        &mut meter,
+    );
+    let mut directories = directories.into_iter();
+    while let Some((path, dir, before)) = directories.next() {
+        if let Err(reason) = meter.check() {
+            invalidate_unchecked_directories(
+                &mut tree,
+                std::iter::once(path).chain(directories.map(|(path, _, _)| path)),
+                reason.as_str(),
+            );
+            break;
+        }
+        let after = observe(dir.file());
+        #[cfg(any(test, feature = "fixtures"))]
+        recheck_point(
+            root,
+            recheck_fixture::Point::QueryReturned,
+            &path,
+            &mut meter,
+        );
+        if let Err(reason) = meter.check() {
+            invalidate_unchecked_directories(
+                &mut tree,
+                std::iter::once(path).chain(directories.map(|(path, _, _)| path)),
+                reason.as_str(),
+            );
+            break;
+        }
+        if !after.is_ok_and(|after| signature(&before, &after)) {
             tree.nodes.insert(path, Err("changed_during_read"));
         }
     }
     Ok((tree, meter.read))
+}
+
+/// Unvalidated directories cannot vouch for their previously observed descendants. Retain file
+/// sizes and existing uncertainty, but discard content and deferred absence evidence in one node
+/// pass with ancestor-set lookups. This needs no further metadata queries.
+fn invalidate_unchecked_directories(
+    tree: &mut Tree,
+    paths: impl Iterator<Item = PathBuf>,
+    reason: &'static str,
+) {
+    let unchecked: BTreeSet<_> = paths.collect();
+    let root_unchecked = unchecked.contains(Path::new(""));
+    for path in &unchecked {
+        let directory_reason = tree
+            .nodes
+            .get(path)
+            .and_then(|node| match node {
+                Ok(node) => node.children.err(),
+                Err(reason) => Some(*reason),
+            })
+            .unwrap_or(reason);
+        tree.nodes.insert(path.clone(), Err(directory_reason));
+    }
+    for (path, node) in &mut tree.nodes {
+        let Ok(node) = node else { continue };
+        if node.kind == Kind::File
+            && matches!(node.content, Ok(_) | Err("not_requested"))
+            && (root_unchecked || path.ancestors().skip(1).any(|p| unchecked.contains(p)))
+        {
+            node.content = Err(reason);
+        }
+    }
 }
 
 /// The 64-bit index of an open handle, the query a 64-bit listing is compared with.
@@ -1739,6 +1821,7 @@ mod tests {
             budget(),
             100,
             Default::default(),
+            &[],
             |_| Err(io::Error::from_raw_os_error(1)),
             &|_, _| true,
             &|_, _| true,
@@ -1888,6 +1971,7 @@ mod tests {
                 budget(),
                 100,
                 Default::default(),
+                &[],
                 crate::noncached::sector_for_file,
                 &|_, _| true,
                 &|_, _| true,
@@ -1930,6 +2014,7 @@ mod tests {
             budget(),
             100,
             Default::default(),
+            &[],
             crate::noncached::sector_for_file,
             &|_, _| true,
             &|_, _| true,
@@ -1964,6 +2049,7 @@ mod tests {
                 budget(),
                 max,
                 Default::default(),
+                &[],
                 crate::noncached::sector_for_file,
                 &|_, _| true,
                 &|_, _| true,
@@ -2001,6 +2087,7 @@ mod tests {
                 budget(),
                 max,
                 Default::default(),
+                &[],
                 crate::noncached::sector_for_file,
                 &|_, _| true,
                 &|_, _| true,
@@ -2040,6 +2127,7 @@ mod tests {
                     budget(),
                     100,
                     Default::default(),
+                    &[],
                     want,
                     &|_, _| true,
                 ),
@@ -2108,6 +2196,7 @@ mod tests {
                 budget(),
                 100,
                 Default::default(),
+                &[],
                 &|_, _| true,
                 want_streams,
             )
@@ -2135,5 +2224,40 @@ mod tests {
             file(&some, "two").metadata[&Class::NamedStreams],
             file(&default, "two").metadata[&Class::NamedStreams]
         );
+    }
+
+    #[test]
+    fn tree_reader_forwards_every_flag_to_the_content_meter() {
+        if crate::enumerate::skip_elevated_test() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("file"), b"synthetic content").unwrap();
+        let (_, expected) = NativeSource::default().open_root(temp.path()).unwrap();
+        for cancelled in 0..3 {
+            let flags: Vec<_> = (0..3).map(|_| Arc::new(AtomicBool::new(false))).collect();
+            let requested = std::cell::Cell::new(false);
+            let (tree, bytes) = crate::duplicate_reader::read_tree_wanting_with_cancels(
+                temp.path(),
+                &expected,
+                budget(),
+                100,
+                flags[0].clone(),
+                &flags[1..],
+                &|_, _| {
+                    requested.set(true);
+                    flags[cancelled].store(true, Ordering::Release);
+                    true
+                },
+                &|_, _| false,
+            )
+            .unwrap();
+            assert!(requested.get(), "the content boundary was not reached");
+            assert_eq!(bytes, 0, "flag {cancelled} did not reach the content meter");
+            assert_eq!(
+                tree.nodes[Path::new("file")].as_ref().unwrap_err(),
+                &"cancelled"
+            );
+        }
     }
 }

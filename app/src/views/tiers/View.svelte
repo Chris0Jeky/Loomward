@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { formatBytes, parseBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
@@ -12,10 +12,11 @@
   import VolumeStatus from '../../lib/ui/VolumeStatus.svelte';
   import { Say } from '../../lib/ui/say.svelte';
   import { firstTrusted, isSound, reliefAgeText, type Outcome } from './plan';
+  import { reserveBytes, reserveDraft, type ReserveDraft } from './reserve';
   import type { CandidateGroup, GroupOverride, PlacementCandidates, PlacementPlan, ProposalDetail, ProposalSummary, TierInfo, TierModel, TierVolume } from '../../lib/contracts.gen';
   import type { HeatPolicy, PreRejectReason, RejectReason, ReliefPolicy } from '../../lib/derived';
 
-  interface Assumption { heat: '' | '0.1' | '0.5' | '0.9'; free: boolean }
+  interface Assumption { heat: '' | '0.1' | '0.5' | '0.9'; free: boolean; cooldown: boolean }
 
   const HEAT: { id: HeatPolicy; label: string; note: string }[] = [
     { id: 'unknown_is_ineligible', label: 'Unknown heat is ineligible', note: 'The default. Nothing is guessed to be cold.' },
@@ -55,6 +56,12 @@
   let simulating = $state(false);
   let formError = $state('');
   let declaring = $state(false);
+  let reserving = $state(false);
+  let modelStateRev = $state<string | null>(null);
+  let reserves = $state<Record<string, ReserveDraft>>({});
+  let preferenceEvent = $state<{ state_rev: string | null } | undefined>();
+  let preferenceSavedId: string | null = null;
+  let preferenceNotice = $state('');
   let save = $state(false);
   let saved = $state<ProposalSummary[]>([]);
   let savedDetail = $state<ProposalDetail | null>(null);
@@ -63,6 +70,7 @@
   let now = $state(Date.now());
   let modelTicket = 0;
   let savedTicket = 0;
+  let proposalsTicket = 0;
   let candTicket = 0;
   let simTicket = 0;
 
@@ -78,6 +86,7 @@
 
   async function loadCandidates(): Promise<void> {
     const c = session.client;
+    const connection = session.connectionEpoch;
     const v = src;
     outcomes = null;
     savedDetail = null;
@@ -88,25 +97,46 @@
     if (!c || !v?.source_eligible) return;
     try {
       const { result } = await c.call('placement.candidates', { source_volume_id: v.volume_id, basis: 'largest_dirs', max_groups: 50, min_bytes: '0' });
-      if (mine === candTicket) {
+      if (mine === candTicket && c === session.client && connection === session.connectionEpoch) {
         assume = Object.fromEntries(Object.entries(assume).filter(([id]) => result.groups.some((g) => g.group_id === id)));
         cands = result;
       }
     } catch (e) {
-      if (mine === candTicket) error = session.handle(e);
+      if (mine === candTicket && c === session.client && connection === session.connectionEpoch) error = session.handle(e);
     }
   }
 
-  async function loadModel(): Promise<void> {
+  function refreshReserveDrafts(result: TierModel, previous: TierModel | null, preserveDrafts: boolean): void {
+    let keptDraft = false;
+    const drafts = Object.fromEntries(result.volumes.map(v => {
+      const draft = reserves[v.volume_id];
+      const before = previous?.volumes.find(p => p.volume_id === v.volume_id);
+      const original = reserveDraft(before?.declared_reserve_bytes);
+      if (preserveDrafts && draft && before && (draft.value !== original.value || draft.unit !== original.unit)) {
+        keptDraft = true;
+        return [v.volume_id, draft];
+      }
+      return [v.volume_id, reserveDraft(v.declared_reserve_bytes)];
+    }));
+    reserves = drafts;
+    if (preserveDrafts) preferenceNotice = keptDraft ? 'Volume preferences updated. Your unsaved reserve edits are preserved; save to apply them.' : 'Volume preferences updated.';
+  }
+
+  async function loadModel(preserveDrafts = false): Promise<boolean> {
     const c = session.client;
-    if (!c) return;
+    const connection = session.connectionEpoch;
+    if (!c) return false;
     const mine = ++modelTicket;
+    const previous = model;
     savedTicket++;
+    proposalsTicket++;
     loading = true;
     try {
-      const { result } = await c.call('tiers.model', {});
-      if (mine !== modelTicket) return;
+      const { result, meta } = await c.call('tiers.model', {});
+      if (mine !== modelTicket || (c !== session.client || connection !== session.connectionEpoch)) return false;
+      refreshReserveDrafts(result, previous, preserveDrafts);
       model = result;
+      modelStateRev = meta.state_rev;
       error = '';
       const keep = result.volumes.find((v) => v.volume_id === source && v.source_eligible);
       const next = (keep ?? result.volumes.find((v) => v.pressure === 'pressure' && v.source_eligible) ?? result.volumes.find((v) => v.source_eligible))?.volume_id ?? '';
@@ -114,16 +144,19 @@
       if (next !== source) assume = {};
       source = next;
       await loadCandidates();
-      await loadProposals();
+      if (mine !== modelTicket || (c !== session.client || connection !== session.connectionEpoch)) return false;
+      const proposalsLoaded = await loadProposals();
+      return mine === modelTicket && c === session.client && connection === session.connectionEpoch && !error && proposalsLoaded;
     } catch (e) {
-      if (mine === modelTicket) { model = null; error = session.handle(e); }
+      if (mine === modelTicket && c === session.client && connection === session.connectionEpoch) { model = null; modelStateRev = null; error = session.handle(e); }
+      return false;
     } finally {
       if (mine === modelTicket) loading = false;
     }
   }
 
   async function declareTier(id: string, value: string) {
-    if (!session.client || declaring) return;
+    if (!session.client || declaring || simulating) return;
     declaring = true;
     try {
       await session.client.call('volumes.declare_tier', { volume_id: id, tier: value === '' ? null : Number(value) });
@@ -133,36 +166,120 @@
     finally { declaring = false; }
   }
 
-  async function loadProposals() {
-    if (!session.client) return;
+  async function loadProposals(): Promise<boolean> {
+    const c = session.client;
+    const connection = session.connectionEpoch;
+    const mine = ++proposalsTicket;
+    if (!c) return false;
     try {
-      const { result } = await session.client.call('proposals.list', {});
+      const { result } = await c.call('proposals.list', {});
+      if (mine !== proposalsTicket || c !== session.client || connection !== session.connectionEpoch) return false;
       saved = result.proposals;
       savedError = '';
-    } catch (e) { saved = []; savedError = session.handle(e); }
+      return true;
+    } catch (e) {
+      if (mine === proposalsTicket && c === session.client && connection === session.connectionEpoch) { saved = []; savedError = session.handle(e); }
+      return false;
+    }
+  }
+
+  async function declareReserve(id: string, clear = false) {
+    const c = session.client;
+    const expectedStateRev = modelStateRev;
+    const draft = reserves[id];
+    if (!c || declaring || loading || simulating || expectedStateRev === null || !draft) return;
+    const bytes = clear ? null : reserveBytes(draft.value, draft.unit);
+    if (!clear && bytes === null) { error = 'Enter a whole number of bytes or GiB. The reserve must fit within the supported byte range.'; return; }
+    const mine = modelTicket;
+    declaring = true;
+    reserving = true;
+    preferenceNotice = '';
+    // Submission can commit even when its reply is lost. Hide old plans before
+    // sending, and require a successful read before displaying current inputs.
+    savedTicket++;
+    proposalsTicket++;
+    outcomes = null;
+    savedDetail = null;
+    saved = [];
+    modelStateRev = null;
+    try {
+      await c.call('volumes.declare_reserve', { volume_id: id, reserve_bytes: bytes }, { expectedStateRev });
+      if (c !== session.client || mine !== modelTicket) return;
+      const refreshed = await loadModel();
+      const recorded = clear ? 'Reserve cleared. Simulations assume zero reserve.' : 'Destination reserve recorded.';
+      say.say(refreshed ? `${recorded} Saved scenarios have been refreshed. Nothing is moved.` : `${recorded} Current preferences or scenarios could not be refreshed.`);
+    } catch (e) {
+      if (c !== session.client || mine !== modelTicket) return;
+      const message = session.handle(e);
+      await loadModel();
+      error = message;
+    } finally { declaring = false; reserving = false; }
   }
 
   async function loadSaved(id: string) {
     const c = session.client;
-    if (!c) return;
+    const connection = session.connectionEpoch;
+    if (!c || simulating || reserving) return;
     const mine = ++savedTicket;
     try {
       const { result } = await c.call('proposals.get', { proposal_id: id });
-      if (mine !== savedTicket) return;
+      if (mine !== savedTicket || (c !== session.client || connection !== session.connectionEpoch)) return;
       if (volume(result.summary.source_volume_id)?.source_eligible) {
         if (source !== result.summary.source_volume_id) assume = {};
         source = result.summary.source_volume_id;
         await loadCandidates();
       }
-      if (mine !== savedTicket) return;
+      if (mine !== savedTicket || (c !== session.client || connection !== session.connectionEpoch)) return;
       savedDetail = result;
       savedError = '';
       say.say(`Saved scenario shown. ${result.summary.status === 'stale' ? 'Its inputs have changed; this is historical.' : 'Simulation only.'}`);
-    } catch (e) { if (mine === savedTicket) savedError = session.handle(e); }
+    } catch (e) { if (mine === savedTicket && c === session.client && connection === session.connectionEpoch) savedError = session.handle(e); }
+  }
+
+  function onVolumeEvent(event: { event: string; state_rev: string | null }): void {
+    if (event.event !== 'volumes.changed') return;
+    preferenceEvent = { state_rev: event.state_rev };
+    preferenceNotice = '';
+    preferenceSavedId = savedDetail?.summary.proposal_id ?? preferenceSavedId;
+    savedTicket++;
+    proposalsTicket++;
+    savedDetail = null;
+    outcomes = null;
+    saved = [];
+  }
+
+  async function refreshVolumePreferences(): Promise<void> {
+    if (!preferenceEvent || declaring || simulating || loading) return;
+    const event = preferenceEvent;
+    preferenceEvent = undefined;
+    // A simulation already in flight may have published its earlier outcomes
+    // after the event, even if its later model read includes the new preference.
+    outcomes = null;
+    // Our own mutation refresh may already cover this event. Reads never write
+    // preferences or emit volumes.changed, so cross-client refresh cannot loop.
+    if (event.state_rev !== null && modelStateRev !== null && BigInt(event.state_rev) <= BigInt(modelStateRev)) {
+      const id = preferenceSavedId;
+      const detailTicket = savedTicket;
+      const listed = await loadProposals();
+      if (listed && !preferenceEvent && detailTicket === savedTicket && id) await loadSaved(id);
+      if (!preferenceEvent) preferenceSavedId = null;
+      return;
+    }
+    const c = session.client;
+    const connection = session.connectionEpoch;
+    const id = preferenceSavedId;
+    const read = loadModel(true);
+    const detailTicket = savedTicket;
+    const refreshed = await read;
+    if (!refreshed || (c !== session.client || connection !== session.connectionEpoch) || preferenceEvent || detailTicket !== savedTicket) return;
+    if (id) await loadSaved(id);
+    if (!preferenceEvent) preferenceSavedId = null;
   }
 
   function choose(id: string) {
-    if (!volume(id)?.source_eligible) return;
+    if (simulating || !volume(id)?.source_eligible) return;
+    savedTicket++;
+    preferenceSavedId = null;
     source = id;
     assume = {};
     void loadCandidates();
@@ -180,6 +297,11 @@
     void session.epoch;
     untrack(() => void loadModel());
   });
+  $effect(() => session.listen(onVolumeEvent));
+  $effect(() => {
+    if (preferenceEvent && !declaring && !simulating && !loading) untrack(() => void refreshVolumePreferences());
+  });
+  onDestroy(() => { modelTicket++; savedTicket++; proposalsTicket++; candTicket++; simTicket++; });
 
   function overrides(): GroupOverride[] {
     const out: GroupOverride[] = [];
@@ -187,7 +309,8 @@
       const o: GroupOverride = { group_id };
       if (a.heat) o.heat = Number(a.heat);
       if (a.free) { o.pinned = false; o.active = false; o.protected = false; }
-      if (a.heat || a.free) out.push(o);
+      if (a.cooldown) o.days_since_move = 7;
+      if (a.heat || a.free || a.cooldown) out.push(o);
     }
     return out;
   }
@@ -208,6 +331,21 @@
     const base = { source_volume_id: src.volume_id, target_free_bytes: target.toString(), max_transfer_bytes: cap_.toString(), relief_policy: relief, candidate_basis: 'largest_dirs' as const, max_groups: 50, overrides: overrides(), node_budget: 100000, save };
     const settled = await Promise.allSettled(HEAT.map((h) => c.call('placement.simulate', { ...base, heat_policy: h.id }, { deadlineMs: 10000 })));
     if (mine !== simTicket) return;
+    if (base.save) {
+      try {
+        // Saving scenarios advances owner state; read preferences with the revision for the next edit.
+        const previous = model;
+        const { result, meta } = await c.call('tiers.model', {});
+        if (mine !== simTicket) return;
+        refreshReserveDrafts(result, previous, true);
+        model = result;
+        modelStateRev = meta.state_rev;
+      } catch (e) {
+        if (mine !== simTicket) return;
+        modelStateRev = null;
+        error = session.handle(e);
+      }
+    }
     simulating = false;
     savedDetail = null;
     outcomes = Object.fromEntries(HEAT.map((h, i) => {
@@ -245,6 +383,7 @@
 <h1>Tiers</h1>
 <p class="simbanner" role="note"><strong>Simulation only.</strong> This page shows what a placement plan could look like. Nothing is moved, and Loomward v0.3 cannot move anything.</p>
 <p class="bad live" class:has={!!error} role="alert">{error}</p>
+<p class="live" class:has={!!preferenceNotice} role="status">{preferenceNotice}</p>
 <p class="sr-only" role="status">{say.text}</p>
 
 <section class="panel" aria-labelledby="h-vol" aria-busy={loading}>
@@ -268,12 +407,29 @@
           <p class="num">{formatBytes(v.free_bytes)} free of {formatBytes(v.capacity_bytes)} · {percent(v.free_fraction)} <span class={`tag pr-${v.pressure}`}>{PRESSURE[v.pressure]}</span></p>
           <p class="muted small">{v.tier.note}</p>
           <label class="field">Declared tier
-            <select aria-label={`Declared tier for ${escapedName(v.display_name)}`} value={v.tier.declared_tier ?? ''} disabled={declaring} onchange={(e) => void declareTier(v.volume_id, e.currentTarget.value)}>
+            <select aria-label={`Declared tier for ${escapedName(v.display_name)}`} value={v.tier.declared_tier ?? ''} disabled={declaring || simulating} onchange={(e) => void declareTier(v.volume_id, e.currentTarget.value)}>
               <option value="">Unknown / use device hint</option>
               {#each Array.from({ length: 10 }, (_, i) => i) as tier (tier)}<option value={tier}>Tier {tier}</option>{/each}
             </select>
           </label>
-          <button class="btn" type="button" aria-pressed={v.volume_id === source} disabled={!v.source_eligible} onclick={() => choose(v.volume_id)}>
+          {#if v.declared_reserve_bytes !== undefined && reserves[v.volume_id]}
+            <form class="reserve" onsubmit={(event) => { event.preventDefault(); void declareReserve(v.volume_id); }}>
+              <label class="field">Keep at least free
+                <input type="text" inputmode="numeric" aria-label={`Keep at least free for ${escapedName(v.display_name)}`} bind:value={reserves[v.volume_id]!.value} disabled={declaring || loading || simulating || modelStateRev === null} />
+              </label>
+              <label class="field">Unit
+                <select aria-label={`Reserve unit for ${escapedName(v.display_name)}`} bind:value={reserves[v.volume_id]!.unit} disabled={declaring || loading || simulating}>
+                  <option value="GiB">GiB</option><option value="B">bytes</option>
+                </select>
+              </label>
+              <div class="reserve-actions">
+                <button class="btn" type="submit" aria-label={`Save reserve for ${escapedName(v.display_name)}`} disabled={declaring || loading || simulating || modelStateRev === null}>Save reserve</button>
+                <button class="btn" type="button" aria-label={`Clear reserve for ${escapedName(v.display_name)}`} disabled={declaring || loading || simulating || modelStateRev === null || v.declared_reserve_bytes === null} onclick={() => void declareReserve(v.volume_id, true)}>Clear reserve</button>
+              </div>
+              <p class="small muted reserve-note">{v.declared_reserve_bytes === null ? 'No reserve set; simulations assume 0 B.' : `Keep at least ${formatBytes(v.declared_reserve_bytes)} free (${v.declared_reserve_bytes} bytes).`}</p>
+            </form>
+          {:else}<p class="small muted">This service does not report reserve preferences.</p>{/if}
+          <button class="btn" type="button" aria-pressed={v.volume_id === source} disabled={simulating || !v.source_eligible} onclick={() => choose(v.volume_id)}>
             {v.volume_id === source ? 'Source volume' : 'Use as source'}<span class="sr-only">: {escapedName(v.display_name)}</span>
           </button>
         </article>
@@ -302,7 +458,7 @@
         </thead>
         <tbody>
           {#each cands.groups as g (g.group_id)}
-            {@const a = assume[g.group_id] ?? { heat: '', free: false }}
+            {@const a = assume[g.group_id] ?? { heat: '', free: false, cooldown: false }}
             <tr>
               <th scope="row"><VisibleName name={g.name} />{#if g.coverage !== 'complete'} <span class="tag warn">{g.coverage}</span>{/if}</th>
               <td class="r num">{formatBytes(g.source_bytes)}<div class="small"><span class="tag" class:warn={g.estimate_basis !== 'allocated_entries'}>{g.estimate_basis.replaceAll('_', ' ')}</span></div></td>
@@ -324,6 +480,7 @@
                   <option value="">Heat: as observed</option><option value="0.1">Assume cold (0.1)</option><option value="0.5">Assume warm (0.5)</option><option value="0.9">Assume hot (0.9)</option>
                 </select>
                 <label class="chk"><input type="checkbox" checked={a.free} onchange={(e) => (assume[g.group_id] = { ...a, free: e.currentTarget.checked })} /> Assume not pinned, active or protected<span class="sr-only"> for {escapedName(g.name)}</span></label>
+                <label class="chk"><input type="checkbox" checked={a.cooldown} onchange={(e) => (assume[g.group_id] = { ...a, cooldown: e.currentTarget.checked })} /> Assume no move in the past 7 days<span class="sr-only"> for {escapedName(g.name)}</span></label>
               </td>
             </tr>
           {:else}
@@ -347,7 +504,7 @@
         <option value="entry_allocation_whatif">Entry allocation (what-if)</option>
       </select>
     </label>
-    <label class="chk"><input type="checkbox" bind:checked={save} /> Keep these scenarios</label>
+    <label class="chk"><input type="checkbox" bind:checked={save} disabled={simulating} /> Keep these scenarios</label>
     <button class="btn primary" type="submit" disabled={!cands || !cands.groups.length} aria-disabled={simulating}>{simulating ? 'Simulating' : 'Simulate'}</button>
   </form>
   <p class="bad live" class:has={!!formError} role="alert">{formError}</p>
@@ -396,7 +553,7 @@
   <p class="muted small">Stored simulations only. Catalogue, tier or root changes are marked stale; free-space and capacity drift alone are not. Compare now with this simulation; nothing can be executed here.</p>
   <ul class="list">
     {#each saved as scenario (scenario.proposal_id)}
-      <li><button class="btn" type="button" onclick={() => void loadSaved(scenario.proposal_id)}>Show saved scenario {formatTime(scenario.created_at)}</button> <span class="tag">{scenario.status === 'stale' ? 'Stale' : 'Simulation only'}</span></li>
+      <li><button class="btn" type="button" disabled={simulating || reserving} onclick={() => void loadSaved(scenario.proposal_id)}>Show saved scenario {formatTime(scenario.created_at)}</button> <span class="tag">{scenario.status === 'stale' ? 'Stale' : 'Simulation only'}</span></li>
     {:else}<li class="muted">{savedError ? 'Saved scenarios unavailable.' : 'No saved scenarios.'}</li>{/each}
   </ul>
 </section>
@@ -489,6 +646,10 @@
   .vol header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
   .vol h3 { margin: 0; font-size: 1.1rem; }
   .vol p { margin: 6px 0; }
+  .reserve { display: grid; grid-template-columns: minmax(0, 1fr) 5rem; gap: 8px; margin: 12px 0; padding-top: 10px; border-top: 1px solid var(--line); }
+  .reserve input { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--control-line); border-radius: var(--radius); padding: 6px 10px; }
+  .reserve-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+  .reserve-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
   .tag.tier { color: var(--residency); border: 1px dashed var(--residency); }
   .meter { position: relative; height: 12px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--raised); overflow: hidden; }
   .used { height: 100%; background: var(--residency); opacity: 0.75; }

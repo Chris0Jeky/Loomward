@@ -4,7 +4,8 @@ use crate::{
     Component, Engine, EngineError, EngineResult,
 };
 use loomward_protocol::{
-    Count, CoverageState, EventName, Job, JobId, JobKind, JobList, JobListRequest, JobState, RootId,
+    Count, CoverageProgress, CoverageState, EventName, Job, JobId, JobKind, JobList,
+    JobListRequest, JobState, RootId,
 };
 use std::{
     collections::HashMap,
@@ -98,6 +99,24 @@ impl JobContext {
                 }
                 revise(&mut r.job)?;
                 r.job.reclaim = Some(progress);
+                emit(&self.events, &r.job);
+            }
+        }
+        Ok(())
+    }
+    /// Publish a Coverage phase transition; cancellation freezes the last observed phase.
+    pub fn set_coverage_progress(&self, progress: CoverageProgress) -> EngineResult<()> {
+        if let Some(registry) = self.registry.upgrade() {
+            if let Some(r) = registry.records.lock().unwrap().get_mut(&self.job_id) {
+                if r.job.kind != JobKind::Coverage
+                    || r.terminal.is_some()
+                    || r.cancel.load(Ordering::Acquire)
+                    || r.job.coverage_progress == Some(progress)
+                {
+                    return Ok(());
+                }
+                revise(&mut r.job)?;
+                r.job.coverage_progress = Some(progress);
                 emit(&self.events, &r.job);
             }
         }
@@ -320,6 +339,7 @@ impl Registry {
             error: None,
             duplicates: None,
             reclaim: None,
+            coverage_progress: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         {
@@ -602,6 +622,28 @@ impl Engine {
     /// cancellation and retention. Used by `reclaim.observe` (#939), whose runner the service owns
     /// because its reads and its result table are the service's.
     pub fn job_submit_runner(&self, spec: JobSpec, runner: JobRunner) -> EngineResult<Job> {
+        self.jobs.submit(spec, runner, self.events.clone(), None)
+    }
+    /// Submit the service-owned coverage reader with one shared scan-worker reservation.
+    /// A live coverage conflict wins over exhausted budgets. The reservation belongs to the
+    /// actual runner, including cancellation draining, and is released before terminal publication.
+    pub fn coverage_submit_runner(&self, root_id: RootId, runner: JobRunner) -> EngineResult<Job> {
+        let spec = JobSpec::new(JobKind::Coverage, Some(root_id));
+        self.jobs.check_conflict(&spec)?;
+        let workers = Mutex::new(Some(self.budgets.reserve_scan_workers(Some(1))?));
+        let runner: JobRunner = Arc::new(move |ctx, spec| {
+            // Take ownership for this single invocation so unwinding also frees the permit.
+            // If submission fails before invocation, dropping the closure frees it instead.
+            let _workers = workers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+                .ok_or_else(|| EngineError::Internal {
+                    message: "coverage runner already consumed".into(),
+                    detail: None,
+                })?;
+            runner(ctx, spec)
+        });
         self.jobs.submit(spec, runner, self.events.clone(), None)
     }
     /// Acknowledge cancellation; an in-progress durable commit takes precedence.

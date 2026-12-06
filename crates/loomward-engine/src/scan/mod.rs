@@ -9,7 +9,7 @@ mod tree_gate_tests;
 #[cfg(any(windows, test))]
 pub mod watch;
 use crate::{Component, Engine, EngineError, EngineResult};
-use loomward_protocol::{DatasetClass, Job, JobId, JobKind, RootId, ScanBudget};
+use loomward_protocol::{CoveragePhase, DatasetClass, Job, JobId, JobKind, RootId, ScanBudget};
 pub use pipeline::{run_scan, ScanOptions, ScanReport};
 pub use sink::{
     Entry, ListingTicket, MemorySink, RunScope, ScanMessage, ScanSink, Sums, TargetDirectory,
@@ -201,6 +201,11 @@ fn native_source(
 /// The C1 comparison budget, re-exported so consumers stay outside the content reader.
 pub use loomward_windows::duplicate_reader::Budget as TreeBudget;
 
+/// Root-scoped native reader hooks for disposable integration tests only.
+#[cfg(all(windows, any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub use loomward_windows::duplicate_reader::directory_recheck_fixture;
+
 /// The refusal text for a failed tree read. Only a geometry failure is about the volume rather than
 /// a file, so only it names one: the root's display path (the owner's own argument, never a GUID),
 /// because the letter alone is wrong for a mounted folder. The text reaches the local CLI only.
@@ -321,27 +326,67 @@ impl Engine {
     /// only for sizes B has; B is then hashed only for sizes among A's hashed files, so a B file
     /// of a size no A file has is never read. A is then listed once more and any file that moved
     /// since its hashing is marked unread (`recheck_source`). Returns (A, B, bytes read).
+    /// Every pass observes the optional job flag and both root revocation flags. Cancellation
+    /// returns only after the reader has drained pending I/O; metadata calls remain driver-bound.
     pub fn observe_coverage(
         &self,
         a: &GrantedRoot,
         b: &GrantedRoot,
         budget: loomward_windows::duplicate_reader::Budget,
         max_entries: usize,
+        job_cancel: Option<Arc<AtomicBool>>,
+    ) -> EngineResult<(
+        loomward_operations::tree::Tree,
+        loomward_operations::tree::Tree,
+        u64,
+    )> {
+        self.observe_coverage_with_progress(a, b, budget, max_entries, job_cancel, &|_| Ok(()))
+    }
+
+    /// The same owned reader with a callback before each actual read pass. The callback never
+    /// changes worker ownership, and cancellation is rechecked before native I/O begins.
+    pub fn observe_coverage_with_progress(
+        &self,
+        a: &GrantedRoot,
+        b: &GrantedRoot,
+        budget: loomward_windows::duplicate_reader::Budget,
+        max_entries: usize,
+        job_cancel: Option<Arc<AtomicBool>>,
+        progress: &dyn Fn(CoveragePhase) -> EngineResult<()>,
     ) -> EngineResult<(
         loomward_operations::tree::Tree,
         loomward_operations::tree::Tree,
         u64,
     )> {
         use loomward_operations::tree::{Kind, Tree};
-        use loomward_windows::duplicate_reader::{read_tree_wanting, Budget};
+        use loomward_windows::duplicate_reader::{read_tree_wanting_with_cancels, Budget};
         use std::{collections::BTreeSet, path::Path, time::Instant};
         let a_cancel = self.duplicate_read_admission(a)?;
         let b_cancel = self.duplicate_read_admission(b)?;
+        let mut other_cancels = vec![b_cancel.clone()];
+        other_cancels.extend(job_cancel);
+        let check_cancel = || {
+            if a_cancel.load(Ordering::Acquire)
+                || other_cancels
+                    .iter()
+                    .any(|flag| flag.load(Ordering::Acquire))
+            {
+                Err(EngineError::PermissionDenied {
+                    message: "cancelled".into(),
+                })
+            } else {
+                Ok(())
+            }
+        };
+        check_cancel()?;
         let started = Instant::now();
         let mut remaining_bytes = budget.bytes;
         type Want<'a> = &'a dyn Fn(&Path, u64) -> bool;
-        let mut read = |side: &str, root: &GrantedRoot, cancel, want: Want, want_streams: Want| {
-            let (tree, bytes) = read_tree_wanting(
+        let mut read = |phase, side: &str, root: &GrantedRoot, want: Want, want_streams: Want| {
+            check_cancel()?;
+            progress(phase)?;
+            check_cancel()?;
+            let (tree, bytes) = read_tree_wanting_with_cancels(
                 root.path(),
                 root.expected.as_ref().unwrap(),
                 Budget {
@@ -349,13 +394,15 @@ impl Engine {
                     time: budget.time.saturating_sub(started.elapsed()),
                 },
                 max_entries,
-                cancel,
+                a_cancel.clone(),
+                &other_cancels,
                 want,
                 want_streams,
             )
             .map_err(|reason| EngineError::PermissionDenied {
                 message: tree_refusal(reason, side, root.path()),
             })?;
+            check_cancel()?;
             remaining_bytes = remaining_bytes.saturating_sub(bytes);
             Ok::<_, EngineError>(tree)
         };
@@ -370,9 +417,9 @@ impl Engine {
         // `covers` compares the default data stream only, so it never reads a named stream.
         let no_streams = |_: &Path, _| false;
         let listed = read(
+            CoveragePhase::ListingDestination,
             "destination",
             b,
-            b_cancel.clone(),
             &|_, _| false,
             &no_streams,
         )?;
@@ -380,17 +427,19 @@ impl Engine {
         tree_gate_tests::point(tree_gate_tests::TreePoint::AfterCoverageListing);
         let b_sizes = sizes(&listed, false);
         let mut a_tree = read(
+            CoveragePhase::HashingSource,
             "source",
             a,
-            a_cancel.clone(),
             &|_, size| b_sizes.contains(&size),
             &no_streams,
         )?;
+        #[cfg(test)]
+        tree_gate_tests::point(tree_gate_tests::TreePoint::AfterCoverageSourceHashing);
         let a_sizes = sizes(&a_tree, true);
         let b_tree = read(
+            CoveragePhase::HashingDestination,
             "destination",
             b,
-            b_cancel.clone(),
             &|_, size| a_sizes.contains(&size),
             &no_streams,
         )?;
@@ -398,10 +447,20 @@ impl Engine {
         tree_gate_tests::point(tree_gate_tests::TreePoint::AfterCoverageHashing);
         // A was last read before B's hashing: list it again (no content, no read budget) so a file
         // that changed since loses its verdict (#1037).
-        let a_again = read("source", a, a_cancel.clone(), &|_, _| false, &no_streams)?;
+        let a_again = read(
+            CoveragePhase::RecheckingSource,
+            "source",
+            a,
+            &|_, _| false,
+            &no_streams,
+        )?;
+        #[cfg(test)]
+        tree_gate_tests::point(tree_gate_tests::TreePoint::AfterCoverageRecheck);
+        check_cancel()?;
         loomward_operations::containment::recheck_source(&mut a_tree, &a_again);
         let bytes = budget.bytes - remaining_bytes;
-        self.finish_tree_reads(a, b, a_cancel, b_cancel)?;
+        self.finish_tree_reads(a, b, a_cancel.clone(), b_cancel)?;
+        check_cancel()?;
         Ok((a_tree, b_tree, bytes))
     }
 
@@ -463,6 +522,8 @@ impl Engine {
     ) -> EngineResult<loomward_windows::duplicate_reader::Report> {
         self.inspect_duplicates_cancel(root, entries, budget, None)
     }
+    /// The read linearises at the final root-gate acquisition: an in-memory revoke acknowledged
+    /// before it refuses the report; a durable-only revoke after the recheck may return the report.
     pub(crate) fn inspect_duplicates_cancel(
         &self,
         root: &GrantedRoot,
@@ -496,6 +557,10 @@ impl Engine {
             self.duplicate_read_admission_worker(root)?;
         } else {
             self.duplicate_read_admission(root)?;
+        }
+        #[cfg(test)]
+        if let Some(hook) = tests::DUPLICATE_FINAL_GATE_HOOK.with_borrow_mut(Option::take) {
+            hook();
         }
         // Refuse evidence if revocation is observed at this final gate.
         let gate = self.scan_root_gate(root.key());
