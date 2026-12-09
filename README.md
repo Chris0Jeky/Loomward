@@ -12,6 +12,10 @@ Loomward is a local-first Windows workspace memory that keeps what your files me
 
 **Your files, understood. Nothing touched without you.** It is a research prototype. It reads and simulates. It does not move, delete, rename, kill or reprioritise anything on your machine, and the two narrow file writes it has are listed under [No file or process effects](#no-file-or-process-effects).
 
+**Pick a starting point:** try the [Python demo on synthetic data](#python-reference-no-dependencies),
+run the [Rust workspace checks](#rust-workspace), or see the [unsigned Windows preview](RELEASING.md).
+The synthetic demo does not scan your files; it starts an API. The visual app is a [separate quickstart](#svelte-app).
+
 ## What it is and why it exists
 
 Most disk tools answer one question: how much space is used, and where. Loomward splits a file into three facts that tools tend to blur:
