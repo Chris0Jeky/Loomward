@@ -1,7 +1,10 @@
 //! Portable metadata scanner. No contents, recursion through links, or Windows USN acceleration.
 //! This path-based reference is NOT a hardened handle-relative filesystem boundary.
+//! A caller may pass a [`Probe`] (Windows: one metadata-only open per file) so allocated size and
+//! hard-link identity are known where std does not expose them; totals then count each object once.
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -67,6 +70,33 @@ fn link_count(meta: &Metadata) -> Option<u64> {
         None
     }
 }
+/// What a platform probe observed about one listed file. Any field may be unknown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// Bytes allocated on disk (sparse and compressed files report less than their size).
+    pub allocated: Option<u64>,
+    /// Hard-link count of the object.
+    pub link_count: Option<u64>,
+    /// Opaque key that is equal for every name of the same object on the same volume. Used only to
+    /// count a hard-linked object once in the totals; never emitted and never an effect identity.
+    pub object_key: Option<String>,
+}
+
+/// Optional per-file observation the portable scanner cannot make itself.
+pub type Probe<'a> = &'a dyn Fn(&Path) -> Option<Observed>;
+
+fn object_key(meta: &Metadata) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(format!("{}:{}", meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
 fn sensitive(name: &str) -> bool {
     let n = name.to_lowercase();
     n == ".env"
@@ -99,6 +129,16 @@ fn root_path(root: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, String> {
+    scan_with_probe(root, max_entries, max_depth, None)
+}
+
+/// [`scan`] with an optional platform probe for allocation and hard-link identity.
+pub fn scan_with_probe(
+    root: &Path,
+    max_entries: usize,
+    max_depth: usize,
+    probe: Option<Probe<'_>>,
+) -> Result<Value, String> {
     if !(1..=200_000).contains(&max_entries) || max_depth > 256 {
         return Err("invalid scan bounds".into());
     }
@@ -115,6 +155,13 @@ pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, 
     let mut logical = 0_u64;
     let mut known = 0_u64;
     let mut unknown = 0;
+    // Hard-link-aware totals: an object seen under a second name adds nothing to the unique sums.
+    let mut seen_objects = HashSet::new();
+    let mut unique_logical = 0_u64;
+    let mut unique_known = 0_u64;
+    let mut linked_extra = 0_u64;
+    let mut hardlinked = 0_usize;
+    let mut identity_unknown = 0_usize;
     while let Some((dir, depth)) = stack.pop() {
         if excluded(&fs::symlink_metadata(&dir).map_err(|e| e.to_string())?) {
             skipped += 1;
@@ -174,8 +221,11 @@ pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, 
                 .map_err(|e| e.to_string())?
                 .to_owned();
             let rel = rel_path.to_string_lossy().replace('\\', "/");
-            let allocated = allocation(&meta);
-            let nlink = link_count(&meta);
+            // A probe's observation wins; portable metadata fills what it leaves unknown.
+            let observed = probe.and_then(|p| p(&path)).unwrap_or_default();
+            let allocated = observed.allocated.or_else(|| allocation(&meta));
+            let nlink = observed.link_count.or_else(|| link_count(&meta));
+            let object_key = observed.object_key.or_else(|| object_key(&meta));
             let mut flags = Vec::new();
             if rel_path.as_os_str().to_str().is_none() {
                 flags.push("lossy_path");
@@ -189,8 +239,36 @@ pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, 
             }) {
                 flags.push("protected_context");
             }
-            if nlink.is_some_and(|n| n > 1) {
+            let multi = nlink.is_some_and(|n| n > 1);
+            if multi {
                 flags.push("hardlinked");
+                hardlinked += 1;
+            }
+            // Single-link files are unique by definition; a multi-link file needs its object key.
+            let first_name = match (&object_key, multi) {
+                (_, false) => true,
+                (Some(key), true) => seen_objects.insert(key.clone()),
+                (None, true) => {
+                    identity_unknown += 1;
+                    true
+                }
+            };
+            if nlink.is_none() {
+                identity_unknown += 1;
+            }
+            if first_name {
+                unique_logical = unique_logical
+                    .checked_add(meta.len())
+                    .ok_or("logical byte overflow")?;
+                if let Some(n) = allocated {
+                    unique_known = unique_known
+                        .checked_add(n)
+                        .ok_or("allocation byte overflow")?;
+                }
+            } else {
+                linked_extra = linked_extra
+                    .checked_add(meta.len())
+                    .ok_or("logical byte overflow")?;
             }
             if allocated.is_some_and(|n| n < meta.len()) {
                 flags.push("sparse_or_compressed");
@@ -223,7 +301,11 @@ pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, 
     Ok(
         json!({"schema_version":1,"mode":"observed","runtime":"rust_source_foundation","root":root.to_string_lossy(),"root_key":root_key,
         "observed_at_unix_seconds":SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs()),
-        "summary":{"file_count":files.len(),"directory_count":dirs,"logical_bytes":logical,"allocated_bytes_known_sum":known,"allocated_unknown_count":unknown,"elapsed_seconds":start.elapsed().as_secs_f64(),"allocation_note":"Per-entry values, not deduplicated physical usage."},
+        "summary":{"file_count":files.len(),"directory_count":dirs,"logical_bytes":logical,"allocated_bytes_known_sum":known,"allocated_unknown_count":unknown,
+            "unique_logical_bytes":unique_logical,"unique_allocated_bytes_known_sum":unique_known,"hardlinked_file_count":hardlinked,
+            "hardlink_extra_logical_bytes":linked_extra,"link_identity_unknown_count":identity_unknown,
+            "elapsed_seconds":start.elapsed().as_secs_f64(),
+            "allocation_note":"logical_bytes and allocated_bytes_known_sum are per-name sums. unique_* count each hard-linked object once among the names scanned; links that leave the root, and names with unknown link identity, are not deduplicated (link_identity_unknown_count)."},
         "coverage":{"complete_under_policy":!limit_hit&&errors==0,"unqualified_complete":!limit_hit&&errors==0&&skipped==0,"limit_hit":limit_hit,"examined_entries":examined,"skipped_count":skipped,"error_count":errors,"max_entries":max_entries,"max_depth":max_depth},
         "files":files,"capabilities":{"file_mutation":false,"process_mutation":false,"content_hash":false},
         "identity_note":"IDs are observation keys, not stable native file IDs. Native mtime_ns is a decimal string. Do not pass this snapshot to the Python duplicate reader."}),
@@ -239,6 +321,85 @@ mod tests {
         let s = scan(t.path(), 100, 64).unwrap();
         assert_eq!(s["summary"]["logical_bytes"], 5);
         assert_eq!(s["summary"]["file_count"], 1);
+    }
+    #[test]
+    fn probe_counts_a_hard_linked_object_once() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a.pak"), b"0123456789").unwrap();
+        fs::write(t.path().join("b.pak"), b"0123456789").unwrap();
+        fs::write(t.path().join("c.txt"), b"abc").unwrap();
+        // a.pak and b.pak are two names of one object; c.txt is a single-link file.
+        let probe = |p: &Path| {
+            let name = p.file_name()?.to_str()?;
+            Some(Observed {
+                allocated: Some(4096),
+                link_count: Some(if name.ends_with(".pak") { 2 } else { 1 }),
+                object_key: Some(
+                    if name.ends_with(".pak") {
+                        "obj-1"
+                    } else {
+                        name
+                    }
+                    .into(),
+                ),
+            })
+        };
+        let s = scan_with_probe(t.path(), 100, 64, Some(&probe)).unwrap();
+        let sum = &s["summary"];
+        assert_eq!(sum["logical_bytes"], 23);
+        assert_eq!(sum["unique_logical_bytes"], 13);
+        assert_eq!(sum["hardlink_extra_logical_bytes"], 10);
+        assert_eq!(sum["hardlinked_file_count"], 2);
+        assert_eq!(sum["link_identity_unknown_count"], 0);
+        assert_eq!(sum["unique_allocated_bytes_known_sum"], 8192);
+        let pak = s["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == "a.pak")
+            .unwrap();
+        assert_eq!(pak["allocated_bytes"], 4096);
+        assert!(pak["flags"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("hardlinked")));
+        assert!(
+            !s.to_string().contains("obj-1"),
+            "object keys are never emitted"
+        );
+    }
+    #[test]
+    fn multi_link_without_identity_is_reported_not_deduplicated() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a"), b"xy").unwrap();
+        fs::write(t.path().join("b"), b"xy").unwrap();
+        let probe = |_: &Path| {
+            Some(Observed {
+                link_count: Some(2),
+                ..Observed::default()
+            })
+        };
+        let s = scan_with_probe(t.path(), 100, 64, Some(&probe)).unwrap();
+        assert_eq!(s["summary"]["unique_logical_bytes"], 4);
+        if cfg!(unix) {
+            // dev:ino from portable metadata supplies the identity the probe left unknown.
+            assert_eq!(s["summary"]["link_identity_unknown_count"], 0);
+        } else {
+            assert_eq!(s["summary"]["link_identity_unknown_count"], 2);
+            assert_eq!(s["summary"]["allocated_unknown_count"], 2);
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn unix_hard_link_counts_once_without_a_probe() {
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("a"), vec![1_u8; 3000]).unwrap();
+        fs::hard_link(t.path().join("a"), t.path().join("b")).unwrap();
+        let s = scan(t.path(), 100, 64).unwrap();
+        assert_eq!(s["summary"]["logical_bytes"], 6000);
+        assert_eq!(s["summary"]["unique_logical_bytes"], 3000);
+        assert_eq!(s["summary"]["hardlink_extra_logical_bytes"], 3000);
+        assert_eq!(s["summary"]["link_identity_unknown_count"], 0);
     }
     #[test]
     fn zero_budget_rejected() {

@@ -95,6 +95,23 @@ pub fn observe(path: &Path) -> io::Result<ObservedIdentity> {
     Ok(result)
 }
 
+/// One metadata-only open of `path` itself: no content read, reparse entries not followed, no
+/// recall, and no ancestor pinning (unlike [`observe`]). For listing rollups only (allocation, link
+/// count, object key, so hard-linked objects count once). It is not an effect binding and
+/// authorises nothing; `ancestors` is empty.
+#[cfg(windows)]
+pub fn observe_entry(path: &Path) -> io::Result<ObservedIdentity> {
+    one(path)
+}
+
+#[cfg(not(windows))]
+pub fn observe_entry(_: &Path) -> io::Result<ObservedIdentity> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Windows handle identity is unavailable on this platform",
+    ))
+}
+
 #[cfg(windows)]
 fn ancestry(path: &Path) -> io::Result<Vec<ObjectKey>> {
     let mut paths: Vec<_> = path
