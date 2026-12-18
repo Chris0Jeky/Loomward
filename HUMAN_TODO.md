@@ -4,6 +4,14 @@ Only actions an agent cannot safely complete belong here: accounts, agreements, 
 spending, real-machine permissions, or a material product choice. Agents check an item off only
 when completion is directly verified; never infer a human decision.
 
+## Owner inbox
+
+Generated from the agent-hq decision inbox, the only source for these items. Answer in the estate cockpit or in chat; agents regenerate the list with `py -3 scripts/decisions.py render --write <this file> --repo <id>` in agent-hq, never by hand.
+
+<!-- owner-inbox:begin (generated from agent-hq decisions; do not edit) -->
+No open owner decisions in the agent-hq inbox for this repository.
+<!-- owner-inbox:end -->
+
 ## Open now (2026-11-13; details in each item below)
 
 - **q-19** (owner action): dismiss Dependabot alert 1 as not reachable; measured still `open` on 2026-11-13.
