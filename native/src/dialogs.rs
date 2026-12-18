@@ -306,11 +306,17 @@ pub fn disclosure_text(s: &DisclosureSummary) -> String {
 
 fn disclosure_page(s: &DisclosureSummary, start: usize, end: usize) -> String {
     let fields: Vec<String> = s.fields.iter().map(wire).collect();
+    // The legacy ID is kept on the wire; name the actual destination in the prompt.
+    let recipient_id = wire(&s.recipient);
+    let recipient = match recipient_id.as_str() {
+        "codex_cli_gpt_6_1_sol" => "OpenAI via Codex CLI",
+        id => id,
+    };
     let mut t = String::new();
     let _ = writeln!(
         t,
         "Recipient: {} (model {}, reasoning {})",
-        wire(&s.recipient),
+        recipient,
         wire(&s.model),
         wire(&s.reasoning_effort)
     );
