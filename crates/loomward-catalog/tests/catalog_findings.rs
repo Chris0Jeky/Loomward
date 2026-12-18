@@ -678,12 +678,48 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
             "a finished, empty folder is zero: {field}"
         );
     }
+    // Aggregate repair clears coverage; the finished scan still established the empty folder.
+    db.execute("UPDATE dir SET sub_complete=0 WHERE name='hollow'", [])
+        .unwrap();
+    let nodes = slice(NodeKey::Atlas, Basis::Logical, 0.0);
+    assert_eq!(named(&nodes, "hollow")["files"], 0);
     // Folded into "other", the two folders are still not a counted zero.
     let folded = slice(NodeKey::Dir(second), Basis::Logical, 0.1);
     let other = folded.iter().find(|n| n["kind"] == "other").unwrap();
     for field in TOTALS {
         assert!(other[field].is_null(), "{field}: {other}");
     }
+    // A folder known to be empty folds into a counted zero, though a skipped entry beside it
+    // leaves their parent partial.
+    let (grant, fourth) = root(&c, 8);
+    let scan = run(&c, grant);
+    c.writer()
+        .call(listing(
+            scan,
+            fourth,
+            vec![],
+            vec![entry("heavy", 9, 1), entry("vacant", 10, 1)],
+        ))
+        .unwrap();
+    for (name, files, skipped) in [
+        ("heavy", vec![Observation::file("nine.bin", 9, Some(9))], 1),
+        ("vacant", vec![], 0),
+    ] {
+        let dir: i64 = db
+            .query_row("SELECT id FROM dir WHERE name=?1", [name], |r| r.get(0))
+            .unwrap();
+        let WriteCommand::DirListing(mut l) = listing(scan, dir, files, vec![]) else {
+            unreachable!()
+        };
+        l.skipped = skipped;
+        c.writer().call(WriteCommand::DirListing(l)).unwrap();
+    }
+    finish(&c, scan);
+    let folded = slice(NodeKey::Dir(fourth), Basis::Logical, 0.1);
+    assert_eq!(folded[0]["coverage"], "partial", "{}", folded[0]);
+    let other = folded.iter().find(|n| n["kind"] == "other").unwrap();
+    assert_eq!(other["files"], 0, "{other}");
+    assert_eq!(other["size_bytes"], "0", "{other}");
     // What was counted stays a partial lower bound, up to the volume and the atlas.
     for kind in ["atlas", "volume"] {
         let node = nodes.iter().find(|n| n["kind"] == kind).unwrap();

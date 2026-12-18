@@ -133,8 +133,8 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
 
   const entryRow = (n: SynthNode, hint: boolean): EntryRow => ({
     node_id: n.id, kind: n.kind === 'file' ? 'file' : 'dir', name: n.name, extension: n.extension, ext_family: n.family,
-    logical_bytes: n.logical.toString(), allocated_bytes: n.allocated === null ? null : n.allocated.toString(),
-    files: n.kind === 'file' ? null : n.files, dirs: n.kind === 'file' ? null : n.dirs, modified_at: n.modified,
+    logical_bytes: totalled(n) ? n.logical.toString() : null, allocated_bytes: !totalled(n) || n.allocated === null ? null : n.allocated.toString(),
+    files: n.kind === 'file' || !totalled(n) ? null : n.files, dirs: n.kind === 'file' || !totalled(n) ? null : n.dirs, modified_at: n.modified,
     attributes: [], flags: n.coverage === 'denied' ? ['access_denied'] : [], coverage: n.coverage,
     location_hint: hint ? { text: pathOf(tree.nodes[n.parent]!), truncated: false } : null,
   });

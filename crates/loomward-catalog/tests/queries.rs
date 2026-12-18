@@ -725,6 +725,12 @@ fn live_overlay_requires_one_complete_arena_snapshot() {
     assert!(slice.live);
     assert!(!slice.complete);
     assert_eq!(slice.nodes[0].logical_bytes.as_deref(), Some("100"));
+    // A folder new in this run has only its live count: that is a total. Without one it is unknown.
+    let named = |name: &str| slice.nodes.iter().find(|n| n.name == name).unwrap();
+    assert_eq!(named("a").logical_bytes.as_deref(), Some("100"));
+    assert_eq!(named("a").files, Some(1));
+    assert_eq!(named("b").logical_bytes, None);
+    assert_eq!(named("b").files, None);
     validate("TreeSlice", serde_json::to_value(&slice).unwrap());
 }
 

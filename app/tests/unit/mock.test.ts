@@ -37,6 +37,13 @@ describe('mock transport', () => {
     expect(kids.reduce((s, k) => s + BigInt(k.logical_bytes ?? 0), 0n)).toBe(BigInt(result.nodes[di]!.logical_bytes!));
   });
 
+  it('gives a denied folder the same unknown totals in a slice and in node detail', async () => {
+    const c = client();
+    const denied = (await slice(c)).result.nodes.find((n) => n.coverage === 'denied' && n.files === null)!;
+    const { row } = (await c.call('node.inspect', { node_id: denied.node_id })).result;
+    expect([row.files, row.dirs, row.logical_bytes, row.allocated_bytes]).toEqual([null, null, null, null]);
+  });
+
   it('honours max_nodes and flags truncation', async () => {
     const { result } = await slice(client(), 100);
     expect(result.nodes).toHaveLength(100);

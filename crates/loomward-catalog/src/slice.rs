@@ -43,6 +43,13 @@ fn virtual_row(key: NodeKey, name: String) -> Raw {
         empty_established: true,
     }
 }
+/// A live count establishes totals for a folder the store has none for yet (#1159).
+fn overlay_totals(row: &mut Raw, live: &Totals) {
+    row.totals = live.clone();
+    if row.state == "unknown" && (live.files > 0 || live.complete) {
+        row.state = "partial".into();
+    }
+}
 fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
     parent.totals.logical = add(parent.totals.logical, child.totals.logical)?;
     parent.totals.allocated = add(parent.totals.allocated, child.totals.allocated)?;
@@ -115,7 +122,7 @@ fn slice(
         for (id, volume) in root_ids {
             let mut root = get(conn, NodeKey::Dir(id))?;
             if let Some(t) = overlay.get(&id) {
-                root.totals = t.clone();
+                overlay_totals(&mut root, t);
             }
             let key = volume.map(NodeKey::Volume).unwrap_or(NodeKey::Atlas);
             virtual_children.entry(key).or_default().push(root.clone());
@@ -153,7 +160,7 @@ fn slice(
     };
     if let NodeKey::Dir(id) = anchor.key {
         if let Some(t) = overlay.get(&id) {
-            anchor.totals = t.clone();
+            overlay_totals(&mut anchor, t);
         }
     }
     let root_revs = if anchor.grant != 0 {
@@ -197,7 +204,7 @@ fn slice(
             for child in children {
                 if let NodeKey::Dir(id) = child.key {
                     if let Some(t) = overlay.get(&id) {
-                        child.totals = t.clone();
+                        overlay_totals(child, t);
                     }
                 }
             }
@@ -245,7 +252,7 @@ fn slice(
         for child in &mut children {
             if let NodeKey::Dir(id) = child.key {
                 if let Some(t) = overlay.get(&id) {
-                    child.totals = t.clone();
+                    overlay_totals(child, t);
                 }
             }
         }
@@ -266,9 +273,20 @@ fn slice(
         if !parent.live && children.iter().any(|r| !r.valid) {
             return Err(Error::RepairRequired);
         }
+        // `direct` read every child when it stopped short of its limit.
+        let limit = if parent.live {
+            remaining.min(2000)
+        } else {
+            remaining
+        };
+        let all_read = !matches!(parent.row.key, NodeKey::Dir(_)) || children.len() < limit;
+        let unestablished = |rows: &[Raw]| rows.iter().filter(|r| !r.totals_known()).count();
+        let before = unestablished(&children);
         children.retain(|r| r.size(req.basis) as f64 >= req.min_share * anchor_size as f64);
         // Reserve a slot for other before spending the bounded query result.
         children.truncate(remaining - 1);
+        // An empty "other" is established when everything folded into it is.
+        let folded_known = all_read && before == unestablished(&children);
         let parent_depth = parent.depth;
         let parent_live = parent.live;
         let parent_row = parent.row.clone();
@@ -346,7 +364,7 @@ fn slice(
             other.totals = remainder;
             other.grant = parent_row.grant;
             other.state = parent_row.state;
-            other.empty_established = parent_row.empty_established;
+            other.empty_established = parent_row.empty_established || folded_known;
             let i = nodes.len();
             nodes.push(Node {
                 row: other,

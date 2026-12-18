@@ -842,7 +842,7 @@ export interface SliceNode {
   size_unknown_files: Count;
   logical_bytes: NullableBytes;
   allocated_bytes: NullableBytes;
-  /** Null when this node's totals were never established (never listed, or an interrupted traversal that counted no file): unknown, not empty (#1159). size_bytes, logical_bytes, allocated_bytes, dirs and child_count are then null too. */
+  /** Null when this node's totals were never established (never listed, or an interrupted traversal that counted no file): unknown, not empty (#1159). size_bytes, logical_bytes, allocated_bytes, dirs and child_count are then null too. An excluded entry carries 0: left out by rule, not known to be empty. */
   files: NullableCount;
   dirs: NullableCount;
   child_count: NullableCount;
