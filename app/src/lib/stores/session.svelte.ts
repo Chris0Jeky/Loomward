@@ -104,7 +104,7 @@ class Session {
       this.connectionEpoch++;
       this.epoch++;
     } catch (e) {
-      this.markUnavailable(e instanceof Error ? e.message : 'engine not reachable', true);
+      if (!this.streamFailed) this.markUnavailable(e instanceof Error ? e.message : 'engine not reachable', true);
       return;
     } finally {
       this.busy = false;

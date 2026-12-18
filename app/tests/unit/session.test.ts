@@ -72,6 +72,18 @@ describe('session stream state', () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 
+  it('keeps the terminal failure when the in-flight hello then rejects', async () => {
+    let fail!: (e: unknown) => void;
+    internals.client = { call: () => new Promise((_, rej) => (fail = rej)) };
+    internals.transport = { subscribe: vi.fn() };
+    session.state = 'unavailable';
+    const pending = internals.connect();
+    internals.onStreamState('failed', 'the engine sent an event that is not JSON');
+    fail(new TransportError('engine not reachable'));
+    await pending;
+    expect(session.reason).toMatch(/^Live updates stopped.*Reload the page/);
+  });
+
   it('shows a terminal stream failure with its reason and does not schedule a retry', () => {
     vi.useFakeTimers();
     try {
