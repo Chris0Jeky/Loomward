@@ -12,16 +12,17 @@ Generated from the agent-hq decision inbox, the only source for these items. Ans
 No open owner decisions in the agent-hq inbox for this repository.
 <!-- owner-inbox:end -->
 
-## Open now (2026-11-13; details in each item below)
+## Open now (re-measured 2026-12-18; details in each item below)
 
-- **q-19** (owner action): dismiss Dependabot alert 1 as not reachable; measured still `open` on 2026-11-13.
+- **q-19** (owner action): dismiss Dependabot alert 1 as not reachable; measured still `open` on 2026-12-18.
 - **q-22** (owner action): connect CLA Assistant and read `CLA.md` before the first outside contribution.
 - **q-45** (owner actions): install the preview and nightly; FAT/exFAT stick and real-picker tests; the diagnostic
   bundle save and overwrite witness (#437). Its CLA and Dependabot lines are q-22 and q-19.
 - **q-47**: not yet asked (elevated helper launch model, Everything results outside the grants, the Store privacy
   page). Three questions took their recorded defaults on expiry (2026-10-25); the owner can reopen any of them.
 - **q-23, q-28, q-30** (owner actions): trademark register hand-search; Microsoft Store account and a code-signing
-  certificate; the updater signing key as a repository secret.
+  certificate; the updater signing key as a repository secret (none set on 2026-12-18; the nightly
+  watchdog, #1217, records each nightly as unsigned-as-expected until it is).
 - **q-39**: the daily-use readiness bar (docs/45) is met only when every line carries pass evidence.
 - **q-5**: answered; waits on the teacher broker's enforcement canaries, then the `sensitive_data` overlay.
 - **q-6**: not yet needed (an elevated firewall rule when LW-111 reaches it).
