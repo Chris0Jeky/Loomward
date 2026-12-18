@@ -684,17 +684,40 @@ pub(crate) fn open_readonly_child(
 }
 
 /// Read at most `cap` bytes from one regular, no-recall, no-follow shortcut child.
+/// The open and the read run under the watchdog: one that stalls past [`OPERATION_BUDGET`] (a
+/// held oplock break, a stuck filter) is interrupted and returns [`std::io::ErrorKind::TimedOut`].
 #[cfg(feature = "shortcut-read")]
 pub fn read_capped_regular_file(
     parent: &File,
     name: &[u16],
     cap: usize,
 ) -> std::io::Result<Vec<u8>> {
-    read_capped_regular_file_with(parent, name, cap, || {})
+    read_capped_regular_file_with(parent, name, cap, &IoCancellation::default(), || {})
 }
 
 #[cfg(feature = "shortcut-read")]
 fn read_capped_regular_file_with(
+    parent: &File,
+    name: &[u16],
+    cap: usize,
+    cancel: &IoCancellation,
+    after_open: impl FnOnce(),
+) -> std::io::Result<Vec<u8>> {
+    let io = cancel.register().map_err(readonly_error)?;
+    let busy = busy();
+    let result = read_capped(parent, name, cap, after_open);
+    drop(busy);
+    if io.timed_out() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            "shortcut read exceeded its time budget",
+        ));
+    }
+    result
+}
+
+#[cfg(feature = "shortcut-read")]
+fn read_capped(
     parent: &File,
     name: &[u16],
     cap: usize,
@@ -2305,6 +2328,34 @@ mod cancellation_tests {
         .is_err());
     }
 
+    /// A read that stalls (here a stuck synchronous call where the read runs) is interrupted
+    /// by the watchdog and reported as a timeout instead of hanging the caller.
+    #[cfg(feature = "shortcut-read")]
+    #[test]
+    fn a_stalled_shortcut_read_times_out_instead_of_hanging() {
+        let (_temp, parent, name) = shortcut_fixture();
+        if skip_elevated_test() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let error = read_capped_regular_file_with(
+            &parent,
+            &name,
+            8,
+            &IoCancellation::with_budget(Duration::from_millis(200)),
+            || {
+                let _ = block_like_a_stuck_open::<()>();
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(
+            read_capped_regular_file(&parent, &name, 8).unwrap(),
+            b"original"
+        );
+    }
+
     #[cfg(feature = "shortcut-read")]
     #[test]
     fn reader_uses_final_pinned_handle_after_leaf_swap() {
@@ -2316,12 +2367,13 @@ mod cancellation_tests {
         }
         let path = temp.path().join("synthetic.lnk");
         let mut swapped = false;
-        let bytes = read_capped_regular_file_with(&parent, &name, 8, || {
-            std::fs::rename(&path, temp.path().join("moved.lnk")).unwrap();
-            std::fs::write(&path, b"replaced").unwrap();
-            swapped = true;
-        })
-        .unwrap();
+        let bytes =
+            read_capped_regular_file_with(&parent, &name, 8, &IoCancellation::default(), || {
+                std::fs::rename(&path, temp.path().join("moved.lnk")).unwrap();
+                std::fs::write(&path, b"replaced").unwrap();
+                swapped = true;
+            })
+            .unwrap();
         assert!(swapped);
         assert_eq!(bytes, b"original");
     }

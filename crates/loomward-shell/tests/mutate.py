@@ -74,7 +74,7 @@ CASES.extend([
     (case_guard, windows_native, "        OBJ_CASE_INSENSITIVE,", "        0,"),
     (case_guard, windows_native, "share, asynchronous, 0)", "share, asynchronous, OBJ_CASE_INSENSITIVE)"),
     (cap_test, windows_native, "open_readonly_child(parent, name, false)", "open_readonly_child(parent, name, true)"),
-    (cap_test, windows_native, "    read_capped_regular_file_with(parent, name, cap, || {})", "    read_capped_regular_file_with(parent, name, cap.max(8), || {})"),
+    (cap_test, windows_native, "    read_capped_regular_file_with(parent, name, cap, &IoCancellation::default(), || {})", "    read_capped_regular_file_with(parent, name, cap.max(8), &IoCancellation::default(), || {})"),
     ("windows_shortcut_paths_ignore_user_text_case", "shortcuts.rs", "Ok(_) => MetadataState::Present", "Ok(_) => MetadataState::Missing"),
     ("source_has_no_execution_com_initialisation_or_library_loading", "../tests/support/native.rs", "use super::*;", "// ShellExecuteExW\nuse super::*;"),
 ])
