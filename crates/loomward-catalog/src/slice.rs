@@ -448,11 +448,11 @@ fn flatten(
         }
     };
     let known = r.totals_known();
-    let child_count = if matches!(r.key, NodeKey::File(_) | NodeKey::Other(_)) {
-        Some(0)
-    } else if !n.children.is_empty() {
+    let child_count = if !known || !n.children.is_empty() {
         None
-    } else if known && r.totals.dirs == 0 {
+    } else if matches!(r.key, NodeKey::File(_) | NodeKey::Other(_)) {
+        Some(0)
+    } else if r.totals.dirs == 0 {
         Some(r.totals.files)
     } else {
         None

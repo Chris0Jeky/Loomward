@@ -575,7 +575,7 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
     let temp = tempfile::tempdir().unwrap();
     let c = Catalog::open(temp.path(), "synthetic").unwrap();
     c.writer().set_bulk_first_scan(false);
-    let slice = |anchor, basis| {
+    let slice = |anchor, basis, min_share| {
         let slice = c
             .reader()
             .unwrap()
@@ -583,7 +583,7 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
                 anchor,
                 depth: 4,
                 max_nodes: 64,
-                min_share: 0.0,
+                min_share,
                 basis,
                 include_files: true,
             })
@@ -616,7 +616,7 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
         .unwrap();
     end(&c, scan, "partial");
     for basis in [Basis::Logical, Basis::Allocated] {
-        let nodes = slice(NodeKey::Atlas, basis);
+        let nodes = slice(NodeKey::Atlas, basis, 0.0);
         assert!(nodes.iter().any(|n| n["kind"] == "volume"), "{nodes:?}");
         assert!(nodes.iter().any(|n| n["name"] == "unvisited"), "{nodes:?}");
         for node in &nodes {
@@ -645,14 +645,45 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
         .call(listing(scan, empty, vec![], vec![]))
         .unwrap();
     end(&c, scan, "partial");
-    let nodes = slice(NodeKey::Atlas, Basis::Logical);
-    for field in TOTALS {
-        assert!(named(&nodes, "later")[field].is_null(), "{field}");
+    // The third was read to the end and holds one empty folder.
+    let (grant, third) = root(&c, 6);
+    let scan = run(&c, grant);
+    c.writer()
+        .call(listing(scan, third, vec![], vec![entry("hollow", 7, 1)]))
+        .unwrap();
+    let hollow: i64 = db
+        .query_row("SELECT id FROM dir WHERE name='hollow'", [], |r| r.get(0))
+        .unwrap();
+    c.writer()
+        .call(listing(scan, hollow, vec![], vec![]))
+        .unwrap();
+    finish(&c, scan);
+    let nodes = slice(NodeKey::Atlas, Basis::Logical, 0.0);
+    // Only a finished run establishes an empty folder, so in the partial one both stay unknown.
+    for name in ["later", "empty"] {
+        for field in TOTALS {
+            assert!(named(&nodes, name)[field].is_null(), "{name} {field}");
+        }
     }
-    let empty = named(&nodes, "empty");
-    assert_eq!(empty["files"], 0, "an opened, empty folder is zero");
-    assert_eq!(empty["size_bytes"], "0");
-    assert_eq!(empty["child_count"], 0);
+    let hollow = named(&nodes, "hollow");
+    for field in ["files", "dirs", "child_count"] {
+        assert_eq!(
+            hollow[field], 0,
+            "a finished, empty folder is zero: {field}"
+        );
+    }
+    for field in ["size_bytes", "logical_bytes", "allocated_bytes"] {
+        assert_eq!(
+            hollow[field], "0",
+            "a finished, empty folder is zero: {field}"
+        );
+    }
+    // Folded into "other", the two folders are still not a counted zero.
+    let folded = slice(NodeKey::Dir(second), Basis::Logical, 0.1);
+    let other = folded.iter().find(|n| n["kind"] == "other").unwrap();
+    for field in TOTALS {
+        assert!(other[field].is_null(), "{field}: {other}");
+    }
     // What was counted stays a partial lower bound, up to the volume and the atlas.
     for kind in ["atlas", "volume"] {
         let node = nodes.iter().find(|n| n["kind"] == kind).unwrap();
