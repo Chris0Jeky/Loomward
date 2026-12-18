@@ -125,8 +125,18 @@ fn root_path(root: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err("scan root must be a directory".into());
     }
+    // Invariant 2: a real-disk scan takes an explicit folder, never a whole volume (#1182; the CLI
+    // is the agent-facing surface, and only the owner's own desktop picker may grant a volume root).
+    if path.parent().is_none() {
+        return Err("scan root must not be a volume root: name a folder on it".into());
+    }
     Ok(path)
 }
+
+/// Largest `max_entries` one scan accepts.
+pub const MAX_SCAN_ENTRIES: usize = 200_000;
+/// Deepest `max_depth` one scan accepts.
+pub const MAX_SCAN_DEPTH: usize = 256;
 
 pub fn scan(root: &Path, max_entries: usize, max_depth: usize) -> Result<Value, String> {
     scan_with_probe(root, max_entries, max_depth, None)
@@ -139,8 +149,11 @@ pub fn scan_with_probe(
     max_depth: usize,
     probe: Option<Probe<'_>>,
 ) -> Result<Value, String> {
-    if !(1..=200_000).contains(&max_entries) || max_depth > 256 {
-        return Err("invalid scan bounds".into());
+    if !(1..=MAX_SCAN_ENTRIES).contains(&max_entries) || max_depth > MAX_SCAN_DEPTH {
+        // Name the bounds: they were only in the source (#1182).
+        return Err(format!(
+            "invalid scan bounds: MAX_ENTRIES must be 1 to {MAX_SCAN_ENTRIES} and depth at most {MAX_SCAN_DEPTH}"
+        ));
     }
     let root = root_path(root)?;
     let start = Instant::now();
@@ -412,6 +425,26 @@ mod tests {
         let p = t.path().join("a");
         fs::write(&p, b"a").unwrap();
         assert!(scan(&p, 10, 64).is_err());
+    }
+
+    #[test]
+    fn scan_refuses_a_volume_root_and_names_its_bounds() {
+        let volume = std::env::temp_dir()
+            .ancestors()
+            .last()
+            .unwrap()
+            .to_path_buf();
+        let refused = scan(&volume, 1, 0).unwrap_err();
+        assert!(refused.contains("volume root"), "{refused}");
+        let folder = std::env::temp_dir();
+        let bounds = scan(&folder, MAX_SCAN_ENTRIES + 1, 1).unwrap_err();
+        assert!(
+            bounds.contains("1 to 200000") && bounds.contains("at most 256"),
+            "{bounds}"
+        );
+        assert!(scan(&folder, 1, MAX_SCAN_DEPTH + 1)
+            .unwrap_err()
+            .contains("invalid scan bounds"));
     }
     #[test]
     fn no_implicit_content_reads() {
