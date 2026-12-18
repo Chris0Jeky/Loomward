@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read-only cross-vendor lens (law 2g) on BASE...HEAD, defaulting to origin/main. GPT-6.3 Astra low by
+# Read-only cross-vendor lens (law 3g) on BASE...HEAD, defaulting to origin/main. GPT-6.3 Astra low by
 # default; LENS_EFFORT=high on a seam that keeps the review pair at any size; LENS_MODEL=terra
 # LENS_EFFORT=high when Astra wrote the change or is unavailable. It adds to the fresh-context review.
 set -uo pipefail

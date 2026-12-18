@@ -9,7 +9,7 @@ The estate's `~/.claude/tools/codex_safe.sh` and `estate_merge.py` remain machin
 - `wait.sh <lane>...` wakes when **any** named lane finishes and prints all statuses.
 - `review.sh <PR> <worktree> [BASE]` runs the read-only cross-vendor lens on `BASE...HEAD` (`origin/main` by
   default): Astra low, `LENS_EFFORT=high` on a seam that keeps the pair, `LENS_MODEL=terra LENS_EFFORT=high`
-  when Astra wrote the change. Law 2g sizes the review: about 15 non-test lines with green checks and a
+  when Astra wrote the change. Law 3g sizes the review: about 15 non-test lines with green checks and a
   regression test need none, up to about 50 get the fresh-context review alone, above that both; a change to a
   protected path (`.github/`, `.agent-harness/`, `AGENTS.md`, a gate) keeps both at any size and an
   `estate_gate.py attest` record before `estate_merge.py` accepts it.
@@ -45,7 +45,7 @@ bash scripts/lanes/mkwt.sh example tooling/example
 bash scripts/lanes/queue.sh example
 bash scripts/lanes/wait.sh example
 bash scripts/lanes/review.sh 123 "$LW_HOME/wt/example"
-# Plus the fresh-context review law 2g's size asks for; triage both on the PR before queueing:
+# Plus the fresh-context review law 3g's size asks for; triage both on the PR before queueing:
 printf '123 %s example\n' "$(git -C "$LW_HOME/wt/example" rev-parse HEAD)" >> "$LW_HOME/mergeq.txt"
 # Run from the coordinator checkout, outside the example worktree:
 py -3 scripts/lanes/merge_queue.py
