@@ -720,6 +720,41 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
     let other = folded.iter().find(|n| n["kind"] == "other").unwrap();
     assert_eq!(other["files"], 0, "{other}");
     assert_eq!(other["size_bytes"], "0", "{other}");
+    // Folders beyond the node budget were not read for the slice, so nothing vouches for them.
+    let (grant, fifth) = root(&c, 11);
+    let scan = run(&c, grant);
+    let wide = (0..17).map(|i| entry(&format!("wide{i:02}"), 20 + i, 1));
+    c.writer()
+        .call(listing(scan, fifth, vec![], wide.collect()))
+        .unwrap();
+    let wide: Vec<i64> = db
+        .prepare("SELECT id FROM dir WHERE name LIKE 'wide%' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for dir in &wide[..15] {
+        c.writer()
+            .call(listing(scan, *dir, vec![], vec![]))
+            .unwrap();
+    }
+    finish(&c, scan);
+    let bounded = c
+        .reader()
+        .unwrap()
+        .slice(&SliceRequest {
+            anchor: NodeKey::Dir(fifth),
+            depth: 1,
+            max_nodes: 16,
+            min_share: 0.0,
+            basis: Basis::Logical,
+            include_files: true,
+        })
+        .unwrap();
+    assert_eq!(bounded.nodes[1].files, Some(0), "read and empty");
+    let other = bounded.nodes.iter().find(|n| n.kind == "other").unwrap();
+    assert_eq!(other.files, None);
     // What was counted stays a partial lower bound, up to the volume and the atlas.
     for kind in ["atlas", "volume"] {
         let node = nodes.iter().find(|n| n["kind"] == kind).unwrap();

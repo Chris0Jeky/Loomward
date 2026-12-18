@@ -372,8 +372,9 @@ Rules:
   that counted no file under it) carries null `size_bytes`, `logical_bytes`, `allocated_bytes`, `files`, `dirs` and
   `child_count`: unknown, never zero. A completed traversal that found nothing is 0. Volume, atlas and `other`
   rows follow the same rule for what they sum; once a file is counted, the sum is a lower bound and `coverage`
-  says `partial`. An excluded entry is left out of every sum by rule, so it carries 0 with `coverage: excluded`:
-  nothing counted, not a claim that it is empty. `tree.children`, `search.query` and `node.inspect` rows, and the
+  says `partial`. An excluded entry is left out of its parent's sums by rule. An excluded
+  folder carries 0 with `coverage: excluded`: nothing counted, not a claim that it is empty. An excluded file keeps
+  its own observed size. `tree.children`, `search.query` and `node.inspect` rows, and the
   folder rows of `changes.new_since`, decide it the same way.
 - A page that stops on its work budget returns the items found so far, `budget_hit: true`, and a cursor that
   resumes the scan after the last examined row (not the last returned row).

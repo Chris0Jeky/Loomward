@@ -273,13 +273,10 @@ fn slice(
         if !parent.live && children.iter().any(|r| !r.valid) {
             return Err(Error::RepairRequired);
         }
-        // `direct` read every child when it stopped short of its limit.
-        let limit = if parent.live {
-            remaining.min(2000)
-        } else {
-            remaining
-        };
-        let all_read = !matches!(parent.row.key, NodeKey::Dir(_)) || children.len() < limit;
+        // `direct` read every child when it stopped short of its limit. A live run may know of
+        // children not committed yet.
+        let all_read = !matches!(parent.row.key, NodeKey::Dir(_))
+            || (!parent.live && children.len() < remaining);
         let unestablished = |rows: &[Raw]| rows.iter().filter(|r| !r.totals_known()).count();
         let before = unestablished(&children);
         children.retain(|r| r.size(req.basis) as f64 >= req.min_share * anchor_size as f64);
