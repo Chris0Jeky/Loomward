@@ -1,11 +1,11 @@
 {
   "project": "Loomward",
   "schema_version": 2,
-  "as_of": "2026-11-13",
+  "as_of": "2026-12-18",
   "version": "0.3.0-dev",
   "base_commit": "5ae1d9d813dad1839fcfe05126e1811456c9d260",
   "branch": "main",
-  "phase": "Lane-tooling wave 2026-11-13: main fixed (#1162) and toolchain pinned (#1161); dogfood fixes #1165-#1167, #1172 and lane-tooling fixes #1164, #1171 reviewed and queued in the serial merge queue; C8 remains closed",
+  "phase": "Flagship wave 2026-12-18: SSE poison frames terminal (#1216), nightly watchdog (#1217) and release retries (#1222), stale grant roots skipped (#1218), CLI scan bounds and volume-root refusal (#1219), review/merge gate on law 2g (#1221); C8 remains closed",
   "read_first": [
     "AGENTS.md",
     "docs/16-implementation-status.md (latest dated section only)",
@@ -128,8 +128,6 @@
     "#1158: items 1 and 3 (owner scan.start still starves under ingestion despite pre-emption and the idempotency cache: reproduce), items 4-5; #1165 adds per-root pacing (item 2)",
     "#1159: item 3 (why a scan ended partial needs a contracts/v3 field) and the #1167 review gaps (bulk rows bypass empty_established/totals_known)",
     "#1156: re-measure reclaim.plan on the real multi-million catalogue after #1172; root advice dropped on a mid-walk cut; selection after a cut",
-    "#1170: grant refusal wording in app, native picker and CLI after #1166",
-    "#1168 (sandbox loses .cargo-build-lock), #1169 (8.3 test contract; lane lw1169 parked)",
     "#120 / LW-101: required W0-B cold-cache and strategy/thread/volume measurements; keep in_progress despite completed strategy promotion",
     "#787: remaining wedged-worker pins, retiring-watch hint coverage and sustained-load churn",
     "#414: actual durable-service 10M qualification, a new continuous 72-hour pass, required effect power-cut/restore evidence and owner UX acceptance",

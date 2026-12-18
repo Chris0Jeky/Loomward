@@ -863,3 +863,29 @@ Local proof: the driver ran fmt, clippy `-D warnings` and the touched crates' te
 each PR). Host-load failures that also fail on unmodified main and pass alone: the freshness/f3 family
 (`tests.rs` restart and catch-up tests) and the `tree.slice` repair race. No full workspace qualification was
 rerun; the 5 November section's counts stay the latest full qualification.
+
+## Flagship wave, 18 December 2026
+
+The owner made Loomward a flagship for the next month (estate recon of 18 December). This wave took the recon's
+verified items: the live-update stream, the nightly channel's alarm, the review and merge gate, and stale truth
+sources. Two owner rules from the same day shaped it: outside money, merges, deploys, permissions and secrets, a
+fallback fails open with an alarm; every loop's output lands in a tracked signal. No capability, safety gate or
+invariant opened; **C8 remains closed**.
+
+| Change | PR |
+|---|---|
+| The app's event stream ends on a poison frame (an oversized, non-JSON or non-envelope frame) instead of refetching it forever from the same `Last-Event-ID`. Three poisons at one resume point make the stream `failed`: the shell shows "Live updates stopped", with no retry loop. A well-formed event of an unknown name is skipped. | #1216 |
+| A daily nightly watchdog (`scripts/nightly_watchdog.py`, `nightly-watchdog.yml`) checks that `nightly` follows `main`, that its assets, checksums and updater manifest agree, and whether it is signed. It opens or updates one tracked issue and closes it when healthy; a failed measurement is itself a finding. | #1217 |
+| `loomward-serve` skips a grant root that is missing or unreadable, with a warning, instead of refusing to start; every other refusal still stops it. | #1218 |
+| The CLI scan names its bounds and refuses a volume root (invariant 2; q-4). | #1219 |
+| The review and merge gate follows law 2g: `review.sh` is the cross-vendor lens (Astra low by default), the merge queue leaves the aging floor to `estate_merge.py` and names the merging session; `tier.json` refreshed. | #1221 |
+| The nightly retries each delete-then-create release step (three tries, a warning per failure). | #1222 |
+| This checkpoint: README's views and Ask rows, CONTRIBUTING's stale "pending" line, HUMAN_TODO's "Open now" re-measured, and `tests/test_truth_sources.py`, which fails when CHECKPOINT's `as_of` lags this file's newest section or README miscounts the views. | this PR |
+
+Reviews followed law 2g by size and seam; protected paths (`.github/`, `.agent-harness/`, `AGENTS.md`) carry the
+escalated review attested on the PR. Evidence is in each PR.
+
+Open follow-ups: #1159's slice rows and `new_since` can still show an unestablished 0 (the fix makes `SliceNode`
+totals nullable: a contracts/v3 change across protocol, catalog and app); #1158, #1156 and the measurement issues
+(#120, #414, #787, #24, #101, #1121, #1129) are unchanged. The q-30 updater key and q-19 alert dismissal stay with the
+owner.
