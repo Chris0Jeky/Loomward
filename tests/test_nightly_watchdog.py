@@ -1,0 +1,180 @@
+"""scripts/nightly_watchdog.py: freshness, completeness and signedness of the nightly channel (q-30, q-31, q-33)."""
+
+import copy
+import datetime as dt
+import importlib.util
+import json
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+_spec = importlib.util.spec_from_file_location("nightly_watchdog", ROOT / "scripts" / "nightly_watchdog.py")
+wd = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(wd)
+
+REPO = "example/Loomward"
+INST = "Loomward_0.3.0-nightly.20261218.490_x64-setup.exe"
+PREV = "Loomward_0.3.0-nightly.20261213.486_x64-setup.exe"
+H1, H2 = "a" * 64, "b" * 64
+
+
+def release(sha, installer, digest, signed=False, tag="nightly"):
+    assets = [{"name": installer, "digest": f"sha256:{digest}", "state": "uploaded"},
+              {"name": wd.SUMS, "digest": None, "state": "uploaded"}]
+    texts = {wd.SUMS: f"{digest}  {installer}\n"}
+    if signed:
+        url = f"https://github.com/{REPO}/releases/download/{tag}/{installer}"
+        texts["latest.json"] = json.dumps({"version": "v", "platforms": {t: {"signature": "SIG", "url": url} for t in wd.TARGETS}})
+        texts[installer + ".sig"] = "SIG\n"
+        assets += [{"name": "latest.json", "digest": None, "state": "uploaded"},
+                   {"name": installer + ".sig", "digest": None, "state": "uploaded"}]
+    return {"sha": sha, "published_at": "2026-12-18T15:14:47Z", "name": "Loomward x (unsigned nightly)",
+            "assets": assets, "texts": texts}
+
+
+def healthy(signed=False):
+    return {
+        "now": "2026-12-18T16:00:00+00:00",
+        "main": {"sha": "m" * 40, "date": "2026-12-18T14:00:00Z", "ci": "success"},
+        "releases": {"nightly": release("n" * 40, INST, H1, signed),
+                     "nightly-previous": release("p" * 40, PREV, H2, signed, tag="nightly-previous")},
+        "compare": {"status": "identical", "ahead_by": 0, "oldest_missing": None},
+        "previous_compare": "ahead",
+    }
+
+
+def codes(facts, expect_signed=False, grace=24.0, half=False):
+    findings, _ = wd.check(facts, expect_signed, grace, half, REPO)
+    return sorted({c for c, _ in findings})
+
+
+class Check(unittest.TestCase):
+    def test_healthy_unsigned_channel_is_quiet_and_reports_signedness(self):
+        findings, summary = wd.check(healthy(), False, 24.0, False, REPO)
+        self.assertEqual(findings, [])
+        self.assertIn("updater-signed: no (expected: no, key not configured (q-30))", summary)
+
+    def test_healthy_signed_channel(self):
+        self.assertEqual(codes(healthy(signed=True), expect_signed=True), [])
+
+    def test_stale_only_past_the_grace_period(self):
+        f = healthy()
+        f["compare"] = {"status": "ahead", "ahead_by": 3, "oldest_missing": "2026-12-17T10:00:00Z"}  # 30 h ago
+        self.assertEqual(codes(f), ["nightly_stale"])
+        self.assertEqual(codes(f, grace=48), [])
+        f["compare"]["oldest_missing"] = None  # cannot tell how long: an alarm, not a pass
+        self.assertEqual(codes(f, grace=48), ["nightly_stale"])
+
+    def test_missing_nightly_and_missing_previous(self):
+        f = healthy()
+        f["releases"]["nightly"] = None
+        self.assertEqual(codes(f), ["nightly_missing"])
+        f = healthy()
+        f["releases"]["nightly-previous"] = None
+        self.assertEqual(codes(f), ["previous_missing"])
+
+    def test_nightly_off_main_and_previous_not_older(self):
+        for status in ("behind", "diverged"):
+            f = healthy()
+            f["compare"]["status"] = status
+            self.assertEqual(codes(f), ["nightly_not_on_main"])
+        f = healthy()
+        f["previous_compare"] = "behind"
+        self.assertEqual(codes(f), ["previous_not_older"])
+
+    def test_installer_and_checksums(self):
+        f = healthy()
+        f["releases"]["nightly"]["texts"][wd.SUMS] = f"{H2}  {INST}\n"
+        self.assertEqual(codes(f), ["nightly_checksums_mismatch"])
+        f["releases"]["nightly"]["texts"][wd.SUMS] = f"{H1}  other.exe\n"
+        self.assertEqual(codes(f), ["nightly_checksums_mismatch"])
+        del f["releases"]["nightly"]["texts"][wd.SUMS]
+        self.assertEqual(codes(f), ["nightly_checksums_missing"])
+        f = healthy()
+        f["releases"]["nightly"]["assets"] = [a for a in f["releases"]["nightly"]["assets"] if a["name"] != INST]
+        self.assertEqual(codes(f), ["nightly_installer"])
+        f = healthy()
+        f["releases"]["nightly"]["assets"][0]["state"] = "starter"
+        self.assertEqual(codes(f), ["nightly_upload_incomplete"])
+
+    def test_lost_signature_when_the_key_is_configured(self):
+        f = healthy(signed=True)
+        rel = f["releases"]["nightly"]
+        del rel["texts"]["latest.json"]
+        self.assertEqual(codes(f, expect_signed=True), ["nightly_unsigned"])
+
+    def test_a_manifest_that_exists_must_match_its_release(self):
+        for mutate in (
+            lambda r: r["texts"].__setitem__(INST + ".sig", "OTHER"),
+            lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace("/nightly/", "/nightly-previous/")),
+            lambda r: r["texts"].__setitem__("latest.json", "{not json"),
+            lambda r: r["texts"].__setitem__("latest.json", json.dumps({"platforms": {}})),
+        ):
+            f = healthy(signed=True)
+            mutate(f["releases"]["nightly"])
+            # Checked whether or not signing is expected: a broken manifest misleads updaters either way.
+            self.assertEqual(codes(f, expect_signed=False), ["nightly_manifest"])
+
+    def test_half_configured_key_is_an_alarm(self):
+        self.assertEqual(codes(healthy(), half=True), ["signing_half_configured"])
+
+    def test_issue_actions(self):
+        self.assertEqual(wd.issue_action(None, [("x", "y")]), "create")
+        self.assertEqual(wd.issue_action({"number": 1}, [("x", "y")]), "update")
+        self.assertEqual(wd.issue_action({"number": 1}, []), "close")
+        self.assertEqual(wd.issue_action(None, []), "none")
+
+    def test_rendered_codes_round_trip(self):
+        body = wd.render([("nightly_stale", "m"), ("previous_missing", "n")], ["s"], None)
+        self.assertEqual(wd._codes_in(body), {"nightly_stale", "previous_missing"})
+        self.assertTrue(body.startswith("**Alarm**"))
+
+
+class Gather(unittest.TestCase):
+    """Reads the GitHub API shapes the watchdog depends on, with canned responses."""
+
+    def api_for(self, overrides=None):
+        rel = lambda tag, inst, aid: {"name": f"{tag} title", "published_at": "2026-12-18T15:14:47Z", "assets": [
+            {"id": aid, "name": inst, "digest": f"sha256:{H1}", "state": "uploaded"},
+            {"id": aid + 1, "name": wd.SUMS, "digest": "sha256:x", "state": "uploaded"}]}
+        table = {
+            f"repos/{REPO}/commits/main": {"sha": "m" * 40, "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}},
+            f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={'m' * 40}&per_page=1": {"workflow_runs": [{"conclusion": "success"}]},
+            f"repos/{REPO}/releases/tags/nightly": rel("nightly", INST, 10),
+            f"repos/{REPO}/git/ref/tags/nightly": {"object": {"type": "commit", "sha": "n" * 40}},
+            f"repos/{REPO}/releases/tags/nightly-previous": rel("nightly-previous", PREV, 20),
+            f"repos/{REPO}/git/ref/tags/nightly-previous": {"object": {"type": "tag", "sha": "t" * 40}},
+            f"repos/{REPO}/git/tags/{'t' * 40}": {"object": {"type": "commit", "sha": "p" * 40}},
+            f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}": {"status": "ahead", "ahead_by": 2, "commits": [
+                {"commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}, {"commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}]},
+            f"repos/{REPO}/compare/{'p' * 40}...{'n' * 40}": {"status": "ahead"},
+        }
+        table.update(overrides or {})
+        downloads = {11: f"{H1}  {INST}\n", 21: f"{H1}  {PREV}\n"}
+        return (lambda p: copy.deepcopy(table[p])), (lambda i: downloads[i])
+
+    def test_gathers_and_checks_a_lagging_channel(self):
+        api, dl = self.api_for()
+        facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+        self.assertEqual(facts["releases"]["nightly-previous"]["sha"], "p" * 40)  # annotated tag dereferenced
+        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 2, "oldest_missing": "2026-12-18T12:00:00Z"})
+        self.assertEqual(facts["main"]["ci"], "success")
+        findings, summary = wd.check(facts, False, 24.0, False, REPO)
+        self.assertEqual(findings, [])
+        self.assertIn("nightly is 2 commit(s) behind main; the oldest has waited 4.0 h", summary)
+        self.assertEqual(codes(facts, grace=3), ["nightly_stale"])
+
+    def test_a_missing_release_is_a_fact_not_a_crash(self):
+        api, dl = self.api_for({f"repos/{REPO}/releases/tags/nightly": None, f"repos/{REPO}/git/ref/tags/nightly": None})
+        facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+        self.assertIsNone(facts["releases"]["nightly"])
+        self.assertEqual(codes(facts), ["nightly_missing"])
+
+    def test_an_unmeasurable_main_raises(self):
+        api, dl = self.api_for({f"repos/{REPO}/commits/main": None})
+        with self.assertRaises(wd.MeasureError):
+            wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+
+
+if __name__ == "__main__":
+    unittest.main()

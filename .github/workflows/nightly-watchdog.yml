@@ -1,0 +1,36 @@
+name: nightly-watchdog
+# Daily measurement of the rolling nightly (HUMAN_TODO q-30, q-31, q-33): nightly.yml publishes only
+# after a green CI run for a push to main, so a stalled, half-published or unsigned channel would
+# otherwise look like a quiet one. Fails open with an alarm (owner, 2026-12-18): it gates nothing,
+# fails this run and keeps one tracked issue open until the channel is healthy again.
+# Logic and local dry run: scripts/nightly_watchdog.py.
+on:
+  schedule:
+    - cron: '23 6 * * *' # daily, clear of the nightly's usual publication window
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nightly-watchdog
+  cancel-in-progress: false
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # releases, tags, compare and the checkout
+      actions: read # the CI conclusion for main's head, shown with a stale alarm
+      issues: write # the one tracked watchdog issue
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Measure the nightly channel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Whether the secret exists, never its value; the script pairs it with the public key in native/tauri.conf.json.
+          SIGNING_SECRET_SET: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          args=(--repo "$GITHUB_REPOSITORY" --issue)
+          if [ "$SIGNING_SECRET_SET" = true ]; then args+=(--signing-secret-set); fi
+          python3 scripts/nightly_watchdog.py "${args[@]}"
