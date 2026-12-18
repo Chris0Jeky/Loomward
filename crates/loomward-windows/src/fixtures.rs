@@ -614,6 +614,7 @@ fn control(path: &Path, code: u32, input: &[u8]) -> io::Result<()> {
     control_with(path, code, input, GENERIC_READ | GENERIC_WRITE)
 }
 
+#[cfg(windows)]
 fn control_with(path: &Path, code: u32, input: &[u8], access: u32) -> io::Result<()> {
     use windows_sys::Win32::{Storage::FileSystem::*, System::IO::DeviceIoControl};
     let handle = crate::win::open(
@@ -648,12 +649,14 @@ pub(crate) fn junction(path: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Turns an existing empty directory into a junction to `target`.
+#[cfg(windows)]
 pub(crate) fn junction_in_place(path: &Path, target: &Path) -> io::Result<()> {
     use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
     junction_in_place_with(path, target, GENERIC_READ | GENERIC_WRITE)
 }
 
 /// [`junction_in_place`] through a handle opened with only `access`.
+#[cfg(windows)]
 pub(crate) fn junction_in_place_with(path: &Path, target: &Path, access: u32) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let target = fs::canonicalize(target)?;

@@ -1836,6 +1836,7 @@ impl NativeSource {
         // An empty leaf can become a junction in place, with no rename for the pins to deny, and
         // the by-path open then follows it. The search handle now holds whatever the path
         // resolved to, so the leaf must still be a plain directory before anything is emitted.
+        // Known limit: a junction set before the open and removed before this check is missed.
         if directory_attributes(pins.last().unwrap()).is_err() {
             return ListOutcome::Incomplete(IncompleteReason::Io(ERROR_FILE_INVALID as i32));
         }
