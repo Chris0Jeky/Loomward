@@ -46,7 +46,7 @@ def decide(facts):
         return "wait", "CI pending or absent"
     if not any((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in facts["checks"]):
         return "park", "no successful check (estate_merge treats all-skipped CI as absent)"
-    # The aging floor (law 2f, with its small-change exemption) is estate_merge.py's: it measures the
+    # The aging floor (law 3f, with its small-change exemption) is estate_merge.py's: it measures the
     # push time and refuses a young head, which this queue logs as a wait and retries next pass.
     return "merge", "reviewed head, current main, green CI"
 

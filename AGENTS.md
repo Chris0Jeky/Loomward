@@ -96,7 +96,7 @@ q-20 to q-46 (12 Oct), q-47 onwards dated in place.
   low-level specialist for Windows internals such as USN or Hyper-V); mechanical fixtures and named checks go to the
   quick-mechanical tier or a Muse recipe; review goes to the review gate. Models and effort: the
   `model-effort-routing` skill.
-- Merge only a green head that is up to date with `main` and has law 2g's review for its size and seams
+- Merge only a green head that is up to date with `main` and has law 3g's review for its size and seams
   (`scripts/lanes/review.sh` is the cross-vendor lens), with a merge commit (never squash). Merge through
   `~/.claude/tools/estate_merge.py` (`scripts/lanes/merge_queue.py` calls it).
 - Lane report (last message, under 300 words): PR URL or "left uncommitted", commands run with pass/fail counts,
