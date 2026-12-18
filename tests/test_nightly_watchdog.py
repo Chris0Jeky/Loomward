@@ -98,6 +98,9 @@ class Check(unittest.TestCase):
         f["releases"]["nightly"]["assets"][0]["state"] = "starter"
         self.assertEqual(codes(f), ["nightly_upload_incomplete"])
         f = healthy()
+        f["releases"]["nightly"]["texts"][wd.SUMS] = f"{H2}  {INST}\n{H1}  {INST}\n"  # sha256sum --check would fail
+        self.assertEqual(codes(f), ["nightly_checksums_mismatch"])
+        f = healthy()
         f["releases"]["nightly"]["assets"][0]["digest"] = None  # cannot check the sums: an alarm, not a pass
         self.assertEqual(codes(f), ["nightly_digest_unknown"])
 
@@ -114,15 +117,33 @@ class Check(unittest.TestCase):
             lambda r: r["texts"].__setitem__("latest.json", "{not json"),
             lambda r: r["texts"].__setitem__("latest.json", json.dumps({"platforms": {}})),
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace("20261218.490", "20261217.1")),
+            lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"version": "0.3.0-nightly.20261218.490"', '"version": "0.3.0-nightly.20261218.49"')),
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"SIG"', "null")),  # no crash
         ):
             f = healthy(signed=True)
             mutate(f["releases"]["nightly"])
             # Checked whether or not signing is expected: a broken manifest misleads updaters either way.
             self.assertEqual(codes(f, expect_signed=False), ["nightly_manifest"])
+            _, summary = wd.check(f, False, 24.0, False, REPO)
+            self.assertIn("updater-signed: no", " ".join(summary))  # a manifest that fails is not "signed"
+
+    def test_an_unsigned_rollback_is_fine_once_signing_starts(self):
+        f = healthy(signed=True)
+        f["releases"]["nightly-previous"] = release("p" * 40, PREV, H2, False, tag="nightly-previous")
+        self.assertEqual(codes(f, expect_signed=True), [])
 
     def test_half_configured_key_is_an_alarm(self):
         self.assertEqual(codes(healthy(), half=True), ["signing_half_configured"])
+
+    def test_only_the_watchdogs_own_issue_is_managed(self):
+        title = wd.ISSUE_TITLE
+        stranger = {"number": 7, "title": title, "author": {"login": "someone-else"}}
+        bot = {"number": 8, "title": title, "author": {"login": "app/github-actions"}}
+        owner = {"number": 9, "title": title, "author": {"login": "Example"}}
+        self.assertIsNone(wd.own_issue([stranger], REPO))
+        self.assertEqual(wd.own_issue([stranger, bot], REPO), bot)
+        self.assertEqual(wd.own_issue([owner], REPO), owner)
+        self.assertIsNone(wd.own_issue([{"number": 1, "title": "other", "author": {"login": "app/github-actions"}}], REPO))
 
     def test_issue_actions(self):
         self.assertEqual(wd.issue_action(None, [("x", "y")]), "create")
@@ -183,7 +204,11 @@ class Gather(unittest.TestCase):
 
     def test_a_capped_compare_is_stale_not_healthy(self):
         # Past 250 commits main's head is not in the list, so the arrival time is unknown: alarm.
-        self.assertIsNone(wd._oldest_arrival([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40))
+        self.assertIsNone(wd._oldest_arrival([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40, 1))
+        # A list shorter than ahead_by may hold the head yet omit the oldest arrival: unknown too.
+        head = {"sha": "m" * 40, "parents": [{"sha": "x" * 40}], "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}
+        self.assertIsNone(wd._oldest_arrival([head], "m" * 40, 300))
+        self.assertEqual(wd._oldest_arrival([head], "m" * 40, 1), "2026-12-18T14:00:00Z")
 
     def test_an_unmeasurable_main_raises(self):
         api, dl = self.api_for({f"repos/{REPO}/commits/main": None})

@@ -87,17 +87,19 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         if not cmp:
             raise MeasureError("cannot compare the nightly with main")
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0),
-                            "oldest_missing": _oldest_arrival(cmp.get("commits") or [], main["sha"])}
+                            "oldest_missing": _oldest_arrival(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))}
         if previous and previous["sha"]:
             pc = api(f"repos/{repo}/compare/{previous['sha']}...{nightly['sha']}")
             facts["previous_compare"] = pc["status"] if pc else None
     return facts
 
 
-def _oldest_arrival(commits: list[dict], head: str) -> str | None:
+def _oldest_arrival(commits: list[dict], head: str, ahead_by: int | None = None) -> str | None:
     """When the oldest commit the nightly lacks reached main: the committer date of the oldest commit on
     main's first-parent chain (a merge or a direct push), not of a PR-branch commit that may be days older.
     None when the chain cannot be followed (the compare list is capped at 250 commits)."""
+    if not isinstance(ahead_by, int) or ahead_by > len(commits):
+        return None  # a truncated list may omit the oldest arrival: unknown, so an alarm
     by_sha = {c["sha"]: c for c in commits}
     sha, last = head, None
     while sha in by_sha:
@@ -126,21 +128,26 @@ def _check_release(tag: str, rel: dict, expect_signed: bool, repo: str) -> tuple
         out.append((f"{tag}_checksums_missing", f"`{tag}` has no {SUMS}"))
     elif len(installers) == 1:
         inst = installers[0]
-        listed = {m.group(2): m.group(1).lower() for m in re.finditer(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", sums, re.M)}
+        entries = [(m.group(2), m.group(1).lower()) for m in re.finditer(r"^([0-9a-fA-F]{64})\s+\*?(.+?)\s*$", sums, re.M)]
+        listed = dict(entries)
         digest = next(a["digest"] for a in rel["assets"] if a["name"] == inst)
-        if inst not in listed:
+        if [name for name, _ in entries].count(inst) > 1:
+            out.append((f"{tag}_checksums_mismatch", f"`{tag}` {SUMS} lists {inst} more than once"))
+        elif inst not in listed:
             out.append((f"{tag}_checksums_mismatch", f"`{tag}` {SUMS} does not list {inst}"))
         elif not (digest and digest.startswith("sha256:")):
             out.append((f"{tag}_digest_unknown", f"`{tag}` installer has no sha256 digest from GitHub to check {SUMS} against"))
         elif digest[7:].lower() != listed[inst]:
             out.append((f"{tag}_checksums_mismatch", f"`{tag}` {SUMS} disagrees with the uploaded installer's digest"))
     manifest = rel["texts"].get("latest.json")
-    signed = manifest is not None
+    signed = False
     if manifest is None:
         if expect_signed:
             out.append((f"{tag}_unsigned", f"`{tag}` has no updater manifest (latest.json) although the updater key is configured"))
     else:
-        out.extend(_check_manifest(tag, manifest, rel, installers, repo))
+        problems = _check_manifest(tag, manifest, rel, installers, repo)
+        out.extend(problems)
+        signed = not problems  # a manifest that does not check out is not a signed release
     return out, signed
 
 
@@ -153,7 +160,8 @@ def _check_manifest(tag: str, manifest: str, rel: dict, installers: list[str], r
         return [(code, f"`{tag}` latest.json is not a readable updater manifest")]
     out = []
     version = doc.get("version") if isinstance(doc, dict) else None
-    if not isinstance(version, str) or not version or version not in (rel.get("name") or ""):
+    # A whole word of the title ("Loomward <version> (... nightly)"), so run 49 never passes for run 490.
+    if not isinstance(version, str) or not version or version not in (rel.get("name") or "").split():
         out.append((code, f"`{tag}` latest.json version {version!r} is not this release's version"))
     sigs = [t for n, t in rel["texts"].items() if n.endswith(".sig")]
     sig = sigs[0].strip() if len(sigs) == 1 else None
@@ -214,7 +222,9 @@ def check(facts: dict, expect_signed: bool, grace_hours: float, half_configured:
     if not previous:
         findings.append(("previous_missing", "there is no `nightly-previous` release: the one-download rollback is gone"))
     else:
-        f, _ = _check_release("nightly-previous", previous, expect_signed, repo)
+        # The rollback may predate signing (the first signed nightly rotates an unsigned one here): a manifest it
+        # has is still checked, but its absence is not an alarm.
+        f, _ = _check_release("nightly-previous", previous, False, repo)
         findings += f
         pc = facts.get("previous_compare")
         if nightly and pc != "ahead":  # the publisher never rotates a build onto its own commit
@@ -265,10 +275,18 @@ def _download(repo: str) -> Callable[[int], str]:
     return lambda asset_id: _gh("api", f"repos/{repo}/releases/assets/{asset_id}", "-H", "Accept: application/octet-stream")
 
 
+def own_issue(issues: list[dict], repo: str) -> dict | None:
+    """The watchdog's open issue: its title, opened by the workflow's bot or the repository owner. Anyone can open
+    an issue with the same title in a public repository; the watchdog never edits or closes theirs."""
+    trusted = {"github-actions", "app/github-actions", repo.split("/")[0].lower()}
+    return next((i for i in issues if i.get("title") == ISSUE_TITLE
+                 and str((i.get("author") or {}).get("login", "")).lower() in trusted), None)
+
+
 def report_issue(repo: str, findings: list[tuple[str, str]], body: str) -> str:
     # A plain listing, not --search: the search index can lag a just-created issue and breed duplicates.
-    found = json.loads(_gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500", "--json", "number,title,body"))
-    open_issue = next((i for i in found if i["title"] == ISSUE_TITLE), None)
+    found = json.loads(_gh("issue", "list", "--repo", repo, "--state", "open", "--limit", "500", "--json", "number,title,body,author"))
+    open_issue = own_issue(found, repo)
     action = issue_action(open_issue, findings)
     if action == "create":
         _gh("issue", "create", "--repo", repo, "--title", ISSUE_TITLE, "--body-file", "-", stdin=body)
