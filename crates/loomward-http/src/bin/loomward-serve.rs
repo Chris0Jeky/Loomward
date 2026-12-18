@@ -102,8 +102,14 @@ fn service(args: &Args) -> Result<Started, String> {
     }
     let state_dir = args.state_dir.clone().expect("checked by parse");
     paths::prospective_dir(&state_dir)?;
-    // The canonical roots the rules approved are exactly the roots the service grants (#146).
-    let roots = paths::validate_roots(&args.grant_roots, Some(&state_dir))?;
+    // The canonical roots the rules approved are exactly the roots the service grants (#146). A
+    // missing root is skipped with an alarm, not fatal: one stale grant must not take the rest
+    // down (#1181); a misused root still refuses startup.
+    let (roots, skipped) =
+        paths::validate_roots_skipping_missing(&args.grant_roots, Some(&state_dir))?;
+    for line in &skipped {
+        eprintln!("loomward-serve: warning: {line}");
+    }
     let count = roots.len();
     let s = Service::open_with_static(
         Config {
@@ -117,7 +123,14 @@ fn service(args: &Args) -> Result<Started, String> {
     )?;
     Ok((
         Arc::new(s),
-        format!("engine service; {count} grant root(s) granted"),
+        if skipped.is_empty() {
+            format!("engine service; {count} grant root(s) granted")
+        } else {
+            format!(
+                "engine service; {count} grant root(s) granted, {} skipped as missing (see the warnings above)",
+                skipped.len()
+            )
+        },
         roots,
     ))
 }
