@@ -227,10 +227,11 @@ def merger_args(actor, runtime, session):
     (--session) belongs to a named session: never pair it with the default identity."""
     if (actor is None) != (runtime is None):
         raise ValueError("--actor and --runtime name one session: give both or neither")
-    if session and actor is None:
-        raise ValueError("--session needs --actor and --runtime: a receipt belongs to a named session")
+    if session is not None and (not session.strip() or actor is None):
+        # Given at all (even empty, as an unset launcher variable gives it), it must be a receipt for a named session.
+        raise ValueError("--session needs a non-empty receipt and --actor and --runtime")
     merger = DEFAULT_MERGER if actor is None else ("--actor", actor, "--runtime", runtime)
-    return merger + (("--session", session) if session else ())
+    return merger + (("--session", session) if session is not None else ())
 
 
 def main():

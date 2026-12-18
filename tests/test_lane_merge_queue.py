@@ -226,8 +226,15 @@ class MergeTeardownTests(unittest.TestCase):
         for actor, runtime in (("agent:gpt-6.3-astra", None), (None, "codex")):
             with self.subTest(actor=actor, runtime=runtime), self.assertRaises(ValueError):
                 queue.merger_args(actor, runtime, None)
-        with self.assertRaises(ValueError):  # a receipt never rides on the default (Opus) identity
-            queue.merger_args(None, None, "s-1")
+        for actor, runtime, session in ((None, None, "s-1"), (None, None, ""), ("agent:gpt-6.3-astra", "codex", " ")):
+            with self.subTest(session=session), self.assertRaises(ValueError):  # never the default (Opus) identity
+                queue.merger_args(actor, runtime, session)
+
+    def test_main_refuses_an_empty_session(self):
+        with mock.patch.object(sys, "argv", ["merge_queue.py", "--once", "--session="]), \
+                mock.patch.object(queue, "one_pass") as one_pass, self.assertRaises(SystemExit):
+            queue.main()
+        one_pass.assert_not_called()
 
     def test_main_forwards_the_named_identity(self):
         argv = ["merge_queue.py", "--once", "--actor", "agent:gpt-6.3-astra", "--runtime", "codex", "--session", "s-1"]
