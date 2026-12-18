@@ -46,9 +46,14 @@ def decide(facts):
         return "wait", "CI pending or absent"
     if not any((c.get("conclusion") or c.get("state")) == "SUCCESS" for c in facts["checks"]):
         return "park", "no successful check (estate_merge treats all-skipped CI as absent)"
-    if facts["observed_seconds"] < 180:
-        return "wait", "head observed for less than 180 s"
-    return "merge", "reviewed head, current main, green CI, observed for at least 180 s"
+    # The aging floor (law 2f, with its small-change exemption) is estate_merge.py's: it measures the
+    # push time and refuses a young head, which this queue logs as a wait and retries next pass.
+    return "merge", "reviewed head, current main, green CI"
+
+
+# Who merges: the session running the queue, which estate_merge.py journals and checks on its impact
+# ladder (a ladder model also needs --session naming its launcher's receipt).
+DEFAULT_MERGER = ("--actor", "agent:claude-opus-5-5", "--runtime", "claude")
 
 
 def run(repo, *args, check=True, env=None, timeout=120):
@@ -111,14 +116,6 @@ def gather(repo, slug, reviewed, info):
     return facts
 
 
-def observe(seen, pr, head, now):
-    """Return a new observation and its age; never use a commit timestamp."""
-    previous = seen.get(pr, {})
-    if previous.get("head") != head:
-        previous = {"head": head, "first_seen": now}
-    return previous, max(0, now - previous["first_seen"])
-
-
 def log(pr, action, reason, dry_run):
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     print(f"{stamp} #{pr} {'dry-run ' if dry_run else ''}{action}: {reason}", flush=True)
@@ -135,7 +132,7 @@ def pop(queue, first):
         stream.truncate()
 
 
-def one_pass(repo, home, slug, dry_run):
+def one_pass(repo, home, slug, dry_run, merger=DEFAULT_MERGER):
     queue = home / "mergeq.txt"
     first = ""
     pr = "-"
@@ -157,23 +154,11 @@ def one_pass(repo, home, slug, dry_run):
             action, reason = "park", "invalid lane: expected [A-Za-z0-9_-]+"
         else:
             reviewed = reviewed.lower()
-            seen_file = home / "mergeq.seen.json"
-            seen = json.loads(seen_file.read_text(encoding="utf-8")) if seen_file.exists() else {}
             info = json.loads(run(repo, "gh", "pr", "view", pr, "--repo", slug, "--json",
                                   "state,mergeStateStatus,headRefOid,headRefName,statusCheckRollup,baseRefName,isDraft").stdout)
-            age = 0
-            if info["state"] == "OPEN":
-                head = info["headRefOid"]
-                if not re.fullmatch(r"[0-9a-f]{40}", head):
-                    raise ValueError("invalid remote head SHA")
-                # When a head was first seen is an observation, not an effect: dry runs record it too.
-                observation, age = observe(seen, pr, head, time.time())
-                seen[pr] = observation
-                temporary = seen_file.with_suffix(".json.tmp")
-                temporary.write_text(json.dumps(seen) + "\n", encoding="utf-8")
-                temporary.replace(seen_file)
+            if info["state"] == "OPEN" and not re.fullmatch(r"[0-9a-f]{40}", info["headRefOid"]):
+                raise ValueError("invalid remote head SHA")
             facts = gather(repo, slug, reviewed, info)
-            facts["observed_seconds"] = age
             action, reason = decide(facts)
             if action == "merge":
                 # Narrow the race with a moving main: re-compare just before the call. estate_merge.py
@@ -183,7 +168,7 @@ def one_pass(repo, home, slug, dry_run):
                     action, reason = "update", "main moved during the pass"
         if action == "merge":
             args = ["py", "-3", str(Path.home() / ".claude/tools/estate_merge.py"), slug, pr,
-                    "--head", facts["head"], "--actor", "agent:claude-opus-5-5", "--runtime", "claude"]
+                    "--head", facts["head"], *merger]
             if dry_run:
                 args.append("--dry-run")
             run(repo, *args)
@@ -237,16 +222,35 @@ def one_pass(repo, home, slug, dry_run):
         log(pr, "wait", " ".join(str(exc).splitlines()), dry_run)
 
 
+def merger_args(actor, runtime, session):
+    """The merging session's identity: actor and runtime are one claim, so name both or neither. A launcher receipt
+    (--session) belongs to a named session: never pair it with the default identity."""
+    if (actor is None) != (runtime is None):
+        raise ValueError("--actor and --runtime name one session: give both or neither")
+    if session is not None and (not session.strip() or actor is None):
+        # Given at all (even empty, as an unset launcher variable gives it), it must be a receipt for a named session.
+        raise ValueError("--session needs a non-empty receipt and --actor and --runtime")
+    merger = DEFAULT_MERGER if actor is None else ("--actor", actor, "--runtime", runtime)
+    return merger + (("--session", session) if session is not None else ())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="run one pass")
-    parser.add_argument("--dry-run", action="store_true", help="decide and print; record observed heads; call the merge helper only with --dry-run; change nothing else")
+    parser.add_argument("--dry-run", action="store_true", help="decide and print; call the merge helper only with --dry-run; change nothing else")
+    parser.add_argument("--actor", help="estate_merge.py --actor, with --runtime (default agent:claude-opus-5-5 on claude)")
+    parser.add_argument("--runtime", help="estate_merge.py --runtime, with --actor")
+    parser.add_argument("--session", help="estate_merge.py --session: the launcher receipt a ladder model needs")
     args = parser.parse_args()
+    try:
+        merger = merger_args(args.actor, args.runtime, args.session)
+    except ValueError as exc:
+        parser.error(str(exc))
     repo = run(Path(__file__).resolve().parent, "git", "rev-parse", "--show-toplevel").stdout.strip()
     home = Path(os.environ.get("LW_HOME") or "C:/lw")
     slug = os.environ.get("LW_REPO_SLUG") or "Chris0Jeky/Loomward"
     while True:
-        one_pass(repo, home, slug, args.dry_run)
+        one_pass(repo, home, slug, args.dry_run, merger)
         if args.once:
             break
         time.sleep(240)

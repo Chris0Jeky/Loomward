@@ -7,8 +7,11 @@ export class TransportError extends Error {
   override name = 'TransportError';
 }
 
-/** Event stream state as seen by the shell: `closed` means the shell must show "unavailable". */
-export type StreamState = 'open' | 'closed';
+/**
+ * Event stream state as seen by the shell: `closed` means the shell must show "unavailable" while the
+ * transport reconnects; `failed` is terminal: the transport has stopped and will not reconnect.
+ */
+export type StreamState = 'open' | 'closed' | 'failed';
 
 export interface Transport {
   readonly mode: TransportMode;
@@ -17,7 +20,8 @@ export interface Transport {
   /** Starts an event stream; returns a stop function. `resume` continues after that point (semantics.md section 7). */
   subscribe(
     onEvent: (event: EventEnvelope) => void,
-    onState: (state: StreamState) => void,
+    /** `reason` says why a stream closed or failed, for display; absent when there is nothing to add. */
+    onState: (state: StreamState, reason?: string) => void,
     resume?: ResumePoint | null,
   ): () => void;
 }
@@ -96,10 +100,21 @@ export function asResponse(v: unknown, requestId: string): ResponseEnvelope {
   return v as unknown as ResponseEnvelope;
 }
 
-/** Shape check for an event envelope; returns null for anything that does not fit (frame is dropped). */
+/**
+ * A well-formed loomward/3 envelope naming an event this build does not know: a newer engine, not a
+ * corrupt stream, so it is skipped rather than treated as poison. Every other field must still fit.
+ */
+export function isUnknownEvent(v: unknown): boolean {
+  return isObject(v) && typeof v.event === 'string' && !EVENT_NAMES.has(v.event) && hasEnvelopeShape(v);
+}
+
+function hasEnvelopeShape(v: Record<string, unknown>): boolean {
+  return v.protocol === 'loomward/3' && Number.isSafeInteger(v.seq) && (v.seq as number) >= 0 && isObject(v.data) &&
+    typeof v.epoch === 'string' && v.epoch !== '';
+}
+
+/** Shape check for an event envelope; returns null for anything that does not fit. */
 export function asEvent(v: unknown): EventEnvelope | null {
-  if (!isObject(v) || v.protocol !== 'loomward/3' || typeof v.event !== 'string' || !EVENT_NAMES.has(v.event)) return null;
-  if (!Number.isSafeInteger(v.seq) || (v.seq as number) < 0 || !isObject(v.data)) return null;
-  if (typeof v.epoch !== 'string' || v.epoch === '') return null;
+  if (!isObject(v) || typeof v.event !== 'string' || !EVENT_NAMES.has(v.event) || !hasEnvelopeShape(v)) return null;
   return v as unknown as EventEnvelope;
 }
