@@ -223,9 +223,12 @@ def one_pass(repo, home, slug, dry_run, merger=DEFAULT_MERGER):
 
 
 def merger_args(actor, runtime, session):
-    """The merging session's identity: actor and runtime are one claim, so name both or neither."""
+    """The merging session's identity: actor and runtime are one claim, so name both or neither. A launcher receipt
+    (--session) belongs to a named session: never pair it with the default identity."""
     if (actor is None) != (runtime is None):
         raise ValueError("--actor and --runtime name one session: give both or neither")
+    if session and actor is None:
+        raise ValueError("--session needs --actor and --runtime: a receipt belongs to a named session")
     merger = DEFAULT_MERGER if actor is None else ("--actor", actor, "--runtime", runtime)
     return merger + (("--session", session) if session else ())
 

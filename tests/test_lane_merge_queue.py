@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -225,6 +226,17 @@ class MergeTeardownTests(unittest.TestCase):
         for actor, runtime in (("agent:gpt-6.3-astra", None), (None, "codex")):
             with self.subTest(actor=actor, runtime=runtime), self.assertRaises(ValueError):
                 queue.merger_args(actor, runtime, None)
+        with self.assertRaises(ValueError):  # a receipt never rides on the default (Opus) identity
+            queue.merger_args(None, None, "s-1")
+
+    def test_main_forwards_the_named_identity(self):
+        argv = ["merge_queue.py", "--once", "--actor", "agent:gpt-6.3-astra", "--runtime", "codex", "--session", "s-1"]
+        done = subprocess.CompletedProcess([], 0, stdout="C:/repo\n", stderr="")
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(queue, "run", return_value=done), \
+                mock.patch.object(queue, "one_pass") as one_pass:
+            queue.main()
+        self.assertEqual(one_pass.call_args.args[-1],
+                         ("--actor", "agent:gpt-6.3-astra", "--runtime", "codex", "--session", "s-1"))
 
     def test_two_fields_merge_without_teardown(self):
         self.file.write_text(f"123 {self.sha}\n", encoding="utf-8")
