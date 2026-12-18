@@ -879,11 +879,13 @@ invariant opened; **C8 remains closed**.
 | `loomward-serve` skips a grant root that is missing or unreadable, with a warning, instead of refusing to start; every other refusal still stops it. | #1218 |
 | The CLI scan names its bounds and refuses a volume root (invariant 2; q-4). | #1219 |
 | The review and merge gate follows law 2g: `review.sh` is the cross-vendor lens (Astra low by default), the merge queue leaves the aging floor to `estate_merge.py` and names the merging session; `tier.json` refreshed. | #1221 |
-| The nightly retries each delete-then-create release step (three tries, a warning per failure). | #1222 |
+| **Parked (review ceiling):** the nightly retries each release swap and publishes only once the old tag is confirmed gone. Each review round found a real gap; all are fixed at the head, and one escalated verification pass is owed. | #1222 |
 | This checkpoint: README's views and Ask rows, CONTRIBUTING's stale "pending" line, HUMAN_TODO's "Open now" re-measured, and `tests/test_truth_sources.py`, which fails when CHECKPOINT's `as_of` lags this file's newest section or README miscounts the views. | this PR |
 
-Reviews followed law 2g by size and seam; protected paths (`.github/`, `.agent-harness/`, `AGENTS.md`) carry the
-escalated review attested on the PR. Evidence is in each PR.
+Reviews followed law 2g by size and seam. Protected paths (`.github/`, `.agent-harness/`, `AGENTS.md`) took an
+escalated review (Sol high primary, Astra high lens), recorded by `estate_gate.py attest` before `estate_merge.py`
+accepted them. Merges waited on the serial up-to-date rule (about 40 minutes of CI each) and on Muse lane tick locks,
+which `estate_merge.py` retries. Evidence is in each PR.
 
 Closed since the last checkpoint: #1170 (completed); #1168 and #1169 were closed as not planned and moved to the
 local NOTICED log (owner decision 2026-12-18: one NOTICED channel), as were #1181, #1182 and #1149 (#1218 and #1219
