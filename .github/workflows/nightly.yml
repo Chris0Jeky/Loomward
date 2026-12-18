@@ -34,6 +34,44 @@ jobs:
         shell: bash
     env:
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      # Release helpers, eval'd by the two release steps. They live in the workflow, not the checkout: a rerun for
+      # an older main commit checks out code from before they existed (tests/test_with_retry.py runs this text).
+      # with_retry ATTEMPTS DELAY CMD...: run CMD until it succeeds, at most ATTEMPTS times, DELAY * attempt
+      # seconds apart, each failure a visible warning. swap_release TAG TARGET CREATE-ARGS...: delete TAG's
+      # release and tag, refuse to create while the old tag survives (create would reuse its commit), create it at
+      # TARGET, and fail unless the tag then points at TARGET. Retry the whole swap, so a partial release is
+      # deleted again.
+      RELEASE_HELPERS: |
+        with_retry() {
+          local attempts=$1 delay=$2 attempt=1 status
+          shift 2
+          while true; do
+            "$@" && return 0
+            status=$?
+            if [ "$attempt" -ge "$attempts" ]; then
+              echo "::error::$1 failed $attempt time(s), last status $status"
+              return "$status"
+            fi
+            echo "::warning::$1 failed (status $status, attempt $attempt of $attempts); retrying in $((delay * attempt)) s"
+            sleep "$((delay * attempt))"
+            attempt=$((attempt + 1))
+          done
+        }
+        swap_release() {
+          local tag=$1 target=$2 got lookup
+          shift 2
+          gh release delete "$tag" --repo "$R" --cleanup-tag --yes 2>/dev/null || true
+          gh api -X DELETE "repos/$R/git/refs/tags/$tag" >/dev/null 2>&1 || true
+          # Publish only on a confirmed absence (HTTP 404): a lookup that fails otherwise proves nothing.
+          if lookup=$(gh api "repos/$R/git/ref/tags/$tag" 2>&1); then
+            echo "::warning::$tag still exists after its deletion: not publishing onto its old commit"; return 1
+          elif ! grep -q "HTTP 404" <<<"$lookup"; then
+            echo "::warning::cannot confirm $tag is gone: not publishing"; return 1
+          fi
+          gh release create "$tag" "$@" --repo "$R" --target "$target" || return 1
+          got=$(gh api "repos/$R/git/ref/tags/$tag" --jq .object.sha) || return 1
+          [ "$got" = "$target" ] || { echo "::warning::$tag points at $got, not $target"; return 1; }
+        }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -97,8 +135,9 @@ jobs:
           fi
           gh release view nightly --repo "$R" --json body --jq .body > "$RUNNER_TEMP/prev-notes.md"
           title=$(gh release view nightly --repo "$R" --json name --jq .name)
-          gh release delete nightly-previous --repo "$R" --cleanup-tag --yes 2>/dev/null || true
-          gh release create nightly-previous prev/* --repo "$R" --target "$prev_sha" --prerelease --latest=false \
+          # Retry the whole swap: a transient API failure must not strand the release.
+          eval "$RELEASE_HELPERS"
+          with_retry 3 30 swap_release nightly-previous "$prev_sha" prev/* --prerelease --latest=false \
             --title "${title/ nightly/ previous nightly}" --notes-file "$RUNNER_TEMP/prev-notes.md"
       - name: Publish the nightly
         if: env.SKIP != 'true'
@@ -109,6 +148,8 @@ jobs:
           # Links point at the commit, not the moving tag.
           python scripts/release_meta.py notes --nightly --version "$VERSION" --ref "$SHA" --sha "$SHA" > "$RUNNER_TEMP/notes.md"
           # Delete and recreate rather than edit: the tag moves to $SHA and no asset of the old build stays.
-          gh release delete nightly --repo "$R" --cleanup-tag --yes 2>/dev/null || true
-          gh release create nightly release-assets/* --repo "$R" --target "$SHA" --prerelease --latest=false \
+          # Retried as a whole, so a transient failure in the window between the two does not leave the
+          # channel without a nightly until the next push (the watchdog alarms if it still does).
+          eval "$RELEASE_HELPERS"
+          with_retry 3 30 swap_release nightly "$SHA" release-assets/* --prerelease --latest=false \
             --title "Loomward $VERSION (unsigned nightly)" --notes-file "$RUNNER_TEMP/notes.md"
