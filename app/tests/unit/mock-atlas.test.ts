@@ -31,7 +31,7 @@ describe('mock slices for the atlas', () => {
     expect(after.nodes[0]?.allocated_bytes).toBe(beta.allocated_bytes);
     expect(after.nodes[0]?.size_unknown_files).toBe(beta.size_unknown_files);
     expect(after.nodes[0]?.files).toBe(beta.files);
-    expect(after.nodes[0]?.dirs).toBe(beta.dirs + 1);
+    expect(after.nodes[0]?.dirs).toBe(beta.dirs! + 1);
     expect(after.nodes[0]?.child_count).toBe(1);
     expect((await c.call('tree.children', { node_id: 'nd_0', sort: 'name_asc', basis: 'logical', limit: 100, cursor: null })).result.items.map(n => n.node_id)).toEqual([beta.node_id]);
     for (const node_id of [alpha.node_id, descendant.node_id]) {

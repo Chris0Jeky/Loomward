@@ -15,7 +15,7 @@
  *   sb.on('select' | 'hover' | 'drill' | 'back', handler) -> unsubscribe
  *   sb.rotateBy(rad)  sb.renderFrame()
  */
-import { buildTree, partition } from './layout.js';
+import { buildTree, partition, toNumber } from './layout.js';
 import { shade, selvedgeOf, warpOf, weftOf } from './colour.js';
 import { strokeStitch } from './weave.js';
 import { nodeInfo, zeroCounts } from './woven-treemap.js';
@@ -310,7 +310,7 @@ export function createSunburst(canvas, options) {
     while (ctx.measureText(name).width > r0 * 1.6 && name.length > 3) name = name.slice(0, -2) + '…';
     ctx.fillText(name, cx, cy - 9);
     ctx.font = palette.fontNum; ctx.fillStyle = palette.labelDim;
-    ctx.fillText(fmt(n.size), cx, cy + 10);
+    ctx.fillText(n.src && toNumber(n.src.size_bytes) === null ? 'size unknown' : fmt(n.size), cx, cy + 10);
     ctx.font = palette.fontSmall;
     let line = cy + 27;
     const z = zeroCounts(n);

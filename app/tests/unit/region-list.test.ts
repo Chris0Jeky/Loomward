@@ -28,6 +28,11 @@ describe('RegionList remainder', () => {
     expect(rest(html([root('100'), denied]))).toBe('Not in this slice unknown');
     expect(rest(html([root('100'), node({ node_id: 'a', size_bytes: '0', coverage: 'unscanned' })]))).toBe('Not in this slice unknown');
   });
+  it('reads a partial folder with no established totals as unknown, and an established zero as 0 B (#1159)', () => {
+    const size = (over: Record<string, unknown>) => /<span class="num size[^"]*">(.*?)<\/span>/s.exec(html([root('100'), node({ node_id: 'a', ...over })]))?.[1];
+    expect(size({ coverage: 'partial', size_bytes: null, logical_bytes: null, files: null, dirs: null, child_count: null })).toBe('unknown');
+    expect(size({ coverage: 'partial', size_bytes: '0' })).toBe('0 B');
+  });
   it('is unknown when the total itself is malformed and children exist', () => {
     expect(rest(html([root('bogus'), node({ node_id: 'a', size_bytes: '40' })]))).toBe('Not in this slice unknown');
   });
