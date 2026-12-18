@@ -1,6 +1,6 @@
 import { Client } from '../transport/client';
 import { buildTransport, chooseTransport, tokenFromHash, type Choice } from '../transport/select';
-import { TransportError, type Transport, type TransportMode } from '../transport/transport';
+import { TransportError, type StreamState, type Transport, type TransportMode } from '../transport/transport';
 import type { DatasetClass, EventEnvelope, SessionInfo, StreamHello } from '../contracts.gen';
 
 export type Connection = 'connecting' | 'connected' | 'unavailable';
@@ -109,12 +109,21 @@ class Session {
     // One stream for the page's life; the transport reconnects it, and a reopen re-verifies the session.
     this.stopStream ??= this.transport.subscribe(
       (ev) => this.onEvent(ev),
-      (s) => {
-        if (s === 'closed') {
-          if (this.state === 'connected') this.markUnavailable('event stream closed; reconnecting', false);
-        } else if (this.state !== 'connected') void this.connect();
-      },
+      (s, reason) => this.onStreamState(s, reason),
     );
+  }
+
+  /**
+   * `failed` is terminal: the transport gave up on a stream it cannot read, so the shell says so and
+   * stops; a reload subscribes afresh from the live point and refetches everything.
+   */
+  private onStreamState(s: StreamState, reason?: string): void {
+    if (s === 'failed') {
+      this.stopStream = null;
+      this.markUnavailable(`Live updates stopped: ${reason ?? 'the event stream failed'}. Reload the page to reconnect.`, false);
+    } else if (s === 'closed') {
+      if (this.state === 'connected') this.markUnavailable(reason ? `event stream closed (${reason}); reconnecting` : 'event stream closed; reconnecting', false);
+    } else if (this.state !== 'connected') void this.connect();
   }
 
   /** Resyncs (bumps `epoch`, so views refetch) on every signal that earlier data may be stale (semantics.md section 7). */

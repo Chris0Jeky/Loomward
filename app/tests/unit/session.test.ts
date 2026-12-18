@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { session } from '../../src/lib/stores/session.svelte';
 import type { EventEnvelope } from '../../src/lib/contracts.gen';
 
@@ -39,5 +39,32 @@ describe('session resync', () => {
     const before = session.epoch;
     feed(lagged(reason));
     expect(session.epoch).toBe(before + 1);
+  });
+});
+
+describe('session stream state', () => {
+  type Internals = { onStreamState(s: string, reason?: string): void; stopStream: (() => void) | null; retryTimer: unknown };
+  const internals = session as unknown as Internals;
+
+  it('shows a terminal stream failure with its reason and does not schedule a retry', () => {
+    vi.useFakeTimers();
+    try {
+      session.state = 'connected';
+      internals.stopStream = () => {};
+      internals.onStreamState('failed', 'the engine sent an event that is not JSON, 3 times at the same point in the stream');
+      expect(session.state).toBe('unavailable');
+      expect(session.reason).toMatch(/^Live updates stopped: the engine sent an event that is not JSON.*Reload the page/);
+      expect(internals.stopStream).toBeNull(); // a later connect subscribes afresh instead of reusing the dead stream
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the reason when a stream closes for an unreadable frame', () => {
+    session.state = 'connected';
+    internals.onStreamState('closed', 'event stream event too large');
+    expect(session.state).toBe('unavailable');
+    expect(session.reason).toBe('event stream closed (event stream event too large); reconnecting');
   });
 });
