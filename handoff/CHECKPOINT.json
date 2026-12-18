@@ -125,6 +125,7 @@
     "windows_performance_claim": false
   },
   "next_local_issues": [
+    "#1222 (parked): one escalated verification pass (Sol high + Astra high) on git diff 4fadc227 655f8327, then estate_gate attest and merge",
     "#1158: items 1 and 3 (owner scan.start still starves under ingestion despite pre-emption and the idempotency cache: reproduce), items 4-5; #1165 adds per-root pacing (item 2)",
     "#1159: item 3 (why a scan ended partial needs a contracts/v3 field) and the #1167 review gaps (bulk rows bypass empty_established/totals_known)",
     "#1156: re-measure reclaim.plan on the real multi-million catalogue after #1172; root advice dropped on a mid-walk cut; selection after a cut",
