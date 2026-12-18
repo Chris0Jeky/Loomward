@@ -610,14 +610,16 @@ fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
 
 #[cfg(windows)]
 fn control(path: &Path, code: u32, input: &[u8]) -> io::Result<()> {
-    use windows_sys::Win32::{
-        Foundation::{GENERIC_READ, GENERIC_WRITE},
-        Storage::FileSystem::*,
-        System::IO::DeviceIoControl,
-    };
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    control_with(path, code, input, GENERIC_READ | GENERIC_WRITE)
+}
+
+#[cfg(windows)]
+fn control_with(path: &Path, code: u32, input: &[u8], access: u32) -> io::Result<()> {
+    use windows_sys::Win32::{Storage::FileSystem::*, System::IO::DeviceIoControl};
     let handle = crate::win::open(
         path,
-        GENERIC_READ | GENERIC_WRITE,
+        access,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
     )?;
     let mut returned = 0;
@@ -642,8 +644,21 @@ fn control(path: &Path, code: u32, input: &[u8]) -> io::Result<()> {
 
 #[cfg(windows)]
 pub(crate) fn junction(path: &Path, target: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     fs::create_dir(path)?;
+    junction_in_place(path, target)
+}
+
+/// Turns an existing empty directory into a junction to `target`.
+#[cfg(windows)]
+pub(crate) fn junction_in_place(path: &Path, target: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    junction_in_place_with(path, target, GENERIC_READ | GENERIC_WRITE)
+}
+
+/// [`junction_in_place`] through a handle opened with only `access`.
+#[cfg(windows)]
+pub(crate) fn junction_in_place_with(path: &Path, target: &Path, access: u32) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
     let target = fs::canonicalize(target)?;
     let target = target.as_os_str().to_string_lossy();
     let normal = target.strip_prefix(r"\\?\").unwrap_or(&target);
@@ -672,9 +687,10 @@ pub(crate) fn junction(path: &Path, target: &Path) -> io::Result<()> {
     {
         buffer.extend_from_slice(&value.to_le_bytes());
     }
-    control(
+    control_with(
         path,
         windows_sys::Win32::System::Ioctl::FSCTL_SET_REPARSE_POINT,
         &buffer,
+        access,
     )
 }
