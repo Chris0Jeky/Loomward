@@ -222,15 +222,26 @@ def one_pass(repo, home, slug, dry_run, merger=DEFAULT_MERGER):
         log(pr, "wait", " ".join(str(exc).splitlines()), dry_run)
 
 
+def merger_args(actor, runtime, session):
+    """The merging session's identity: actor and runtime are one claim, so name both or neither."""
+    if (actor is None) != (runtime is None):
+        raise ValueError("--actor and --runtime name one session: give both or neither")
+    merger = DEFAULT_MERGER if actor is None else ("--actor", actor, "--runtime", runtime)
+    return merger + (("--session", session) if session else ())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="run one pass")
     parser.add_argument("--dry-run", action="store_true", help="decide and print; call the merge helper only with --dry-run; change nothing else")
-    parser.add_argument("--actor", default=DEFAULT_MERGER[1], help="estate_merge.py --actor: the merging session's model")
-    parser.add_argument("--runtime", default=DEFAULT_MERGER[3], help="estate_merge.py --runtime")
+    parser.add_argument("--actor", help="estate_merge.py --actor, with --runtime (default agent:claude-opus-5-5 on claude)")
+    parser.add_argument("--runtime", help="estate_merge.py --runtime, with --actor")
     parser.add_argument("--session", help="estate_merge.py --session: the launcher receipt a ladder model needs")
     args = parser.parse_args()
-    merger = ("--actor", args.actor, "--runtime", args.runtime) + (("--session", args.session) if args.session else ())
+    try:
+        merger = merger_args(args.actor, args.runtime, args.session)
+    except ValueError as exc:
+        parser.error(str(exc))
     repo = run(Path(__file__).resolve().parent, "git", "rev-parse", "--show-toplevel").stdout.strip()
     home = Path(os.environ.get("LW_HOME") or "C:/lw")
     slug = os.environ.get("LW_REPO_SLUG") or "Chris0Jeky/Loomward"

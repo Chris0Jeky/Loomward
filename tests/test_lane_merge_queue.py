@@ -218,6 +218,14 @@ class MergeTeardownTests(unittest.TestCase):
         self.assertEqual(merge[-len(merger):], merger)
         self.assertNotIn("agent:claude-opus-5-5", merge)
 
+    def test_merger_identity_is_both_or_neither(self):
+        self.assertEqual(queue.merger_args(None, None, None), queue.DEFAULT_MERGER)
+        self.assertEqual(queue.merger_args("agent:gpt-6.3-astra", "codex", "s-1"),
+                         ("--actor", "agent:gpt-6.3-astra", "--runtime", "codex", "--session", "s-1"))
+        for actor, runtime in (("agent:gpt-6.3-astra", None), (None, "codex")):
+            with self.subTest(actor=actor, runtime=runtime), self.assertRaises(ValueError):
+                queue.merger_args(actor, runtime, None)
+
     def test_two_fields_merge_without_teardown(self):
         self.file.write_text(f"123 {self.sha}\n", encoding="utf-8")
         self.one_pass()
