@@ -38,6 +38,7 @@ thread_local! {
     static OPEN_OPTIONS: std::cell::RefCell<Option<Vec<(u32, u32, u32)>>> = const { std::cell::RefCell::new(None) };
     static OPEN_ACCESSES: std::cell::RefCell<Option<Vec<u32>>> = const { std::cell::RefCell::new(None) };
     static CANCEL_BETWEEN_COMPONENTS: std::cell::RefCell<Option<IoCancellation>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_FIND: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
 }
 #[cfg(test)]
 pub(crate) fn record_open_accesses(run: impl FnOnce()) -> Vec<u32> {
@@ -1781,9 +1782,12 @@ impl NativeSource {
         path.truncate(n);
         let directory = std::path::PathBuf::from(std::ffi::OsString::from_wide(&path));
         // Find is path-based: pin and validate every ancestor while its search handle lives.
+        // The leaf pin asks for FILE_LIST_DIRECTORY: an attribute-only open takes no part in
+        // share-access checks, so only a data-access pin makes its missing FILE_SHARE_DELETE
+        // deny the rename that would let a junction take the leaf's path.
         let pins = match root_handles_mode(
             &directory,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             false,
             Some(&self.cancel),
@@ -1826,6 +1830,10 @@ impl NativeSource {
             return ListOutcome::Incomplete(reason);
         }
         path.extend([92, 42, 0]);
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_FIND.with_borrow_mut(Option::take) {
+            hook();
+        }
         let mut data: WIN32_FIND_DATAW = unsafe { zeroed() };
         let query = profile::ENUM_QUERY.start();
         let h = unsafe {
@@ -1848,6 +1856,13 @@ impl NativeSource {
             };
         }
         let _find = FindHandle(h);
+        // An empty leaf can become a junction in place, with no rename for the pins to deny, and
+        // the by-path open then follows it. The search handle now holds whatever the path
+        // resolved to, so the leaf must still be a plain directory before anything is emitted.
+        // Known limit: a junction set before the open and removed before this check is missed.
+        if directory_attributes(pins.last().unwrap()).is_err() {
+            return ListOutcome::Incomplete(IncompleteReason::Io(ERROR_FILE_INVALID as i32));
+        }
         loop {
             if self.cancel.is_cancelled() {
                 return ListOutcome::Incomplete(IncompleteReason::Cancelled);
@@ -2376,6 +2391,81 @@ mod cancellation_tests {
         std::fs::write(temp.path().join("file"), b"synthetic").unwrap();
         let (dir, _) = source.open_root(temp.path()).unwrap();
         Some((temp, source, dir))
+    }
+    /// A co-user who swaps the pinned leaf, or one of its ancestors, for a junction between the
+    /// pins and the by-path Find open must not get the junction target listed as the pinned
+    /// directory.
+    #[test]
+    fn find_never_lists_a_directory_swapped_in_after_the_pins() {
+        for case in ["leaf", "parent", "in place"] {
+            let temp = super::super::tests::canonical_tempdir();
+            if skip_elevated_test() {
+                return;
+            }
+            let root = temp.path().join("parent").join("inside");
+            let elsewhere = temp.path().join("elsewhere");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(elsewhere.join("inside")).unwrap();
+            std::fs::write(root.join("kept"), b"synthetic").unwrap();
+            std::fs::write(elsewhere.join("foreign"), b"synthetic").unwrap();
+            std::fs::write(elsewhere.join("inside").join("foreign"), b"synthetic").unwrap();
+            let source = NativeSource::with_strategy(Strategy::Find);
+            let (dir, _) = source.open_root(&root).unwrap();
+            let swapped = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let from = match case {
+                "parent" => temp.path().join("parent"),
+                _ => root.clone(),
+            };
+            let (result, to) = (swapped.clone(), temp.path().join("moved"));
+            BEFORE_FIND.with_borrow_mut(|hook| {
+                *hook = Some(Box::new(move || {
+                    let outcome = if case == "in place" {
+                        // A data-access writer, or failing that an attribute-only one.
+                        std::fs::remove_file(from.join("kept")).and_then(|()| {
+                            crate::fixtures::junction_in_place(&from, &elsewhere)
+                                .map(|()| "data access")
+                                .or_else(|_| {
+                                    crate::fixtures::junction_in_place_with(
+                                        &from,
+                                        &elsewhere,
+                                        FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                    )
+                                    .map(|()| "attribute-only access")
+                                })
+                        })
+                    } else {
+                        std::fs::rename(&from, &to)
+                            .and_then(|()| crate::fixtures::junction(&from, &elsewhere))
+                            .map(|()| "rename")
+                    };
+                    *result.borrow_mut() = Some(outcome.map_err(|e| e.to_string()));
+                }))
+            });
+            let mut names = Vec::new();
+            let outcome = source.list(&dir, &mut |entry| {
+                names.push(String::from_utf16_lossy(entry.name));
+                Flow::Continue
+            });
+            let swapped = swapped.borrow_mut().take().expect("the swap hook ran");
+            assert!(
+                !names.iter().any(|name| name == "foreign"),
+                "{case}: junction target listed as inside: swap {swapped:?}, {outcome:?}, {names:?}"
+            );
+            if case == "in place" {
+                // Share modes cannot deny an attribute-only writer (measured: it sets the
+                // junction under a pin that shares no write); the re-check refuses it.
+                eprintln!("in place: junction set by {swapped:?}");
+                assert_eq!(
+                    outcome,
+                    ListOutcome::Incomplete(IncompleteReason::Io(ERROR_FILE_INVALID as i32))
+                );
+                assert!(names.is_empty(), "{names:?}");
+            } else {
+                assert!(swapped.is_err(), "{case}: the pins allowed the swap");
+                assert_eq!(outcome, ListOutcome::Complete, "{case}");
+                assert_eq!(names, ["kept"], "{case}");
+            }
+        }
     }
     #[test]
     fn find_refuses_two_missing_identity_queries_before_emitting() {
