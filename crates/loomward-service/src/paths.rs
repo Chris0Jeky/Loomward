@@ -460,7 +460,7 @@ pub fn validate_roots(roots: &[PathBuf], state_dir: Option<&Path>) -> Result<Vec
 }
 
 /// [`validate_roots`] for a long-running server (#1181): a root that is missing (deleted, renamed,
-/// on an unplugged disk) or no longer a folder is skipped instead of refusing the whole list, so
+/// on an unplugged disk), unreadable (its metadata cannot be read) or no longer a folder is skipped instead of refusing the whole list, so
 /// one stale grant does not take the other roots down. It fails open with an alarm (owner,
 /// 2026-12-18): the skipped root is never granted, and one line per skipped root, by position and
 /// rule, is returned for the caller to report. Every other refusal (a fence, a volume root, the
@@ -490,7 +490,7 @@ fn validate_roots_inner(
         match check_root(root, state.as_deref(), &out, false) {
             Ok(canonical) => out.push(canonical),
             Err(Refusal::NotADirectory) if skip_missing => skipped.push(format!(
-                "grant root #{} skipped: {} (missing or not a folder); the other roots are served",
+                "grant root #{} skipped: {} (missing, unreadable or not a folder); the other roots are served",
                 i + 1,
                 rule(Refusal::NotADirectory)
             )),

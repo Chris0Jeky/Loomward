@@ -120,14 +120,22 @@ fn service(args: &Args) -> Result<Started, String> {
             grant_roots: roots.clone(),
         },
         args.static_dir.as_deref(),
-    )?;
+    )
+    .map_err(|e| {
+        // A later grant refusal numbers the kept roots, not the typed order.
+        if skipped.is_empty() {
+            e
+        } else {
+            format!("{e} (root numbers here count only the {count} kept root(s))")
+        }
+    })?;
     Ok((
         Arc::new(s),
         if skipped.is_empty() {
             format!("engine service; {count} grant root(s) granted")
         } else {
             format!(
-                "engine service; {count} grant root(s) granted, {} skipped as missing (see the warnings above)",
+                "engine service; {count} grant root(s) granted, {} skipped (see the warnings above)",
                 skipped.len()
             )
         },
@@ -185,18 +193,24 @@ mod tests {
         assert_eq!(error, "network_or_removable_unsupported");
         let tmp = tempfile::tempdir_in(loomward_service::paths::test_roots_base()).unwrap();
         let state = tmp.path().join("state");
+        // A missing root is skipped (#1181), but a refused one after it still stops startup before
+        // the state directory exists.
         let missing = tmp.path().join("missing");
+        let volume = tmp.path().ancestors().last().unwrap();
         let args = parse(
             [
                 "--state-dir".into(),
                 state.to_str().unwrap().into(),
                 "--grant-root".into(),
                 missing.to_str().unwrap().into(),
+                "--grant-root".into(),
+                volume.to_str().unwrap().into(),
             ]
             .into_iter(),
         )
         .unwrap();
-        assert!(service(&args).is_err());
+        let error = service(&args).err().unwrap();
+        assert!(error.starts_with("grant root #2 refused"), "{error}");
         assert!(!state.exists());
     }
 
