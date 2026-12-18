@@ -97,9 +97,14 @@ jobs:
           fi
           gh release view nightly --repo "$R" --json body --jq .body > "$RUNNER_TEMP/prev-notes.md"
           title=$(gh release view nightly --repo "$R" --json name --jq .name)
-          gh release delete nightly-previous --repo "$R" --cleanup-tag --yes 2>/dev/null || true
-          gh release create nightly-previous prev/* --repo "$R" --target "$prev_sha" --prerelease --latest=false \
-            --title "${title/ nightly/ previous nightly}" --notes-file "$RUNNER_TEMP/prev-notes.md"
+          # Retry the whole delete-then-create: a transient API failure must not strand the release.
+          source scripts/with_retry.sh
+          keep_previous() {
+            gh release delete nightly-previous --repo "$R" --cleanup-tag --yes 2>/dev/null || true
+            gh release create nightly-previous prev/* --repo "$R" --target "$prev_sha" --prerelease --latest=false \
+              --title "${title/ nightly/ previous nightly}" --notes-file "$RUNNER_TEMP/prev-notes.md"
+          }
+          with_retry 3 30 keep_previous
       - name: Publish the nightly
         if: env.SKIP != 'true'
         env:
@@ -109,6 +114,12 @@ jobs:
           # Links point at the commit, not the moving tag.
           python scripts/release_meta.py notes --nightly --version "$VERSION" --ref "$SHA" --sha "$SHA" > "$RUNNER_TEMP/notes.md"
           # Delete and recreate rather than edit: the tag moves to $SHA and no asset of the old build stays.
-          gh release delete nightly --repo "$R" --cleanup-tag --yes 2>/dev/null || true
-          gh release create nightly release-assets/* --repo "$R" --target "$SHA" --prerelease --latest=false \
-            --title "Loomward $VERSION (unsigned nightly)" --notes-file "$RUNNER_TEMP/notes.md"
+          # Retried as a whole, so a transient failure in the window between the two does not leave the
+          # channel without a nightly until the next push (the watchdog alarms if it still does).
+          source scripts/with_retry.sh
+          publish() {
+            gh release delete nightly --repo "$R" --cleanup-tag --yes 2>/dev/null || true
+            gh release create nightly release-assets/* --repo "$R" --target "$SHA" --prerelease --latest=false \
+              --title "Loomward $VERSION (unsigned nightly)" --notes-file "$RUNNER_TEMP/notes.md"
+          }
+          with_retry 3 30 publish
