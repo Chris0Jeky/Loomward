@@ -21,11 +21,14 @@ case "$1 $2" in
   "release create")
     [ -f "$STATE/release" ] && exit 1
     target=""; while [ $# -gt 0 ]; do [ "$1" = "--target" ] && target=$2; shift; done
-    touch "$STATE/release"; [ -f "$STATE/tag" ] || echo "$target" > "$STATE/tag"
+    touch "$STATE/release" "$STATE/created"; [ -f "$STATE/tag" ] || echo "$target" > "$STATE/tag"
     n=$(( $(cat "$STATE/creates" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STATE/creates"
     [ "$n" -gt "${FAIL_CREATES:-0}" ] ;;
   "api -X") [ -n "$STUCK_TAG" ] || rm -f "$STATE/tag" ;;
-  api\ repos/*) cat "$STATE/tag" ;;
+  api\ repos/*)
+    [ -n "$LOOKUP_DOWN" ] && [ ! -f "$STATE/created" ] && { echo "HTTP 502: Bad Gateway" >&2; exit 1; }
+    [ -f "$STATE/tag" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
+    cat "$STATE/tag" ;;
   *) exit 2 ;;
 esac
 """
@@ -107,6 +110,16 @@ class ReleaseHelpers(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(tag, OLD)
         self.assertIn("::warning::nightly still exists after its deletion", result.stdout)
+        self.assertNotIn("release create", log)
+
+    def test_an_unconfirmed_absence_publishes_nothing(self):
+        # The tag survives and the lookup fails with a 502: unknown is not absent, so nothing is created.
+        result, tag, log = self.run_bash(f"with_retry 2 0 swap_release nightly {NEW} assets/x\n",
+                                         {"KEEP_TAG": "1", "STUCK_TAG": "1", "LOOKUP_DOWN": "1"},
+                                         f'touch "$STATE/release"; echo {OLD} > "$STATE/tag"\n')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(tag, OLD)
+        self.assertIn("::warning::cannot confirm nightly is gone", result.stdout)
         self.assertNotIn("release create", log)
 
 

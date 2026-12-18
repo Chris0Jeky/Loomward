@@ -58,12 +58,15 @@ jobs:
           done
         }
         swap_release() {
-          local tag=$1 target=$2 got
+          local tag=$1 target=$2 got lookup
           shift 2
           gh release delete "$tag" --repo "$R" --cleanup-tag --yes 2>/dev/null || true
           gh api -X DELETE "repos/$R/git/refs/tags/$tag" >/dev/null 2>&1 || true
-          if gh api "repos/$R/git/ref/tags/$tag" >/dev/null 2>&1; then
+          # Publish only on a confirmed absence (HTTP 404): a lookup that fails otherwise proves nothing.
+          if lookup=$(gh api "repos/$R/git/ref/tags/$tag" 2>&1); then
             echo "::warning::$tag still exists after its deletion: not publishing onto its old commit"; return 1
+          elif ! grep -q "HTTP 404" <<<"$lookup"; then
+            echo "::warning::cannot confirm $tag is gone: not publishing"; return 1
           fi
           gh release create "$tag" "$@" --repo "$R" --target "$target" || return 1
           got=$(gh api "repos/$R/git/ref/tags/$tag" --jq .object.sha) || return 1
