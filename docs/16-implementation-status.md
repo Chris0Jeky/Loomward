@@ -885,7 +885,9 @@ invariant opened; **C8 remains closed**.
 Reviews followed law 2g by size and seam; protected paths (`.github/`, `.agent-harness/`, `AGENTS.md`) carry the
 escalated review attested on the PR. Evidence is in each PR.
 
-Open follow-ups: #1159's slice rows and `new_since` can still show an unestablished 0 (the fix makes `SliceNode`
+Closed since the last checkpoint: #1170 (completed); #1168 and #1169 were closed as not planned and moved to the
+local NOTICED log (owner decision 2026-12-18: one NOTICED channel), as were #1181, #1182 and #1149 (#1218 and #1219
+fix the first two anyway). Open follow-ups: #1159's slice rows and `new_since` can still show an unestablished 0 (the fix makes `SliceNode`
 totals nullable: a contracts/v3 change across protocol, catalog and app); #1158, #1156 and the measurement issues
 (#120, #414, #787, #24, #101, #1121, #1129) are unchanged. The q-30 updater key and q-19 alert dismissal stay with the
 owner.
