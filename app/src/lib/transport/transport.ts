@@ -102,16 +102,19 @@ export function asResponse(v: unknown, requestId: string): ResponseEnvelope {
 
 /**
  * A well-formed loomward/3 envelope naming an event this build does not know: a newer engine, not a
- * corrupt stream, so it is skipped rather than treated as poison.
+ * corrupt stream, so it is skipped rather than treated as poison. Every other field must still fit.
  */
 export function isUnknownEvent(v: unknown): boolean {
-  return isObject(v) && v.protocol === 'loomward/3' && typeof v.event === 'string' && !EVENT_NAMES.has(v.event);
+  return isObject(v) && typeof v.event === 'string' && !EVENT_NAMES.has(v.event) && hasEnvelopeShape(v);
+}
+
+function hasEnvelopeShape(v: Record<string, unknown>): boolean {
+  return v.protocol === 'loomward/3' && Number.isSafeInteger(v.seq) && (v.seq as number) >= 0 && isObject(v.data) &&
+    typeof v.epoch === 'string' && v.epoch !== '';
 }
 
 /** Shape check for an event envelope; returns null for anything that does not fit. */
 export function asEvent(v: unknown): EventEnvelope | null {
-  if (!isObject(v) || v.protocol !== 'loomward/3' || typeof v.event !== 'string' || !EVENT_NAMES.has(v.event)) return null;
-  if (!Number.isSafeInteger(v.seq) || (v.seq as number) < 0 || !isObject(v.data)) return null;
-  if (typeof v.epoch !== 'string' || v.epoch === '') return null;
+  if (!isObject(v) || typeof v.event !== 'string' || !EVENT_NAMES.has(v.event) || !hasEnvelopeShape(v)) return null;
   return v as unknown as EventEnvelope;
 }

@@ -33,6 +33,8 @@ class Session {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private attempt = 0;
   private busy = false;
+  /** The event stream failed terminally (unreadable frames): nothing reconnects until the page reloads. */
+  private streamFailed = false;
   /** Epoch of the event stream (`stream.hello`), not to be confused with `epoch` above; a change means the engine restarted. */
   private streamEpoch: string | null = null;
 
@@ -74,7 +76,7 @@ class Session {
    */
   handle(e: unknown): string {
     const message = e instanceof Error ? e.message : 'unexpected failure';
-    if (e instanceof TransportError) this.markUnavailable(message, true);
+    if (e instanceof TransportError && !this.streamFailed) this.markUnavailable(message, true);
     return message;
   }
 
@@ -88,12 +90,13 @@ class Session {
   }
 
   private async connect(): Promise<void> {
-    if (!this.client || !this.transport || this.busy) return;
+    if (!this.client || !this.transport || this.busy || this.streamFailed) return;
     this.busy = true;
     clearTimeout(this.retryTimer);
     this.state = 'connecting';
     try {
       const { result } = await this.client.call('session.hello', {});
+      if (this.streamFailed) return; // the stream failed while this hello was in flight: keep its message on screen
       this.info = result;
       this.attempt = 0;
       this.reason = '';
@@ -115,11 +118,13 @@ class Session {
 
   /**
    * `failed` is terminal: the transport gave up on a stream it cannot read, so the shell says so and
-   * stops; a reload subscribes afresh from the live point and refetches everything.
+   * stops, including a connect already in flight; a reload subscribes afresh from the live point and
+   * refetches everything.
    */
   private onStreamState(s: StreamState, reason?: string): void {
+    if (this.streamFailed) return;
     if (s === 'failed') {
-      this.stopStream = null;
+      this.streamFailed = true;
       this.markUnavailable(`Live updates stopped: ${reason ?? 'the event stream failed'}. Reload the page to reconnect.`, false);
     } else if (s === 'closed') {
       if (this.state === 'connected') this.markUnavailable(reason ? `event stream closed (${reason}); reconnecting` : 'event stream closed; reconnecting', false);

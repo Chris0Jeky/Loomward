@@ -178,6 +178,7 @@ export function createHttpTransport(opts: HttpOptions): Transport {
           } finally {
             clearTimeout(idleTimer!);
           }
+          if (reason === undefined) poisonCount = 0; // an ordinary end or drop (idle, network, HTTP status) breaks the run
           emit('closed', reason);
           await sleep(delay);
           delay = Math.min(delay * 2, BACKOFF_MAX_MS);

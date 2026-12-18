@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { session } from '../../src/lib/stores/session.svelte';
 import type { EventEnvelope } from '../../src/lib/contracts.gen';
+import { TransportError } from '../../src/lib/transport/transport';
 
 const env = (event: EventEnvelope['event'], data: Record<string, unknown>): EventEnvelope =>
   ({ protocol: 'loomward/3', epoch: 'e1', seq: 0, event, at: '2026-10-01T00:00:00Z', catalog_rev: null, state_rev: null, data });
@@ -43,18 +44,41 @@ describe('session resync', () => {
 });
 
 describe('session stream state', () => {
-  type Internals = { onStreamState(s: string, reason?: string): void; stopStream: (() => void) | null; retryTimer: unknown };
+  type Internals = {
+    onStreamState(s: string, reason?: string): void; connect(): Promise<void>; stopStream: (() => void) | null;
+    streamFailed: boolean; client: unknown; transport: unknown;
+  };
   const internals = session as unknown as Internals;
+  afterEach(() => { internals.streamFailed = false; internals.client = null; internals.transport = null; internals.stopStream = null; });
+
+  it('keeps a terminal failure that lands while a connect is in flight, and subscribes nothing new', async () => {
+    let answer!: (v: unknown) => void;
+    const subscribe = vi.fn(() => () => {});
+    internals.client = { call: () => new Promise((r) => (answer = r)) };
+    internals.transport = { subscribe };
+    session.state = 'unavailable';
+    const pending = internals.connect(); // the stream reopened, so the shell re-verifies the session
+    internals.onStreamState('failed', 'the engine sent an event that is not JSON, 3 times at the same point in the stream');
+    answer({ result: { dataset_class: 'synthetic' } });
+    await pending;
+    expect(session.state).toBe('unavailable');
+    expect(session.reason).toMatch(/^Live updates stopped/);
+    expect(subscribe).not.toHaveBeenCalled();
+    await internals.connect(); // nor does a later retry or reopen undo it
+    session.handle(new TransportError('engine not reachable'));
+    internals.onStreamState('open');
+    expect(session.state).toBe('unavailable');
+    expect(session.reason).toMatch(/^Live updates stopped/);
+    expect(subscribe).not.toHaveBeenCalled();
+  });
 
   it('shows a terminal stream failure with its reason and does not schedule a retry', () => {
     vi.useFakeTimers();
     try {
       session.state = 'connected';
-      internals.stopStream = () => {};
       internals.onStreamState('failed', 'the engine sent an event that is not JSON, 3 times at the same point in the stream');
       expect(session.state).toBe('unavailable');
       expect(session.reason).toMatch(/^Live updates stopped: the engine sent an event that is not JSON.*Reload the page/);
-      expect(internals.stopStream).toBeNull(); // a later connect subscribes afresh instead of reusing the dead stream
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

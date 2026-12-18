@@ -331,6 +331,7 @@ describe('http transport', () => {
     ['not JSON', 'data: {not json\n\n'],
     ['not an envelope', `data: ${JSON.stringify({ protocol: 'other' })}\n\n`],
     ['a known event with a bad seq', `data: ${JSON.stringify({ ...ev(2), seq: -1 })}\n\n`],
+    ['an unknown event without the envelope fields', `data: ${JSON.stringify({ protocol: 'loomward/3', event: 'future.event' })}\n\n`],
   ])('ends the connection on a frame that is %s and goes terminal when it repeats', async (_label, garbled) => {
     const { ids, states, got } = await poisoned(() => sseFrame(hello('e1', 0)) + sseFrame(ev(1)) + garbled + sseFrame(ev(3)));
     expect(ids).toEqual([undefined, 'e1.1', 'e1.1']);
@@ -355,6 +356,14 @@ describe('http transport', () => {
     // Each connection makes progress before its poison frame, so no single point repeats three times.
     const { ids, states } = await poisoned((n) => (n < 4 ? sseFrame(hello('e1', n)) + sseFrame(ev(n + 1)) + 'data: {\n\n' : null));
     expect(ids).toEqual([undefined, 'e1.1', 'e1.2', 'e1.3', 'e1.4']);
+    expect(states.some(([s]) => s === 'failed')).toBe(false);
+  });
+
+  it('an ordinary drop between poisoned connections breaks the run', async () => {
+    const poison = sseFrame(hello('e1', 1)) + 'data: {\n\n';
+    // poison, poison, a clean connection that ends (network drop), poison, poison: never three in a row.
+    const { ids, states } = await poisoned((n) => (n < 5 ? (n === 2 ? sseFrame(hello('e1', 1)) : poison) : null));
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.1', 'e1.1', 'e1.1', 'e1.1']);
     expect(states.some(([s]) => s === 'failed')).toBe(false);
   });
 
