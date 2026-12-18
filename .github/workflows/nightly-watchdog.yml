@@ -6,7 +6,7 @@ name: nightly-watchdog
 # Logic and local dry run: scripts/nightly_watchdog.py.
 on:
   schedule:
-    - cron: '23 6 * * *' # daily, clear of the nightly's usual publication window
+    - cron: '23 6 * * *' # daily; an alarm is measured again 3 minutes later, as a publish briefly deletes the nightly
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,8 +15,9 @@ concurrency:
   cancel-in-progress: false
 jobs:
   watch:
+    if: github.repository == 'Chris0Jeky/Loomward' # forks have no nightly to watch
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: read # releases, tags, compare and the checkout
       actions: read # the CI conclusion for main's head, shown with a stale alarm
@@ -31,6 +32,6 @@ jobs:
           # Whether the secret exists, never its value; the script pairs it with the public key in native/tauri.conf.json.
           SIGNING_SECRET_SET: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
-          args=(--repo "$GITHUB_REPOSITORY" --issue)
+          args=(--repo "$GITHUB_REPOSITORY" --issue --recheck-seconds 180)
           if [ "$SIGNING_SECRET_SET" = true ]; then args+=(--signing-secret-set); fi
           python3 scripts/nightly_watchdog.py "${args[@]}"

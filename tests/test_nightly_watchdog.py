@@ -24,11 +24,11 @@ def release(sha, installer, digest, signed=False, tag="nightly"):
     texts = {wd.SUMS: f"{digest}  {installer}\n"}
     if signed:
         url = f"https://github.com/{REPO}/releases/download/{tag}/{installer}"
-        texts["latest.json"] = json.dumps({"version": "v", "platforms": {t: {"signature": "SIG", "url": url} for t in wd.TARGETS}})
+        texts["latest.json"] = json.dumps({"version": installer.split("_")[1], "platforms": {t: {"signature": "SIG", "url": url} for t in wd.TARGETS}})
         texts[installer + ".sig"] = "SIG\n"
         assets += [{"name": "latest.json", "digest": None, "state": "uploaded"},
                    {"name": installer + ".sig", "digest": None, "state": "uploaded"}]
-    return {"sha": sha, "published_at": "2026-12-18T15:14:47Z", "name": "Loomward x (unsigned nightly)",
+    return {"sha": sha, "published_at": "2026-12-18T15:14:47Z", "name": f"Loomward {installer.split('_')[1]} (unsigned nightly)",
             "assets": assets, "texts": texts}
 
 
@@ -78,9 +78,10 @@ class Check(unittest.TestCase):
             f = healthy()
             f["compare"]["status"] = status
             self.assertEqual(codes(f), ["nightly_not_on_main"])
-        f = healthy()
-        f["previous_compare"] = "behind"
-        self.assertEqual(codes(f), ["previous_not_older"])
+        for pc in ("behind", "identical", None):
+            f = healthy()
+            f["previous_compare"] = pc
+            self.assertEqual(codes(f), ["previous_not_older"])
 
     def test_installer_and_checksums(self):
         f = healthy()
@@ -96,6 +97,9 @@ class Check(unittest.TestCase):
         f = healthy()
         f["releases"]["nightly"]["assets"][0]["state"] = "starter"
         self.assertEqual(codes(f), ["nightly_upload_incomplete"])
+        f = healthy()
+        f["releases"]["nightly"]["assets"][0]["digest"] = None  # cannot check the sums: an alarm, not a pass
+        self.assertEqual(codes(f), ["nightly_digest_unknown"])
 
     def test_lost_signature_when_the_key_is_configured(self):
         f = healthy(signed=True)
@@ -109,6 +113,8 @@ class Check(unittest.TestCase):
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace("/nightly/", "/nightly-previous/")),
             lambda r: r["texts"].__setitem__("latest.json", "{not json"),
             lambda r: r["texts"].__setitem__("latest.json", json.dumps({"platforms": {}})),
+            lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace("20261218.490", "20261217.1")),
+            lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"SIG"', "null")),  # no crash
         ):
             f = healthy(signed=True)
             mutate(f["releases"]["nightly"])
@@ -125,7 +131,8 @@ class Check(unittest.TestCase):
         self.assertEqual(wd.issue_action(None, []), "none")
 
     def test_rendered_codes_round_trip(self):
-        body = wd.render([("nightly_stale", "m"), ("previous_missing", "n")], ["s"], None)
+        _, summary = wd.check(healthy(), False, 24.0, False, REPO)  # real summary lines, e.g. "updater-signed: no"
+        body = wd.render([("nightly_stale", "m"), ("previous_missing", "n")], summary, None)
         self.assertEqual(wd._codes_in(body), {"nightly_stale", "previous_missing"})
         self.assertTrue(body.startswith("**Alarm**"))
 
@@ -145,8 +152,12 @@ class Gather(unittest.TestCase):
             f"repos/{REPO}/releases/tags/nightly-previous": rel("nightly-previous", PREV, 20),
             f"repos/{REPO}/git/ref/tags/nightly-previous": {"object": {"type": "tag", "sha": "t" * 40}},
             f"repos/{REPO}/git/tags/{'t' * 40}": {"object": {"type": "commit", "sha": "p" * 40}},
-            f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}": {"status": "ahead", "ahead_by": 2, "commits": [
-                {"commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}, {"commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}]},
+            # main: n <- x (merge of PR commit b, committed days earlier) <- m (merge). The lag runs from x's merge.
+            f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}": {"status": "ahead", "ahead_by": 4, "commits": [
+                {"sha": "b" * 40, "parents": [{"sha": "n" * 40}], "commit": {"committer": {"date": "2026-12-15T09:00:00Z"}}},
+                {"sha": "x" * 40, "parents": [{"sha": "n" * 40}, {"sha": "b" * 40}], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}},
+                {"sha": "c" * 40, "parents": [{"sha": "x" * 40}], "commit": {"committer": {"date": "2026-12-16T09:00:00Z"}}},
+                {"sha": "m" * 40, "parents": [{"sha": "x" * 40}, {"sha": "c" * 40}], "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}]},
             f"repos/{REPO}/compare/{'p' * 40}...{'n' * 40}": {"status": "ahead"},
         }
         table.update(overrides or {})
@@ -157,11 +168,11 @@ class Gather(unittest.TestCase):
         api, dl = self.api_for()
         facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
         self.assertEqual(facts["releases"]["nightly-previous"]["sha"], "p" * 40)  # annotated tag dereferenced
-        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 2, "oldest_missing": "2026-12-18T12:00:00Z"})
+        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 4, "oldest_missing": "2026-12-18T12:00:00Z"})
         self.assertEqual(facts["main"]["ci"], "success")
         findings, summary = wd.check(facts, False, 24.0, False, REPO)
         self.assertEqual(findings, [])
-        self.assertIn("nightly is 2 commit(s) behind main; the oldest has waited 4.0 h", summary)
+        self.assertIn("nightly is 4 commit(s) behind main; the oldest has waited 4.0 h", summary)
         self.assertEqual(codes(facts, grace=3), ["nightly_stale"])
 
     def test_a_missing_release_is_a_fact_not_a_crash(self):
@@ -169,6 +180,10 @@ class Gather(unittest.TestCase):
         facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
         self.assertIsNone(facts["releases"]["nightly"])
         self.assertEqual(codes(facts), ["nightly_missing"])
+
+    def test_a_capped_compare_is_stale_not_healthy(self):
+        # Past 250 commits main's head is not in the list, so the arrival time is unknown: alarm.
+        self.assertIsNone(wd._oldest_arrival([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40))
 
     def test_an_unmeasurable_main_raises(self):
         api, dl = self.api_for({f"repos/{REPO}/commits/main": None})
