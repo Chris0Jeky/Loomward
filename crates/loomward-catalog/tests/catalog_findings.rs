@@ -732,12 +732,15 @@ fn slice_rows_without_established_totals_are_null_not_zero() {
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
-        .collect::<Result<_, _>>()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
-    for dir in &wide[..15] {
-        c.writer()
-            .call(listing(scan, *dir, vec![], vec![]))
-            .unwrap();
+    // The last two hold only an entry the scan skipped, so what they contain is unknown.
+    for (i, dir) in wide.iter().enumerate() {
+        let WriteCommand::DirListing(mut l) = listing(scan, *dir, vec![], vec![]) else {
+            unreachable!()
+        };
+        l.skipped = u64::from(i >= 15);
+        c.writer().call(WriteCommand::DirListing(l)).unwrap();
     }
     finish(&c, scan);
     let bounded = c
