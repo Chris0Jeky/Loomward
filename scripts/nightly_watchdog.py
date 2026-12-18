@@ -160,8 +160,8 @@ def _check_manifest(tag: str, manifest: str, rel: dict, installers: list[str], r
         return [(code, f"`{tag}` latest.json is not a readable updater manifest")]
     out = []
     version = doc.get("version") if isinstance(doc, dict) else None
-    # A whole word of the title ("Loomward <version> (... nightly)"), so run 49 never passes for run 490.
-    if not isinstance(version, str) or not version or version not in (rel.get("name") or "").split():
+    # The title is "Loomward <version> (... nightly)": the version is its second word, exactly.
+    if not isinstance(version, str) or not version or (rel.get("name") or "").split()[1:2] != [version]:
         out.append((code, f"`{tag}` latest.json version {version!r} is not this release's version"))
     sigs = [t for n, t in rel["texts"].items() if n.endswith(".sig")]
     sig = sigs[0].strip() if len(sigs) == 1 else None

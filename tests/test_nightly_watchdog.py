@@ -118,6 +118,7 @@ class Check(unittest.TestCase):
             lambda r: r["texts"].__setitem__("latest.json", json.dumps({"platforms": {}})),
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace("20261218.490", "20261217.1")),
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"version": "0.3.0-nightly.20261218.490"', '"version": "0.3.0-nightly.20261218.49"')),
+            lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"version": "0.3.0-nightly.20261218.490"', '"version": "Loomward"')),
             lambda r: r["texts"].__setitem__("latest.json", r["texts"]["latest.json"].replace('"SIG"', "null")),  # no crash
         ):
             f = healthy(signed=True)
