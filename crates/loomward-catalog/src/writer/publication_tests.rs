@@ -1008,7 +1008,7 @@ fn assert_recovered_slice(dir: &std::path::Path) {
             include_files: true,
         })
         .unwrap();
-    assert_eq!(slice.nodes[0].logical_bytes, "40");
+    assert_eq!(slice.nodes[0].logical_bytes.as_deref(), Some("40"));
 }
 
 fn pending_count(dir: &std::path::Path) -> i64 {

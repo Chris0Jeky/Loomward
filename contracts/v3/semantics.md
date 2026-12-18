@@ -368,6 +368,12 @@ Rules:
   bound revision changed, the next page is `stale_generation`; clients restart from the first page.
 - While a root is being scanned its `subtree_rev` changes continuously, so paging inside it will go stale. The UI
   SHOULD page from slices (which are snapshots) during scans and use cursors once the scan finishes.
+- A `tree.slice` row whose totals were never established (a folder not listed yet, or an interrupted traversal
+  that counted no file under it) carries null `size_bytes`, `logical_bytes`, `allocated_bytes`, `files`, `dirs` and
+  `child_count`: unknown, never zero. A completed traversal that found nothing is 0. Volume, atlas and `other`
+  rows follow the same rule for what they sum; once a file is counted, the sum is a lower bound and `coverage`
+  says `partial`. `tree.children`, `search.query` and `node.inspect` rows, and the folder rows of
+  `changes.new_since`, decide it the same way.
 - A page that stops on its work budget returns the items found so far, `budget_hit: true`, and a cursor that
   resumes the scan after the last examined row (not the last returned row).
 - `search.query` (LW-113; client principals require an owner-issued LW-067 grant through the LW-069 shared adapter) reads a name index

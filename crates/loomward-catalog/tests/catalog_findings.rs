@@ -83,10 +83,14 @@ fn run(c: &Catalog, grant: i64) -> i64 {
 }
 
 fn finish(c: &Catalog, run: i64) {
+    end(c, run, "completed");
+}
+
+fn end(c: &Catalog, run: i64, state: &str) {
     c.writer()
         .call(WriteCommand::EndRun {
             run_id: run,
-            state: "completed".into(),
+            state: state.into(),
             finished_at_ns: 3,
         })
         .unwrap();
@@ -413,10 +417,10 @@ fn allocated_slice_exposes_unknown_separately_from_layout_zero() {
         .unwrap();
     let unknown = slice.nodes.iter().find(|n| n.name == "unknown").unwrap();
     let zero = slice.nodes.iter().find(|n| n.name == "known-zero").unwrap();
-    assert_eq!(unknown.size_bytes, "0");
+    assert_eq!(unknown.size_bytes.as_deref(), Some("0"));
     assert_eq!(unknown.allocated_bytes, None);
     assert_eq!(unknown.size_unknown_files, 1);
-    assert_eq!(zero.size_bytes, "0");
+    assert_eq!(zero.size_bytes.as_deref(), Some("0"));
     assert_eq!(zero.allocated_bytes.as_deref(), Some("0"));
     assert_eq!(zero.size_unknown_files, 0);
 }
@@ -562,4 +566,98 @@ fn forgetting_purges_a_migrated_v1_reference_matched_by_native_id_alone() {
         left("SELECT count(*) FROM collection_member WHERE object_ref_id=?1"),
         0
     );
+}
+
+/// #1159: a row whose totals were never established is unknown in a slice, not an empty folder.
+/// Read through JSON so the assertion is about what the wire carries.
+#[test]
+fn slice_rows_without_established_totals_are_null_not_zero() {
+    let temp = tempfile::tempdir().unwrap();
+    let c = Catalog::open(temp.path(), "synthetic").unwrap();
+    c.writer().set_bulk_first_scan(false);
+    let slice = |anchor, basis| {
+        let slice = c
+            .reader()
+            .unwrap()
+            .slice(&SliceRequest {
+                anchor,
+                depth: 4,
+                max_nodes: 64,
+                min_share: 0.0,
+                basis,
+                include_files: true,
+            })
+            .unwrap();
+        serde_json::to_value(slice).unwrap()["nodes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let named = |nodes: &[serde_json::Value], name: &str| {
+        nodes
+            .iter()
+            .find(|n| n["name"] == name)
+            .unwrap_or_else(|| panic!("no {name}"))
+            .clone()
+    };
+    const TOTALS: [&str; 6] = [
+        "size_bytes",
+        "logical_bytes",
+        "allocated_bytes",
+        "files",
+        "dirs",
+        "child_count",
+    ];
+    // The first root's only content is a folder the scan never opened.
+    let (grant, first) = root(&c, 1);
+    let scan = run(&c, grant);
+    c.writer()
+        .call(listing(scan, first, vec![], vec![entry("unvisited", 2, 1)]))
+        .unwrap();
+    end(&c, scan, "partial");
+    for basis in [Basis::Logical, Basis::Allocated] {
+        let nodes = slice(NodeKey::Atlas, basis);
+        assert!(nodes.iter().any(|n| n["kind"] == "volume"), "{nodes:?}");
+        assert!(nodes.iter().any(|n| n["name"] == "unvisited"), "{nodes:?}");
+        for node in &nodes {
+            for field in &TOTALS[..5] {
+                assert!(node[field].is_null(), "{basis:?} {field}: {node}");
+            }
+        }
+        assert!(named(&nodes, "unvisited")["child_count"].is_null());
+    }
+    // The second was read: a file, an empty folder and another unopened one.
+    let (grant, second) = root(&c, 3);
+    let scan = run(&c, grant);
+    c.writer()
+        .call(listing(
+            scan,
+            second,
+            vec![Observation::file("seven.bin", 7, Some(8))],
+            vec![entry("empty", 4, 1), entry("later", 5, 1)],
+        ))
+        .unwrap();
+    let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+    let empty: i64 = db
+        .query_row("SELECT id FROM dir WHERE name='empty'", [], |r| r.get(0))
+        .unwrap();
+    c.writer()
+        .call(listing(scan, empty, vec![], vec![]))
+        .unwrap();
+    end(&c, scan, "partial");
+    let nodes = slice(NodeKey::Atlas, Basis::Logical);
+    for field in TOTALS {
+        assert!(named(&nodes, "later")[field].is_null(), "{field}");
+    }
+    let empty = named(&nodes, "empty");
+    assert_eq!(empty["files"], 0, "an opened, empty folder is zero");
+    assert_eq!(empty["size_bytes"], "0");
+    assert_eq!(empty["child_count"], 0);
+    // What was counted stays a partial lower bound, up to the volume and the atlas.
+    for kind in ["atlas", "volume"] {
+        let node = nodes.iter().find(|n| n["kind"] == kind).unwrap();
+        assert_eq!(node["files"], 1, "{node}");
+        assert_eq!(node["size_bytes"], "7", "{node}");
+        assert_eq!(node["coverage"], "partial", "{node}");
+    }
 }

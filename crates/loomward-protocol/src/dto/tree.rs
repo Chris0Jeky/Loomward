@@ -152,14 +152,20 @@ pub struct SliceNode {
     pub kind: SliceNodeKind,
     pub name: Text<260>,
     pub depth: Int<0, 64>,
-    /// Size under the requested basis. Under allocated basis, entries with unknown allocation contribute 0 here and are counted in size_unknown_files.
-    pub size_bytes: Bytes,
+    /// Size under the requested basis; null when totals are not established. Under allocated basis, entries with unknown allocation contribute 0 here and are counted in size_unknown_files.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub size_bytes: Option<Bytes>,
+    /// Among the counted files only; says nothing when files is null.
     pub size_unknown_files: Count,
-    pub logical_bytes: Bytes,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub logical_bytes: Option<Bytes>,
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub allocated_bytes: Option<Bytes>,
-    pub files: Count,
-    pub dirs: Count,
+    /// Null when this node's totals were never established (never listed, or an interrupted traversal that counted no file): unknown, not empty (#1159). size_bytes, logical_bytes, allocated_bytes, dirs and child_count are then null too.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub files: Option<Count>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub dirs: Option<Count>,
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub child_count: Option<Count>,
     /// Only for kind=other: how many siblings were folded into this node.

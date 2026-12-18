@@ -452,8 +452,8 @@ impl Walk<'_> {
         let n = stmt.parameter_count();
         let mut rows = stmt.query(rusqlite::params_from_iter(values.into_iter().take(n)))?;
         while let Some(row) = rows.next()? {
-            let key: i64 = row.get(24)?;
-            if row.get::<_, bool>(23)? {
+            let key: i64 = row.get(25)?;
+            if row.get::<_, bool>(24)? {
                 let hit = raw(row)?;
                 self.hit(conn, hit, key)?;
             }

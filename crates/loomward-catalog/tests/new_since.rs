@@ -267,6 +267,26 @@ fn new_folders_are_tops_of_new_subtrees_and_old_folders_with_new_files_are_not_f
     assert_eq!(lab.since(Some(first), 1).unwrap().largest_folders.len(), 1);
 }
 
+/// #1159: a new folder nobody has read yet has no size, not a size of zero.
+#[test]
+fn a_new_folder_without_established_totals_has_no_size() {
+    let lab = Lab::new();
+    let first = lab.run("full", "completed", Some(true));
+    let second = lab.run("full", "completed", Some(true));
+    lab.directory(lab.dir, "empty", second, 0);
+    let unread = lab.directory_in(lab.root, lab.dir, "unread", second, 0, "unlisted", 0);
+    lab.db
+        .execute("UPDATE dir SET sub_complete=0 WHERE id=?1", [unread])
+        .unwrap();
+    let r = lab.since(Some(first), 10).unwrap();
+    let sizes: Vec<_> = r
+        .largest_folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.logical_bytes, f.allocated_bytes))
+        .collect();
+    assert_eq!(sizes, [("empty", Some(0), Some(0)), ("unread", None, None)]);
+}
+
 #[test]
 fn excluded_entries_other_roots_and_hidden_directories_are_not_counted() {
     let lab = Lab::new();

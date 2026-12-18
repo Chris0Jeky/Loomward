@@ -39,7 +39,8 @@ fn virtual_row(key: NodeKey, name: String) -> Raw {
         accessed: None,
         born_run: 0,
         valid: true,
-        empty_established: false,
+        // An empty sum is established until a child that is not joins it (`sum_into`).
+        empty_established: true,
     }
 }
 fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
@@ -52,6 +53,7 @@ fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
         child.totals.allocation_unknown,
     )?;
     parent.totals.complete &= child.totals.complete;
+    parent.empty_established &= child.totals_known();
     Ok(())
 }
 fn kind(row: &Raw) -> String {
@@ -344,6 +346,7 @@ fn slice(
             other.totals = remainder;
             other.grant = parent_row.grant;
             other.state = parent_row.state;
+            other.empty_established = parent_row.empty_established;
             let i = nodes.len();
             nodes.push(Node {
                 row: other,
@@ -444,11 +447,12 @@ fn flatten(
             },
         }
     };
+    let known = r.totals_known();
     let child_count = if matches!(r.key, NodeKey::File(_) | NodeKey::Other(_)) {
         Some(0)
     } else if !n.children.is_empty() {
         None
-    } else if r.totals.dirs == 0 {
+    } else if known && r.totals.dirs == 0 {
         Some(r.totals.files)
     } else {
         None
@@ -459,12 +463,13 @@ fn flatten(
         kind: n.kind.clone(),
         name: r.name.clone(),
         depth: n.depth,
-        size_bytes: r.size(basis).to_string(),
+        size_bytes: known.then(|| r.size(basis).to_string()),
         size_unknown_files: r.totals.allocation_unknown,
-        logical_bytes: r.totals.logical.to_string(),
-        allocated_bytes: (r.totals.allocation_unknown == 0).then(|| r.totals.allocated.to_string()),
-        files: r.totals.files,
-        dirs: r.totals.dirs,
+        logical_bytes: known.then(|| r.totals.logical.to_string()),
+        allocated_bytes: (known && r.totals.allocation_unknown == 0)
+            .then(|| r.totals.allocated.to_string()),
+        files: known.then_some(r.totals.files),
+        dirs: known.then_some(r.totals.dirs),
         child_count,
         folded_count: n.folded,
         coverage: if r.grant == 0 && !r.totals.complete {
