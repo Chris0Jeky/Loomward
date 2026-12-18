@@ -100,13 +100,14 @@ class ReleaseHelpers(unittest.TestCase):
         self.assertIn(["release", "delete"], calls[creates[0] + 1:creates[1]])
 
     def test_a_tag_on_the_wrong_commit_fails_the_swap(self):
-        # The tag cannot be removed, so it stays on OLD: the swap must not report success.
-        result, tag, _ = self.run_bash(f"with_retry 2 0 swap_release nightly {NEW} assets/x\n",
+        # The tag cannot be removed, so it stays on OLD: nothing is published and the swap fails.
+        result, tag, log = self.run_bash(f"with_retry 2 0 swap_release nightly {NEW} assets/x\n",
                                        {"KEEP_TAG": "1", "STUCK_TAG": "1"},
                                        f'touch "$STATE/release"; echo {OLD} > "$STATE/tag"\n')
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(tag, OLD)
-        self.assertIn(f"::warning::nightly points at {OLD}, not {NEW}", result.stdout)
+        self.assertIn("::warning::nightly still exists after its deletion", result.stdout)
+        self.assertNotIn("release create", log)
 
 
 if __name__ == "__main__":
