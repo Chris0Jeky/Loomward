@@ -1833,6 +1833,12 @@ impl NativeSource {
             };
         }
         let _find = FindHandle(h);
+        // An empty leaf can become a junction in place, with no rename for the pins to deny, and
+        // the by-path open then follows it. The search handle now holds whatever the path
+        // resolved to, so the leaf must still be a plain directory before anything is emitted.
+        if directory_attributes(pins.last().unwrap()).is_err() {
+            return ListOutcome::Incomplete(IncompleteReason::Io(ERROR_FILE_INVALID as i32));
+        }
         loop {
             if self.cancel.is_cancelled() {
                 return ListOutcome::Incomplete(IncompleteReason::Cancelled);
@@ -2338,7 +2344,7 @@ mod cancellation_tests {
     /// directory.
     #[test]
     fn find_never_lists_a_directory_swapped_in_after_the_pins() {
-        for leaf in [true, false] {
+        for case in ["leaf", "parent", "in place"] {
             let temp = super::super::tests::canonical_tempdir();
             if skip_elevated_test() {
                 return;
@@ -2353,16 +2359,32 @@ mod cancellation_tests {
             let source = NativeSource::with_strategy(Strategy::Find);
             let (dir, _) = source.open_root(&root).unwrap();
             let swapped = std::rc::Rc::new(std::cell::RefCell::new(None));
-            let from = if leaf {
-                root.clone()
-            } else {
-                temp.path().join("parent")
+            let from = match case {
+                "parent" => temp.path().join("parent"),
+                _ => root.clone(),
             };
             let (result, to) = (swapped.clone(), temp.path().join("moved"));
             BEFORE_FIND.with_borrow_mut(|hook| {
                 *hook = Some(Box::new(move || {
-                    let outcome = std::fs::rename(&from, &to)
-                        .and_then(|()| crate::fixtures::junction(&from, &elsewhere));
+                    let outcome = if case == "in place" {
+                        // A data-access writer, or failing that an attribute-only one.
+                        std::fs::remove_file(from.join("kept")).and_then(|()| {
+                            crate::fixtures::junction_in_place(&from, &elsewhere)
+                                .map(|()| "data access")
+                                .or_else(|_| {
+                                    crate::fixtures::junction_in_place_with(
+                                        &from,
+                                        &elsewhere,
+                                        FILE_WRITE_ATTRIBUTES | SYNCHRONIZE,
+                                    )
+                                    .map(|()| "attribute-only access")
+                                })
+                        })
+                    } else {
+                        std::fs::rename(&from, &to)
+                            .and_then(|()| crate::fixtures::junction(&from, &elsewhere))
+                            .map(|()| "rename")
+                    };
                     *result.borrow_mut() = Some(outcome.map_err(|e| e.to_string()));
                 }))
             });
@@ -2374,11 +2396,22 @@ mod cancellation_tests {
             let swapped = swapped.borrow_mut().take().expect("the swap hook ran");
             assert!(
                 !names.iter().any(|name| name == "foreign"),
-                "leaf {leaf}: junction target listed as inside: swap {swapped:?}, {outcome:?}, {names:?}"
+                "{case}: junction target listed as inside: swap {swapped:?}, {outcome:?}, {names:?}"
             );
-            assert!(swapped.is_err(), "leaf {leaf}: the pins allowed the swap");
-            assert_eq!(outcome, ListOutcome::Complete, "leaf {leaf}");
-            assert_eq!(names, ["kept"], "leaf {leaf}");
+            if case == "in place" {
+                // Share modes cannot deny an attribute-only writer (measured: it sets the
+                // junction under a pin that shares no write); the re-check refuses it.
+                eprintln!("in place: junction set by {swapped:?}");
+                assert_eq!(
+                    outcome,
+                    ListOutcome::Incomplete(IncompleteReason::Io(ERROR_FILE_INVALID as i32))
+                );
+                assert!(names.is_empty(), "{names:?}");
+            } else {
+                assert!(swapped.is_err(), "{case}: the pins allowed the swap");
+                assert_eq!(outcome, ListOutcome::Complete, "{case}");
+                assert_eq!(names, ["kept"], "{case}");
+            }
         }
     }
     #[test]
