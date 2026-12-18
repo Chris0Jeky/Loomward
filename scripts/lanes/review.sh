@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Fresh-context Terra review of BASE...HEAD, defaulting to origin/main.
+# Read-only cross-vendor lens (law 2g) on BASE...HEAD, defaulting to origin/main. GPT-6.3 Astra low by
+# default; LENS_EFFORT=high on a seam that keeps the review pair at any size; LENS_MODEL=terra
+# LENS_EFFORT=high when Astra wrote the change or is unavailable. It adds to the fresh-context review.
 set -uo pipefail
 [[ $# -ge 2 && $# -le 3 && $1 != *[!0-9]* && -n $1 ]] || { echo 'usage: review.sh <PR> <worktree> [BASE]' >&2; exit 2; }
 PR=$1; WT=$2; BASE=${3:-origin/main}
+LENS_MODEL=${LENS_MODEL:-astra}; LENS_EFFORT=${LENS_EFFORT:-low}
 LW_HOME=${LW_HOME:-C:/lw}
 mkdir -p "$LW_HOME/logs"
 : > "$LW_HOME/logs/rev-$PR.md"
-cat <<PROMPT | bash ~/.claude/tools/codex_safe.sh terra high -C "$WT" \
+cat <<PROMPT | bash ~/.claude/tools/codex_safe.sh "$LENS_MODEL" "$LENS_EFFORT" -s read-only -C "$WT" \
   -o "$LW_HOME/logs/rev-$PR.md" - > "$LW_HOME/logs/rev-$PR.log" 2>&1
 You are a fresh-context adversarial code reviewer for Loomward PR #$PR (repo root is the cwd, checked out at the PR head).
 Read AGENTS.md (product invariants). Review ONLY the diff: \`git diff $BASE...HEAD\`. Do not edit any file; this is read-only.

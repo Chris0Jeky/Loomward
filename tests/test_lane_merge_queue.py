@@ -24,7 +24,6 @@ def ready(**changes):
         "merge_state": "CLEAN",
         "behind": 0,
         "checks": [{"status": "COMPLETED", "conclusion": "SUCCESS"}],
-        "observed_seconds": 180,
     }
     facts.update(changes)
     return facts
@@ -99,8 +98,10 @@ class MergeDecisionTests(unittest.TestCase):
             {"status": "COMPLETED", "conclusion": "FAILURE"},
         ]))[0], "park")
 
-    def test_head_observed_less_than_180_seconds_waits(self):
-        self.assertEqual(queue.decide(ready(observed_seconds=179.99))[0], "wait")
+    def test_head_age_is_left_to_estate_merge(self):
+        # The queue keeps no aging floor of its own: estate_merge.py measures the push time and keeps
+        # the floor except for a small change, so a trivial head is not held for a fixed 180 s.
+        self.assertEqual(queue.decide(ready()), ("merge", "reviewed head, current main, green CI"))
 
     def test_merged_or_closed_is_done_without_other_facts(self):
         for state in ("MERGED", "CLOSED"):
@@ -134,24 +135,6 @@ class MergeDecisionTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 self.assertEqual(queue.decide(ready(**changes))[0], "wait")
 
-    def test_first_observation_starts_at_zero(self):
-        observation, age = queue.observe({}, "123", "a" * 40, 1000)
-        self.assertEqual(observation, {"head": "a" * 40, "first_seen": 1000})
-        self.assertEqual(age, 0)
-
-    def test_same_head_keeps_observation_time(self):
-        observation, age = queue.observe(
-            {"123": {"head": "a" * 40, "first_seen": 1000}}, "123", "a" * 40, 1180)
-        self.assertEqual(observation["first_seen"], 1000)
-        self.assertEqual(age, 180)
-
-    def test_head_change_resets_observation_time(self):
-        seen = {"123": {"head": "a" * 40, "first_seen": 1000}}
-        observation, age = queue.observe(seen, "123", "b" * 40, 5000)
-        self.assertEqual(observation, {"head": "b" * 40, "first_seen": 5000})
-        self.assertEqual(age, 0)
-        self.assertEqual(seen["123"]["head"], "a" * 40)
-
 
 class MergeTeardownTests(unittest.TestCase):
     def setUp(self):
@@ -165,10 +148,6 @@ class MergeTeardownTests(unittest.TestCase):
         self.file = self.home / "mergeq.txt"
         self.sha = "a" * 40
         self.file.write_text(f"123 {self.sha} Example_1-test\n", encoding="utf-8")
-        (self.home / "mergeq.seen.json").write_text(json.dumps({
-            "123": {"head": self.sha, "first_seen": 1000},
-            "124": {"head": self.sha, "first_seen": 1000},
-        }), encoding="utf-8")
         self.teardown_code = 0
         self.merge_code = 0
         self.state = "OPEN"
@@ -178,7 +157,6 @@ class MergeTeardownTests(unittest.TestCase):
         self.runner = self.enterContext(mock.patch.object(
             queue.subprocess, "run", side_effect=self.run_command))
         self.logs = self.enterContext(mock.patch.object(queue, "log"))
-        self.enterContext(mock.patch.object(queue.time, "time", return_value=1180))
         self.enterContext(mock.patch.object(queue.Path, "cwd", return_value=self.cwd))
         self.enterContext(mock.patch.object(queue, "gather", side_effect=lambda *args: ready(
             state=self.state)))
@@ -232,6 +210,13 @@ class MergeTeardownTests(unittest.TestCase):
         self.assertIn(mock.call("123", "teardown", "Example_1-test skipped: worktree branch "
                                 "other/work is not the PR head lane/example", False),
                       self.logs.call_args_list)
+
+    def test_merge_names_the_running_session(self):
+        merger = ("--actor", "agent:gpt-6.3-astra", "--runtime", "codex", "--session", "s-1")
+        queue.one_pass(str(self.repo), self.home, "example/project", False, merger)
+        merge = next(call.args[0] for call in self.runner.call_args_list if call.args[0][0] == "py")
+        self.assertEqual(merge[-len(merger):], merger)
+        self.assertNotIn("agent:claude-opus-5-5", merge)
 
     def test_two_fields_merge_without_teardown(self):
         self.file.write_text(f"123 {self.sha}\n", encoding="utf-8")
