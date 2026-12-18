@@ -128,9 +128,10 @@ describe('http transport', () => {
     await expect(mk(async () => json({ protocol: 'loomward/3', request_id: 'r_other', ok: true, result: {}, meta })).call('roots.list', {})).rejects.toBeInstanceOf(TransportError);
   });
 
-  it('streams events, drops garbled frames, and reconnects with Last-Event-ID', async () => {
+  it('streams events, ends a connection at a garbled frame, and resumes with Last-Event-ID', async () => {
     const frame = (e: EventEnvelope) => `id: ${e.epoch}.${e.seq}\nevent: ${e.event}\ndata: ${JSON.stringify(e)}\n\n`;
-    const bodies = [frame(ev(1)) + 'data: {not json\n\n' + frame({ protocol: 'other' } as unknown as EventEnvelope) + frame(ev(3)), frame(ev(4))];
+    // The engine replays from the resume point, so the second connection starts after seq 1.
+    const bodies = [frame(ev(1)) + 'data: {not json\n\n' + frame(ev(3)), frame(ev(3)) + frame(ev(4))];
     const headersSeen: Record<string, string>[] = [];
     const got: number[] = [];
     const states: string[] = [];
@@ -152,7 +153,7 @@ describe('http transport', () => {
     stop();
     expect(got).toEqual([1, 3, 4]);
     expect(headersSeen[0]!['Last-Event-ID']).toBeUndefined();
-    expect(headersSeen[1]!['Last-Event-ID']).toBe('e1.3'); // the frame id `<epoch>.<seq>`, never a bare seq
+    expect(headersSeen[1]!['Last-Event-ID']).toBe('e1.1'); // the frame id `<epoch>.<seq>`, never a bare seq; not past the garbled frame
     expect(headersSeen[0]!['X-Loomward-Token']).toBe('t');
     expect(states.slice(0, 3)).toEqual(['open', 'closed', 'open']);
   });
@@ -283,5 +284,94 @@ describe('http transport', () => {
     await done;
     stop();
     expect(states.slice(0, 4)).toEqual(['open', 'closed', 'open', 'closed']);
+  });
+
+  const sseFrame = (e: EventEnvelope) => `id: ${e.epoch}.${e.seq}\nevent: ${e.event}\ndata: ${JSON.stringify(e)}\n\n`;
+
+  /** Serves `body(n)` for the n-th connection (from 0); resolves once the stream fails or 10 connections were made. */
+  async function poisoned(body: (n: number) => string | null, limits = { maxLine: 4096, maxEvent: 1024 }) {
+    const ids: (string | undefined)[] = [];
+    const states: [string, string | undefined][] = [];
+    const got: string[] = [];
+    let release!: () => void;
+    const done = new Promise<void>((r) => (release = r));
+    const t = createHttpTransport({
+      base: 'http://x',
+      token: 't',
+      sleep: async () => {},
+      sseLimits: limits,
+      fetchImpl: asFetch(async (_u, init) => {
+        ids.push((init.headers as Record<string, string>)['Last-Event-ID']);
+        const b = ids.length > 10 ? null : body(ids.length - 1);
+        if (b === null) { release(); return hang(init); }
+        return new Response(b);
+      }),
+    });
+    const stop = t.subscribe(
+      (e) => got.push(`${e.event}:${e.epoch}.${e.seq}`),
+      (s, reason) => { states.push([s, reason]); if (s === 'failed') release(); },
+    );
+    await done;
+    await new Promise((r) => setTimeout(r, 0)); // let a loop that should have stopped show itself
+    stop();
+    return { ids, states, got };
+  }
+
+  it('goes terminal with a surfaced reason when an oversized frame keeps coming back at the same point', async () => {
+    const poison = `id: e1.2\ndata: ${'x'.repeat(2000)}\n\n`;
+    const { ids, states, got } = await poisoned(() => sseFrame(hello('e1', 1)) + poison);
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.1']); // three attempts, then it stops: never an endless refetch
+    expect(states.at(-1)![0]).toBe('failed');
+    expect(states.at(-1)![1]).toMatch(/too large/);
+    expect(states.filter(([s]) => s === 'failed')).toHaveLength(1);
+    expect(got).toEqual(Array(3).fill('stream.hello:e1.1')); // the good frame before the poison, on each connection; nothing invented
+  });
+
+  it.each([
+    ['not JSON', 'data: {not json\n\n'],
+    ['not an envelope', `data: ${JSON.stringify({ protocol: 'other' })}\n\n`],
+    ['a known event with a bad seq', `data: ${JSON.stringify({ ...ev(2), seq: -1 })}\n\n`],
+    ['an unknown event without the envelope fields', `data: ${JSON.stringify({ protocol: 'loomward/3', event: 'future.event' })}\n\n`],
+  ])('ends the connection on a frame that is %s and goes terminal when it repeats', async (_label, garbled) => {
+    const { ids, states, got } = await poisoned(() => sseFrame(hello('e1', 0)) + sseFrame(ev(1)) + garbled + sseFrame(ev(3)));
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.1']);
+    // ev(3) after the poison is never applied out of order; the replayed ev(1) is a duplicate and dropped.
+    expect(got.filter((g) => !g.startsWith('stream.hello'))).toEqual(['roots.changed:e1.1']);
+    expect(states.map(([s]) => s)).toEqual(['open', 'closed', 'open', 'closed', 'open', 'failed']);
+    expect(states[1]![1]).toMatch(/not|bad|envelope/);
+  });
+
+  it('recovers when a poisoned frame was transient: the replay from the last good point reads cleanly', async () => {
+    const { ids, states, got } = await poisoned((n) => {
+      if (n === 0) return sseFrame(hello('e1', 0)) + sseFrame(ev(1)) + 'data: {not json\n\n';
+      if (n === 1) return sseFrame(hello('e1', 3)) + sseFrame(ev(2)) + sseFrame(ev(3));
+      return null;
+    });
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.3']);
+    expect(got).toEqual(['stream.hello:e1.0', 'roots.changed:e1.1', 'stream.hello:e1.3', 'roots.changed:e1.2', 'roots.changed:e1.3']);
+    expect(states.map(([s]) => s)).toEqual(['open', 'closed', 'open', 'closed']);
+  });
+
+  it('counts poison afresh once the resume point advances', async () => {
+    // Each connection makes progress before its poison frame, so no single point repeats three times.
+    const { ids, states } = await poisoned((n) => (n < 4 ? sseFrame(hello('e1', n)) + sseFrame(ev(n + 1)) + 'data: {\n\n' : null));
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.2', 'e1.3', 'e1.4']);
+    expect(states.some(([s]) => s === 'failed')).toBe(false);
+  });
+
+  it('an ordinary drop between poisoned connections breaks the run', async () => {
+    const poison = sseFrame(hello('e1', 1)) + 'data: {\n\n';
+    // poison, poison, a clean connection that ends (network drop), poison, poison: never three in a row.
+    const { ids, states } = await poisoned((n) => (n < 5 ? (n === 2 ? sseFrame(hello('e1', 1)) : poison) : null));
+    expect(ids).toEqual([undefined, 'e1.1', 'e1.1', 'e1.1', 'e1.1', 'e1.1']);
+    expect(states.some(([s]) => s === 'failed')).toBe(false);
+  });
+
+  it('skips a well-formed envelope for an event this build does not know, without ending the stream', async () => {
+    const future = { ...ev(2), event: 'future.event' };
+    const { ids, states, got } = await poisoned((n) => (n === 0 ? sseFrame(hello('e1', 0)) + sseFrame(ev(1)) + `data: ${JSON.stringify(future)}\n\n` + sseFrame(ev(3)) : null));
+    expect(got).toEqual(['stream.hello:e1.0', 'roots.changed:e1.1', 'roots.changed:e1.3']);
+    expect(ids).toEqual([undefined, 'e1.3']);
+    expect(states.map(([s]) => s)).toEqual(['open', 'closed']);
   });
 });

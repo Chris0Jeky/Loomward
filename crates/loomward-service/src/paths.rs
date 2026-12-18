@@ -456,19 +456,48 @@ pub(crate) fn check_root_with(
 /// `--grant-root` list: every root canonicalised, or the first refusal named by rule and position,
 /// never by path (private paths stay out of logs).
 pub fn validate_roots(roots: &[PathBuf], state_dir: Option<&Path>) -> Result<Vec<PathBuf>, String> {
+    validate_roots_inner(roots, state_dir, false).map(|(roots, _)| roots)
+}
+
+/// [`validate_roots`] for a long-running server (#1181): a root that is missing (deleted, renamed,
+/// on an unplugged disk), unreadable (its metadata cannot be read) or no longer a folder is skipped instead of refusing the whole list, so
+/// one stale grant does not take the other roots down. It fails open with an alarm (owner,
+/// 2026-12-18): the skipped root is never granted, and one line per skipped root, by position and
+/// rule, is returned for the caller to report. Every other refusal (a fence, a volume root, the
+/// state directory, an overlap) still refuses the whole list: those are misuse, not staleness.
+pub fn validate_roots_skipping_missing(
+    roots: &[PathBuf],
+    state_dir: Option<&Path>,
+) -> Result<(Vec<PathBuf>, Vec<String>), String> {
+    validate_roots_inner(roots, state_dir, true)
+}
+
+fn validate_roots_inner(
+    roots: &[PathBuf],
+    state_dir: Option<&Path>,
+    skip_missing: bool,
+) -> Result<(Vec<PathBuf>, Vec<String>), String> {
     let state = state_dir.map(prospective_dir).transpose()?;
     let mut out: Vec<PathBuf> = Vec::new();
+    let mut skipped = Vec::new();
     for (i, root) in roots.iter().enumerate() {
-        let canonical = check_root(root, state.as_deref(), &out, false).map_err(|r| {
-            let rule = serde_json::to_value(r)
+        let rule = |r: Refusal| {
+            serde_json::to_value(r)
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            format!("grant root #{} refused: {rule}", i + 1)
-        })?;
-        out.push(canonical);
+                .unwrap_or_default()
+        };
+        match check_root(root, state.as_deref(), &out, false) {
+            Ok(canonical) => out.push(canonical),
+            Err(Refusal::NotADirectory) if skip_missing => skipped.push(format!(
+                "grant root #{} skipped: {} (missing, unreadable or not a folder); the other roots are served",
+                i + 1,
+                rule(Refusal::NotADirectory)
+            )),
+            Err(r) => return Err(format!("grant root #{} refused: {}", i + 1, rule(r))),
+        }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 /// UNC (`\\server\share`, `\\?\UNC\...`), device (`\\.\`, `\??\`) and every other verbatim
@@ -1024,6 +1053,35 @@ mod tests {
         assert!(rule(std::slice::from_ref(&state), Some(&state)).ends_with("inside_state_dir"));
         assert!(rule(std::slice::from_ref(&base), Some(&state)).ends_with("contains_state_dir"));
         assert!(rule(&[base.join("missing")], None).ends_with("not_a_directory"));
+        // A server skips a missing root and keeps the rest (#1181); misuse still refuses the list.
+        let (kept, skipped) = validate_roots_skipping_missing(
+            &[base.join("missing"), a.clone(), base.join("gone")],
+            Some(&state),
+        )
+        .unwrap();
+        assert_eq!(kept, vec![a.canonicalize().unwrap()]);
+        assert_eq!(skipped.len(), 2);
+        assert!(
+            skipped[0].starts_with("grant root #1 skipped: not_a_directory"),
+            "{}",
+            skipped[0]
+        );
+        assert!(
+            skipped[1].starts_with("grant root #3 skipped: not_a_directory"),
+            "{}",
+            skipped[1]
+        );
+        assert!(
+            !skipped.iter().any(|s| s.contains(&*base.to_string_lossy())),
+            "paths stay out of logs"
+        );
+        let misuse =
+            validate_roots_skipping_missing(&[base.join("missing"), a.clone(), b.clone()], None)
+                .unwrap_err();
+        assert!(
+            misuse.starts_with("grant root #3 refused: already_granted"),
+            "{misuse}"
+        );
         let file = base.join("f.txt");
         std::fs::write(&file, b"x").unwrap();
         assert!(rule(&[file], None).ends_with("not_a_directory"));

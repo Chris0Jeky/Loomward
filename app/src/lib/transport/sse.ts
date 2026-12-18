@@ -11,6 +11,10 @@ export interface SseFrame {
  */
 export class SseOverflowError extends Error {
   override name = 'SseOverflowError';
+  /** Frames completed earlier in the same chunk: they are valid and must still be delivered. */
+  constructor(message: string, readonly frames: SseFrame[] = []) {
+    super(message);
+  }
 }
 
 export interface SseLimits {
@@ -38,13 +42,12 @@ export class SseParser {
     this.buf += chunk;
     const lines = this.buf.split(/\r\n|\r|\n/);
     this.buf = lines.pop() ?? '';
-    // A stream that never ends a line or never dispatches must not grow state without bound.
-    if (this.buf.length > this.limits.maxLine || lines.some((l) => l.length > this.limits.maxLine)) {
-      throw new SseOverflowError('event stream line too long');
-    }
     // A chunk ending in a lone CR may be the first half of CRLF: the partial line is empty, remember to eat the LF.
     if (chunk.endsWith('\r')) this.skipLf = true;
+    // A stream that never ends a line or never dispatches must not grow state without bound.
+    const tooLong = () => new SseOverflowError('event stream line too long', frames);
     for (const line of lines) {
+      if (line.length > this.limits.maxLine) throw tooLong();
       if (line === '') {
         if (this.data.length) frames.push({ id: this.id ?? this.lastId, event: this.event || 'message', data: this.data.join('\n') });
         if (this.id !== null) this.lastId = this.id;
@@ -62,12 +65,13 @@ export class SseParser {
         if (field === 'data') {
           this.data.push(value);
           this.dataSize += value.length + 1;
-          if (this.dataSize > this.limits.maxEvent) throw new SseOverflowError('event stream event too large');
+          if (this.dataSize > this.limits.maxEvent) throw new SseOverflowError('event stream event too large', frames);
         }
         else if (field === 'event') this.event = value;
         else if (field === 'id' && !value.includes('\0')) this.id = value;
       }
     }
+    if (this.buf.length > this.limits.maxLine) throw tooLong();
     return frames;
   }
 }
