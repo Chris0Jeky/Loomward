@@ -181,6 +181,8 @@ class Gather(unittest.TestCase):
                 {"sha": "c" * 40, "parents": [{"sha": "x" * 40}], "commit": {"committer": {"date": "2026-12-16T09:00:00Z"}}},
                 {"sha": "m" * 40, "parents": [{"sha": "x" * 40}, {"sha": "c" * 40}], "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}]},
             f"repos/{REPO}/compare/{'p' * 40}...{'n' * 40}": {"status": "ahead"},
+            f"repos/{REPO}/commits/{'x' * 40}": {"files": [{"filename": "crates/a/src/a.rs"}]},
+            f"repos/{REPO}/commits/{'m' * 40}": {"files": [{"filename": "docs/a.md"}]},
         }
         table.update(overrides or {})
         downloads = {11: f"{H1}  {INST}\n", 21: f"{H1}  {PREV}\n"}
@@ -190,12 +192,44 @@ class Gather(unittest.TestCase):
         api, dl = self.api_for()
         facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
         self.assertEqual(facts["releases"]["nightly-previous"]["sha"], "p" * 40)  # annotated tag dereferenced
-        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 4, "oldest_missing": "2026-12-18T12:00:00Z"})
+        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 4, "ships": True, "oldest_missing": "2026-12-18T12:00:00Z"})
         self.assertEqual(facts["main"]["ci"], "success")
         findings, summary = wd.check(facts, False, 24.0, False, REPO)
         self.assertEqual(findings, [])
         self.assertIn("nightly is 4 commit(s) behind main; the oldest has waited 4.0 h", summary)
         self.assertEqual(codes(facts, grace=3), ["nightly_stale"])
+
+    def test_a_nightly_behind_by_documents_only_is_not_stale(self):
+        for files, stale in [([{"filename": "docs/a.md"}], []), ([{"filename": "docs/a.md"}, {"filename": "app/src/a.ts"}], ["nightly_stale"]),
+                             ([{"filename": "docs/a.rs", "previous_filename": "crates/x/src/a.rs"}], ["nightly_stale"]),
+                             (None, ["nightly_stale"])]:
+            with self.subTest(files=files and files[0], n=files and len(files)):
+                api, dl = self.api_for()
+                key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
+                api, dl = self.api_for({key: {**api(key), "files": files}})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertEqual(codes(facts, grace=3), stale)
+
+    def test_a_full_file_list_is_settled_by_the_merges_themselves(self):
+        key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
+        full = {**self.api_for()[0](key), "files": [{"filename": f"docs/{i}.md"} for i in range(300)]}
+        docs = {"files": [{"filename": "docs/a.md"}]}
+        for x_files, stale in [(docs, []), ({"files": [{"filename": "crates/a/src/a.rs"}]}, ["nightly_stale"])]:
+            with self.subTest(x=x_files):
+                api, dl = self.api_for({key: full, f"repos/{REPO}/commits/{'x' * 40}": x_files})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertEqual(codes(facts, grace=3), stale)
+
+    def test_the_wait_starts_at_the_oldest_merge_that_ships(self):
+        docs, code = {"files": [{"filename": "docs/a.md"}]}, {"files": [{"filename": "crates/a/src/a.rs"}]}
+        x, m = f"repos/{REPO}/commits/{'x' * 40}", f"repos/{REPO}/commits/{'m' * 40}"
+        for x_files, m_files, since in [(docs, code, "2026-12-18T14:00:00Z"), (code, docs, "2026-12-18T12:00:00Z"),
+                                        (None, code, "2026-12-18T12:00:00Z"),  # unreadable files count as shipping
+                                        ({"files": []}, code, "2026-12-18T14:00:00Z")]:  # an empty merge does not
+            with self.subTest(x=x_files, m=m_files):
+                api, dl = self.api_for({x: x_files, m: m_files})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertEqual(facts["compare"]["oldest_missing"], since)
 
     def test_a_missing_release_is_a_fact_not_a_crash(self):
         api, dl = self.api_for({f"repos/{REPO}/releases/tags/nightly": None, f"repos/{REPO}/git/ref/tags/nightly": None})
@@ -205,11 +239,11 @@ class Gather(unittest.TestCase):
 
     def test_a_capped_compare_is_stale_not_healthy(self):
         # Past 250 commits main's head is not in the list, so the arrival time is unknown: alarm.
-        self.assertIsNone(wd._oldest_arrival([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40, 1))
+        self.assertIsNone(wd._arrivals([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40, 1))
         # A list shorter than ahead_by may hold the head yet omit the oldest arrival: unknown too.
         head = {"sha": "m" * 40, "parents": [{"sha": "x" * 40}], "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}
-        self.assertIsNone(wd._oldest_arrival([head], "m" * 40, 300))
-        self.assertEqual(wd._oldest_arrival([head], "m" * 40, 1), "2026-12-18T14:00:00Z")
+        self.assertIsNone(wd._arrivals([head], "m" * 40, 300))
+        self.assertEqual(wd._arrivals([head], "m" * 40, 1), [head])
 
     def test_an_unmeasurable_main_raises(self):
         api, dl = self.api_for({f"repos/{REPO}/commits/main": None})
