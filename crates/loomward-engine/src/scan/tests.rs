@@ -3856,3 +3856,87 @@ fn a_stuck_subtree_is_partial_and_cancellable_instead_of_hanging_the_root() {
     );
     assert!(result.map_or(true, |r| !r.complete));
 }
+
+/// More directories than the first arena reservation covers: the arena grows from the shared
+/// reserve and the run is complete. An absent or exhausted reserve stays a named partial, and
+/// every grown byte goes back when the run ends.
+#[test]
+fn directory_arena_grows_from_the_shared_reserve() {
+    use crate::budgets::ByteBudget;
+    const DIRS: u64 = 12_000;
+    const MIB: usize = 1024 * 1024;
+    struct Wide;
+    impl DirSource for Wide {
+        type Dir = u64;
+        fn strategy(&self) -> Strategy {
+            Strategy::Portable
+        }
+        fn open_root(&self, path: &std::path::Path) -> Result<(u64, OpenedIdentity), SourceError> {
+            Tree.open_root(path)
+        }
+        fn open_child(
+            &self,
+            dir: &u64,
+            entry: &RawEntry<'_>,
+        ) -> Result<(u64, OpenedIdentity), SourceError> {
+            Tree.open_child(dir, entry)
+        }
+        fn list(&self, dir: &u64, sink: &mut dyn FnMut(RawEntry<'_>) -> Flow) -> ListOutcome {
+            if *dir != 1 {
+                return ListOutcome::Complete;
+            }
+            for id in 2..2 + DIRS {
+                let name: Vec<u16> = id.to_string().encode_utf16().collect();
+                let flow = sink(RawEntry {
+                    name: &name,
+                    file_id: Some(FileIdObs::Id64(id)),
+                    attributes: 0x10,
+                    reparse_tag: None,
+                    end_of_file: 0,
+                    allocation_size: Some(0),
+                    creation: None,
+                    last_write: None,
+                    change: None,
+                    last_access: None,
+                });
+                if flow == Flow::Stop {
+                    return ListOutcome::Incomplete(IncompleteReason::Cancelled);
+                }
+            }
+            ListOutcome::Complete
+        }
+    }
+    let run = |bytes: ByteBudget| {
+        let bytes = Arc::new(bytes);
+        let report = run_scan(
+            &Wide,
+            &root(),
+            1,
+            Arc::new(MemorySink::default()),
+            bytes.clone(),
+            Arc::new(AtomicBool::new(false)),
+            ScanOptions {
+                workers: 1,
+                ..ScanOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(bytes.used(), 0);
+        assert_eq!(bytes.directory_reserve().map_or(0, |r| r.used()), 0);
+        report
+    };
+    let grown = run(ByteBudget::with_directory_reserve(8 * MIB, 16 * MIB));
+    assert!(grown.complete, "{grown:?}");
+    assert_eq!(grown.limit_reason, None);
+    for capped in [
+        ByteBudget::new(8 * MIB),
+        ByteBudget::with_directory_reserve(8 * MIB, MIB),
+    ] {
+        let report = run(capped);
+        assert!(!report.complete && report.limit_hit);
+        assert_eq!(
+            report.limit_reason,
+            Some(loomward_protocol::ScanLimitReason::DirectoryLimit)
+        );
+    }
+}

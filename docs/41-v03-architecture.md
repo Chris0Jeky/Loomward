@@ -653,7 +653,10 @@ directory; a worker blocked more than 500 ms inside a synchronous directory call
 "stopped within 2 s" applies to local fixed volumes and is measured; on a hung device the job stays
 `cancel_requested` ("stopping") until the call returns, and the UI says so.
 
-**Memory bounds.** Arena 40 B per directory (`max_dirs` default 4M); chunk byte semaphore 64 MiB; worker buffers
+**Memory bounds.** Directory arena: about 340 B per directory including its queued handle and identity keys,
+reserved as 16 MiB per scan (about 48,000 directories) and grown in 16 MiB steps from a 256 MiB reserve that all
+scans share (about 800,000 directories for one scan); `max_dirs` (default 8M) is a ceiling on top, and an
+exhausted reserve ends as a partial `directory_limit` run. Chunk byte semaphore 64 MiB; worker buffers
 64 KiB to 1 MiB each; SQLite 64 MiB writer cache, 16 MiB per reader (4 readers). A single directory over 2M
 entries is listed `Incomplete(Limit)`; staging means its entries never sit in memory at once. Target peak private
 commit for a 10M-entry scan: 400 MB (P2).

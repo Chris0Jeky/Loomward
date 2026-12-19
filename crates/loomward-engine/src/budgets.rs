@@ -9,6 +9,9 @@ use std::time::Duration;
 
 /// Default bytes shared by producers, arena reservations and queued staging chunks.
 pub const SCAN_BYTES: usize = 64 * 1024 * 1024;
+/// Extra bytes all active scans share for directory arenas that outgrow their first reservation.
+/// Without it a scan stopped near 48,000 directories whatever `max_dirs` asked for.
+pub const DIRECTORY_RESERVE_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct Budgets {
     pub wire: Mutex<OwnBudgets>,
@@ -25,7 +28,10 @@ impl Default for Budgets {
             "enforcement_note":"Caps Loomward own pools; no OS control of other processes."})).expect("constant budgets DTO");
         Self {
             wire: Mutex::new(wire),
-            bytes: Arc::new(ByteBudget::new(SCAN_BYTES)),
+            bytes: Arc::new(ByteBudget::with_directory_reserve(
+                SCAN_BYTES,
+                DIRECTORY_RESERVE_BYTES,
+            )),
             scan_workers: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -76,6 +82,7 @@ pub struct ByteBudget {
     capacity: usize,
     used: Mutex<usize>,
     changed: Condvar,
+    directory_reserve: Option<Arc<ByteBudget>>,
 }
 impl ByteBudget {
     /// A finite staging budget.
@@ -84,7 +91,19 @@ impl ByteBudget {
             capacity,
             used: Mutex::new(0),
             changed: Condvar::new(),
+            directory_reserve: None,
         }
+    }
+    /// A staging budget whose scans may also grow their directory arenas from `reserve` bytes.
+    pub fn with_directory_reserve(capacity: usize, reserve: usize) -> Self {
+        Self {
+            directory_reserve: Some(Arc::new(Self::new(reserve))),
+            ..Self::new(capacity)
+        }
+    }
+    /// The shared directory-arena reserve, when this budget has one.
+    pub fn directory_reserve(&self) -> Option<&Arc<ByteBudget>> {
+        self.directory_reserve.as_ref()
     }
     /// Total byte capacity.
     pub fn capacity(&self) -> usize {
@@ -93,6 +112,18 @@ impl ByteBudget {
     /// Current reserved bytes.
     pub fn used(&self) -> usize {
         *self.used.lock().unwrap()
+    }
+    /// Immediate acquisition: `None` when the bytes are not free now.
+    pub fn try_acquire(self: &Arc<Self>, bytes: usize) -> Option<BytePermit> {
+        let mut used = self.used.lock().unwrap();
+        if bytes > self.capacity - *used {
+            return None;
+        }
+        *used += bytes;
+        Some(BytePermit {
+            budget: self.clone(),
+            bytes,
+        })
     }
     /// Cancellable acquisition; writer failure also aborts the wait.
     pub fn acquire(
