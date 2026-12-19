@@ -280,7 +280,7 @@ above; project-output detection stays separate. Any recorded parent `Cargo.toml`
 Shared Cargo targets require a complete parent listing, so a granted root with no observed
 parent cannot match. Other v1 pairs use observed manifests, including the same-run requirement
 under incomplete listings. pnpm requires `store`, `.pnpm-store` or a parent named `pnpm`,
-plus a `v<digits>/files` child. Results use a 2,000,000-step budget, the reader's
+plus a `v<digits>/files` child. Results use a 32,000,000-step budget, the reader's
 deadline and a 1..=200 cap. A non-recursive query first collects the root's Recycle Bin and
 system-managed candidates, including direct children of its `Windows` directory. If the
 subsequent walk exhausts the budget, these candidates still return with `partial: true`

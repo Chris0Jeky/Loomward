@@ -431,6 +431,10 @@ fn reclaim_exhausted_detector_budget_is_explicit_and_partial() {
     )
     .unwrap();
     drop(conn);
+    svc.inner
+        .hooks
+        .detector_steps
+        .store(2_000_000, std::sync::atomic::Ordering::SeqCst);
     let plan = reclaim(&svc);
     assert_eq!(plan["budget_hit"], true);
     assert_eq!(plan["partial"], true);
@@ -1860,6 +1864,27 @@ fn reclaim_observe_name_replaced_after_the_scan_stays_unknown() {
     let after = target_candidate(&lab.svc);
     assert!(after["reclaimable_bytes"].is_null(), "{after}");
     assert_eq!(relief_rows(&lab.svc), 1);
+}
+
+/// The observation gathers inside a ticketed mutation without a reader deadline, so it keeps the
+/// 2,000,000-step detector budget that `reclaim.plan`, with its deadline, no longer needs.
+#[cfg(windows)]
+#[test]
+fn reclaim_observe_gathers_within_the_smaller_detector_budget() {
+    let Some(lab) = cargo_lab(|_| {}) else { return };
+    let row = lab.svc.inner.root_row(&lab.root).unwrap();
+    let conn = lab.svc.inner.db();
+    let root_dir = crate::db::active_root_dir(&conn, row).unwrap().unwrap();
+    conn.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<250000)
+        INSERT INTO main.file(dir_id,name,logical,attrs,flags,born_run,seen_run)
+        SELECT ?1,'synthetic-'||i||'.dat',1,32,0,1,1 FROM n",
+        [root_dir],
+    )
+    .unwrap();
+    drop(conn);
+    let job = settle(&lab.svc, &observe_job(&lab.svc));
+    assert_eq!(job["reclaim"]["candidates_total"], 0, "{job:?}");
 }
 
 #[cfg(windows)]

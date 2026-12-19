@@ -45,13 +45,14 @@ impl Reader {
             return Err(Error::Invalid("machine stores cap"));
         }
         let deadline = self.deadline;
+        let steps = self.detector_steps;
         if deadline.is_some_and(|at| Instant::now() >= at) {
             return Err(Error::Cancelled);
         }
         // Reader::read can ask the writer to repair aggregates; this advice must not write.
         let result = (|| {
             let tx = self.conn.transaction()?;
-            let report = detect(&tx, root, cap, deadline, root_stale)?;
+            let report = detect(&tx, root, cap, steps, deadline, root_stale)?;
             tx.commit()?;
             Ok(report)
         })();
@@ -72,10 +73,11 @@ fn detect(
     conn: &Connection,
     root: i64,
     cap: usize,
+    steps: u64,
     deadline: Option<Instant>,
     root_stale: bool,
 ) -> Result<MachineStores> {
-    let guard = query::WorkGuard::new(conn, 2_000_000, deadline)?;
+    let guard = query::WorkGuard::new(conn, steps, deadline)?;
     query::revisions(conn, Some(root))?;
     let root_dir = conn.query_row(
         "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",

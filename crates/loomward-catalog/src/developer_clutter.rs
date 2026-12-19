@@ -39,11 +39,12 @@ impl Reader {
             return Err(Error::Invalid("developer clutter cap"));
         }
         let deadline = self.deadline;
+        let steps = self.detector_steps;
         if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
             return Err(Error::Cancelled);
         }
         let result = self.read(|conn| {
-            let _guard = query::WorkGuard::new(conn, 2_000_000, deadline)?;
+            let _guard = query::WorkGuard::new(conn, steps, deadline)?;
             query::revisions(conn, Some(root))?;
             let root_dir = conn.query_row(
                 "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",

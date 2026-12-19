@@ -505,8 +505,10 @@ fn wide_directory_and_large_node_modules_stay_inside_the_work_budget() {
     if let Some(old) = old {
         assert_eq!(old, new);
     }
-    // The real reader, with its 2,000,000-step WorkGuard, must answer instead of refusing.
-    let report = lab.report(200);
+    // The real reader, with the old 2,000,000-step budget, must answer instead of refusing.
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 2_000_000;
+    let report = reader.developer_clutter(lab.root, 200).unwrap();
     assert_eq!(report.candidates.len(), 5);
 }
 
