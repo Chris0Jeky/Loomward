@@ -84,7 +84,14 @@ def strict_json(text):
     def nonfinite(_):
         raise ValueError('non-finite JSON number')
 
-    return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite)
+    def finite_float(value):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError('non-finite JSON number')
+        return number
+
+    return json.loads(text, object_pairs_hook=pairs, parse_constant=nonfinite,
+                      parse_float=finite_float)
 
 
 def parse_classification(text):
