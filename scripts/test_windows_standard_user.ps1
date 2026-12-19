@@ -446,6 +446,7 @@ try {
             CARGO_INCREMENTAL = $env:CARGO_INCREMENTAL
             CARGO_PROFILE_DEV_DEBUG = $env:CARGO_PROFILE_DEV_DEBUG
             CARGO_PROFILE_TEST_DEBUG = $env:CARGO_PROFILE_TEST_DEBUG
+            LIBSQLITE3_FLAGS = $env:LIBSQLITE3_FLAGS
         }
         rustc = Join-Path $work 'toolchain/bin/rustc.exe'
         cargo = Join-Path $work 'toolchain/bin/cargo.exe'

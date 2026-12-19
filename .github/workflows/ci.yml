@@ -44,6 +44,10 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      # SQLite's own switch: every sync call is still made and checked, only the disk flush itself is skipped.
+      # A flush matters when power fails, which the power-cut tests simulate above this layer; a killed
+      # process loses nothing. The desktop job and every release build keep the real flush.
+      LIBSQLITE3_FLAGS: -DSQLITE_NO_SYNC
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -59,8 +63,8 @@ jobs:
           path: |
             ${{ runner.temp }}/cargo-home/registry
             target
-          key: ${{ runner.os }}-native-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: ${{ runner.os }}-native-v2-
+          key: ${{ runner.os }}-native-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-native-v3-
       - run: rustup toolchain install
       - run: cargo fmt --all -- --check
       # The hosted bootstrap is elevated and every native open refuses an elevated token (invariant 2).
@@ -127,10 +131,13 @@ jobs:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-catalog-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
-          restore-keys: ${{ runner.os }}-catalog-v2-
+          key: ${{ runner.os }}-catalog-v3-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-catalog-v3-
       - run: rustup toolchain install
       - name: Catalogue tests
+        env: # the runner's scratch disk: the default temp folder is on its much slower system disk
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: cargo test --locked -p loomward-catalog --all-features
       - name: Clippy with all features
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
