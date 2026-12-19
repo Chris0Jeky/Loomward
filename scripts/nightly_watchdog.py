@@ -7,7 +7,8 @@ looks exactly like a quiet one. This measures it instead. Runs daily from
   py -3 scripts/nightly_watchdog.py [--repo R] [--signing-secret-set] [--grace-hours 24] [--issue]
 
 Checks, for `nightly` and `nightly-previous`: the release and its tag exist; the nightly is on main and
-no commit has waited longer than the grace period since it reached main (merge time, first parent); exactly one installer, listed with the
+no commit has waited longer than the grace period since it reached main (merge time, first parent), unless nothing
+that ships changed, when no build is due; exactly one installer, listed with the
 asset's own digest in SHA256SUMS.txt; and the updater manifest. Signedness is expected when both halves
 of the updater key are configured (the repository secret and the public key in native/tauri.conf.json,
 which is what the build itself requires); a manifest that exists must be right either way. The manifest
@@ -31,6 +32,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_meta import ships  # noqa: E402 - the rule nightly.yml publishes by
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Chris0Jeky/Loomward"
@@ -87,11 +91,20 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         if not cmp:
             raise MeasureError("cannot compare the nightly with main")
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0),
+                            "ships": _ships(cmp.get("files")),
                             "oldest_missing": _oldest_arrival(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))}
         if previous and previous["sha"]:
             pc = api(f"repos/{repo}/compare/{previous['sha']}...{nightly['sha']}")
             facts["previous_compare"] = pc["status"] if pc else None
     return facts
+
+
+def _ships(files: list[dict] | None) -> bool:
+    """Whether main holds anything the nightly should be rebuilt for. GitHub lists at most 300 files: a full or
+    missing list may hide one, so it counts as yes."""
+    if not files or len(files) >= 300:
+        return True
+    return ships([f[k] for f in files for k in ("filename", "previous_filename") if f.get(k)])
 
 
 def _oldest_arrival(commits: list[dict], head: str, ahead_by: int | None = None) -> str | None:
@@ -205,7 +218,9 @@ def check(facts: dict, expect_signed: bool, grace_hours: float, half_configured:
             lag = (now - _parse_time(oldest)).total_seconds() / 3600 if oldest else None
             summary.append(f"nightly is {cmp.get('ahead_by')} commit(s) behind main"
                            + (f"; the oldest has waited {lag:.1f} h" if lag is not None else ""))
-            if lag is None or lag > grace_hours:
+            if cmp.get("ships") is False:
+                summary.append("nothing that ships changed since the nightly, so none is due")
+            elif lag is None or lag > grace_hours:
                 findings.append(("nightly_stale", f"the nightly is {cmp.get('ahead_by')} commit(s) behind main and the oldest "
                                  f"has waited {'an unknown time' if lag is None else f'{lag:.1f} h'} (grace {grace_hours:g} h); "
                                  f"main head CI: {main.get('ci') or 'unknown'}"))

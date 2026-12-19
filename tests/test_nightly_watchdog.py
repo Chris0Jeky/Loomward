@@ -190,12 +190,23 @@ class Gather(unittest.TestCase):
         api, dl = self.api_for()
         facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
         self.assertEqual(facts["releases"]["nightly-previous"]["sha"], "p" * 40)  # annotated tag dereferenced
-        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 4, "oldest_missing": "2026-12-18T12:00:00Z"})
+        self.assertEqual(facts["compare"], {"status": "ahead", "ahead_by": 4, "ships": True, "oldest_missing": "2026-12-18T12:00:00Z"})
         self.assertEqual(facts["main"]["ci"], "success")
         findings, summary = wd.check(facts, False, 24.0, False, REPO)
         self.assertEqual(findings, [])
         self.assertIn("nightly is 4 commit(s) behind main; the oldest has waited 4.0 h", summary)
         self.assertEqual(codes(facts, grace=3), ["nightly_stale"])
+
+    def test_a_nightly_behind_by_documents_only_is_not_stale(self):
+        for files, stale in [([{"filename": "docs/a.md"}], []), ([{"filename": "docs/a.md"}, {"filename": "app/src/a.ts"}], ["nightly_stale"]),
+                             ([{"filename": "docs/a.rs", "previous_filename": "crates/x/src/a.rs"}], ["nightly_stale"]),
+                             ([{"filename": f"docs/{i}.md"} for i in range(300)], ["nightly_stale"]), (None, ["nightly_stale"])]:
+            with self.subTest(files=files and files[0], n=files and len(files)):
+                api, dl = self.api_for()
+                key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
+                api, dl = self.api_for({key: {**api(key), "files": files}})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertEqual(codes(facts, grace=3), stale)
 
     def test_a_missing_release_is_a_fact_not_a_crash(self):
         api, dl = self.api_for({f"repos/{REPO}/releases/tags/nightly": None, f"repos/{REPO}/git/ref/tags/nightly": None})
