@@ -29,7 +29,7 @@ of past Loomward sessions, from October to December, for wishes and workarounds 
    each root. An empty root cost 9 to 22 million steps against a budget of 2 million: on a large catalogue the walk could
    never finish. A separate fix pins the order and raises the budget to the 32 million other readers use.
 2. Most of the space sat in stores that no rule names (LW-156, LW-161), and the remaining walk is still too slow for a
-   two-second read shared by many roots (LW-155).
+   short interactive read shared by many roots (LW-155).
 
 **The nearest miss was a safety one.** Five folders looked unused and were about to be listed as free. Junctions elsewhere
 were using them, and Loomward does not record where a junction points (LW-157).

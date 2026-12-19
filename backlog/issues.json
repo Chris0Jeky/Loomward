@@ -1873,7 +1873,7 @@
   },
   {
     "id": "LW-155",
-    "title": "[LW-155] Compute reclaim advice outside the two-second read",
+    "title": "[LW-155] Compute reclaim advice outside the interactive read",
     "milestone": "M5",
     "priority": "P0",
     "status": "planned",

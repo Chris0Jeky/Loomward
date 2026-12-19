@@ -160,7 +160,7 @@ The first eight manifest entries preserve the original native critical path. Pub
 | [LW-152](issues/LW-152.md) | Restore dry run from an archive manifest | M3 | P0 | LW-136 |
 | [LW-153](issues/LW-153.md) | Plain-language grouped decisions over an archive plan | M3 | P2 | LW-147, LW-148 |
 | [LW-154](issues/LW-154.md) | Volume reservations visible to plans | M4 | P2 | LW-078 |
-| [LW-155](issues/LW-155.md) | Compute reclaim advice outside the two-second read | M5 | P0 | LW-131 |
+| [LW-155](issues/LW-155.md) | Compute reclaim advice outside the interactive read | M5 | P0 | LW-131 |
 | [LW-156](issues/LW-156.md) | Recognise game-engine, launcher and virtual-machine stores | M5 | P0 | LW-155 |
 | [LW-157](issues/LW-157.md) | Show what links into a folder and where moved folders went | M4 | P0 | LW-003, LW-004 |
 | [LW-158](issues/LW-158.md) | Find the large duplicates, across roots and drives | M2 | P1 | LW-012 |
