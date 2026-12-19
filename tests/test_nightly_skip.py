@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,14 +96,16 @@ class NightlySkip(unittest.TestCase):
         self.assertEqual(self.resolve("base", "document"), "SKIP=true\n")
 
     def test_everything_else_builds(self):
-        for published, sha, event, release in [("document", "code", "workflow_run", True),  # the app changed
-                                               ("document", "document 2", "workflow_run", True),  # and its own run never published
-                                               ("document 2", "move", "workflow_run", True),  # a file that shipped moved away
-                                               ("move", "move", "workflow_run", True),  # a re-run on the published commit
-                                               ("base", "document", "workflow_dispatch", True),  # asked for by hand
-                                               ("base", "document", "workflow_run", False)]:  # the channel is down
-            with self.subTest(published=published, sha=sha, event=event, release=release):
-                self.assertRegex(self.resolve(published, sha, event, release), r"^VERSION=0\.3\.0-nightly\.\d{8}\.7\n$")
+        cases = [("document", "code", "workflow_run", True),  # the app changed
+                 ("document", "document 2", "workflow_run", True),  # and its own run never published
+                 ("document 2", "move", "workflow_run", True),  # a file that shipped moved away
+                 ("move", "move", "workflow_run", True),  # a re-run on the published commit
+                 ("base", "document", "workflow_dispatch", True),  # asked for by hand
+                 ("base", "document", "workflow_run", False)]  # the channel is down
+        with ThreadPoolExecutor(len(cases)) as pool:  # they only read the shared repository
+            for case, run in [(case, pool.submit(self.resolve, *case)) for case in cases]:
+                with self.subTest(case=case):
+                    self.assertRegex(run.result(), r"^VERSION=0\.3\.0-nightly\.\d{8}\.7\n$")
 
 
 if __name__ == "__main__":
