@@ -121,18 +121,20 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   // Synthetic stand-in for a running scan: slices under the second root are provisional.
   const provisional = (n: SynthNode) => tree.rootIndexes[1] !== undefined && topOf(n)[0]?.index === tree.rootIndexes[1];
 
+  // As the engine: a denied folder with nothing counted has no established totals, which is null and not 0.
+  const totalled = (n: SynthNode) => n.coverage !== 'denied' || n.files > 0;
   const sliceNode = (n: SynthNode, parent: number | null, depth: number, basis: Basis): SliceNode => ({
     node_id: n.id, parent, kind: n.kind, name: n.name, depth,
-    size_bytes: sizeOf(n, basis).toString(), size_unknown_files: n.unknownFiles,
-    logical_bytes: n.logical.toString(), allocated_bytes: n.allocated === null ? null : n.allocated.toString(),
-    files: n.files, dirs: n.dirs, child_count: n.kind === 'file' ? 0 : n.coverage === 'denied' ? null : n.children.length,
+    size_bytes: totalled(n) ? sizeOf(n, basis).toString() : null, size_unknown_files: n.unknownFiles,
+    logical_bytes: totalled(n) ? n.logical.toString() : null, allocated_bytes: !totalled(n) || n.allocated === null ? null : n.allocated.toString(),
+    files: totalled(n) ? n.files : null, dirs: totalled(n) ? n.dirs : null, child_count: n.kind === 'file' ? 0 : n.coverage === 'denied' ? null : n.children.length,
     folded_count: null, coverage: n.coverage, live: provisional(n), ext_family: n.family, modified_at: n.modified, threads: threadsOf(n),
   });
 
   const entryRow = (n: SynthNode, hint: boolean): EntryRow => ({
     node_id: n.id, kind: n.kind === 'file' ? 'file' : 'dir', name: n.name, extension: n.extension, ext_family: n.family,
-    logical_bytes: n.logical.toString(), allocated_bytes: n.allocated === null ? null : n.allocated.toString(),
-    files: n.kind === 'file' ? null : n.files, dirs: n.kind === 'file' ? null : n.dirs, modified_at: n.modified,
+    logical_bytes: totalled(n) ? n.logical.toString() : null, allocated_bytes: !totalled(n) || n.allocated === null ? null : n.allocated.toString(),
+    files: n.kind === 'file' || !totalled(n) ? null : n.files, dirs: n.kind === 'file' || !totalled(n) ? null : n.dirs, modified_at: n.modified,
     attributes: [], flags: n.coverage === 'denied' ? ['access_denied'] : [], coverage: n.coverage,
     location_hint: hint ? { text: pathOf(tree.nodes[n.parent]!), truncated: false } : null,
   });

@@ -22,6 +22,7 @@ describe('Inspector sizes', () => {
   it.each([
     ['denied', { coverage: 'denied' }, 'unknown', 'unknown'],
     ['permission denied', { threads: { ...src.threads, permission: { state: 'denied', reason: null } } }, 'unknown', 'unknown'],
+    ['never established', { coverage: 'partial', size_bytes: null, logical_bytes: null, allocated_bytes: null, files: null, dirs: null, child_count: null }, 'unknown', 'unknown'],
     ['unscanned', { coverage: 'unscanned' }, 'unknown', 'unknown'],
     ['unmeasured', { coverage: 'unknown' }, 'unknown', 'unknown'],
     ['allocation unknown', { size_unknown_files: 1 }, '0 B', 'unknown'],
@@ -34,6 +35,17 @@ describe('Inspector sizes', () => {
     const fact = (label: string) => body.match(new RegExp(`<dt[^>]*>${label}</dt>\\s*<dd[^>]*>(.*?)</dd>`))![1]!.replace(/<[^>]*>/g, '').trim();
     expect(fact('Logical')).toBe(logical);
     expect(fact('Allocated')).toBe(allocated);
+  });
+
+  // #1159: null counts are "not established", so there is no "at least" figure to give.
+  it('says contents are unknown, not "at least unknown" or 0 files, when totals were never established', () => {
+    const n = { ...src, coverage: 'partial', size_bytes: null, logical_bytes: null, allocated_bytes: null, files: null, dirs: null, child_count: null } as SliceNodeLike;
+    const node = nodeInfo(buildTree({ anchor_node_id: n.node_id, basis: 'logical', complete: false, truncated: false, nodes: [n] }).root);
+    const { body } = render(Inspector, { props: { node, status: 'synthetic', basis: 'logical', provisional: false, palette: {} as Palette, path: [n.name] } });
+    const text = body.replace(/<[^>]*>/g, '');
+    expect(text).toMatch(/Contents\s*unknown/);
+    expect(text).toContain('size and contents are unknown, not zero');
+    expect(text).not.toMatch(/at least|0 files|0 B/);
   });
 
   // Codex P2 on #355: the catalogue nulls allocated_bytes when some allocation is unknown, but an

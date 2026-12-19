@@ -836,13 +836,15 @@ export interface SliceNode {
   kind: "atlas" | "volume" | "root" | "dir" | "file" | "other";
   name: string;
   depth: number;
-  /** Size under the requested basis. Under allocated basis, entries with unknown allocation contribute 0 here and are counted in size_unknown_files. */
-  size_bytes: ByteCount;
+  /** Size under the requested basis; null when totals are not established. Under allocated basis, entries with unknown allocation contribute 0 here and are counted in size_unknown_files. */
+  size_bytes: NullableBytes;
+  /** Among the counted files only; says nothing when files is null. */
   size_unknown_files: Count;
-  logical_bytes: ByteCount;
+  logical_bytes: NullableBytes;
   allocated_bytes: NullableBytes;
-  files: Count;
-  dirs: Count;
+  /** Null when this node's totals were never established (never listed, or an interrupted traversal that counted no file): unknown, not empty (#1159). size_bytes, logical_bytes, allocated_bytes, dirs and child_count are then null too. An excluded folder carries 0: left out by rule, not known to be empty. */
+  files: NullableCount;
+  dirs: NullableCount;
   child_count: NullableCount;
   /** Only for kind=other: how many siblings were folded into this node. */
   folded_count: NullableCount;

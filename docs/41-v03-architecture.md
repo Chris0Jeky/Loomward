@@ -675,7 +675,8 @@ commit for a 10M-entry scan: 400 MB (P2).
   `ordering: approximate_live`.
 - **Basis.** `logical` or `allocated`, each with its own index, so a large fully allocated file can never hide
   behind a larger sparse one. Entries with unknown allocation contribute zero under `allocated`, sort last and are
-  counted in `size_unknown_files`; the UI hatches them.
+  counted in `size_unknown_files`; the UI hatches them. A node whose totals were never established carries null
+  sizes and counts, never zero (`semantics.md` section 5, #1159).
 - **Atlas anchor.** A virtual root whose children are volumes, then granted roots, then directories.
 - **Layout is client-side.**
 - **Threads per node**: *meaning* (human label or collection membership via durable reference, else a student

@@ -29,8 +29,8 @@ pub struct Reader {
     /// Shared with the `Catalog` that opened this reader; a bare `Reader::open` has none.
     pub(crate) space_cache: Option<crate::duplicates::SpaceCache>,
 }
-pub(crate) const DIR_COLUMNS:&str="d.id,0 kind,d.name,d.sub_logical logical,d.sub_allocated allocated,d.sub_alloc_unknown unknown,d.sub_files files,d.sub_dirs dirs,d.modified_ft,d.attrs,d.flags,NULL extension,NULL family,CASE WHEN d.agg_valid_rev=0 AND d.dirty_rev>0 THEN 'unknown' ELSE coalesce(d.listing_outcome,CASE d.listing_state WHEN 'unlisted' THEN 'unscanned' WHEN 'incomplete' THEN 'partial' ELSE d.listing_state END) END,d.sub_complete complete,d.parent_id,d.root_id,d.file_id,d.created_ft,d.changed_ft,NULL accessed_ft,d.born_run,d.agg_valid_rev>=d.dirty_rev valid";
-pub(crate) const FILE_COLUMNS:&str="f.id,1 kind,f.name,f.logical,coalesce(f.allocated,0) allocated,(f.allocated IS NULL) unknown,1 files,0 dirs,f.modified_ft,f.attrs,f.flags,e.ext extension,e.family,CASE WHEN d.listing_state='incomplete' AND f.seen_run!=d.seen_run THEN 'stale' ELSE coalesce(d.listing_outcome,CASE d.listing_state WHEN 'unlisted' THEN 'unscanned' WHEN 'incomplete' THEN 'partial' ELSE d.listing_state END) END,1 complete,f.dir_id parent_id,d.root_id,f.file_id,f.created_ft,f.changed_ft,f.accessed_ft,f.born_run,1 valid";
+pub(crate) const DIR_COLUMNS:&str="d.id,0 kind,d.name,d.sub_logical logical,d.sub_allocated allocated,d.sub_alloc_unknown unknown,d.sub_files files,d.sub_dirs dirs,d.modified_ft,d.attrs,d.flags,NULL extension,NULL family,CASE WHEN d.agg_valid_rev=0 AND d.dirty_rev>0 THEN 'unknown' ELSE coalesce(d.listing_outcome,CASE d.listing_state WHEN 'unlisted' THEN 'unscanned' WHEN 'incomplete' THEN 'partial' ELSE d.listing_state END) END,d.sub_complete complete,d.parent_id,d.root_id,d.file_id,d.created_ft,d.changed_ft,NULL accessed_ft,d.born_run,d.agg_valid_rev>=d.dirty_rev valid,CASE WHEN d.sub_files=0 AND d.sub_skipped=0 AND d.sub_errors=0 THEN (SELECT r.state='complete' FROM root r WHERE r.id=d.root_id) ELSE 0 END clean_empty";
+pub(crate) const FILE_COLUMNS:&str="f.id,1 kind,f.name,f.logical,coalesce(f.allocated,0) allocated,(f.allocated IS NULL) unknown,1 files,0 dirs,f.modified_ft,f.attrs,f.flags,e.ext extension,e.family,CASE WHEN d.listing_state='incomplete' AND f.seen_run!=d.seen_run THEN 'stale' ELSE coalesce(d.listing_outcome,CASE d.listing_state WHEN 'unlisted' THEN 'unscanned' WHEN 'incomplete' THEN 'partial' ELSE d.listing_state END) END,1 complete,f.dir_id parent_id,d.root_id,f.file_id,f.created_ft,f.changed_ft,f.accessed_ft,f.born_run,1 valid,0 clean_empty";
 pub(crate) const FILE_FROM: &str =
     "file f JOIN dir d ON d.id=f.dir_id LEFT JOIN ext e ON e.id=f.ext_id";
 #[derive(Clone, Debug)]
@@ -58,6 +58,10 @@ pub(crate) struct Raw {
 pub(crate) fn raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<Raw> {
     let id = r.get(0)?;
     let kind: u8 = r.get(1)?;
+    let state: String = r.get(13)?;
+    // Repair clears coverage, but must not erase a previously established empty sample. Read with
+    // the row, so a bulk row (search hit, child, slice) and node detail agree (#1159).
+    let empty_established = state == "complete" && r.get::<_, bool>(23)?;
     Ok(Raw {
         key: if kind == 0 {
             NodeKey::Dir(id)
@@ -109,7 +113,7 @@ pub(crate) fn raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<Raw> {
         flags: r.get(10)?,
         extension: r.get(11)?,
         family: r.get(12)?,
-        state: r.get(13)?,
+        state,
         parent: r.get(15)?,
         grant: r.get(16)?,
         file_id: r.get(17)?,
@@ -118,14 +122,14 @@ pub(crate) fn raw(r: &rusqlite::Row<'_>) -> rusqlite::Result<Raw> {
         accessed: r.get(20)?,
         born_run: r.get(21)?,
         valid: r.get(22)?,
-        empty_established: false,
+        empty_established,
     })
 }
 impl Raw {
     /// A finished rollup can contain only initialized zero counters: no listing or an empty
     /// interrupted traversal has not established an aggregate (#1159). Keep observed partial
     /// counts, but require complete coverage to establish an empty subtree.
-    fn totals_known(&self) -> bool {
+    pub(crate) fn totals_known(&self) -> bool {
         self.state != "unknown"
             && (self.totals.files > 0
                 || self.totals.complete
@@ -209,24 +213,10 @@ pub(crate) fn get(conn: &Connection, key: NodeKey) -> Result<Raw> {
         NodeKey::Dir(id) | NodeKey::File(id) => id,
         _ => unreachable!(),
     };
-    let mut row = conn
+    let row = conn
         .query_row(&sql, [id], raw)
         .optional()?
         .ok_or(Error::NotFound)?;
-    if matches!(key, NodeKey::Dir(_))
-        && row.totals.files == 0
-        && !row.totals.complete
-        && row.state == "complete"
-    {
-        // Repair clears coverage, but must not erase a previously established empty sample.
-        // Read this in the same snapshot, without changing the shared search-row projection.
-        row.empty_established = conn.query_row(
-            "SELECT r.state='complete' AND d.sub_skipped=0 AND d.sub_errors=0
-             FROM dir d JOIN root r ON r.id=d.root_id WHERE d.id=?1",
-            [id],
-            |r| r.get(0),
-        )?;
-    }
     let directory = match row.key {
         NodeKey::Dir(id) => id,
         NodeKey::File(_) => row.parent.ok_or(Error::NotFound)?,

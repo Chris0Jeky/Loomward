@@ -681,6 +681,39 @@ fn an_unsettled_search_row_has_required_nullable_sizes() {
     assert!(roundtrip("EntryRow", &row).unwrap().is_err());
 }
 
+/// #1159: a slice row nobody established totals for says null, which is required and is not omission.
+#[test]
+fn slice_totals_are_required_and_null_when_not_established() {
+    let slice = read(&contracts().join("examples/commands/tree.slice.result.json"));
+    let row = slice["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["files"].is_null())
+        .expect("the example shows a row without established totals")
+        .clone();
+    let mut schema = Schema::load();
+    assert!(schema.errors("SliceNode", &row).is_empty());
+    assert_eq!(roundtrip("SliceNode", &row).unwrap().unwrap(), row);
+    for field in [
+        "size_bytes",
+        "logical_bytes",
+        "allocated_bytes",
+        "files",
+        "dirs",
+        "child_count",
+    ] {
+        assert!(row[field].is_null(), "{field}");
+        let mut omitted = row.clone();
+        omitted.as_object_mut().unwrap().remove(field);
+        assert!(!schema.errors("SliceNode", &omitted).is_empty(), "{field}");
+        assert!(
+            roundtrip("SliceNode", &omitted).unwrap().is_err(),
+            "{field}"
+        );
+    }
+}
+
 fn read(path: &Path) -> Value {
     let text = fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
