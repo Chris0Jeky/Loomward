@@ -199,6 +199,9 @@ class ScanSourcesTests(unittest.TestCase):
         scan = 'let w = base.join("../..");\n    for e in std::fs::read_dir(w) {}\n'
         text = f"mod t {{\n    #[test]\n    fn plain() {{\n    }}\n    #[test]\n    #[cfg(windows)]\n    fn scans() {{\n    {scan}    }}\n}}\n"
         self.assertEqual(verify.scan_sources([text])[1], ("scans",))
+        one_line = text.replace("fn plain() {\n    }", "fn plain() {}")  # rustfmt writes an empty function on one line
+        self.assertEqual(verify.scan_sources([one_line])[1], ("scans",))
+        self.assertIs(verify.scan_sources([f"#[test]\nfn plain() {{}}\nfn helper() {{\n{scan}}}\n"])[1], True)
         self.assertIs(verify.scan_sources([text, f"fn helper() {{\n{scan}}}\n"])[1], True)
 
     def test_only_the_scanning_tests_join_an_unrelated_change(self):
@@ -216,7 +219,7 @@ class ScanSourcesTests(unittest.TestCase):
 class SummaryTests(unittest.TestCase):
     def test_selected_run_says_selection_only_and_never_a_workspace_pass(self):
         text = "\n".join(verify.scope_summary(select(["crates/learn/src/a.rs"]), "origin/main"))
-        self.assertIn("selected crates only (learn); hosted CI runs the whole workspace", text)
+        self.assertIn("selected crates only (learn); hosted CI runs every job the change can affect", text)
         self.assertIn("Python suite: not run (no changed file is a Python input)", text)
         self.assertNotIn("full workspace", text)
         self.assertIn("crates/learn/src/a.rs -> crate learn", text)

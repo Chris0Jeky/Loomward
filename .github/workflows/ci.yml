@@ -128,7 +128,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: &prune-target |
-          "$(command -v python3 || command -v python)" scripts/ci_prune.py
+          "$(command -v python || command -v python3)" scripts/ci_prune.py
           du -sh target
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'

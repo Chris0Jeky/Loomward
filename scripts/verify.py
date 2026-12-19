@@ -38,7 +38,7 @@ PYTHON_DIRS=('python/','tests/','fixtures/','contracts/','scripts/','schemas/','
 PYTHON_FILES=('pyproject.toml',)
 INERT_FILES=('LICENSE','MANIFEST.sha256','.gitignore','pyproject.toml')  # with the root *.md files; any other root file is unknown
 STRING=re.compile(r'"((?:[^"\\\n]|\\.)*)"')
-TEST_FN=re.compile(r'^(?P<i>[ \t]*)#\[test\]\n(?:(?P=i)#\[.*\n)*(?P=i)fn (?P<name>\w+)\(.*?^(?P=i)\}$',re.M|re.S)  # rustfmt closes a function at its own indent
+TEST_FN=re.compile(r'^(?P<i>[ \t]*)#\[test\]\n(?:(?P=i)#\[.*\n)*(?P=i)fn (?P<name>\w+)\([^\n]*(?<!\})\n.*?^(?P=i)\}$',re.M|re.S)  # rustfmt closes a function at its own indent; a one-line `fn a() {}` is left alone, or it would swallow the next one
 TREE_SCAN=re.compile(r'\.parent\(\)\s*\.unwrap\(\)\s*\.parent\(\)|join\("\.\./\.\."\)')
 PY_CALL=re.compile(r'Command::new\("(?:py|python3?)"\)')
 # Code that moves, deletes or fences the user's files. A change here runs every crate, whatever the graph says.
@@ -150,7 +150,7 @@ def scope_summary(scope,base,why=None):
     python='Python suite: '+(f'ran (Python input changed: {", ".join(scope.python[:3])}{", ..." if len(scope.python)>3 else ""})' if scope.python else 'not run (no changed file is a Python input)')
     if scope.full:lines.append('SCOPE Rust: full workspace (fallback above); '+python)
     else:
-        lines.append(f'SCOPE Rust: selected crates only ({", ".join(scope.crates) or "none"}); hosted CI runs the whole workspace. '+python)
+        lines.append(f'SCOPE Rust: selected crates only ({", ".join(scope.crates) or "none"}); hosted CI runs every job the change can affect. '+python)
     if scope.native:lines.append('native/ changed; native was not run (excluded from the workspace)')
     return lines
 def playwright_gap():
@@ -179,7 +179,7 @@ def run_app(legs,run,env):
     return True
 def main(argv=None,*,which=shutil.which,run=subprocess.run,isdir=os.path.isdir,e2e_gap=playwright_gap,scope_for=gather_scope):
     p=argparse.ArgumentParser();p.add_argument('--require-native',action='store_true');p.add_argument('--app',action='store_true',help='require Svelte app checks, build and Playwright e2e; exit 2 if unverified')
-    p.add_argument('--changed',nargs='?',const='origin/main',metavar='BASE',help='local loop: only the crates BASE...HEAD (default origin/main) can affect; hosted CI runs the whole workspace');a=p.parse_args(argv)
+    p.add_argument('--changed',nargs='?',const='origin/main',metavar='BASE',help='local loop: only the crates BASE...HEAD (default origin/main) can affect; hosted CI on main runs the whole workspace');a=p.parse_args(argv)
     env=dict(os.environ,PYTHONPATH=str(ROOT/'python'));failed=False
     commands=[('Python suite',[sys.executable,'-m','unittest','discover','-s','tests'])]
     scope=why=None;summary=[]
@@ -191,7 +191,8 @@ def main(argv=None,*,which=shutil.which,run=subprocess.run,isdir=os.path.isdir,e
     if which('cargo'):
         if a.changed:
             crates=() if scope is None or scope.full else scope.crates
-            chosen=[f'{c}:{",".join(dict(scope.only)[c])}' if c in dict(scope.only) else c for c in crates]
+            only=dict(scope.only) if scope else {}
+            chosen=[f'{c}:{",".join(only[c])}' if c in only else c for c in crates]
             first=[f'--first={",".join(scope.owners)}'] if scope and scope.owners else []
             commands.append(('Rust format (whole workspace)',['cargo','fmt','--all','--','--check']))
             if scope is None or scope.full or crates:commands.extend([

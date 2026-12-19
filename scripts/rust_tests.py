@@ -64,6 +64,9 @@ def timed_out(crate,text):
     if not names or not total or int(total[1])!=len(names) or crate in EFFECT_CRATES:return []
     ok=all('code: DeadlineExceeded' in blocks.get(n,'') and not EFFECT_TESTS.search(n.lower()) and (crate!='loomward-service' or n.startswith('tests::')) for n in names)
     return names if ok else []
+def passed_tests(text):
+    """The bare names (no module path) of the tests that passed."""
+    return set(re.findall(r'^test (?:\S+::)?(\w+) (?:- should panic )?\.\.\. ok$',text,re.M))
 def parse(args):
     """({crate: its test names, () for all} or None for every crate, the crates to run first)."""
     first=[c for a in args if a.startswith('--first=') for c in a[8:].split(',') if c]
@@ -86,7 +89,7 @@ def main(crates=None,workers=None,first=()):
     cores=os.cpu_count() or 2;workers=workers or max(1,min(4,cores//4))
     # Each program gets its share of the cores: full thread counts side by side starve the deadline tests.
     env={'RUST_TEST_THREADS':str(max(2,cores//workers)),**env}
-    crates=crates or {};ran=0;passed=dict.fromkeys((c for c,t in crates.items() if t),0)
+    crates=crates or {};ran=0;unseen={c:set(t) for c,t in crates.items() if t}
     stages=[s for s in ([p for p in chosen if p[0] in first],[p for p in chosen if p[0] not in first]) if s]
     for stage in stages:
         if failed:print(f'STOP: {len(chosen)-ran} test programs of other crates not run, because the changed crate failed',flush=True);break
@@ -94,7 +97,7 @@ def main(crates=None,workers=None,first=()):
             jobs={pool.submit(run_program,p,env,crates.get(p[0],())):p for p in stage}
             for done in as_completed(jobs):
                 crate,target,code,seconds,text=done.result();ran+=1
-                if crate in passed:passed[crate]+=sum(int(n) for n in re.findall(r'^test result: ok\. (\d+) passed',text,re.M))
+                if crate in unseen:unseen[crate]-=passed_tests(text)
                 else:last[f'{crate} {target}']=round(seconds,1)
                 tail=[l for l in text.splitlines() if l.startswith('test result:')]
                 print(f'{"FAIL" if code else "ok"} {crate} {target} {seconds:.1f} s {tail[-1] if tail else "no result line"}',flush=True)
@@ -104,11 +107,12 @@ def main(crates=None,workers=None,first=()):
             crate,target,code,seconds,text=run_program(program,{**env,'RUST_TEST_THREADS':'1'},('--exact',*names))
             if code or not re.search(rf'^test result: ok\. {len(names)} passed',text,re.M):print(f'FAIL {crate} {target} again, alone\n{text}',flush=True);continue
             failed.remove(f'{crate} {target}')
+            if crate in unseen:unseen[crate]-=passed_tests(text)
             print(f'BUSY PC: {crate} {target} ran out of time, then passed alone in {seconds:.1f} s: {", ".join(names)}',flush=True)
         late.clear()
     if not failed:
-        for c,n in passed.items():
-            if n<len(crates[c]):failed.append(f'{c}: {n} of {len(crates[c])} named tests ran');print(f'FAIL {failed[-1]}',flush=True)
+        for c,names in unseen.items():
+            if names:failed.append(f'{c}: did not run {", ".join(sorted(names))}');print(f'FAIL {failed[-1]}',flush=True)
     TIMES.write_text(json.dumps(last,indent=1),encoding='utf-8')
     print(f'{ran} of {len(every)} test programs in {time.monotonic()-start:.0f} s'+(f'; FAILED: {", ".join(failed)}' if failed else ''),flush=True)
     return 1 if failed else 0

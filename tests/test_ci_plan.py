@@ -157,8 +157,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual((code, [r[0] for r in runs]), (0, ["b", "b", "a"]))
 
     def test_named_tests_must_all_run(self):
-        self.assertEqual(self.run_tests(["a", "b:x,y"], {})[:2], (0, [("a", ()), ("b", ("x", "y"))]))
-        self.assertEqual(self.run_tests(["b:x,y"], {"b": (0, "test result: ok. 1 passed; 0 failed")})[0], 1)
+        def ran(*names):
+            return 0, "".join(f"test m::{n} ... ok\n" for n in names) + f"test result: ok. {len(names)} passed; 0 failed"
+        self.assertEqual(self.run_tests(["a", "b:x,y"], {"b": ran("x", "y")})[:2], (0, [("a", ()), ("b", ("x", "y"))]))
+        for other in (ran("x"), ran("x", "xy"), ran()):  # a name is also a filter: `x` runs `xy` too
+            self.assertEqual(self.run_tests(["b:x,y"], {"b": other})[0], 1)
+
+    def test_a_named_test_that_passes_alone_counts_as_run(self):
+        late = self.failure(slow="code: DeadlineExceeded")
+        alone = (0, "test tests::slow ... ok\ntest result: ok. 1 passed; 0 failed")
+        self.assertEqual(self.run_tests(["b:slow"], {"b": [late, alone]})[0], 0)
 
     def test_no_result_line_or_an_unknown_crate_fails(self):
         self.assertEqual(self.run_tests([], {"b": (0, "")})[0], 1)

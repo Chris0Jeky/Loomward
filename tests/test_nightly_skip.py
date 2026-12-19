@@ -60,7 +60,7 @@ class NightlySkip(unittest.TestCase):
         shutil.copy(ROOT / "scripts" / "release_meta.py", cls.repo / "scripts")
         (cls.repo / "app" / "package.json").write_text('{"version": "0.3.0"}', encoding="utf-8")
         (cls.repo / "app" / "a.ts").write_text("a file that ships\n" * 20, encoding="utf-8")
-        git("init", "-q", "-b", "main", cwd=cls.repo)
+        git("init", "-q", "--template=", "-b", "main", cwd=cls.repo)
         git("remote", "add", "origin", ".", cwd=cls.repo)
         cls.at = {"base": cls.commit()}
         for name, path in [("document", "docs/a.md"), ("code", "crates/a/src/a.rs"), ("document 2", "docs/b.md")]:
@@ -82,13 +82,14 @@ class NightlySkip(unittest.TestCase):
         """GITHUB_ENV after a run on commit `sha` while `nightly` points at commit `published`."""
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
+            repo = shutil.copytree(self.repo, state / "repo")  # the step fetches, and the cases run side by side
             (state / "tag").write_text(self.at[published], encoding="utf-8")
             if release:
                 (state / "release").touch()
             env = {"STATE": posix(state), "SHA": self.at[sha], "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "example/repo",
                    "GITHUB_RUN_NUMBER": "7", "GITHUB_ENV": posix(state / "env"), "RUNNER_TEMP": posix(state)}
             prelude = f'export PATH="{posix(self.bin)}:$PATH"\n' + "".join(f'export {k}="{v}"\n' for k, v in env.items())
-            result = subprocess.run([BASH, "-e", "-o", "pipefail", "-c", prelude + step()], cwd=self.repo, capture_output=True, text=True)
+            result = subprocess.run([BASH, "-e", "-o", "pipefail", "-c", prelude + step()], cwd=repo, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             return (state / "env").read_text(encoding="utf-8")
 
@@ -102,7 +103,7 @@ class NightlySkip(unittest.TestCase):
                  ("move", "move", "workflow_run", True),  # a re-run on the published commit
                  ("base", "document", "workflow_dispatch", True),  # asked for by hand
                  ("base", "document", "workflow_run", False)]  # the channel is down
-        with ThreadPoolExecutor(len(cases)) as pool:  # they only read the shared repository
+        with ThreadPoolExecutor(len(cases)) as pool:
             for case, run in [(case, pool.submit(self.resolve, *case)) for case in cases]:
                 with self.subTest(case=case):
                     self.assertRegex(run.result(), r"^VERSION=0\.3\.0-nightly\.\d{8}\.7\n$")
