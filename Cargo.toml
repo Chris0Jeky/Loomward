@@ -16,8 +16,3 @@ sha2 = "0.10"
 tempfile = "3"
 # Fuzzing substitute (docs/45 row 6): stable MSVC has no cargo-fuzz. Dev-dependency of the parser crates only.
 proptest = { version = "1", default-features = false, features = ["std"] }
-
-# Registry crates are built once and then cached: optimise them, SQLite and SHA-256 above all, so debug
-# tests do not spend minutes inside them. Workspace crates keep the debug profile and all its checks.
-[profile.dev.package."*"]
-opt-level = 2

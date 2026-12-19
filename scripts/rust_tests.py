@@ -56,7 +56,10 @@ def main(crates=None,workers=None):
     except (OSError,ValueError):last={}
     chosen.sort(key=lambda p:-last.get(f'{p[0]} {p[1]}',1e9))  # longest first, so no long program starts last
     failed=[]
-    with ThreadPoolExecutor(workers or max(1,min(4,(os.cpu_count() or 2)//4))) as pool:
+    cores=os.cpu_count() or 2;workers=workers or max(1,min(4,cores//4))
+    # Each program gets its share of the cores: full thread counts side by side starve the deadline tests.
+    env={'RUST_TEST_THREADS':str(max(2,cores//workers)),**env}
+    with ThreadPoolExecutor(workers) as pool:
         for done in as_completed([pool.submit(run_program,p,env) for p in chosen]):
             crate,target,code,seconds,text=done.result();last[f'{crate} {target}']=round(seconds,1)
             tail=[l for l in text.splitlines() if l.startswith('test result:')]
