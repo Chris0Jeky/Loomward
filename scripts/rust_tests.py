@@ -57,13 +57,15 @@ def run_program(program,env,tests=()):
 EFFECT_CRATES={'loomward-windows','loomward-operations','loomward-backup','loomward-shell','loomward-lab'}
 EFFECT_TESTS=re.compile(r'copy|copie|backup|crash|forget|reclaim|duplicate|delet|remov|restor|effect|mov[ei]|diagnostic|export|replac|save|writes|renam')
 def only_slow(block):
-    """Whether a failed test's output shows nothing but lost time: the engine's limit, or its own `elapsed() <` check."""
+    """Whether a failed test's output shows nothing but lost time: the engine's limit, or its own `elapsed() <` check.
+
+    A check with a message of its own does not count: in a wait loop it says something never happened."""
     if 'code: DeadlineExceeded' in block:return True
     at=re.findall(r'panicked at (.+\.rs):(\d+):\d+:$',block,re.M)
     if len(at)!=1:return False
     try:lines=(ROOT/at[0][0]).read_text(encoding='utf-8').splitlines()
     except OSError:return False
-    line=int(at[0][1]);return bool(re.match(r'\s*assert!\(\s*\w+\.elapsed\(\) < [\w:]+\(\w+\)[,)]','\n'.join(lines[line-1:line+2])))
+    line=int(at[0][1]);return bool(re.match(r'\s*assert!\(\s*\w+\.elapsed\(\) < [\w:]+\(\w+\)(,?\s*\)|,\s*"\{:\?\}")','\n'.join(lines[line-1:line+3])))
 def timed_out(crate,text):
     """The failed tests when every one of them only ran out of time and may be repeated; else none."""
     names=re.findall(r'^test (\S+) (?:- should panic )?\.\.\. FAILED$',text,re.M)

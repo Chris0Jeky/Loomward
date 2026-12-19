@@ -155,6 +155,7 @@ class RunnerTests(unittest.TestCase):
         source = {
             "one": ['assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());'],
             "two": ["assert!(", "    started.elapsed() < std::time::Duration::from_millis(250),", ");"],
+            "wait": ['assert!(t.elapsed() < Duration::from_secs(5), "streams leaked");'],
             "and": ["assert!(t.elapsed() < LIMIT && done);"],
             "other": ["assert!(done);", "assert!(t.elapsed() < Duration::from_secs(5));"],
             "eq": ["assert_eq!(kind, Timeout);"]}
