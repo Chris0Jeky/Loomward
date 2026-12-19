@@ -1541,8 +1541,10 @@ fn exhausted_root_query_budget_is_still_an_error() {
             [lab.dir],
         )
         .unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 2_000_000;
     assert!(matches!(
-        lab.catalog.reader().unwrap().machine_stores(lab.root, 200),
+        reader.machine_stores(lab.root, 200),
         Err(Error::ResourceBudget)
     ));
 }
@@ -2118,9 +2120,11 @@ fn other_roots_in_the_catalogue_do_not_add_work_to_a_walk() {
     // A second root whose rows alone would cost more than the budget below if they were read.
     lab.db.execute("INSERT INTO root(grant_id,volume_id,state) SELECT grant_id+1000,volume_id,state FROM root WHERE id=?1", [lab.root]).unwrap();
     let other = lab.db.last_insert_rowid();
+    lab.db.execute("INSERT INTO dir(root_id,name,id_quality,id_basis,depth,attrs,listing_state,born_run,seen_run) VALUES(?1,'Other','path_observation','none',0,16,'complete',1,1)", [other]).unwrap();
+    let other_dir = lab.db.last_insert_rowid();
     lab.db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50000)
         INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
-        SELECT ?1,NULL,'synthetic-'||i,'path_observation','none',1,16,0,'complete',1,1,1 FROM n", [other]).unwrap();
+        SELECT ?1,?2,'synthetic-'||i,'path_observation','none',1,16,0,'complete',1,1,1 FROM n", params![other, other_dir]).unwrap();
     let mut reader = lab.catalog.reader().unwrap();
     reader.detector_steps = 100_000;
     let report = reader.machine_stores(lab.root, 200).unwrap();

@@ -868,8 +868,9 @@ fn durable_quality(conn: &Connection, r: &Raw) -> Result<String> {
 /// 400k files stay exact. A root past it, or past its wall-clock cut (#722), reports the unique
 /// totals as unknown (#715).
 const UNIQUE_TOTALS_STEPS: u64 = 32_000_000;
-/// The advice detectors need about 100 to 600 steps per directory on real catalogues: 2,000,000 refused
-/// every root above a few thousand folders. The request deadline still bounds the wall clock.
+/// The advice detectors need about 100 to 600 steps per directory on real catalogues, so 2,000,000
+/// refused roots from a few thousand folders up. A caller without a reader deadline must lower this:
+/// nothing else bounds its wall clock.
 const DETECTOR_STEPS: u64 = 32_000_000;
 fn unique_totals(
     conn: &Connection,
