@@ -125,14 +125,13 @@ jobs:
       # Saved from main only, so pull requests never fill the repository's cache quota. Workspace crates are
       # rebuilt on every checkout, so only their dependencies are worth keeping.
       - name: Keep only dependencies in the cache
-        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: &prune-target |
-          find target -maxdepth 2 -type f -size +1M -delete
-          rm -rf target/debug/incremental target/debug/examples target/debug/build/loomward-* target/test-roots target/tmp
+          "$(command -v python3 || command -v python)" scripts/ci_prune.py
           du -sh target
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         with:
           path: |
             ${{ runner.temp }}/cargo-home/registry
@@ -168,11 +167,11 @@ jobs:
       - name: Clippy with all features
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Keep only dependencies in the cache
-        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         shell: bash
         run: *prune-target
       - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         with:
           path: |
             ~/.cargo/registry
