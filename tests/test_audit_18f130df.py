@@ -22,7 +22,7 @@ class NonObjectEventTest(unittest.TestCase):
             self.assertEqual(receipt['error_count'], 1)
             self.assertFalse(receipt['turn_completed'])
 
-    def test_null_item_marked_invalid_not_crash(self):
+    def test_null_item_is_an_empty_item(self):
         with tempfile.TemporaryDirectory() as d:
             tmp = Path(d)
             done = subprocess.CompletedProcess([], 0, '{"type": "item.completed", "item": null}\n', '')
@@ -30,6 +30,7 @@ class NonObjectEventTest(unittest.TestCase):
                     contextlib.redirect_stdout(io.StringIO()):
                 receipt = spike.run(Path('codex.exe'), tmp, tmp, 't', 'prompt')
             self.assertEqual(receipt['tool_count'], 0)
+            self.assertEqual(receipt['error_count'], 0)
 
 
 if __name__ == '__main__':
