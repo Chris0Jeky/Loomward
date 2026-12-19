@@ -1870,5 +1870,118 @@
       "LW-078"
     ],
     "body_file": "backlog/issues/LW-154.md"
+  },
+  {
+    "id": "LW-155",
+    "title": "[LW-155] Compute reclaim advice outside the two-second read",
+    "milestone": "M5",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-131"
+    ],
+    "body_file": "backlog/issues/LW-155.md"
+  },
+  {
+    "id": "LW-156",
+    "title": "[LW-156] Recognise game-engine, launcher and virtual-machine stores",
+    "milestone": "M5",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-155"
+    ],
+    "body_file": "backlog/issues/LW-156.md"
+  },
+  {
+    "id": "LW-157",
+    "title": "[LW-157] Show what links into a folder and where moved folders went",
+    "milestone": "M4",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-137"
+    ],
+    "body_file": "backlog/issues/LW-157.md"
+  },
+  {
+    "id": "LW-158",
+    "title": "[LW-158] Find the large duplicates, across roots and drives",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-012",
+      "LW-144"
+    ],
+    "body_file": "backlog/issues/LW-158.md"
+  },
+  {
+    "id": "LW-159",
+    "title": "[LW-159] Keep size history so growth has a name",
+    "milestone": "M6",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-121"
+    ],
+    "body_file": "backlog/issues/LW-159.md"
+  },
+  {
+    "id": "LW-160",
+    "title": "[LW-160] Worktree evidence: merged, pushed, dirty and linked",
+    "milestone": "M2I",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-076",
+      "LW-157"
+    ],
+    "body_file": "backlog/issues/LW-160.md"
+  },
+  {
+    "id": "LW-161",
+    "title": "[LW-161] Name the leftovers: crash dumps, stalled downloads, runaway logs and leaked temp families",
+    "milestone": "M5",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-155"
+    ],
+    "body_file": "backlog/issues/LW-161.md"
+  },
+  {
+    "id": "LW-162",
+    "title": "[LW-162] Account for space Windows holds",
+    "milestone": "M5",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-131"
+    ],
+    "body_file": "backlog/issues/LW-162.md"
+  },
+  {
+    "id": "LW-163",
+    "title": "[LW-163] Refusals name the limit and the way forward",
+    "milestone": "M2",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-016"
+    ],
+    "body_file": "backlog/issues/LW-163.md"
+  },
+  {
+    "id": "LW-164",
+    "title": "[LW-164] Link-aware sizes in archive previews",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-009"
+    ],
+    "body_file": "backlog/issues/LW-164.md"
   }
 ]
