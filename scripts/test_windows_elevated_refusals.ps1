@@ -61,7 +61,7 @@ $tests = @(
 
 # Same feature set and target directory as the later workspace steps, so the build is shared; libs,
 # bins and test targets only, so no doctest or example is built for a name filter.
-$cargoArguments = @('test', '--locked', '--workspace', '--lib', '--bins', '--tests', '--', '--exact', '--show-output') + $tests
+$cargoArguments = @('test', '--locked', '--workspace', '--all-features', '--lib', '--bins', '--tests', '--', '--exact', '--show-output') + $tests
 Write-Host "::group::elevated cargo test: $($tests.Count) refusal tests"
 & cargo @cargoArguments 2>&1 | Tee-Object -Variable cargoOutput
 $cargoExit = $LASTEXITCODE
