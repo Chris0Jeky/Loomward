@@ -92,7 +92,9 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
             raise MeasureError("cannot compare the nightly with main")
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0),
                             "ships": _ships(cmp.get("files")),
-                            "oldest_missing": _oldest_arrival(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))}
+                            "oldest_missing": _oldest_shipping(
+                                _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by")),
+                                lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))}
         if previous and previous["sha"]:
             pc = api(f"repos/{repo}/compare/{previous['sha']}...{nightly['sha']}")
             facts["previous_compare"] = pc["status"] if pc else None
@@ -107,21 +109,28 @@ def _ships(files: list[dict] | None) -> bool:
     return ships([f[k] for f in files for k in ("filename", "previous_filename") if f.get(k)])
 
 
-def _oldest_arrival(commits: list[dict], head: str, ahead_by: int | None = None) -> str | None:
-    """When the oldest commit the nightly lacks reached main: the committer date of the oldest commit on
-    main's first-parent chain (a merge or a direct push), not of a PR-branch commit that may be days older.
-    None when the chain cannot be followed (the compare list is capped at 250 commits)."""
+def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> list[dict] | None:
+    """The commits the nightly lacks on main's first-parent chain (merges and direct pushes), oldest first:
+    a PR-branch commit may be days older than its arrival. None when the chain cannot be followed (the
+    compare list is capped at 250 commits)."""
     if not isinstance(ahead_by, int) or ahead_by > len(commits):
         return None  # a truncated list may omit the oldest arrival: unknown, so an alarm
     by_sha = {c["sha"]: c for c in commits}
-    sha, last = head, None
+    sha, chain = head, []
     while sha in by_sha:
-        last = by_sha[sha]
-        parents = last.get("parents") or []
+        chain.append(by_sha[sha])
+        parents = by_sha[sha].get("parents") or []
         sha = parents[0]["sha"] if parents else None
-    if last is None:
+    return chain[::-1] or None
+
+
+def _oldest_shipping(chain: list[dict] | None, files) -> str | None:
+    """When the oldest arrival that ships reached main. A merge of documents alone was rightly not published,
+    so the wait must not start there. An arrival whose files cannot be read counts as shipping."""
+    if not chain:
         return None
-    return last["commit"]["committer"]["date"]
+    due = next((c for c in chain if _ships(files(c["sha"]))), chain[0])
+    return due["commit"]["committer"]["date"]
 
 
 def _check_release(tag: str, rel: dict, expect_signed: bool, repo: str) -> tuple[list[tuple[str, str]], bool]:

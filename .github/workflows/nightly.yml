@@ -94,8 +94,10 @@ jobs:
             echo "::notice::the nightly already holds $current, which contains $SHA: nothing to publish"
             echo "SKIP=true" >> "$GITHUB_ENV"; exit 0
           fi
-          # Documents, tests and records do not reach the installer. A manual run always publishes.
-          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ -n "$current" ] && git cat-file -e "$current^{commit}" 2>/dev/null; then
+          # Documents, tests and records do not reach the installer. A manual run always publishes, and so does
+          # a run that finds the tag without its release.
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ -n "$current" ] && git cat-file -e "$current^{commit}" 2>/dev/null \
+            && gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             git diff --name-only --no-renames "$current" "$SHA" > "$RUNNER_TEMP/changed.txt"
             if [ "$(python scripts/release_meta.py ships < "$RUNNER_TEMP/changed.txt")" = false ]; then
               echo "::notice::nothing that ships changed since $current: the nightly stays as it is"
