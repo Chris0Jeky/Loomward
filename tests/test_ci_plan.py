@@ -1,0 +1,94 @@
+"""Which hosted CI jobs a pull request gets (scripts/ci_plan.py): no git, no cargo."""
+import contextlib
+import io
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import ci_plan  # noqa: E402
+import rust_tests  # noqa: E402
+import verify  # noqa: E402
+
+WORKFLOW = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+EVERYTHING = set(ci_plan.JOBS)
+
+
+def needed(changed, crates=(), full=False):
+    scope = verify.Scope(full, tuple(crates), (), (), False, (), tuple(changed))
+    return {job for job, on in ci_plan.jobs_for(scope, changed, WORKFLOW).items() if on}
+
+
+class PlanTests(unittest.TestCase):
+    def test_docs_and_python_need_no_job_but_python(self):
+        self.assertEqual(needed(["docs/a.md", "python/loomward/a.py", "backlog/issues.json"]), set())
+
+    def test_an_app_change_needs_the_app_and_the_desktop_shell_only(self):
+        self.assertEqual(needed(["app/src/a.ts"]), {"app", "live", "desktop"})
+
+    def test_a_native_change_needs_the_desktop(self):
+        self.assertIn("desktop", needed(["native/src/main.rs"]))
+
+    def test_a_crate_nobody_links_needs_only_the_native_job(self):
+        self.assertEqual(needed(["crates/loomward-cli/src/main.rs"], ["loomward-cli"]), {"native"})
+
+    def test_a_service_change_skips_the_catalogue_and_the_app_fixtures(self):
+        crates = ["loomward-service", "loomward-http", "loomward-mcp"]
+        self.assertEqual(needed(["crates/loomward-service/src/a.rs"], crates), {"native", "live", "desktop"})
+
+    def test_a_catalogue_change_runs_its_crash_sweep(self):
+        self.assertIn("catalog", needed(["crates/loomward-catalog/src/a.rs"], ["loomward-catalog"]))
+
+    def test_unknown_full_and_ci_changes_need_everything(self):
+        self.assertEqual(needed(["odd/file"], full=True), EVERYTHING)
+        self.assertEqual({j for j, on in ci_plan.jobs_for(None, [], WORKFLOW).items() if on}, EVERYTHING)
+        for path in [".github/workflows/ci.yml", ".github/actions/x/action.yml", "scripts/ci_plan.py", "scripts/verify.py",
+                     "scripts/test_windows_standard_user.ps1", "scripts/build_broker.py", "scripts/test_app.py"]:
+            with self.subTest(path=path):
+                self.assertEqual(needed([path]), EVERYTHING)
+
+    def test_a_failure_to_decide_needs_everything(self):
+        def boom(base):
+            raise RuntimeError("no git")
+        for gather in (boom, lambda base: (None, "git failed")):
+            jobs, reasons = ci_plan.plan("x", gather=gather)
+            self.assertTrue(all(jobs.values()))
+            self.assertIn("everything", reasons[0])
+
+    def test_all_prints_every_job(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            ci_plan.main(["HEAD^1", "--all"])
+        self.assertEqual(out.getvalue().split(), [f"{job}=true" for job in ci_plan.JOBS])
+
+    def test_the_workflow_uses_every_line_and_only_pull_requests_are_narrowed(self):
+        for job in ci_plan.JOBS:
+            self.assertIn(f"{job}: ${{{{ steps.plan.outputs.{job} }}}}", WORKFLOW)
+        self.assertRegex(WORKFLOW, r"- id: plan\n        shell: bash ")  # without pipefail a crash would skip every job
+        self.assertRegex(WORKFLOW, r"github\.event_name != 'pull_request' && '--all'")
+
+    def test_the_crates_behind_the_desktop_and_the_live_server_are_complete(self):
+        native = (ROOT / "native/Cargo.toml").read_text(encoding="utf-8")
+        broker = (ROOT / "scripts/build_broker.py").read_text(encoding="utf-8")
+        linked = set(re.findall(r'^(loomward-\w+) = \{ path = "\.\./crates/', native, re.M)) | set(re.findall(r'"-p", "(loomward-\w+)"', broker))
+        self.assertEqual(linked, ci_plan.DESKTOP_CRATES)
+
+
+class RunnerTests(unittest.TestCase):
+    def test_only_test_programs_are_collected_with_their_crate(self):
+        def artifact(test, exe):
+            return json.dumps({"reason": "compiler-artifact", "manifest_path": str(ROOT / "crates/loomward-learn/Cargo.toml"),
+                               "target": {"name": "t"}, "profile": {"test": test}, "executable": exe})
+        lines = [artifact(True, "a.exe"), artifact(False, "b.exe"), artifact(True, None), "noise", '{"reason":"build-finished"}']
+        self.assertEqual([p[:3] for p in rust_tests.programs(lines)], [("loomward-learn", "t", "a.exe")])
+
+    def test_every_crate_directory_is_named_after_its_crate(self):
+        for manifest in (ROOT / "crates").glob("*/Cargo.toml"):  # the runner names a crate by its directory
+            self.assertIn(f'name = "{manifest.parent.name}"', manifest.read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

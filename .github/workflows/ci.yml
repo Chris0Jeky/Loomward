@@ -12,6 +12,27 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  # A pull request runs only the jobs its files can affect (scripts/ci_plan.py; unknown means all of them).
+  # A push to main and a manual run get every job. The python job below always runs.
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      native: ${{ steps.plan.outputs.native }}
+      catalog: ${{ steps.plan.outputs.catalog }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      app: ${{ steps.plan.outputs.app }}
+      live: ${{ steps.plan.outputs.live }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 2 # a pull request's merge commit and its base
+          persist-credentials: false
+      - id: plan
+        shell: bash # pipefail: a script that fails must fail this job, not print no jobs
+        env:
+          RUSTUP_TOOLCHAIN: stable # only `cargo metadata` runs here: use the runner's own toolchain
+        run: python3 scripts/ci_plan.py HEAD^1 ${{ github.event_name != 'pull_request' && '--all' || '' }} | tee -a "$GITHUB_OUTPUT"
   python:
     strategy:
       fail-fast: false
@@ -30,6 +51,8 @@ jobs:
         env:
           PYTHONPATH: python
   native:
+    needs: plan
+    if: needs.plan.outputs.native == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -114,6 +137,8 @@ jobs:
   # The catalogue's tests (a crash at every write boundary, minutes long) need no standard user and no other
   # crate, and Windows Clippy needs neither, so both run beside the native job instead of after it.
   windows-catalog:
+    needs: plan
+    if: needs.plan.outputs.native == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     env: *rust-ci-env
@@ -131,6 +156,7 @@ jobs:
           restore-keys: ${{ runner.os }}-catalog-v2-
       - run: rustup toolchain install
       - name: Catalogue tests
+        if: needs.plan.outputs.catalog == 'true'
         run: cargo test --locked -p loomward-catalog --all-features
       - name: Clippy with all features
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -146,6 +172,8 @@ jobs:
             target
           key: ${{ steps.cache.outputs.cache-primary-key }}
   desktop:
+    needs: plan
+    if: needs.plan.outputs.desktop == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -176,10 +204,13 @@ jobs:
       # DevTools endpoint (no DevToolsActivePort with a fixed or a self-chosen port), so nothing can
       # attach. Three different attempts on #282; see native/README.md.
   app:
+    needs: plan
+    if: needs.plan.outputs.app == 'true' || needs.plan.outputs.live == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # A Rust-only change reaches the app through the live HTTP server, which only Linux runs.
+        os: ${{ fromJSON(needs.plan.outputs.app == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -199,7 +230,7 @@ jobs:
           python-version: '3.13'
       - if: runner.os == 'Linux'
         run: python -m pip install playwright && python -m playwright install --with-deps chromium
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && needs.plan.outputs.app == 'true'
         run: python scripts/test_app.py
       - name: Rust cache for live HTTP browser checks
         if: runner.os == 'Linux'
