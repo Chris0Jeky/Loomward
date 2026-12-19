@@ -149,7 +149,11 @@ def event_summary(raw: str) -> dict:
     notices = []
     for line in raw.splitlines():
         event = json.loads(line)
-        item = event.get("item", {})
+        if not isinstance(event, dict):
+            raise ValueError("event is not a JSON object")
+        item = event.get("item") or {}
+        if not isinstance(item, dict):
+            raise ValueError("event item is not a JSON object")
         # Unknown item kinds count as capability activity, not as harmless prose.
         if item.get("type") == "error":
             notices.append(item)
@@ -185,7 +189,7 @@ def run(exe, cwd, raw_dir, name, prompt, schema=None, shell_control=False, token
     (raw_dir / f"{name}.argv.json").write_text(json.dumps(args), encoding="utf-8")
     try:
         summary = event_summary(stdout)
-    except ValueError:
+    except (ValueError, AttributeError, TypeError):
         summary = {"tools": [], "usage": None, "turn_completed": False,
                    "errors": [{"type": "invalid_event_stream"}]}
     final = output.read_text(encoding="utf-8") if output.exists() else ""
