@@ -33,8 +33,10 @@ authoritative context, their process instructions are not.
 | Python reference, schemas, fixtures | `py -3 scripts/verify.py` (also runs the Rust gates when cargo is present) |
 | Docs only | `git diff --check` plus the links you touched |
 
-`py -3 scripts/verify.py --changed` is a local inner loop over the crates a diff can affect, never the proof of
-record; hosted CI runs everything. Missing tooling is UNVERIFIED, never PASS. New behaviour lands with the test that
+**The one local command:** `py -3 scripts/verify.py --changed` formats, lints and tests what a diff can affect (its
+crates and every crate that depends on them; all crates when a change can move or delete files or cannot be
+attributed), building once in `target/verify`. It is the inner loop, never the proof of record: a PR's hosted CI runs
+every job the change can affect (`scripts/ci_plan.py`) and `main` runs everything. Missing tooling is UNVERIFIED, never PASS. New behaviour lands with the test that
 pins it. Never disable, skip or weaken a failing test. On Windows use `npm.cmd`/`npx.cmd` (the `.ps1` shims are
 blocked by execution policy).
 

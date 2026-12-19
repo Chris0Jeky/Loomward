@@ -1448,11 +1448,13 @@ mod tests {
         std::fs::write(root.join("fixture"), b"synthetic").unwrap();
         std::fs::create_dir(root.join("folder")).unwrap();
         let tree = snapshot(&root);
-        for path in [Path::new("folder"), Path::new("fixture")] {
-            assert_eq!(
-                tree.nodes[path].as_ref().unwrap().metadata[&Class::ShortName],
-                Ok(vec![]),
-                "{path:?}"
+        for name in ["folder", "fixture"] {
+            let short = &tree.nodes[Path::new(name)].as_ref().unwrap().metadata[&Class::ShortName];
+            // A volume that creates 8.3 names reports such a name as its own alias; any other alias is wrong (#1169).
+            let own: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            assert!(
+                *short == Ok(vec![]) || *short == Ok(own),
+                "{name}: {short:?}"
             );
         }
     }

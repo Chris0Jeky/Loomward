@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,52 +40,74 @@ def posix(path: Path) -> str:
     return f"/{text[0].lower()}{text[2:]}" if text[1:2] == ":" else text
 
 
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run([GIT, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", *args],
+                          cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
 @unittest.skipUnless(BASH and GIT, "bash or git is not installed")
 class NightlySkip(unittest.TestCase):
-    def resolve(self, changed: str, event: str = "workflow_run", release: bool = True) -> str:
-        """GITHUB_ENV after a run on a commit that changes `changed`, with `nightly` at its parent."""
+    @classmethod
+    def setUpClass(cls):
+        """One history for every case: base, then a document, code, another document, and a shipped file moved to docs."""
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.base = Path(tmp.name)
+        cls.repo, cls.bin = cls.base / "repo", cls.base / "bin"
+        for folder in ("scripts", "app", "docs", "crates/a/src"):
+            (cls.repo / folder).mkdir(parents=True)
+        cls.bin.mkdir()
+        shutil.copy(ROOT / "scripts" / "release_meta.py", cls.repo / "scripts")
+        (cls.repo / "app" / "package.json").write_text('{"version": "0.3.0"}', encoding="utf-8")
+        (cls.repo / "app" / "a.ts").write_text("a file that ships\n" * 20, encoding="utf-8")
+        git("init", "-q", "--template=", "-b", "main", cwd=cls.repo)
+        git("remote", "add", "origin", ".", cwd=cls.repo)
+        cls.at = {"base": cls.commit()}
+        for name, path in [("document", "docs/a.md"), ("code", "crates/a/src/a.rs"), ("document 2", "docs/b.md")]:
+            (cls.repo / path).write_text("x", encoding="utf-8")
+            cls.at[name] = cls.commit()
+        (cls.repo / "app" / "a.ts").rename(cls.repo / "docs" / "a.ts")
+        cls.at["move"] = cls.commit()
+        for name, text in [("gh", FAKE_GH), ("python", f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n')]:
+            (cls.bin / name).write_bytes(text.encode())
+            (cls.bin / name).chmod(0o755)
+
+    @classmethod
+    def commit(cls) -> str:
+        git("add", "-A", cwd=cls.repo)
+        git("commit", "-q", "-m", "change", cwd=cls.repo)
+        return git("rev-parse", "HEAD", cwd=cls.repo)
+
+    def resolve(self, published: str, sha: str, event: str = "workflow_run", release: bool = True) -> str:
+        """GITHUB_ENV after a run on commit `sha` while `nightly` points at commit `published`."""
         with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            repo, state = base / "repo", base / "state"
-            (repo / "scripts").mkdir(parents=True)
-            (repo / "app").mkdir()
-            (state / "bin").mkdir(parents=True)
-            shutil.copy(ROOT / "scripts" / "release_meta.py", repo / "scripts")
-            (repo / "app" / "package.json").write_text('{"version": "0.3.0"}', encoding="utf-8")
-
-            def git(*args: str) -> str:
-                return subprocess.run([GIT, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false",
-                                       *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-            git("init", "-q", "-b", "main")
-            git("add", "-A")
-            git("commit", "-q", "-m", "base")
-            (state / "tag").write_text(git("rev-parse", "HEAD"), encoding="utf-8")
-            (repo / changed).parent.mkdir(parents=True, exist_ok=True)
-            (repo / changed).write_text("x", encoding="utf-8")
-            git("add", "-A")
-            git("commit", "-q", "-m", "change")
-            sha = git("rev-parse", "HEAD")
-            git("clone", "-q", "--bare", ".", str(base / "origin.git"))
-            git("remote", "add", "origin", str(base / "origin.git"))
+            state = Path(tmp)
+            repo = shutil.copytree(self.repo, state / "repo")  # the step fetches, and the cases run side by side
+            (state / "tag").write_text(self.at[published], encoding="utf-8")
             if release:
                 (state / "release").touch()
-            for name, text in [("gh", FAKE_GH), ("python", f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n')]:
-                (state / "bin" / name).write_bytes(text.encode())
-                (state / "bin" / name).chmod(0o755)
-            env = {"STATE": posix(state), "SHA": sha, "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "example/repo",
-                   "GITHUB_RUN_NUMBER": "7", "GITHUB_ENV": posix(base / "env"), "RUNNER_TEMP": posix(base)}
-            prelude = f'export PATH="{posix(state / "bin")}:$PATH"\n' + "".join(f'export {k}="{v}"\n' for k, v in env.items())
+            env = {"STATE": posix(state), "SHA": self.at[sha], "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "example/repo",
+                   "GITHUB_RUN_NUMBER": "7", "GITHUB_ENV": posix(state / "env"), "RUNNER_TEMP": posix(state)}
+            prelude = f'export PATH="{posix(self.bin)}:$PATH"\n' + "".join(f'export {k}="{v}"\n' for k, v in env.items())
             result = subprocess.run([BASH, "-e", "-o", "pipefail", "-c", prelude + step()], cwd=repo, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return (base / "env").read_text(encoding="utf-8")
+            return (state / "env").read_text(encoding="utf-8")
 
     def test_a_merge_of_documents_publishes_nothing(self):
-        self.assertEqual(self.resolve("docs/a.md"), "SKIP=true\n")
+        self.assertEqual(self.resolve("base", "document"), "SKIP=true\n")
 
     def test_everything_else_builds(self):
-        for changed, event, release in [("crates/a/src/a.rs", "workflow_run", True),  # the app changed
-                                        ("docs/a.md", "workflow_dispatch", True),  # asked for by hand
-                                        ("docs/a.md", "workflow_run", False)]:  # the channel is down
-            with self.subTest(changed=changed, event=event, release=release):
-                self.assertRegex(self.resolve(changed, event, release), r"^VERSION=0\.3\.0-nightly\.\d{8}\.7\n$")
+        cases = [("document", "code", "workflow_run", True),  # the app changed
+                 ("document", "document 2", "workflow_run", True),  # and its own run never published
+                 ("document 2", "move", "workflow_run", True),  # a file that shipped moved away
+                 ("move", "move", "workflow_run", True),  # a re-run on the published commit
+                 ("base", "document", "workflow_dispatch", True),  # asked for by hand
+                 ("base", "document", "workflow_run", False)]  # the channel is down
+        with ThreadPoolExecutor(len(cases)) as pool:
+            for case, run in [(case, pool.submit(self.resolve, *case)) for case in cases]:
+                with self.subTest(case=case):
+                    self.assertRegex(run.result(), r"^VERSION=0\.3\.0-nightly\.\d{8}\.7\n$")
+
+
+if __name__ == "__main__":
+    unittest.main()
