@@ -11,7 +11,7 @@ use std::time::Duration;
 pub const SCAN_BYTES: usize = 64 * 1024 * 1024;
 /// Extra bytes all active scans share for directory arenas that outgrow their first reservation.
 /// Without it a scan stopped near 48,000 directories whatever `max_dirs` asked for.
-pub const DIRECTORY_RESERVE_BYTES: usize = 256 * 1024 * 1024;
+pub const DIRECTORY_RESERVE_BYTES: usize = 128 * 1024 * 1024;
 #[derive(Debug)]
 pub(crate) struct Budgets {
     pub wire: Mutex<OwnBudgets>,

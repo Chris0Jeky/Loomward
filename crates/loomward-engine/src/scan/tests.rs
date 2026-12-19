@@ -3857,15 +3857,20 @@ fn a_stuck_subtree_is_partial_and_cancellable_instead_of_hanging_the_root() {
     assert!(result.map_or(true, |r| !r.complete));
 }
 
-/// More directories than the first arena reservation covers: the arena grows from the shared
-/// reserve and the run is complete. An absent or exhausted reserve stays a named partial, and
-/// every grown byte goes back when the run ends.
+/// More directories than the first arena reservation covers, in two levels: the arena grows from
+/// the shared reserve and the run is complete. An absent or exhausted reserve stays a named
+/// partial, every grown byte goes back when the run ends, and a source that must keep every
+/// directory open stops at the open-directory cap instead of growing with the arena.
 #[test]
 fn directory_arena_grows_from_the_shared_reserve() {
     use crate::budgets::ByteBudget;
-    const DIRS: u64 = 12_000;
+    const WIDTH: u64 = 80;
     const MIB: usize = 1024 * 1024;
-    struct Wide;
+    struct Wide {
+        reopen: bool,
+        bytes: Arc<ByteBudget>,
+        most_reserved: std::sync::atomic::AtomicUsize,
+    }
     impl DirSource for Wide {
         type Dir = u64;
         fn strategy(&self) -> Strategy {
@@ -3876,16 +3881,27 @@ fn directory_arena_grows_from_the_shared_reserve() {
         }
         fn open_child(
             &self,
-            dir: &u64,
+            _: &u64,
             entry: &RawEntry<'_>,
         ) -> Result<(u64, OpenedIdentity), SourceError> {
-            Tree.open_child(dir, entry)
+            let Some(FileIdObs::Id64(id)) = entry.file_id else {
+                unreachable!()
+            };
+            Ok((id, identity(id)))
+        }
+        fn can_reopen(&self, _: &u64, _: OpenedIdentity) -> bool {
+            self.reopen
         }
         fn list(&self, dir: &u64, sink: &mut dyn FnMut(RawEntry<'_>) -> Flow) -> ListOutcome {
-            if *dir != 1 {
+            if let Some(reserve) = self.bytes.directory_reserve() {
+                self.most_reserved
+                    .fetch_max(reserve.used(), Ordering::Relaxed);
+            }
+            // The root is 1, its children 2..=WIDTH + 1, and only those have children.
+            if *dir > WIDTH + 1 {
                 return ListOutcome::Complete;
             }
-            for id in 2..2 + DIRS {
+            for id in (dir - 1) * WIDTH + 2..dir * WIDTH + 2 {
                 let name: Vec<u16> = id.to_string().encode_utf16().collect();
                 let flow = sink(RawEntry {
                     name: &name,
@@ -3906,10 +3922,15 @@ fn directory_arena_grows_from_the_shared_reserve() {
             ListOutcome::Complete
         }
     }
-    let run = |bytes: ByteBudget| {
+    let run = |bytes: ByteBudget, reopen: bool| {
         let bytes = Arc::new(bytes);
+        let source = Wide {
+            reopen,
+            bytes: bytes.clone(),
+            most_reserved: Default::default(),
+        };
         let report = run_scan(
-            &Wide,
+            &source,
             &root(),
             1,
             Arc::new(MemorySink::default()),
@@ -3923,20 +3944,39 @@ fn directory_arena_grows_from_the_shared_reserve() {
         .unwrap();
         assert_eq!(bytes.used(), 0);
         assert_eq!(bytes.directory_reserve().map_or(0, |r| r.used()), 0);
-        report
+        (report, source.most_reserved.into_inner())
     };
-    let grown = run(ByteBudget::with_directory_reserve(8 * MIB, 16 * MIB));
-    assert!(grown.complete, "{grown:?}");
-    assert_eq!(grown.limit_reason, None);
-    for capped in [
-        ByteBudget::new(8 * MIB),
-        ByteBudget::with_directory_reserve(8 * MIB, MIB),
+    let (report, reserved) = run(ByteBudget::with_directory_reserve(4 * MIB, 8 * MIB), true);
+    assert!(report.complete, "{report:?}");
+    assert_eq!(report.limit_reason, None);
+    assert_eq!(report.totals.dirs, WIDTH * WIDTH + WIDTH);
+    assert!(reserved >= 2 * MIB, "growth is held while the run lasts");
+    for (bytes, reopen, expect_reserved) in [
+        (ByteBudget::new(4 * MIB), true, 0),
+        (
+            ByteBudget::with_directory_reserve(4 * MIB, MIB / 2),
+            true,
+            0,
+        ),
+        // One step fits, the second does not.
+        (
+            ByteBudget::with_directory_reserve(4 * MIB, MIB * 3 / 2),
+            true,
+            MIB,
+        ),
+        // Room in the reserve, but every directory stays open.
+        (
+            ByteBudget::with_directory_reserve(4 * MIB, 8 * MIB),
+            false,
+            MIB,
+        ),
     ] {
-        let report = run(capped);
-        assert!(!report.complete && report.limit_hit);
+        let (report, reserved) = run(bytes, reopen);
+        assert!(!report.complete && report.limit_hit, "{report:?}");
         assert_eq!(
             report.limit_reason,
             Some(loomward_protocol::ScanLimitReason::DirectoryLimit)
         );
+        assert_eq!(reserved, expect_reserved);
     }
 }

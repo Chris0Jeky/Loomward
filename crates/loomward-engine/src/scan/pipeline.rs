@@ -29,7 +29,13 @@ const CHUNK_ENTRIES: usize = 256;
 const CHUNK_ENTRY_BYTES: usize = CHUNK_ENTRIES * std::mem::size_of::<Entry>();
 const TASK_CAPACITY: usize = 1024;
 /// How much a directory arena grows at a time from the shared reserve.
-const ARENA_STEP_BYTES: usize = 16 * 1024 * 1024;
+/// The unit tests use smaller limits: their in-memory sink is too slow for the real ones.
+const ARENA_STEP_BYTES: usize = if cfg!(test) { 1 } else { 16 } * 1024 * 1024;
+/// Most directories one scan holds open. Queued directories are open, and a volume whose
+/// directories cannot be reopened by identity (FAT, exFAT) keeps every one open to the end.
+const MAX_OPEN_DIRS: usize = if cfg!(test) { 4_000 } else { 48_000 };
+/// Above this many queued directories the scan goes depth-first, which keeps the queue short.
+const BREADTH_FIRST_TASKS: usize = if cfg!(test) { 512 } else { 4096 };
 /// Finite scan caps; the memory budget additionally bounds the directory arena.
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
@@ -458,6 +464,7 @@ impl<S: DirSource> Shared<'_, S> {
         let handles = self.handles.load(Ordering::Relaxed);
         let mut held = self.held.lock().unwrap();
         let fits = slots + held.0 < self.max_dirs
+            && handles + held.0 < MAX_OPEN_DIRS
             && self.covers(
                 (slots + held.0 + 1) * self.node_bytes
                     + (handles + held.0 + 1) * self.handle_bytes
@@ -1012,6 +1019,10 @@ impl<S: DirSource> Shared<'_, S> {
             }
             let index = arena.len();
             self.handles.fetch_add(1, Ordering::Relaxed);
+            if index == arena.capacity() {
+                // One reserved step at a time: doubling would outgrow the reservation.
+                arena.reserve_exact(ARENA_STEP_BYTES / self.node_bytes);
+            }
             arena.push(Slot {
                 parent: Some(task.slot),
                 listings: 0,
@@ -1059,7 +1070,12 @@ impl<S: DirSource> Shared<'_, S> {
                     if self.stopping() || tasks.done {
                         return Ok(());
                     }
-                    if let Some(t) = tasks.queue.pop_front() {
+                    let next = if tasks.queue.len() > BREADTH_FIRST_TASKS {
+                        tasks.queue.pop_back()
+                    } else {
+                        tasks.queue.pop_front()
+                    };
+                    if let Some(t) = next {
                         tasks.active += 1;
                         break t;
                     }
@@ -1642,11 +1658,10 @@ fn run_scan_inner<S: DirSource>(
                 let dir = match &slot.dir {
                     Some(dir) => dir.clone(),
                     None => {
-                        if !shared.covers(
-                            slot_bytes
-                                + (shared.handles.load(Ordering::Relaxed) + 1)
-                                    * shared.handle_bytes,
-                        ) {
+                        let handles = shared.handles.load(Ordering::Relaxed);
+                        if handles >= MAX_OPEN_DIRS
+                            || !shared.covers(slot_bytes + (handles + 1) * shared.handle_bytes)
+                        {
                             shared.limit_hit.store(true, Ordering::Release);
                             shared.directory_limit_hit.store(true, Ordering::Release);
                             slot.listed = false;
