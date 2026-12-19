@@ -102,7 +102,8 @@ def gather_scope(base,run=subprocess.run,root=ROOT):
         meta=json.loads(out(['cargo','metadata','--no-deps','--format-version','1']))
         reads={}
         for p in meta['packages']:
-            texts=[f.read_text(encoding='utf-8',errors='replace') for f in Path(p['manifest_path']).parent.rglob('*.rs') if 'target' not in f.parts]
+            d=Path(p['manifest_path']).parent
+            texts=[f.read_text(encoding='utf-8',errors='replace') for f in d.rglob('*.rs') if 'target' not in f.relative_to(d).parts]
             reads[p['name']]=scan_sources(texts)
         return select_scope(sorted(f for f in files if f),meta['packages'],meta['workspace_root'],reads),None
     except (RuntimeError,OSError,ValueError,KeyError) as e:return None,str(e)
