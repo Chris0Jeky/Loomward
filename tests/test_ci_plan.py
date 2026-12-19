@@ -151,6 +151,24 @@ class RunnerTests(unittest.TestCase):
         for name in ("diagnostics_tests::slow", "tests::cancel_writes_nothing_and_a_retried_save_never_writes_twice"):
             self.assertEqual(rust_tests.timed_out("loomward-service", text.replace("tests::slow", name)), [], name)
 
+    def test_only_a_tests_own_stopwatch_counts_as_slow(self):
+        source = {
+            "one": ['assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());'],
+            "two": ["assert!(", "    started.elapsed() < std::time::Duration::from_millis(250),", ");"],
+            "and": ["assert!(t.elapsed() < LIMIT && done);"],
+            "other": ["assert!(done);", "assert!(t.elapsed() < Duration::from_secs(5));"],
+            "eq": ["assert_eq!(kind, Timeout);"]}
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(rust_tests, "ROOT", Path(root)):
+            for name, lines in source.items():
+                (Path(root) / f"{name}.rs").write_text("\n".join(["// first", *lines]), encoding="utf-8")
+            def slow(name, times=1):
+                return rust_tests.only_slow(f"thread 'x' (7) panicked at {name}.rs:2:9:\n5.2s\n" * times)
+            self.assertEqual([n for n in [*source, "missing"] if slow(n)], ["one", "two"])
+            self.assertFalse(slow("one", 2))  # a second panic is something else
+            text = self.failure(slow="thread 'x' (7) panicked at one.rs:2:9:\n5.2s")[1]
+            self.assertEqual(rust_tests.timed_out("loomward-ask", text), ["tests::slow"])
+            self.assertEqual(rust_tests.timed_out("loomward-windows", text), [])
+
     def test_a_late_changed_crate_that_passes_alone_lets_the_others_run(self):
         late = self.failure(slow="code: DeadlineExceeded")
         code, runs, _ = self.run_tests(["--first=b", "a", "b"], {"b": [late, (0, "test result: ok. 1 passed; 0 failed")]})
