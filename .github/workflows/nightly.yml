@@ -1,6 +1,7 @@
 name: nightly
 # Rolling, unsigned nightly pre-release of the desktop shell (owner decisions HUMAN_TODO q-31, q-33;
-# AGENTS.md invariant 8). Every push to main whose CI run succeeded publishes `nightly`; the build it
+# AGENTS.md invariant 8). Every push to main whose CI run succeeded publishes `nightly`, unless nothing
+# that ships changed since the build it holds (scripts/release_meta.py `ships`); the build it
 # replaces moves to `nightly-previous`, so the previous installer stays one download away (RELEASING.md, "Nightly").
 # The build, self-test and install smoke test are release.yml's (.github/actions/desktop-installer).
 on:
@@ -92,6 +93,16 @@ jobs:
           if [ -n "$current" ] && [ "$current" != "$SHA" ] && git merge-base --is-ancestor "$SHA" "$current" 2>/dev/null; then
             echo "::notice::the nightly already holds $current, which contains $SHA: nothing to publish"
             echo "SKIP=true" >> "$GITHUB_ENV"; exit 0
+          fi
+          # Documents, tests and records do not reach the installer. A manual run always publishes, and so does
+          # a run that finds the tag without its release.
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ] && [ -n "$current" ] && git cat-file -e "$current^{commit}" 2>/dev/null \
+            && gh release view nightly --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            git diff --name-only --no-renames "$current" "$SHA" > "$RUNNER_TEMP/changed.txt"
+            if [ "$(python scripts/release_meta.py ships < "$RUNNER_TEMP/changed.txt")" = false ]; then
+              echo "::notice::nothing that ships changed since $current: the nightly stays as it is"
+              echo "SKIP=true" >> "$GITHUB_ENV"; exit 0
+            fi
           fi
           version=$(python scripts/release_meta.py nightly-version --date "$(date -u +%Y%m%d)" --run "$GITHUB_RUN_NUMBER")
           echo "VERSION=$version" >> "$GITHUB_ENV"

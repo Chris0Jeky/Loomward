@@ -7,7 +7,8 @@ looks exactly like a quiet one. This measures it instead. Runs daily from
   py -3 scripts/nightly_watchdog.py [--repo R] [--signing-secret-set] [--grace-hours 24] [--issue]
 
 Checks, for `nightly` and `nightly-previous`: the release and its tag exist; the nightly is on main and
-no commit has waited longer than the grace period since it reached main (merge time, first parent); exactly one installer, listed with the
+no commit has waited longer than the grace period since it reached main (merge time, first parent), unless nothing
+that ships changed, when no build is due; exactly one installer, listed with the
 asset's own digest in SHA256SUMS.txt; and the updater manifest. Signedness is expected when both halves
 of the updater key are configured (the repository secret and the public key in native/tauri.conf.json,
 which is what the build itself requires); a manifest that exists must be right either way. The manifest
@@ -31,6 +32,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_meta import ships  # noqa: E402 - the rule nightly.yml publishes by
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "Chris0Jeky/Loomward"
@@ -87,28 +91,46 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         if not cmp:
             raise MeasureError("cannot compare the nightly with main")
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0),
-                            "oldest_missing": _oldest_arrival(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))}
+                            "ships": _ships(cmp.get("files")),
+                            "oldest_missing": _oldest_shipping(
+                                _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by")),
+                                lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))}
         if previous and previous["sha"]:
             pc = api(f"repos/{repo}/compare/{previous['sha']}...{nightly['sha']}")
             facts["previous_compare"] = pc["status"] if pc else None
     return facts
 
 
-def _oldest_arrival(commits: list[dict], head: str, ahead_by: int | None = None) -> str | None:
-    """When the oldest commit the nightly lacks reached main: the committer date of the oldest commit on
-    main's first-parent chain (a merge or a direct push), not of a PR-branch commit that may be days older.
-    None when the chain cannot be followed (the compare list is capped at 250 commits)."""
+def _ships(files: list[dict] | None) -> bool:
+    """Whether main holds anything the nightly should be rebuilt for. GitHub lists at most 300 files: a full or
+    missing list may hide one, so it counts as yes."""
+    if not files or len(files) >= 300:
+        return True
+    return ships([f[k] for f in files for k in ("filename", "previous_filename") if f.get(k)])
+
+
+def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> list[dict] | None:
+    """The commits the nightly lacks on main's first-parent chain (merges and direct pushes), oldest first:
+    a PR-branch commit may be days older than its arrival. None when the chain cannot be followed (the
+    compare list is capped at 250 commits)."""
     if not isinstance(ahead_by, int) or ahead_by > len(commits):
         return None  # a truncated list may omit the oldest arrival: unknown, so an alarm
     by_sha = {c["sha"]: c for c in commits}
-    sha, last = head, None
+    sha, chain = head, []
     while sha in by_sha:
-        last = by_sha[sha]
-        parents = last.get("parents") or []
+        chain.append(by_sha[sha])
+        parents = by_sha[sha].get("parents") or []
         sha = parents[0]["sha"] if parents else None
-    if last is None:
+    return chain[::-1] or None
+
+
+def _oldest_shipping(chain: list[dict] | None, files) -> str | None:
+    """When the oldest arrival that ships reached main. A merge of documents alone was rightly not published,
+    so the wait must not start there. An arrival whose files cannot be read counts as shipping."""
+    if not chain:
         return None
-    return last["commit"]["committer"]["date"]
+    due = next((c for c in chain if _ships(files(c["sha"]))), chain[0])
+    return due["commit"]["committer"]["date"]
 
 
 def _check_release(tag: str, rel: dict, expect_signed: bool, repo: str) -> tuple[list[tuple[str, str]], bool]:
@@ -205,7 +227,9 @@ def check(facts: dict, expect_signed: bool, grace_hours: float, half_configured:
             lag = (now - _parse_time(oldest)).total_seconds() / 3600 if oldest else None
             summary.append(f"nightly is {cmp.get('ahead_by')} commit(s) behind main"
                            + (f"; the oldest has waited {lag:.1f} h" if lag is not None else ""))
-            if lag is None or lag > grace_hours:
+            if cmp.get("ships") is False:
+                summary.append("nothing that ships changed since the nightly, so none is due")
+            elif lag is None or lag > grace_hours:
                 findings.append(("nightly_stale", f"the nightly is {cmp.get('ahead_by')} commit(s) behind main and the oldest "
                                  f"has waited {'an unknown time' if lag is None else f'{lag:.1f} h'} (grace {grace_hours:g} h); "
                                  f"main head CI: {main.get('ci') or 'unknown'}"))
