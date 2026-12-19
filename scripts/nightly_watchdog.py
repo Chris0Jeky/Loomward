@@ -90,11 +90,15 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         cmp = api(f"repos/{repo}/compare/{nightly['sha']}...{main['sha']}")
         if not cmp:
             raise MeasureError("cannot compare the nightly with main")
-        facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0),
-                            "ships": _ships(cmp.get("files")),
-                            "oldest_missing": _oldest_shipping(
-                                _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by")),
-                                lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))}
+        due = _ships(cmp.get("files"))
+        oldest = None
+        if due and cmp["status"] == "ahead":
+            chain = _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))
+            if chain:
+                oldest = _oldest_shipping(chain, lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))
+                due = oldest is not None
+        facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0), "ships": due,
+                            "oldest_missing": oldest}
         if previous and previous["sha"]:
             pc = api(f"repos/{repo}/compare/{previous['sha']}...{nightly['sha']}")
             facts["previous_compare"] = pc["status"] if pc else None
@@ -124,13 +128,15 @@ def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> li
     return chain[::-1] or None
 
 
-def _oldest_shipping(chain: list[dict] | None, files) -> str | None:
-    """When the oldest arrival that ships reached main. A merge of documents alone was rightly not published,
-    so the wait must not start there. An arrival whose files cannot be read counts as shipping."""
-    if not chain:
-        return None
-    due = next((c for c in chain if _ships(files(c["sha"]))), chain[0])
-    return due["commit"]["committer"]["date"]
+def _oldest_shipping(chain: list[dict], files) -> str | None:
+    """When the oldest arrival that ships reached main; None when none does (the compare's file list was only
+    full). A merge of documents alone was rightly not published, so the wait must not start there. An arrival
+    whose files cannot be read counts as shipping; one that changes no file does not."""
+    for commit in chain:
+        changed = files(commit["sha"])
+        if changed != [] and _ships(changed):
+            return commit["commit"]["committer"]["date"]
+    return None
 
 
 def _check_release(tag: str, rel: dict, expect_signed: bool, repo: str) -> tuple[list[tuple[str, str]], bool]:

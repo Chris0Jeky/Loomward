@@ -202,7 +202,7 @@ class Gather(unittest.TestCase):
     def test_a_nightly_behind_by_documents_only_is_not_stale(self):
         for files, stale in [([{"filename": "docs/a.md"}], []), ([{"filename": "docs/a.md"}, {"filename": "app/src/a.ts"}], ["nightly_stale"]),
                              ([{"filename": "docs/a.rs", "previous_filename": "crates/x/src/a.rs"}], ["nightly_stale"]),
-                             ([{"filename": f"docs/{i}.md"} for i in range(300)], ["nightly_stale"]), (None, ["nightly_stale"])]:
+                             (None, ["nightly_stale"])]:
             with self.subTest(files=files and files[0], n=files and len(files)):
                 api, dl = self.api_for()
                 key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
@@ -210,11 +210,22 @@ class Gather(unittest.TestCase):
                 facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
                 self.assertEqual(codes(facts, grace=3), stale)
 
+    def test_a_full_file_list_is_settled_by_the_merges_themselves(self):
+        key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
+        full = {**self.api_for()[0](key), "files": [{"filename": f"docs/{i}.md"} for i in range(300)]}
+        docs = {"files": [{"filename": "docs/a.md"}]}
+        for x_files, stale in [(docs, []), ({"files": [{"filename": "crates/a/src/a.rs"}]}, ["nightly_stale"])]:
+            with self.subTest(x=x_files):
+                api, dl = self.api_for({key: full, f"repos/{REPO}/commits/{'x' * 40}": x_files})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertEqual(codes(facts, grace=3), stale)
+
     def test_the_wait_starts_at_the_oldest_merge_that_ships(self):
         docs, code = {"files": [{"filename": "docs/a.md"}]}, {"files": [{"filename": "crates/a/src/a.rs"}]}
         x, m = f"repos/{REPO}/commits/{'x' * 40}", f"repos/{REPO}/commits/{'m' * 40}"
         for x_files, m_files, since in [(docs, code, "2026-12-18T14:00:00Z"), (code, docs, "2026-12-18T12:00:00Z"),
-                                        (None, code, "2026-12-18T12:00:00Z")]:  # unreadable files count as shipping
+                                        (None, code, "2026-12-18T12:00:00Z"),  # unreadable files count as shipping
+                                        ({"files": []}, code, "2026-12-18T14:00:00Z")]:  # an empty merge does not
             with self.subTest(x=x_files, m=m_files):
                 api, dl = self.api_for({x: x_files, m: m_files})
                 facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))

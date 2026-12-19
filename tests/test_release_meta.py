@@ -58,10 +58,6 @@ class Manifest(unittest.TestCase):
         json.dumps(prev)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Ships(unittest.TestCase):
     """Which merges the nightly is rebuilt for: anything that is not plainly a document, test or record."""
 
@@ -77,3 +73,7 @@ class Ships(unittest.TestCase):
 
     def test_no_paths_means_build(self):
         self.assertTrue(meta.ships([]))
+
+
+if __name__ == "__main__":
+    unittest.main()
