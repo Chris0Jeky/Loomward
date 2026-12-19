@@ -43,8 +43,13 @@ fn connect(addr: SocketAddr) -> TcpStream {
             .unwrap();
         let port = socket.local_addr().unwrap().as_socket().unwrap().port();
         if USED.lock().unwrap().insert((addr, port)) {
-            socket.connect(&addr.into()).unwrap();
-            break socket.into();
+            match socket.connect(&addr.into()) {
+                Ok(()) => break socket.into(),
+                // Windows refuses some free-looking local ports with 10013 (WSAEACCES) before anything reaches
+                // the server. Only the client's own port can cause it, so take another.
+                Err(e) if e.raw_os_error() == Some(10013) && rejected.len() < 1000 => {}
+                Err(e) => panic!("connect to {addr}: {e}"),
+            }
         }
         rejected.push(socket);
     };
@@ -1205,7 +1210,8 @@ fn serve_binary_excludes_its_state_directory_from_static_files() {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let end = Instant::now() + Duration::from_secs(8);
+    // A server that wrongly starts never exits; a refusal ends the wait at once, however slow the PC is.
+    let end = Instant::now() + Duration::from_secs(60);
     let exited = loop {
         if child.try_wait().unwrap().is_some() {
             break true;
