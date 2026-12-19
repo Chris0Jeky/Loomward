@@ -215,7 +215,8 @@ class Campaign:
                 or config.tree not in ("small", "large")
                 or config.anchor not in ("progress", "launch")
                 or (config.anchor == "launch" and config.command != "negative")
-                or config.keep_going < 0):
+                or config.keep_going < 0
+                or config.max_delay_ms < 0):
             raise CampaignError("invalid_configuration")
         self.summary = {"cycles": 0, "floor_credits": dict.fromkeys(
             ("create_batch", "write", "publish", "cleanup", "other"), 0),
