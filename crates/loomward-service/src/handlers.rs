@@ -1900,6 +1900,22 @@ impl Inner {
 
     pub(crate) fn read_reader(&self, work: Option<&crate::ReadWork>) -> Result<Reader, ErrorBody> {
         #[cfg(test)]
+        {
+            let steps = self
+                .hooks
+                .detector_steps
+                .load(std::sync::atomic::Ordering::SeqCst);
+            if steps != 0 {
+                let mut reader = self.open_reader(work)?;
+                reader.detector_steps = steps;
+                return Ok(reader);
+            }
+        }
+        self.open_reader(work)
+    }
+
+    fn open_reader(&self, work: Option<&crate::ReadWork>) -> Result<Reader, ErrorBody> {
+        #[cfg(test)]
         if let (Some(work), Some(now)) = (work, *self.hooks.read_clock.lock().unwrap()) {
             let mut reader = self.catalog.reader().map_err(catalog_error)?;
             if !work.repair_on_read {

@@ -159,13 +159,14 @@ candidates(id,kind,rule,logical,allocation_unknown) AS (
       AND coalesce(d.listing_outcome,'complete')='complete'
       AND d.agg_valid_rev>=d.dirty_rev AND NOT ?4 THEN d.sub_logical END,
     d.sub_alloc_unknown
-  FROM tree t JOIN dir d ON d.id=t.id WHERE t.rule IS NOT NULL AND t.rule!='pruned'
+  -- CROSS JOIN pins the order: without statistics SQLite scans all of dir and file, then probes tree.
+  FROM tree t CROSS JOIN dir d ON d.id=t.id WHERE t.rule IS NOT NULL AND t.rule!='pruned'
   UNION ALL
   SELECT f.id,1,
     CASE WHEN f.name='ext4.vhdx' THEN 'wsl'
       ELSE 'docker' END,
     CASE WHEN NOT ?4 THEN f.logical END, f.allocated IS NULL
-  FROM tree t JOIN files f ON f.dir_id=t.id
+  FROM tree t CROSS JOIN files f ON f.dir_id=t.id
   WHERE t.rule IS NULL AND (f.name='ext4.vhdx'
     OR f.name COLLATE NOCASE IN ('docker_data.vhdx','Docker.vhdx'))
 )

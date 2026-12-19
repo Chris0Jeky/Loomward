@@ -361,8 +361,8 @@ fn an_unscanned_root_lists_nothing_and_says_it_is_partial() {
     assert_eq!(r["budget_hit"], false);
 }
 
-/// A directory of 250,000 files that also holds an output name costs more than the detector's step
-/// budget (about 12 steps per file against 2,000,000): the answer is `budget_hit`, not an empty list
+/// A directory of 250,000 files that also holds an output name costs more than a 2,000,000-step budget
+/// (about 12 steps per file): the answer is `budget_hit`, not an empty list
 /// that reads as "nothing found".
 #[test]
 fn a_detector_that_runs_out_of_budget_says_so_instead_of_returning_an_empty_list() {
@@ -392,6 +392,10 @@ fn a_detector_that_runs_out_of_budget_says_so_instead_of_returning_an_empty_list
             [root_dir],
         )
         .unwrap();
+    svc.inner
+        .hooks
+        .detector_steps
+        .store(2_000_000, std::sync::atomic::Ordering::SeqCst);
     let r = clutter(&svc, &root, 50);
     assert_eq!(r["budget_hit"], true);
     assert_eq!(r["candidates"].as_array().unwrap().len(), 0);

@@ -431,6 +431,10 @@ fn reclaim_exhausted_detector_budget_is_explicit_and_partial() {
     )
     .unwrap();
     drop(conn);
+    svc.inner
+        .hooks
+        .detector_steps
+        .store(2_000_000, std::sync::atomic::Ordering::SeqCst);
     let plan = reclaim(&svc);
     assert_eq!(plan["budget_hit"], true);
     assert_eq!(plan["partial"], true);

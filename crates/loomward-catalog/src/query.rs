@@ -23,6 +23,8 @@ pub struct Reader {
     /// Wall-clock soft cut for the next unique totals (#722): past it they degrade to unknown,
     /// like the step budget, instead of running into the request deadline.
     pub unique_totals_cut: Option<std::time::Instant>,
+    /// Work budget for one clutter or machine-store walk; a test seam, defaulting to `DETECTOR_STEPS`.
+    pub detector_steps: u64,
     breakdowns: HashMap<(i64, String, Basis, usize, String), Breakdown>,
     pub(crate) deadline: Option<std::time::Instant>,
     expected_generation: Option<(NodeKey, u64)>,
@@ -452,6 +454,7 @@ impl Reader {
             inspect_count: 0,
             unique_totals_steps: UNIQUE_TOTALS_STEPS,
             unique_totals_cut: None,
+            detector_steps: DETECTOR_STEPS,
             breakdowns: HashMap::new(),
             deadline: None,
             expected_generation: None,
@@ -865,6 +868,9 @@ fn durable_quality(conn: &Connection, r: &Raw) -> Result<String> {
 /// 400k files stay exact. A root past it, or past its wall-clock cut (#722), reports the unique
 /// totals as unknown (#715).
 const UNIQUE_TOTALS_STEPS: u64 = 32_000_000;
+/// The advice detectors need about 100 to 600 steps per directory on real catalogues: 2,000,000 refused
+/// every root above a few thousand folders. The request deadline still bounds the wall clock.
+const DETECTOR_STEPS: u64 = 32_000_000;
 fn unique_totals(
     conn: &Connection,
     r: &Raw,
