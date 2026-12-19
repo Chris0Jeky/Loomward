@@ -46,7 +46,7 @@ def wait_until(page, expression: str | Callable[[], bool], arg=None, timeout_ms:
         # Python predicates still need to dispatch intercepted browser requests.
         page.wait_for_timeout(50)
 
-def advance(page: Page, until, seconds: int = 40) -> None:
+def advance(page: Page, until, seconds: int = 20) -> None:
     """Advance the page's fake clock a second at a time until `until()` holds; the caller's `expect` reports a miss.
     One long jump can end between two polls, and a slow machine then waits for the next one in real time (#1231)."""
     for _ in range(seconds):
@@ -1475,13 +1475,13 @@ def check_process_strip_failures(browser) -> None:
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.evaluate("location.hash = '#/observatory'")
         strip = page.get_by_role('region', name='Processes', exact=True)
-        expect(strip.get_by_role('link')).to_have_count(1)
+        expect(strip.get_by_role('link')).to_have_count(1, timeout=15000)  # the first draw, in real time
         # Mark the resumed read: subscribe arrival alone does not mean its async poll settled.
         # This remains an old observation by the later Companion deep-link check.
         engine.process_observed_at = start.isoformat().replace('+00:00', 'Z')
         engine.invalidate()
         resumed = strip.locator(f'time[datetime="{engine.process_observed_at}"]')
-        advance(page, lambda: len(engine.telemetry_calls) >= 3 and resumed.count())
+        advance(page, lambda: len(engine.telemetry_calls) >= 3 and resumed.count(), seconds=10)  # before the 15 s cadence could hide a missed epoch
         # The release is issued before the new subscribe, but both are separate requests, so their
         # arrival order at the engine is not guaranteed: check the set, not the order.
         first = engine.telemetry_calls[:3]
@@ -1531,6 +1531,7 @@ def check_process_strip_failures(browser) -> None:
         engine.process_error = ''
         advance(page, page.locator('table.procs tbody tr').count)
         expect(page.locator('table.procs tbody tr')).to_have_count(1)
+        page.clock.run_for(16000)  # a retry on a timer would show in this window
         expect(page.get_by_role('status').filter(has_text='Waiting for a fresh process sample.')).to_be_visible()
         ok(len(engine.explain_calls) == 1, 'Companion deep link: retained observations do not trigger a retry')
         # This observation is newer than the deep-link request, without predicting a future sample.
