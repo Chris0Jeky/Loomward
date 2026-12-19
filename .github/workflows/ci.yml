@@ -36,19 +36,31 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     # The standard-user child is bounded to 35 minutes by its script and the elevated step to 20, so
-    # setup, the later Clippy steps and cleanup still fit and a bound fires before the job is killed.
+    # setup and cleanup still fit and a bound fires before the job is killed.
     timeout-minutes: 75
+    env: &rust-ci-env
+      # Checkout makes every workspace crate look new, so incremental state is never reused here; smaller
+      # debug info makes linking and the cache cheaper. The Windows child gets the same values.
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      # Cargo fingerprints a registry crate by its absolute path. One Cargo home, shared with the Windows
+      # standard-user child, keeps the cached dependencies valid for every step.
+      - name: Use a job-owned Cargo home
+        shell: bash
+        run: echo "CARGO_HOME=${RUNNER_TEMP//\\//}/cargo-home" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ${{ runner.temp }}/cargo-home/registry
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-native-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-native-v2-
       - run: rustup toolchain install
       - run: cargo fmt --all -- --check
       # The hosted bootstrap is elevated and every native open refuses an elevated token (invariant 2).
@@ -60,6 +72,7 @@ jobs:
         timeout-minutes: 20
         run: ./scripts/test_windows_elevated_refusals.ps1
       # The fixture guards require a real non-elevated token; the hosted bootstrap is elevated.
+      # loomward-catalog has no native open and its crash sweep takes minutes: the windows-catalog job runs it.
       - name: Windows native gates under a disposable standard user
         id: windows_standard_user
         if: runner.os == 'Windows'
@@ -76,16 +89,62 @@ jobs:
             ${{ runner.temp }}/loomward-standard-user-diagnostics/status.json
           if-no-files-found: error
           retention-days: 14
-      - name: Scan publication cancellation receipts
-        if: runner.os == 'Linux'
-        run: cargo test --locked -p loomward-engine publication_tests
       - name: Workspace tests (Linux)
         if: runner.os != 'Windows'
-        run: cargo test --workspace
-      - name: Windows fixture lab Clippy with all features
-        if: runner.os == 'Windows'
-        run: cargo clippy --locked -p loomward-windows --all-targets --all-features -- -D warnings
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo test --locked --workspace --all-features
+      - name: Clippy (Linux)
+        if: runner.os != 'Windows'
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      # Saved from main only, so pull requests never fill the repository's cache quota. Workspace crates are
+      # rebuilt on every checkout, so only their dependencies are worth keeping.
+      - name: Keep only dependencies in the cache
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: &prune-target |
+          find target -maxdepth 2 -type f -size +1M -delete
+          rm -rf target/debug/incremental target/debug/examples target/debug/build/loomward-* target/test-roots target/tmp
+          du -sh target
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: |
+            ${{ runner.temp }}/cargo-home/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+  # The catalogue's tests (a crash at every write boundary, minutes long) need no standard user and no other
+  # crate, and Windows Clippy needs neither, so both run beside the native job instead of after it.
+  windows-catalog:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env: *rust-ci-env
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-catalog-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: ${{ runner.os }}-catalog-v2-
+      - run: rustup toolchain install
+      - name: Catalogue tests
+        run: cargo test --locked -p loomward-catalog --all-features
+      - name: Clippy with all features
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Keep only dependencies in the cache
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        shell: bash
+        run: *prune-target
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
   desktop:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -150,7 +209,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-app-live-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
       - name: Install Rust for live HTTP browser checks
         if: runner.os == 'Linux'
         run: rustup toolchain install

@@ -98,6 +98,10 @@ public static class QualificationCloudProbe {
     $env:CARGO_HOME = $config.cargoHome
     $env:CARGO_TARGET_DIR = $config.target
     $env:RUSTC = $config.rustc
+    # The parent's build settings: a different profile would rebuild everything the elevated step built.
+    foreach ($setting in $config.cargoSettings.PSObject.Properties) {
+        [Environment]::SetEnvironmentVariable($setting.Name, $setting.Value)
+    }
     $env:PATH = (Split-Path $config.cargo) + ';' + $env:PATH
     # Source remains owned by checkout's account. This exception is confined to this process
     # tree and this one known checkout; no global Git configuration is written.
@@ -155,27 +159,28 @@ public static class QualificationCloudProbe {
     }
 
     # The resolved binaries are the rust-toolchain.toml toolchain installed by the workflow, copied below.
+    # Every call names the whole workspace with all features, the feature set the elevated step built: a
+    # `-p` call resolves other features and rebuilds its dependencies (8 of 26 minutes before this).
+    $unit = @('test', '--locked', '--workspace', '--all-features', '--lib')
     # Preserve the existing tests and add exact native witnesses; do not turn setup refusal green.
     # Final Coverage identity queries must stop between calls and preserve uncertainty.
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-service', '--lib', 'coverage_owns_the_identity_query_return_until_cancellation_drains', '--', '--show-output', '--test-threads=1') -MinimumPassed 1 -NoSetupSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-windows', '--all-features', '--lib', 'directory_recheck_', '--', '--show-output', '--test-threads=1') -MinimumPassed 4 -NoSetupSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-windows', '--all-features', 'pending_fence_tests') -MinimumPassed 18
+    Invoke-QualificationCargo -CargoArguments ($unit + @('coverage_owns_the_identity_query_return_until_cancellation_drains', '--', '--show-output', '--test-threads=1')) -MinimumPassed 1 -NoSetupSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('directory_recheck_', '--', '--show-output', '--test-threads=1')) -MinimumPassed 4 -NoSetupSkip
+    # loomward-windows holds 18 of these, loomward-service 5.
+    Invoke-QualificationCargo -CargoArguments ($unit + @('pending_fence_tests')) -MinimumPassed 18
+    Invoke-QualificationCargo -CargoArguments ($unit + @('copy::pending_fence_tests')) -MinimumPassed 5
     # Exercise the inherited-only ACL guard for every source selection shape; setup refusal is red.
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-windows', '--all-features', 'acl_refusal_is_named_and_survives_restart', '--', '--show-output', '--test-threads=1') -MinimumPassed 4 -NoSetupSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-service', 'copy::pending_fence_tests') -MinimumPassed 5
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-service', '--lib', 'grant_regrant_', '--', '--show-output', '--test-threads=1') -MinimumPassed 4 -NoSetupSkip
-    foreach ($test in @(
-        'another_store_committing_a_pending_rename_keeps_the_annotation',
-        'a_pending_fence_during_rename_commits_annotated',
-        'a_process_dying_with_a_pending_fence_reopens_without_effects'
-    )) {
-        Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-windows', '--all-features', "effects::exec::tests::$test", '--', '--exact', '--nocapture', '--test-threads=1') -MinimumPassed 1 -NoSetupSkip
-    }
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-service', '--lib', 'tests::volumes_list_observes_space_through_a_second_root_when_the_first_is_unobservable', '--', '--exact', '--nocapture') -MinimumPassed 1 -NoSetupSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-engine', 'publication_tests') -MinimumPassed 2
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-engine', '--lib', 'scan::pipeline::w2_tests::native::', '--', '--nocapture', '--test-threads=1') -MinimumPassed 4 -NoSetupSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--workspace', '--', '--show-output') -NoElevatedSkip
-    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '-p', 'loomward-windows', '--all-features', '--', '--show-output') -NoElevatedSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('acl_refusal_is_named_and_survives_restart', '--', '--show-output', '--test-threads=1')) -MinimumPassed 4 -NoSetupSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('grant_regrant_', '--', '--show-output', '--test-threads=1')) -MinimumPassed 4 -NoSetupSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('--', '--exact', '--nocapture', '--test-threads=1',
+        'effects::exec::tests::another_store_committing_a_pending_rename_keeps_the_annotation',
+        'effects::exec::tests::a_pending_fence_during_rename_commits_annotated',
+        'effects::exec::tests::a_process_dying_with_a_pending_fence_reopens_without_effects')) -MinimumPassed 3 -NoSetupSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('--', '--exact', '--nocapture', 'tests::volumes_list_observes_space_through_a_second_root_when_the_first_is_unobservable')) -MinimumPassed 1 -NoSetupSkip
+    Invoke-QualificationCargo -CargoArguments ($unit + @('scan::pipeline::publication_tests')) -MinimumPassed 2
+    Invoke-QualificationCargo -CargoArguments ($unit + @('scan::pipeline::w2_tests::native::', '--', '--nocapture', '--test-threads=1')) -MinimumPassed 4 -NoSetupSkip
+    # Every test, loomward-windows with all its features included. The windows-catalog job runs loomward-catalog.
+    Invoke-QualificationCargo -CargoArguments @('test', '--locked', '--workspace', '--exclude', 'loomward-catalog', '--all-features', '--', '--show-output') -NoElevatedSkip
     exit 0
 }
 
@@ -364,6 +369,14 @@ $toolchain = Split-Path (Split-Path $rustc)
 $accountName = 'lwci' + [Guid]::NewGuid().ToString('N').Substring(0, 12)
 $work = Join-Path $runnerTemp $accountName
 $target = Join-Path $workspace 'target'
+$cargoHome = $env:CARGO_HOME
+if (-not $cargoHome -or
+    -not [IO.Path]::GetFullPath($cargoHome).StartsWith($runnerTemp + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'CARGO_HOME must be a job-owned directory under RUNNER_TEMP, never a profile directory.'
+}
+if (Get-ChildItem -LiteralPath $cargoHome -Filter 'credentials*' -Force) {
+    throw 'The shared Cargo home holds credentials; refusing to grant access to it.'
+}
 $createdUser = $null
 $createdWork = $false
 $process = $null
@@ -400,18 +413,15 @@ try {
     }
     New-Item -ItemType Directory -Path $work | Out-Null
     $createdWork = $true
-    foreach ($name in @('run', 'run/temp', 'run/cargo', 'toolchain')) {
+    foreach ($name in @('run', 'run/temp', 'toolchain')) {
         New-Item -ItemType Directory -Path (Join-Path $work $name) | Out-Null
     }
     New-Item -ItemType Directory -Force -Path $target | Out-Null
     # Copy public build inputs. Never grant access to the parent account's profile, rustup
-    # configuration, Cargo credentials, Git credentials, or other cached application data.
+    # configuration, Cargo credentials, Git credentials, or other cached application data. The Cargo home
+    # is shared, not copied: cargo fingerprints registry crates by absolute path, so a copy at another
+    # path rebuilds every dependency. It must be the job's own directory, which holds no credentials.
     Copy-Item -Path (Join-Path $toolchain '*') -Destination (Join-Path $work 'toolchain') -Recurse
-    $cargoSource = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $registry = Join-Path $cargoSource 'registry'
-    if (Test-Path -LiteralPath $registry -PathType Container) {
-        Copy-Item -LiteralPath $registry -Destination (Join-Path $work 'run/cargo') -Recurse
-    }
     $password = ConvertTo-SecureString ('Lw1!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
     $createdUser = New-LocalUser -Name $accountName -Password $password -UserMayNotChangePassword -AccountExpires (Get-Date).AddHours(2) -Description 'Disposable Loomward native CI fixture'
     Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $createdUser
@@ -420,6 +430,7 @@ try {
     }
     Set-QualificationGrant -Path $workspace -Rights '(OI)(CI)RX'
     Set-QualificationGrant -Path $target -Rights '(OI)(CI)M'
+    Set-QualificationGrant -Path $cargoHome -Rights '(OI)(CI)M'
     Set-QualificationGrant -Path $work -Rights '(OI)(CI)RX'
     Set-QualificationGrant -Path (Join-Path $work 'run') -Rights '(OI)(CI)M'
     $childScript = Join-Path $work 'qualification.ps1'
@@ -430,7 +441,12 @@ try {
         workspace = $workspace
         target = $target
         temp = Join-Path $work 'run/temp'
-        cargoHome = Join-Path $work 'run/cargo'
+        cargoHome = $cargoHome
+        cargoSettings = @{
+            CARGO_INCREMENTAL = $env:CARGO_INCREMENTAL
+            CARGO_PROFILE_DEV_DEBUG = $env:CARGO_PROFILE_DEV_DEBUG
+            CARGO_PROFILE_TEST_DEBUG = $env:CARGO_PROFILE_TEST_DEBUG
+        }
         rustc = Join-Path $work 'toolchain/bin/rustc.exe'
         cargo = Join-Path $work 'toolchain/bin/cargo.exe'
     } | ConvertTo-Json | Set-Content -LiteralPath $configurationPath -Encoding utf8
