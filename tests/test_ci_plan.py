@@ -4,8 +4,10 @@ import io
 import json
 import re
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -84,6 +86,38 @@ class RunnerTests(unittest.TestCase):
                                "target": {"name": "t"}, "profile": {"test": test}, "executable": exe})
         lines = [artifact(True, "a.exe"), artifact(False, "b.exe"), artifact(True, None), "noise", '{"reason":"build-finished"}']
         self.assertEqual([p[:3] for p in rust_tests.programs(lines)], [("loomward-learn", "t", "a.exe")])
+
+    def run_tests(self, args, results):
+        """(exit code, the (crate, tests) runs in order, output) with one fake test program per crate."""
+        runs = []
+
+        def fake(program, env, tests=()):
+            runs.append((program[0], tests))
+            code, text = results.get(program[0], (0, "test result: ok. 3 passed; 0 failed"))
+            return program[0], program[1], code, 0.1, text
+
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rust_tests, "run_program", fake), \
+                mock.patch.object(rust_tests, "TIMES", Path(tmp) / "t.json"), \
+                mock.patch.object(rust_tests.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")), \
+                mock.patch.object(rust_tests, "programs", return_value=[(c, "t", f"{c}.exe", ROOT) for c in ("a", "b", "c")]), \
+                contextlib.redirect_stdout(out):
+            crates, first = rust_tests.parse(args)
+            return rust_tests.main(crates, workers=1, first=first), runs, out.getvalue()
+
+    def test_the_changed_crate_runs_first_and_its_failure_ends_the_run(self):
+        self.assertEqual(self.run_tests(["--first=c", "a", "c"], {})[:2], (0, [("c", ()), ("a", ())]))
+        code, runs, out = self.run_tests(["--first=c", "a", "c"], {"c": (101, "test result: FAILED. 2 passed; 1 failed")})
+        self.assertEqual((code, runs), (1, [("c", ())]))
+        self.assertIn("STOP: 1 test programs", out)
+
+    def test_named_tests_must_all_run(self):
+        self.assertEqual(self.run_tests(["a", "b:x,y"], {})[:2], (0, [("a", ()), ("b", ("x", "y"))]))
+        self.assertEqual(self.run_tests(["b:x,y"], {"b": (0, "test result: ok. 1 passed; 0 failed")})[0], 1)
+
+    def test_no_result_line_or_an_unknown_crate_fails(self):
+        self.assertEqual(self.run_tests([], {"b": (0, "")})[0], 1)
+        self.assertEqual(self.run_tests(["nope"], {})[0], 1)
 
     def test_every_crate_directory_is_named_after_its_crate(self):
         for manifest in (ROOT / "crates").glob("*/Cargo.toml"):  # the runner names a crate by its directory

@@ -183,6 +183,22 @@ class ScanSourcesTests(unittest.TestCase):
         self.assertFalse(verify.scan_sources(['let r = base.join("../../contracts/v3");'])[1])
         self.assertFalse(verify.scan_sources(['let x = root.join("src"); std::fs::read_dir(x);'])[1])
         self.assertTrue(verify.scan_sources(['Command::new("py").args(["-3"])'])[2])
+
+    def test_a_tree_scan_names_its_test_unless_it_is_shared(self):
+        scan = 'let w = base.join("../..");\n    for e in std::fs::read_dir(w) {}\n'
+        text = f"mod t {{\n    #[test]\n    fn plain() {{\n    }}\n    #[test]\n    #[cfg(windows)]\n    fn scans() {{\n    {scan}    }}\n}}\n"
+        self.assertEqual(verify.scan_sources([text])[1], ("scans",))
+        self.assertIs(verify.scan_sources([text, f"fn helper() {{\n{scan}}}\n"])[1], True)
+
+    def test_only_the_scanning_tests_join_an_unrelated_change(self):
+        reads = {"windows": (set(), ("scans",), False)}
+        scope = select(["crates/learn/src/a.rs"], reads)
+        self.assertEqual((scope.crates, scope.owners, scope.only), (("learn", "windows"), ("learn",), (("windows", ("scans",)),)))
+        self.assertEqual(select(["crates/windows/src/a.rs"], reads).only, ())  # its own change runs all of it
+        self.assertEqual(select(["Cargo.lock"], reads).only, ())
+        self.assertEqual(select(["crates/learn/src/a.rs"], {"windows": (set(), True, False)}).only, ())
+
+    def test_python_shell_out_is_told_from_other_commands(self):
         self.assertFalse(verify.scan_sources(['Command::new("cargo")'])[2])
 
 
@@ -306,7 +322,7 @@ class MainWiringTests(unittest.TestCase):
         code, calls, out = self.run_main(select(["crates/engine/src/a.rs"]))
         self.assertEqual(code, 0)
         flat = [" ".join(c) for c in calls]
-        self.assertTrue(any(c.endswith("scripts/rust_tests.py engine service") for c in flat), flat)
+        self.assertTrue(any(c.endswith("scripts/rust_tests.py --first=engine engine service") for c in flat), flat)
         self.assertIn("cargo clippy --locked --workspace --all-targets --all-features -- -D warnings", flat)
         self.assertIn("cargo fmt --all -- --check", flat)
         self.assertFalse(any("unittest" in c for c in flat))

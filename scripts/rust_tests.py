@@ -3,9 +3,15 @@
 `cargo test -p X` resolves other features than a workspace build and rebuilds shared dependencies, and cargo
 runs test programs one after another. This keeps one build (the whole workspace, all features: what hosted
 CI builds) and spends the saved time on tests. An unaffected crate costs nothing: cargo finds it up to date.
+
+  py -3 scripts/rust_tests.py [--first=CRATE,...] [CRATE | CRATE:TEST,TEST ...]   (no crate: all of them)
+
+--first runs those crates before the others and stops there when one fails: the quickest useful answer.
+CRATE:TEST runs only the named tests of that crate.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,14 +41,19 @@ def programs(lines):
         directory=Path(m['manifest_path']).parent
         found.append((directory.name,m['target']['name'],m['executable'],directory))
     return found
-def run_program(program,env):
+def run_program(program,env,tests=()):
     crate,target,exe,directory=program
     start=time.monotonic()
     with tempfile.TemporaryFile() as out:
-        code=subprocess.run([exe],cwd=directory,env={**env,'CARGO_MANIFEST_DIR':str(directory),'CARGO_PKG_NAME':crate},stdout=out,stderr=subprocess.STDOUT,check=False).returncode
+        code=subprocess.run([exe,*tests],cwd=directory,env={**env,'CARGO_MANIFEST_DIR':str(directory),'CARGO_PKG_NAME':crate},stdout=out,stderr=subprocess.STDOUT,check=False).returncode
         out.seek(0);text=out.read().decode('utf-8','replace')
     return crate,target,code,time.monotonic()-start,text
-def main(crates=None,workers=None):
+def parse(args):
+    """({crate: its test names, () for all} or None for every crate, the crates to run first)."""
+    first=[c for a in args if a.startswith('--first=') for c in a[8:].split(',') if c]
+    crates={c:tuple(t.split(',')) if t else () for c,_,t in (a.partition(':') for a in args if not a.startswith('--first='))}
+    return crates or None,first
+def main(crates=None,workers=None,first=()):
     """Run the crates' tests (None: every crate). Return 0 only when the build and every program passed."""
     env=build_env(os.environ);start=time.monotonic()
     build=subprocess.run(BUILD,cwd=ROOT,env=env,stdout=subprocess.PIPE,text=True,encoding='utf-8',check=False)
@@ -59,13 +70,23 @@ def main(crates=None,workers=None):
     cores=os.cpu_count() or 2;workers=workers or max(1,min(4,cores//4))
     # Each program gets its share of the cores: full thread counts side by side starve the deadline tests.
     env={'RUST_TEST_THREADS':str(max(2,cores//workers)),**env}
-    with ThreadPoolExecutor(workers) as pool:
-        for done in as_completed([pool.submit(run_program,p,env) for p in chosen]):
-            crate,target,code,seconds,text=done.result();last[f'{crate} {target}']=round(seconds,1)
-            tail=[l for l in text.splitlines() if l.startswith('test result:')]
-            print(f'{"FAIL" if code else "ok"} {crate} {target} {seconds:.1f} s {tail[-1] if tail else "no result line"}',flush=True)
-            if code or not tail:failed.append(f'{crate} {target}');print(text,flush=True)
+    crates=crates or {};ran=0;passed=dict.fromkeys((c for c,t in crates.items() if t),0)
+    stages=[s for s in ([p for p in chosen if p[0] in first],[p for p in chosen if p[0] not in first]) if s]
+    for stage in stages:
+        if failed:print(f'STOP: {len(chosen)-ran} test programs of other crates not run, because the changed crate failed',flush=True);break
+        with ThreadPoolExecutor(workers) as pool:
+            for done in as_completed([pool.submit(run_program,p,env,crates.get(p[0],())) for p in stage]):
+                crate,target,code,seconds,text=done.result();ran+=1
+                if crate in passed:passed[crate]+=sum(int(n) for n in re.findall(r'^test result: ok\. (\d+) passed',text,re.M))
+                else:last[f'{crate} {target}']=round(seconds,1)
+                tail=[l for l in text.splitlines() if l.startswith('test result:')]
+                print(f'{"FAIL" if code else "ok"} {crate} {target} {seconds:.1f} s {tail[-1] if tail else "no result line"}',flush=True)
+                if code or not tail:failed.append(f'{crate} {target}');print(text,flush=True)
+    if not failed:
+        for c,n in passed.items():
+            if n<len(crates[c]):failed.append(f'{c}: {n} of {len(crates[c])} named tests ran');print(f'FAIL {failed[-1]}',flush=True)
     TIMES.write_text(json.dumps(last,indent=1),encoding='utf-8')
-    print(f'{len(chosen)} of {len(every)} test programs in {time.monotonic()-start:.0f} s'+(f'; FAILED: {", ".join(failed)}' if failed else ''),flush=True)
+    print(f'{ran} of {len(every)} test programs in {time.monotonic()-start:.0f} s'+(f'; FAILED: {", ".join(failed)}' if failed else ''),flush=True)
     return 1 if failed else 0
-if __name__=='__main__':raise SystemExit(main(sys.argv[1:] or None))
+if __name__=='__main__':
+    selected,early=parse(sys.argv[1:]);raise SystemExit(main(selected,first=early))

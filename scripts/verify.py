@@ -37,27 +37,37 @@ INERT_DIRS=('app/','backlog/','bucket/','docs/','evidence/','experiments/','hand
 PYTHON_DIRS=('python/','tests/','fixtures/','contracts/','scripts/','schemas/','backlog/','docs/','native/','packaging/','handoff/','app/','.github/','evidence/')  # the Python tests read these (grep, 2026-10-30; .github/ workflows, actions and release notes, evidence/v3)
 PYTHON_FILES=('pyproject.toml',)
 STRING=re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+TEST_FN=re.compile(r'^(?P<i>[ \t]*)#\[test\]\n(?:(?P=i)#\[.*\n)*(?P=i)fn (?P<name>\w+)\(.*?^(?P=i)\}$',re.M|re.S)  # rustfmt closes a function at its own indent
 TREE_SCAN=re.compile(r'\.parent\(\)\s*\.unwrap\(\)\s*\.parent\(\)|join\("\.\./\.\."\)')
 PY_CALL=re.compile(r'Command::new\("(?:py|python3?)"\)')
 # Code that moves, deletes or fences the user's files. A change here runs every crate, whatever the graph says.
 EFFECT_PATHS=('crates/loomward-operations/','crates/loomward-windows/','crates/loomward-shell/','crates/loomward-backup/','crates/loomward-lab/','crates/loomward-service/src/copy','crates/loomward-service/src/reclaim','crates/loomward-service/src/paths.rs','crates/loomward-service/src/lab.rs','crates/loomward-service/src/backups')
 EFFECT_CALL=re.compile(r'\b(?:remove_file|remove_dir(?:_all)?|fs::rename|fs::copy|fs::hard_link|MoveFile\w*|DeleteFile\w*|RemoveDirectory\w*|ReplaceFile\w*|CopyFile\w*|SetFileInformationByHandle|NtSetInformationFile|SHFileOperation\w*|IFileOperation|set_len)\b')
 class Scope(NamedTuple):
-    full:bool;crates:tuple;reasons:tuple;python:tuple;native:bool;scanners:tuple;changed:tuple=()
+    full:bool;crates:tuple;reasons:tuple;python:tuple;native:bool;scanners:tuple;changed:tuple=();owners:tuple=();only:tuple=()  # owners: crates holding a changed file; only: (crate, test names) when just its tree-scanning tests are needed
 def norm_ref(text):
     return re.sub(r'^(?:\.{1,2}/|/)+','',text.replace('\\','/'))
 def scan_sources(texts):
-    """Return (path-like string literals, reads the workspace tree, shells out to Python) for one crate's .rs texts.
+    """Return (path-like string literals, tests that read the workspace tree, shells out to Python) for one crate's .rs texts.
+    The middle value is a tuple of test names, or True when some tree read is not inside a #[test] function.
     ponytail: a text heuristic, not a Rust parser; a path built at run time from pieces that
     are not literals is invisible to it. Hosted CI runs the whole workspace and is the backstop."""
-    lits=set();scans=False;py=False
+    lits=set();scans=();py=False
     for text in texts:
         for raw in STRING.findall(text):
             ref=norm_ref(raw)
             if len(ref)>2 and ' ' not in ref and ('/' in ref or '.' in ref):lits.add(ref)
-        scans=scans or ('read_dir' in text and bool(TREE_SCAN.search(text)))
+        if 'read_dir' in text and TREE_SCAN.search(text):scans=merge_scans(scans,scanning_tests(text))
         py=py or bool(PY_CALL.search(text))
     return lits,scans,py
+def scanning_tests(text):
+    """Names of the #[test] functions that read the workspace tree, or True when that happens outside one."""
+    found=[];rest=text
+    for m in TEST_FN.finditer(text):
+        if TREE_SCAN.search(m.group(0)):found.append(m.group('name'));rest=rest.replace(m.group(0),'')
+    return True if TREE_SCAN.search(rest) else tuple(found)
+def merge_scans(a,b):
+    return True if a is True or b is True else a+b
 def names(lits,path):
     """True when a literal from a crate can be the file or a directory holding it."""
     return any(path==l or ('/' in l and (path.endswith('/'+l) or path.startswith(l.rstrip('/')+'/'))) for l in lits)
@@ -101,13 +111,15 @@ def select_scope(changed,packages,workspace_root,reads,effects=()):
         if owner and readers:why.append(f'{f} -> also read by crate {", ".join(readers)}')
         extra.update(readers)
     if scanners and (seeds or extra or rust_text):
-        extra.update(scanners);why.append('tree-scanning crate(s) always join a Rust change: '+', '.join(scanners))
-    todo=list(seeds)
+        why.append('tree-scanning tests always join a Rust change: '+', '.join(scanners))
+    owners=tuple(sorted(seeds));todo=list(seeds)
     while todo:
         for dep in rdeps[todo.pop()]:
             if dep not in seeds:seeds.add(dep);todo.append(dep)
     for crate in seeds:extra|=testers[crate]
-    return Scope(bool(full),tuple(sorted(members if full else seeds|extra)),tuple(full+why),tuple(python),native,scanners,tuple(changed))
+    joined=set(scanners) if scanners and (seeds or extra or rust_text) else set()
+    only=() if full else tuple((c,reads[c][1]) for c in sorted(joined-seeds-extra) if reads[c][1] is not True)
+    return Scope(bool(full),tuple(sorted(members if full else seeds|extra|joined)),tuple(full+why),tuple(python),native,scanners,tuple(changed),owners,only)
 def gather_scope(base,run=subprocess.run,root=ROOT):
     """Real I/O for --changed: returns (Scope, None) or (None, why the scope could not be computed)."""
     def out(cmd):
@@ -178,10 +190,12 @@ def main(argv=None,*,which=shutil.which,run=subprocess.run,isdir=os.path.isdir,e
     if which('cargo'):
         if a.changed:
             crates=() if scope is None or scope.full else scope.crates
+            chosen=[f'{c}:{",".join(dict(scope.only)[c])}' if c in dict(scope.only) else c for c in crates]
+            first=[f'--first={",".join(scope.owners)}'] if scope and scope.owners else []
             commands.append(('Rust format (whole workspace)',['cargo','fmt','--all','--','--check']))
             if scope is None or scope.full or crates:commands.extend([
                 ('Rust lint (whole workspace)',['cargo','clippy','--locked','--workspace','--all-targets','--all-features','--','-D','warnings']),
-                ('Rust unit tests ('+(f'{len(crates)} selected crates' if crates else 'whole workspace')+')',[sys.executable,'scripts/rust_tests.py',*crates])])
+                ('Rust unit tests ('+(f'{len(crates)} selected crates' if crates else 'whole workspace')+')',[sys.executable,'scripts/rust_tests.py',*first,*chosen])])
         else:commands.extend([('Rust format',['cargo','fmt','--all','--','--check']),('Rust unit tests',['cargo','test','--workspace','--no-fail-fast']),('Rust lint',['cargo','clippy','--workspace','--all-targets','--','-D','warnings'])])
     else:
         print('UNVERIFIED Rust: cargo is missing; no native success is claimed',flush=True)
