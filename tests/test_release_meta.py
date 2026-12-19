@@ -58,5 +58,22 @@ class Manifest(unittest.TestCase):
         json.dumps(prev)
 
 
+class Ships(unittest.TestCase):
+    """Which merges the nightly is rebuilt for: anything that is not plainly a document, test or record."""
+
+    def test_documents_tests_and_records_do_not_ship(self):
+        self.assertFalse(meta.ships(["docs/a.md", "README.md", "tests/test_a.py", "crates/x/tests/a.rs",
+                                             "backlog/issues.json", "handoff/CHECKPOINT.json", "python/loomward/a.py"]))
+
+    def test_anything_else_ships_new_paths_included(self):
+        for path in ["crates/x/src/a.rs", "app/src/a.ts", "native/tauri.conf.json", "Cargo.lock", "LICENSE",
+                     "contracts/v3/a.json", ".github/workflows/nightly.yml", "scripts/build_broker.py", "newdir/a.txt"]:
+            with self.subTest(path=path):
+                self.assertTrue(meta.ships(["docs/a.md", path]))
+
+    def test_no_paths_means_build(self):
+        self.assertTrue(meta.ships([]))
+
+
 if __name__ == "__main__":
     unittest.main()

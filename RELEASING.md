@@ -86,6 +86,8 @@ reviewed as a tier decision. Until then every release stays labelled "unsigned p
 
 Owner decisions HUMAN_TODO q-31 and q-33: every push to `main` whose CI run succeeds publishes a
 rolling, unsigned **nightly** pre-release ([`.github/workflows/nightly.yml`](.github/workflows/nightly.yml)).
+A merge that changes nothing in the installed app (documents, tests, records: `ships` in
+[`scripts/release_meta.py`](scripts/release_meta.py)) publishes none; the nightly then stays at the older commit.
 It builds, self-tests, installs and uninstalls exactly as a preview does (both use
 [`.github/actions/desktop-installer`](.github/actions/desktop-installer/action.yml)).
 
@@ -137,8 +139,8 @@ after building `app/dist` (see [native/README.md](native/README.md)).
   running publish is never cancelled half-way.
 - **Watchdog:** [`.github/workflows/nightly-watchdog.yml`](.github/workflows/nightly-watchdog.yml) runs
   daily (and by `workflow_dispatch`) and measures the channel with `scripts/nightly_watchdog.py`: both
-  releases and tags exist, the nightly is on `main` and no `main` commit has waited more than 24 hours
-  for it, one installer matching `SHA256SUMS.txt` and the uploaded digest, and an updater manifest
+  releases and tags exist, the nightly is on `main` and no merge that ships has waited more than
+  24 hours for it, one installer matching `SHA256SUMS.txt` and the uploaded digest, and an updater manifest
   whenever both halves of the key are configured (any manifest that exists must match its release, a
   consistency check, not a cryptographic one). An alarm is measured once more three minutes later. It
   gates nothing: an alarm fails that run and keeps one issue, "Nightly watchdog: the nightly channel
