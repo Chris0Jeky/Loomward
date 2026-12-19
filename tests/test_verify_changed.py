@@ -92,13 +92,24 @@ class FallbackTests(unittest.TestCase):
                 self.assertEqual((scope.full, scope.crates), (False, ()))
 
 
+class RootFileTests(unittest.TestCase):
+    def test_an_unlisted_root_file_selects_everything(self):
+        for path in [".gitattributes", ".editorconfig", "deny.toml", "build.rs"]:  # .gitattributes sets the bytes tests embed
+            with self.subTest(path=path):
+                self.assertTrue(select([path]).full)
+
+    def test_the_gate_on_personal_copies_is_where_the_effect_list_expects_it(self):
+        self.assertIn("copy_effect_gated", (ROOT / "crates/loomward-service/src/lib.rs").read_text(encoding="utf-8"))
+
+
 class EffectTests(unittest.TestCase):
     """Code that can move or delete the user's files always gets every crate."""
 
     def test_effect_paths_and_effect_calls_count(self):
         for path, text in [
             ("crates/loomward-operations/src/state.rs", ""), ("crates/loomward-windows/Cargo.toml", ""),
-            ("crates/loomward-service/src/copy/worker.rs", ""), ("crates/loomward-new/src/a.rs", "std::fs::remove_file(p)?"),
+            ("crates/loomward-service/src/copy/worker.rs", ""), ("crates/loomward-service/Cargo.toml", ""),
+            ("crates/loomward-service/src/lib.rs", "fn copy_effect_gated() {}"), ("crates/loomward-new/src/a.rs", "std::fs::remove_file(p)?"),
             ("crates/loomward-new/src/a.rs", "SetFileInformationByHandle(h)"), ("crates/loomward-new/src/gone.rs", None),
         ]:
             with self.subTest(path=path):

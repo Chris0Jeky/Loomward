@@ -36,12 +36,13 @@ FALLBACK_FILES=('Cargo.toml','Cargo.lock','rustfmt.toml','.rustfmt.toml','clippy
 INERT_DIRS=('app/','backlog/','bucket/','docs/','evidence/','experiments/','handoff/','native/','packaging/','python/','scripts/','tests/','.github/','.agent-harness/')
 PYTHON_DIRS=('python/','tests/','fixtures/','contracts/','scripts/','schemas/','backlog/','docs/','native/','packaging/','handoff/','app/','.github/','evidence/')  # the Python tests read these (grep, 2026-10-30; .github/ workflows, actions and release notes, evidence/v3)
 PYTHON_FILES=('pyproject.toml',)
+INERT_FILES=('LICENSE','MANIFEST.sha256','.gitignore','pyproject.toml')  # with the root *.md files; any other root file is unknown
 STRING=re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 TEST_FN=re.compile(r'^(?P<i>[ \t]*)#\[test\]\n(?:(?P=i)#\[.*\n)*(?P=i)fn (?P<name>\w+)\(.*?^(?P=i)\}$',re.M|re.S)  # rustfmt closes a function at its own indent
 TREE_SCAN=re.compile(r'\.parent\(\)\s*\.unwrap\(\)\s*\.parent\(\)|join\("\.\./\.\."\)')
 PY_CALL=re.compile(r'Command::new\("(?:py|python3?)"\)')
 # Code that moves, deletes or fences the user's files. A change here runs every crate, whatever the graph says.
-EFFECT_PATHS=('crates/loomward-operations/','crates/loomward-windows/','crates/loomward-shell/','crates/loomward-backup/','crates/loomward-lab/','crates/loomward-service/src/copy','crates/loomward-service/src/reclaim','crates/loomward-service/src/paths.rs','crates/loomward-service/src/lab.rs','crates/loomward-service/src/backups')
+EFFECT_PATHS=('crates/loomward-operations/','crates/loomward-windows/','crates/loomward-shell/','crates/loomward-backup/','crates/loomward-lab/','crates/loomward-service/src/copy','crates/loomward-service/src/reclaim','crates/loomward-service/src/paths.rs','crates/loomward-service/src/lab.rs','crates/loomward-service/src/backups','crates/loomward-service/src/lib.rs','crates/loomward-service/Cargo.toml')  # lib.rs holds the gate on personal copies (copy_effect_gated); Cargo.toml enables the copy code
 EFFECT_CALL=re.compile(r'\b(?:remove_file|remove_dir(?:_all)?|fs::rename|fs::copy|fs::hard_link|MoveFile\w*|DeleteFile\w*|RemoveDirectory\w*|ReplaceFile\w*|CopyFile\w*|SetFileInformationByHandle|NtSetInformationFile|SHFileOperation\w*|IFileOperation|set_len)\b')
 class Scope(NamedTuple):
     full:bool;crates:tuple;reasons:tuple;python:tuple;native:bool;scanners:tuple;changed:tuple=();owners:tuple=();only:tuple=()  # owners: crates holding a changed file; only: (crate, test names) when just its tree-scanning tests are needed
@@ -106,7 +107,7 @@ def select_scope(changed,packages,workspace_root,reads,effects=()):
         elif f.startswith('crates/'):full.append(f'{f}: inside crates/ but in no workspace member')
         elif f in FALLBACK_FILES or f.startswith(FALLBACK_DIRS) or f.startswith('rust-toolchain'):full.append(f'{f}: shared build or data input')
         elif readers:why.append(f'{f} -> read by crate {", ".join(readers)}')
-        elif f.startswith(INERT_DIRS) or '/' not in f:why.append(f'{f} -> no crate reads it')
+        elif f.startswith(INERT_DIRS) or f in INERT_FILES or ('/' not in f and f.endswith('.md')):why.append(f'{f} -> no crate reads it')
         else:full.append(f'{f}: cannot attribute this path to a crate')
         if owner and readers:why.append(f'{f} -> also read by crate {", ".join(readers)}')
         extra.update(readers)

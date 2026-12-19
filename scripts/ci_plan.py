@@ -11,7 +11,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parent))
 import verify
 JOBS=('native','catalog','desktop','app','live')
 DESKTOP_CRATES={'loomward-protocol','loomward-http','loomward-service','loomward-broker','loomward-mcp'}  # native/Cargo.toml, scripts/build_broker.py
-LIVE_CRATES={'loomward-http'}  # the server scripts/test_app.py --live-serve starts
+LIVE_CRATES={'loomward-http','loomward-broker'}  # the programs scripts/test_app.py --live-serve builds and starts
 WORKFLOW_FILES=('scripts/ci_plan.py','scripts/verify.py','scripts/rust_tests.py')
 def jobs_for(scope,changed,workflow):
     """{job: needed}. scope: verify.Scope or None (unknown); workflow: ci.yml's text."""

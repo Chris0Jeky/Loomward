@@ -69,6 +69,11 @@ class PlanTests(unittest.TestCase):
     def test_the_workflow_uses_every_line_and_only_pull_requests_are_narrowed(self):
         for job in ci_plan.JOBS:
             self.assertIn(f"{job}: ${{{{ steps.plan.outputs.{job} }}}}", WORKFLOW)
+        gates = dict(re.findall(r"^  ([a-z-]+):\n(?:    .*\n)*?    needs: plan\n    if: (.+)$", WORKFLOW, re.M))
+        output = "needs.plan.outputs.{} == 'true'".format  # a misspelt output is empty, so its job would never run
+        self.assertEqual(gates, {"native": output("native"), "windows-catalog": output("native"), "desktop": output("desktop"),
+                                 "app": f"{output('app')} || {output('live')}"})
+        self.assertEqual(set(re.findall(r"needs\.plan\.outputs\.(\w+)", WORKFLOW)), EVERYTHING)
         self.assertRegex(WORKFLOW, r"- id: plan\n        shell: bash ")  # without pipefail a crash would skip every job
         self.assertRegex(WORKFLOW, r"github\.event_name != 'pull_request' && '--all'")
 
@@ -77,6 +82,11 @@ class PlanTests(unittest.TestCase):
         broker = (ROOT / "scripts/build_broker.py").read_text(encoding="utf-8")
         linked = set(re.findall(r'^(loomward-\w+) = \{ path = "\.\./crates/', native, re.M)) | set(re.findall(r'"-p", "(loomward-\w+)"', broker))
         self.assertEqual(linked, ci_plan.DESKTOP_CRATES)
+        live = (ROOT / "scripts/test_app.py").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"'-p', '(loomward-\w+)'", live)), ci_plan.LIVE_CRATES)
+
+    def test_a_broker_change_runs_the_live_check_that_starts_it(self):
+        self.assertIn("live", needed(["crates/loomward-broker/src/main.rs"], ["loomward-broker"]))
 
 
 class RunnerTests(unittest.TestCase):
@@ -136,8 +146,10 @@ class RunnerTests(unittest.TestCase):
     def test_crates_that_move_or_delete_files_are_never_repeated(self):
         text = self.failure(slow="code: DeadlineExceeded")[1]
         self.assertEqual(rust_tests.timed_out("loomward-service", text), ["tests::slow"])
-        for crate in ("loomward-windows", "loomward-operations", "loomward-backup"):
+        for crate in ("loomward-windows", "loomward-operations", "loomward-backup", "loomward-shell", "loomward-lab"):
             self.assertEqual(rust_tests.timed_out(crate, text), [])
+        for name in ("diagnostics_tests::slow", "tests::cancel_writes_nothing_and_a_retried_save_never_writes_twice"):
+            self.assertEqual(rust_tests.timed_out("loomward-service", text.replace("tests::slow", name)), [], name)
 
     def test_a_late_changed_crate_that_passes_alone_lets_the_others_run(self):
         late = self.failure(slow="code: DeadlineExceeded")

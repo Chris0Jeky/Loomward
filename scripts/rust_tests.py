@@ -52,17 +52,17 @@ def run_program(program,env,tests=()):
         code=subprocess.run([exe,*tests],cwd=directory,env={**env,'CARGO_MANIFEST_DIR':str(directory),'CARGO_PKG_NAME':crate},stdout=out,stderr=subprocess.STDOUT,check=False).returncode
         out.seek(0);text=out.read().decode('utf-8','replace')
     return crate,target,code,time.monotonic()-start,text
-# Never repeated, whatever the failure says: these crates, and the service tests with these names, cover
-# copying, moving and deleting files.
-EFFECT_CRATES={'loomward-windows','loomward-operations','loomward-backup'}
-EFFECT_TESTS=re.compile(r'copy|backup|crash|forget|reclaim|duplicate|delete|remov|restor|effect|mov[ei]')
+# Never repeated, whatever the failure says: tests of code that writes, copies, moves or deletes files. That is
+# these crates, every service test outside its general `tests` module, and any test with one of these words.
+EFFECT_CRATES={'loomward-windows','loomward-operations','loomward-backup','loomward-shell','loomward-lab'}
+EFFECT_TESTS=re.compile(r'copy|copie|backup|crash|forget|reclaim|duplicate|delet|remov|restor|effect|mov[ei]|diagnostic|export|replac|save|writes|renam')
 def timed_out(crate,text):
     """The failed tests when every one of them only ran out of time and may be repeated; else none."""
     names=re.findall(r'^test (\S+) (?:- should panic )?\.\.\. FAILED$',text,re.M)
     blocks=dict(re.findall(r'^---- (\S+) stdout ----\n(.*?)(?=^---- |^failures:|\Z)',text,re.M|re.S))
     total=re.search(r'^test result: FAILED\. \d+ passed; (\d+) failed',text,re.M)
     if not names or not total or int(total[1])!=len(names) or crate in EFFECT_CRATES:return []
-    ok=all('code: DeadlineExceeded' in blocks.get(n,'') and not EFFECT_TESTS.search(n.lower()) for n in names)
+    ok=all('code: DeadlineExceeded' in blocks.get(n,'') and not EFFECT_TESTS.search(n.lower()) and (crate!='loomward-service' or n.startswith('tests::')) for n in names)
     return names if ok else []
 def parse(args):
     """({crate: its test names, () for all} or None for every crate, the crates to run first)."""
