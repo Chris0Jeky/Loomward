@@ -23,6 +23,10 @@ MAX_BODY = 65536
 DRAIN_LIMIT = 1024 * 1024
 
 
+class UnknownEndpoint(LookupError):
+    """Raised when no endpoint handles the requested path."""
+
+
 class App:
     def __init__(self, state_path: str | Path, *, root: str | Path | None = None, demo: bool = False,
                  allow_processes: bool = False, max_entries: int = 50_000):
@@ -146,7 +150,7 @@ class App:
                         raise ValueError('Process inspection was not enabled at startup')
                     self.processes = self.telemetry.snapshot()
                 return self.processes
-            raise LookupError('Endpoint does not exist; file and process mutations are not implemented')
+            raise UnknownEndpoint('Endpoint does not exist; file and process mutations are not implemented')
 
 
 class Server(ThreadingHTTPServer):
@@ -241,9 +245,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError('JSON object required')
             result = self.server.app.post(self.path, body)
             self._json(200, result)
-        except LookupError as exc:
+        except UnknownEndpoint as exc:
             self._json(404, {'error': str(exc)})
-        except (ValueError, UnicodeError, OSError, TypeError) as exc:
+        except (KeyError, IndexError, ValueError, UnicodeError, OSError, TypeError) as exc:
             self._json(400, {'error': str(exc)[:1000]})
         except Exception:
             self._json(500, {'error': 'Internal reference-runtime failure; no file or process action was executed'})
