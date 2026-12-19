@@ -162,8 +162,8 @@ The first eight manifest entries preserve the original native critical path. Pub
 | [LW-154](issues/LW-154.md) | Volume reservations visible to plans | M4 | P2 | LW-078 |
 | [LW-155](issues/LW-155.md) | Compute reclaim advice outside the two-second read | M5 | P0 | LW-131 |
 | [LW-156](issues/LW-156.md) | Recognise game-engine, launcher and virtual-machine stores | M5 | P0 | LW-155 |
-| [LW-157](issues/LW-157.md) | Show what links into a folder and where moved folders went | M4 | P0 | LW-137 |
-| [LW-158](issues/LW-158.md) | Find the large duplicates, across roots and drives | M2 | P1 | LW-012, LW-144 |
+| [LW-157](issues/LW-157.md) | Show what links into a folder and where moved folders went | M4 | P0 | LW-003, LW-004 |
+| [LW-158](issues/LW-158.md) | Find the large duplicates, across roots and drives | M2 | P1 | LW-012 |
 | [LW-159](issues/LW-159.md) | Keep size history so growth has a name | M6 | P1 | LW-121 |
 | [LW-160](issues/LW-160.md) | Worktree evidence: merged, pushed, dirty and linked | M2I | P1 | LW-076, LW-157 |
 | [LW-161](issues/LW-161.md) | Name the leftovers: crash dumps, stalled downloads, runaway logs and leaked temp families | M5 | P1 | LW-155 |

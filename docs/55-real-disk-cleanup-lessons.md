@@ -13,7 +13,8 @@ of past Loomward sessions, from October to December, for wishes and workarounds 
 
 ## 2. What worked
 
-- **Speed.** About 6,000 entries a second on a hard disk: 108,157 folders with 239,542 files in 207 seconds.
+- **Speed.** From about 1,700 entries a second on a USB hard disk (108,157 folders and 239,542 files in 207 seconds) to
+  about 6,200 on an SSD (46,326 folders and 736,498 files in 127 seconds).
 - **Scale, after one fix.** A folder arena limit stopped scans of very large roots. With PR #1229, roots of 108,000 and
   152,000 folders finished and a third passed 390,000 folders and 3 million files, at about 510 MB of memory.
 - **Honest sizes.** Hard-linked stores were counted once, and partial roots said so.
@@ -43,12 +44,12 @@ Ranked by value to the owner per unit of work.
 | 2 | The biggest consumers were engine and launcher stores | Steam, WSL and Docker rules | no rule for engine caches, launcher vaults and other virtual machines | **LW-156** |
 | 3 | A folder can be in use through a link | reparse tag stored, links not followed | no target, no inbound links, no "moved to" | **LW-157** |
 | 4 | The best finds were large copies on two drives | `duplicates.inspect` (one root), `covers` (a named pair) | no discovery across roots; smallest files are read first | **LW-158** |
-| 5 | "Why is it filling up?" had no answer | new-since-last-scan, alert rules | no size history, no free-space history | **LW-159** |
+| 5 | "Why is it filling up?" had no answer | new-since-last-scan, one size sample per root and scan, alert rules | no history per folder, no regular free-space history | **LW-159** |
 | 6 | Worktrees are many and hard to judge | `.git` marker rule, LW-076 leases | no pushed, dirty or linked evidence | **LW-160** |
 | 7 | Leftovers come in families | Windows leftovers rules | dumps, stalled downloads, huge logs and thousands of leaked siblings unnamed | **LW-161** |
 | 8 | An archive can be twice its source | unique totals in the catalogue, docs/47 on links | previews show one figure | **LW-164** |
-| 9 | A refusal without a remedy stops the job | typed refusals | limit, argument and remedy missing | **LW-163** |
-| 10 | Windows itself holds space | hibernation and page files, bin for volume roots | bin for folder grants, shadow storage | **LW-162** |
+| 9 | A refusal without a remedy stops the job | typed refusals; the desktop grant path names its 64-root cap | elsewhere the limit, argument or remedy is missing | **LW-163** |
+| 10 | Windows itself holds space | hibernation and page files and the bin, for volume-root grants | the same for folder grants; shadow storage | **LW-162** |
 
 ## 5. Evidence for existing items
 

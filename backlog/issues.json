@@ -1900,7 +1900,8 @@
     "priority": "P0",
     "status": "planned",
     "depends_on": [
-      "LW-137"
+      "LW-003",
+      "LW-004"
     ],
     "body_file": "backlog/issues/LW-157.md"
   },
@@ -1911,8 +1912,7 @@
     "priority": "P1",
     "status": "planned",
     "depends_on": [
-      "LW-012",
-      "LW-144"
+      "LW-012"
     ],
     "body_file": "backlog/issues/LW-158.md"
   },
