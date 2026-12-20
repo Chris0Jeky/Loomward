@@ -28,6 +28,14 @@ const CHUNK_BYTES: usize = 128 * 1024;
 const CHUNK_ENTRIES: usize = 256;
 const CHUNK_ENTRY_BYTES: usize = CHUNK_ENTRIES * std::mem::size_of::<Entry>();
 const TASK_CAPACITY: usize = 1024;
+/// How much a directory arena grows at a time from the shared reserve.
+/// The unit tests use smaller limits: their in-memory sink is too slow for the real ones.
+const ARENA_STEP_BYTES: usize = if cfg!(test) { 1 } else { 16 } * 1024 * 1024;
+/// Most directories one scan holds open. Queued directories are open, and a volume whose
+/// directories cannot be reopened by identity (FAT, exFAT) keeps every one open to the end.
+const MAX_OPEN_DIRS: usize = if cfg!(test) { 4_000 } else { 48_000 };
+/// Above this many queued directories the scan goes depth-first, which keeps the queue short.
+const BREADTH_FIRST_TASKS: usize = if cfg!(test) { 512 } else { 4096 };
 /// Finite scan caps; the memory budget additionally bounds the directory arena.
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
@@ -35,7 +43,7 @@ pub struct ScanOptions {
     pub workers: usize,
     /// Entire-run enumeration-attempt limit, including relists.
     pub max_entries: u64,
-    /// Maximum directories, also clamped by the arena byte reservation.
+    /// Maximum directories, also bounded by the arena bytes the budget and its reserve can give.
     pub max_dirs: usize,
     /// Per-directory listing limit, including excluded entries.
     pub max_listing_entries: u64,
@@ -182,7 +190,8 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
         excluded: vec![],
         max_dirs: 1,
         held: Default::default(),
-        arena_bytes: crate::budgets::SCAN_BYTES,
+        arena_bytes: AtomicUsize::new(crate::budgets::SCAN_BYTES),
+        grown: Default::default(),
         node_bytes: 1,
         handle_bytes: 1,
         handles: AtomicUsize::new(0),
@@ -269,7 +278,8 @@ fn directory_limit_releases_pending_identity_before_parent_relist() {
         excluded: vec![],
         max_dirs: 1,
         held: Default::default(),
-        arena_bytes: crate::budgets::SCAN_BYTES,
+        arena_bytes: AtomicUsize::new(crate::budgets::SCAN_BYTES),
+        grown: Default::default(),
         node_bytes: 1,
         handle_bytes: 1,
         handles: AtomicUsize::new(1),
@@ -405,7 +415,10 @@ struct Shared<'a, S: DirSource> {
     /// Child directories sighted by a listing but not yet adopted, across all workers:
     /// `(count, name bytes)`. Their names are charged to the arena reservation.
     held: Mutex<(usize, usize)>,
-    arena_bytes: usize,
+    /// Bytes reserved for the arena so far; [`Shared::covers`] grows it from the shared reserve.
+    arena_bytes: AtomicUsize,
+    /// Reserve permits behind that growth, returned when the run ends.
+    grown: Mutex<Vec<BytePermit>>,
     node_bytes: usize,
     handle_bytes: usize,
     handles: AtomicUsize,
@@ -423,6 +436,26 @@ impl Drop for Held<'_> {
     }
 }
 impl<S: DirSource> Shared<'_, S> {
+    /// Whether the arena reservation covers `needed` bytes, after growing it from the budget's
+    /// directory reserve if it must. Never waits: an exhausted reserve is the directory limit.
+    fn covers(&self, needed: usize) -> bool {
+        if needed <= self.arena_bytes.load(Ordering::Acquire) {
+            return true;
+        }
+        let Some(reserve) = self.bytes.directory_reserve() else {
+            return false;
+        };
+        let mut grown = self.grown.lock().unwrap();
+        while needed > self.arena_bytes.load(Ordering::Acquire) {
+            let Some(permit) = reserve.try_acquire(ARENA_STEP_BYTES) else {
+                return false;
+            };
+            grown.push(permit);
+            self.arena_bytes
+                .fetch_add(ARENA_STEP_BYTES, Ordering::AcqRel);
+        }
+        true
+    }
     /// Hold one more sighted child if the arena reservation still covers every slot and held
     /// child at the per-node estimate plus every held name, and the directory cap allows it.
     fn hold(&self, name_bytes: usize) -> Option<Held<'_>> {
@@ -431,11 +464,13 @@ impl<S: DirSource> Shared<'_, S> {
         let handles = self.handles.load(Ordering::Relaxed);
         let mut held = self.held.lock().unwrap();
         let fits = slots + held.0 < self.max_dirs
-            && (slots + held.0 + 1) * self.node_bytes
-                + (handles + held.0 + 1) * self.handle_bytes
-                + held.1
-                + name_bytes
-                <= self.arena_bytes;
+            && handles + held.0 < MAX_OPEN_DIRS
+            && self.covers(
+                (slots + held.0 + 1) * self.node_bytes
+                    + (handles + held.0 + 1) * self.handle_bytes
+                    + held.1
+                    + name_bytes,
+            );
         if !fits {
             // Refusing a sighted child is the directory arena's cap, whether by count or bytes.
             self.directory_limit_hit.store(true, Ordering::Release);
@@ -974,7 +1009,7 @@ impl<S: DirSource> Shared<'_, S> {
                     return Ok(false);
                 }
             }
-            if arena.len() >= self.max_dirs {
+            if arena.len() >= self.max_dirs || !self.covers((arena.len() + 1) * self.node_bytes) {
                 if let Some(key) = key {
                     self.discovered.lock().unwrap().remove(&key);
                 }
@@ -984,6 +1019,10 @@ impl<S: DirSource> Shared<'_, S> {
             }
             let index = arena.len();
             self.handles.fetch_add(1, Ordering::Relaxed);
+            if index == arena.capacity() {
+                // One reserved step at a time: doubling would outgrow the reservation.
+                arena.reserve_exact(ARENA_STEP_BYTES / self.node_bytes);
+            }
             arena.push(Slot {
                 parent: Some(task.slot),
                 listings: 0,
@@ -1031,7 +1070,12 @@ impl<S: DirSource> Shared<'_, S> {
                     if self.stopping() || tasks.done {
                         return Ok(());
                     }
-                    if let Some(t) = tasks.queue.pop_front() {
+                    let next = if tasks.queue.len() > BREADTH_FIRST_TASKS {
+                        tasks.queue.pop_back()
+                    } else {
+                        tasks.queue.pop_front()
+                    };
+                    if let Some(t) = next {
                         tasks.active += 1;
                         break t;
                     }
@@ -1308,7 +1352,9 @@ fn run_scan_inner<S: DirSource>(
     let handle_bytes = std::mem::size_of::<Task<S::Dir>>()
         + std::mem::size_of::<S::Dir>()
         + 2 * std::mem::size_of::<usize>();
-    let max_dirs = options.max_dirs.min(arena_bytes / node_bytes);
+    let max_dirs = options.max_dirs;
+    // Directories the first reservation covers; larger trees grow from the shared reserve.
+    let first_dirs = max_dirs.min(arena_bytes / node_bytes);
     let (dir, identity) =
         source
             .open_root(root.path())
@@ -1377,7 +1423,7 @@ fn run_scan_inner<S: DirSource>(
             // The root plus every retained target is a slot and a held handle: the same
             // node-plus-handle reservation normal traversal checks before holding a child.
             let slots = targets.len() + 2;
-            if !bounded || slots > max_dirs || slots * (node_bytes + handle_bytes) > arena_bytes {
+            if !bounded || slots > first_dirs || slots * (node_bytes + handle_bytes) > arena_bytes {
                 bounded = false;
                 break;
             }
@@ -1414,7 +1460,7 @@ fn run_scan_inner<S: DirSource>(
     // Parents before children, so the bottom-up finalisation sees every child first.
     targets.sort_by_key(|(t, _, _)| t.depth);
     let (tx, rx) = mpsc::sync_channel(32);
-    let mut queue = VecDeque::with_capacity(max_dirs);
+    let mut queue = VecDeque::with_capacity(first_dirs);
     if !bounded || named.contains(&ticket.dir) {
         queue.push_back(Task {
             dir: dir.clone(),
@@ -1438,7 +1484,7 @@ fn run_scan_inner<S: DirSource>(
             done: false,
         }),
         ready: Condvar::new(),
-        arena: Mutex::new(Vec::with_capacity(max_dirs)),
+        arena: Mutex::new(Vec::with_capacity(first_dirs)),
         discovered: Mutex::new(
             directory_key(identity)
                 .into_iter()
@@ -1460,7 +1506,8 @@ fn run_scan_inner<S: DirSource>(
         excluded,
         max_dirs,
         held: Mutex::new((0, 0)),
-        arena_bytes,
+        arena_bytes: AtomicUsize::new(arena_bytes),
+        grown: Mutex::new(Vec::new()),
         node_bytes,
         handle_bytes,
         handles: AtomicUsize::new(1),
@@ -1611,9 +1658,9 @@ fn run_scan_inner<S: DirSource>(
                 let dir = match &slot.dir {
                     Some(dir) => dir.clone(),
                     None => {
-                        if slot_bytes
-                            + (shared.handles.load(Ordering::Relaxed) + 1) * shared.handle_bytes
-                            > shared.arena_bytes
+                        let handles = shared.handles.load(Ordering::Relaxed);
+                        if handles >= MAX_OPEN_DIRS
+                            || !shared.covers(slot_bytes + (handles + 1) * shared.handle_bytes)
                         {
                             shared.limit_hit.store(true, Ordering::Release);
                             shared.directory_limit_hit.store(true, Ordering::Release);

@@ -39,7 +39,15 @@ fn virtual_row(key: NodeKey, name: String) -> Raw {
         accessed: None,
         born_run: 0,
         valid: true,
-        empty_established: false,
+        // An empty sum is established until a child that is not joins it (`sum_into`).
+        empty_established: true,
+    }
+}
+/// A live count establishes totals for a folder the store has none for yet (#1159).
+fn overlay_totals(row: &mut Raw, live: &Totals) {
+    row.totals = live.clone();
+    if row.state == "unknown" && (live.files > 0 || live.complete) {
+        row.state = "partial".into();
     }
 }
 fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
@@ -52,6 +60,7 @@ fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
         child.totals.allocation_unknown,
     )?;
     parent.totals.complete &= child.totals.complete;
+    parent.empty_established &= child.totals_known();
     Ok(())
 }
 fn kind(row: &Raw) -> String {
@@ -113,7 +122,7 @@ fn slice(
         for (id, volume) in root_ids {
             let mut root = get(conn, NodeKey::Dir(id))?;
             if let Some(t) = overlay.get(&id) {
-                root.totals = t.clone();
+                overlay_totals(&mut root, t);
             }
             let key = volume.map(NodeKey::Volume).unwrap_or(NodeKey::Atlas);
             virtual_children.entry(key).or_default().push(root.clone());
@@ -151,7 +160,7 @@ fn slice(
     };
     if let NodeKey::Dir(id) = anchor.key {
         if let Some(t) = overlay.get(&id) {
-            anchor.totals = t.clone();
+            overlay_totals(&mut anchor, t);
         }
     }
     let root_revs = if anchor.grant != 0 {
@@ -195,7 +204,7 @@ fn slice(
             for child in children {
                 if let NodeKey::Dir(id) = child.key {
                     if let Some(t) = overlay.get(&id) {
-                        child.totals = t.clone();
+                        overlay_totals(child, t);
                     }
                 }
             }
@@ -243,7 +252,7 @@ fn slice(
         for child in &mut children {
             if let NodeKey::Dir(id) = child.key {
                 if let Some(t) = overlay.get(&id) {
-                    child.totals = t.clone();
+                    overlay_totals(child, t);
                 }
             }
         }
@@ -264,9 +273,17 @@ fn slice(
         if !parent.live && children.iter().any(|r| !r.valid) {
             return Err(Error::RepairRequired);
         }
+        // `direct` read every child when it stopped short of its limit. A live run may know of
+        // children not committed yet.
+        let all_read = !matches!(parent.row.key, NodeKey::Dir(_))
+            || (!parent.live && children.len() < remaining);
+        let unestablished = |rows: &[Raw]| rows.iter().filter(|r| !r.totals_known()).count();
+        let before = unestablished(&children);
         children.retain(|r| r.size(req.basis) as f64 >= req.min_share * anchor_size as f64);
         // Reserve a slot for other before spending the bounded query result.
         children.truncate(remaining - 1);
+        // An empty "other" is established when everything folded into it is.
+        let folded_known = all_read && before == unestablished(&children);
         let parent_depth = parent.depth;
         let parent_live = parent.live;
         let parent_row = parent.row.clone();
@@ -344,6 +361,7 @@ fn slice(
             other.totals = remainder;
             other.grant = parent_row.grant;
             other.state = parent_row.state;
+            other.empty_established = parent_row.empty_established || folded_known;
             let i = nodes.len();
             nodes.push(Node {
                 row: other,
@@ -444,10 +462,11 @@ fn flatten(
             },
         }
     };
-    let child_count = if matches!(r.key, NodeKey::File(_) | NodeKey::Other(_)) {
-        Some(0)
-    } else if !n.children.is_empty() {
+    let known = r.totals_known();
+    let child_count = if !known || !n.children.is_empty() {
         None
+    } else if matches!(r.key, NodeKey::File(_) | NodeKey::Other(_)) {
+        Some(0)
     } else if r.totals.dirs == 0 {
         Some(r.totals.files)
     } else {
@@ -459,12 +478,13 @@ fn flatten(
         kind: n.kind.clone(),
         name: r.name.clone(),
         depth: n.depth,
-        size_bytes: r.size(basis).to_string(),
+        size_bytes: known.then(|| r.size(basis).to_string()),
         size_unknown_files: r.totals.allocation_unknown,
-        logical_bytes: r.totals.logical.to_string(),
-        allocated_bytes: (r.totals.allocation_unknown == 0).then(|| r.totals.allocated.to_string()),
-        files: r.totals.files,
-        dirs: r.totals.dirs,
+        logical_bytes: known.then(|| r.totals.logical.to_string()),
+        allocated_bytes: (known && r.totals.allocation_unknown == 0)
+            .then(|| r.totals.allocated.to_string()),
+        files: known.then_some(r.totals.files),
+        dirs: known.then_some(r.totals.dirs),
         child_count,
         folded_count: n.folded,
         coverage: if r.grant == 0 && !r.totals.complete {

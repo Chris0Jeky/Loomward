@@ -653,7 +653,11 @@ directory; a worker blocked more than 500 ms inside a synchronous directory call
 "stopped within 2 s" applies to local fixed volumes and is measured; on a hung device the job stays
 `cancel_requested` ("stopping") until the call returns, and the UI says so.
 
-**Memory bounds.** Arena 40 B per directory (`max_dirs` default 4M); chunk byte semaphore 64 MiB; worker buffers
+**Memory bounds.** Directory arena: about 340 B per directory for its slot and identity keys, plus about 120 B
+while it is open, reserved as 16 MiB per scan (about 48,000 directories) and grown in 16 MiB steps from a 128 MiB
+reserve that all scans share (about 430,000 directories for one scan). One scan holds at most 48,000 directories open:
+queued ones, and on volumes without reopenable identity (FAT, exFAT) all of them. `max_dirs` (default 8M) is a ceiling
+on top; reaching any of these ends as a partial `directory_limit` run. Chunk byte semaphore 64 MiB; worker buffers
 64 KiB to 1 MiB each; SQLite 64 MiB writer cache, 16 MiB per reader (4 readers). A single directory over 2M
 entries is listed `Incomplete(Limit)`; staging means its entries never sit in memory at once. Target peak private
 commit for a 10M-entry scan: 400 MB (P2).
@@ -675,7 +679,8 @@ commit for a 10M-entry scan: 400 MB (P2).
   `ordering: approximate_live`.
 - **Basis.** `logical` or `allocated`, each with its own index, so a large fully allocated file can never hide
   behind a larger sparse one. Entries with unknown allocation contribute zero under `allocated`, sort last and are
-  counted in `size_unknown_files`; the UI hatches them.
+  counted in `size_unknown_files`; the UI hatches them. A node whose totals were never established carries null
+  sizes and counts, never zero (`semantics.md` section 5, #1159).
 - **Atlas anchor.** A virtual root whose children are volumes, then granted roots, then directories.
 - **Layout is client-side.**
 - **Threads per node**: *meaning* (human label or collection membership via durable reference, else a student

@@ -22,13 +22,26 @@ describe('mock transport', () => {
     result.nodes.forEach((n, i) => {
       if (i === 0) expect(n.parent).toBeNull();
       else expect(n.parent).toBeLessThan(i);
-      expect(n.size_bytes).toMatch(/^(0|[1-9][0-9]*)$/);
-      expect(n.logical_bytes).toMatch(/^(0|[1-9][0-9]*)$/);
+      // totals stand or fall together: exact byte strings, or null for a folder nothing was counted in
+      const known = n.files !== null;
+      expect(known || n.coverage === 'denied').toBe(true);
+      for (const bytes of [n.size_bytes, n.logical_bytes]) {
+        if (known) expect(bytes).toMatch(/^(0|[1-9][0-9]*)$/);
+        else expect(bytes).toBeNull();
+      }
       expect(n.name.length).toBeLessThanOrEqual(260);
     });
+    expect(result.nodes.some((n) => n.files === null)).toBe(true);
     const di = result.nodes.findIndex((n) => n.kind === 'dir' && n.child_count);
     const kids = result.nodes.filter((n) => n.parent === di);
-    expect(kids.reduce((s, k) => s + BigInt(k.logical_bytes), 0n)).toBe(BigInt(result.nodes[di]!.logical_bytes));
+    expect(kids.reduce((s, k) => s + BigInt(k.logical_bytes ?? 0), 0n)).toBe(BigInt(result.nodes[di]!.logical_bytes!));
+  });
+
+  it('gives a denied folder the same unknown totals in a slice and in node detail', async () => {
+    const c = client();
+    const denied = (await slice(c)).result.nodes.find((n) => n.coverage === 'denied' && n.files === null)!;
+    const { row } = (await c.call('node.inspect', { node_id: denied.node_id })).result;
+    expect([row.files, row.dirs, row.logical_bytes, row.allocated_bytes]).toEqual([null, null, null, null]);
   });
 
   it('honours max_nodes and flags truncation', async () => {

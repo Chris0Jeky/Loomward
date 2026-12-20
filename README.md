@@ -12,6 +12,10 @@ Loomward is a local-first Windows workspace memory that keeps what your files me
 
 **Your files, understood. Nothing touched without you.** It is a research prototype. It reads and simulates. It does not move, delete, rename, kill or reprioritise anything on your machine, and the two narrow file writes it has are listed under [No file or process effects](#no-file-or-process-effects).
 
+**Pick a starting point:** try the [Python demo on synthetic data](#python-reference-no-dependencies),
+run the [Rust workspace checks](#rust-workspace), or see the [unsigned Windows preview](RELEASING.md).
+The synthetic demo does not scan your files; it starts an API. The visual app is a [separate quickstart](#svelte-app).
+
 ## What it is and why it exists
 
 Most disk tools answer one question: how much space is used, and where. Loomward splits a file into three facts that tools tend to blur:
@@ -50,7 +54,7 @@ Research prototype. Not a file manager, not a system optimiser, not a backup too
 |---|---|---|
 | Python reference (`python/loomward/`) | Frozen since owner decision q-40 (2026-10-12). Synthetic demo, bounded metadata scan of one explicit folder, a small student model, a tier simulator, and a read-only MCP reference. Its legacy browser UI is retired. | [docs/30](docs/30-interface-and-workspace-spec.md#legacy-browser-ui-retired) |
 | Rust engine (`crates/`) | First compiled and tested on Windows 11 on 2026-10-09. [docs/16](docs/16-implementation-status.md) last recorded Windows counts at wave 8 (`b00c564`): 917 Rust tests. On 2026-10-12, `python3 scripts/verify.py` passed on Linux (Python 3.12.3, rustc 1.99.0): 243 Python tests (8 skipped), rustfmt, workspace tests and clippy. Counts move with every merge; the command output is the authority. Windows-only paths run only on Windows. | [Architecture](#architecture) |
-| Svelte app (`app/`) | Thirteen views, discovered from `app/src/views/*/View.svelte`: Explorer, Collections, Duplicates, Atlas, Observatory, Tiers, Learning review, Applications, Desktop, Companion, Backups, Grants & health, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
+| Svelte app (`app/`) | Twenty views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Duplicates, Developer clutter, Reclaim, Atlas, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
 | Desktop shell (`native/`) | Tauri 2 on WebView2, with a strict CSP and a headless `--self-test`. Hosted CI builds it, tests it and runs the self-test on `windows-latest`. | [native/README.md](native/README.md) |
 | Preview release | `0.3.0-preview.1` is an unsigned Windows pre-release on the [Releases page](https://github.com/Chris0Jeky/Loomward/releases). It is built by the release workflow. | [RELEASING.md](RELEASING.md) |
 | Nightly channel | The rolling nightly workflow is merged (#432). It publishes only after a green CI run on `main`. | [RELEASING.md](RELEASING.md#nightly) |
@@ -75,8 +79,8 @@ What is built, with the caveats that matter. Anything not in this table is not b
 | Forget a revoked root | Built. | Deletes Loomward's own records of a root you revoked, never your files. |
 | Accessibility | Checked. | The Playwright suite has a `--a11y` leg for names, focus, announcements, zoom reflow and contrast. |
 | Find (search index over granted roots) | Built. | Owner-local FTS5 name index behind `search.query`. Receipts in [evidence/v3/search-v1.md](evidence/v3/search-v1.md). |
-| Ask (chat over read-only tools) | Planned. Not built. | [docs/46](docs/46-find-and-ask.md) |
-| Copy-and-verify (first file effect) | Planned. Not built. | Behind its own safety gate ([LW-124](backlog/issues/LW-124.md)). |
+| Ask (chat over read-only tools) | Built for a local provider. | The owner configures one loopback provider profile on the desktop and grants `ask:local`; every tool call goes through that grant, and the answer is text. A cloud provider waits on q-5. [docs/46](docs/46-find-and-ask.md) |
+| Copy-and-verify (first file effect) | Built for synthetic lab sessions only; copying your files waits on gate C8. | Behind its own safety gate ([LW-124](backlog/issues/LW-124.md)). |
 
 ## Architecture
 
@@ -171,7 +175,11 @@ Result on Linux (2026-10-12, Python 3.12.3): 243 tests, 8 skipped. The skips com
 
 ### Rust workspace
 
-Needs Rust 1.85 or later, as the workspace's `rust-version` says. The desktop shell needs 1.89.
+Install Rust with `rustup` and use the checkout's pinned
+[toolchain](rust-toolchain.toml), currently Rust 1.100.0 with `rustfmt` and `clippy`.
+CI uses the same pin. The Cargo manifests declare lower `rust-version` floors
+(1.85 for the workspace and 1.89 for the desktop shell); those are not the versions
+used for the contributor checks below.
 
 ```bash
 cargo test --workspace

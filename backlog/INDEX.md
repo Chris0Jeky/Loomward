@@ -1,6 +1,6 @@
 # Implementation backlog
 
-146 local, dependency-linked issue specifications: the original 64, 36 expansion tasks, 12 v3 tasks, 18 owner-decision tasks and 16 research-programme tasks (docs/51). These are **not remote GitHub issue numbers**. This inventory is not an implementation-completion claim; consult each issue and the implementation status for its evidence and remaining gates. The runnable reference work is recorded separately in `docs/37-expansion-verification.md`.
+164 local, dependency-linked issue specifications: the original 64, 36 expansion tasks, 12 v3 tasks, 18 owner-decision tasks, 16 research-programme tasks (docs/51), 8 granular-storage tasks (docs/54) and 10 disk-cleanup tasks (docs/55). These are **not remote GitHub issue numbers**. This inventory is not an implementation-completion claim; consult each issue and the implementation status for its evidence and remaining gates. The runnable reference work is recorded separately in `docs/37-expansion-verification.md`.
 
 The first eight manifest entries preserve the original native critical path. Publishing helpers remain dry-run by default, at most eight unless explicitly expanded. `M1I` covers integration foundations, `M2I` advanced evidence/workload integration, and `MX` optional experiments; none bypass the original native safety milestones.
 
@@ -152,3 +152,21 @@ The first eight manifest entries preserve the original native critical path. Pub
 | [LW-144](issues/LW-144.md) | Measure hashing and I/O costs per storage class | M6 | P2 | LW-064 |
 | [LW-145](issues/LW-145.md) | Hostile names and metadata cannot create effects | M2 | P1 | LW-118, LW-066 |
 | [LW-146](issues/LW-146.md) | Explain interrupted staging before its removal | M3 | P1 | LW-040, LW-041 |
+| [LW-147](issues/LW-147.md) | Preview copy time, small-file cost and slow destinations in archive plans | M2 | P1 | LW-136 |
+| [LW-148](issues/LW-148.md) | Usage evidence from an application's own records, with honest coverage | M2 | P1 | LW-138, LW-028 |
+| [LW-149](issues/LW-149.md) | File-level placement through application-aware path adapters | M3 | P1 | LW-147, LW-083 |
+| [LW-150](issues/LW-150.md) | Consumer-aware readiness before a move | M3 | P1 | LW-149 |
+| [LW-151](issues/LW-151.md) | Move transaction: retirement with not-before, holds, unchanged source and a way back | M4 | P0 | LW-042, LW-135, LW-152 |
+| [LW-152](issues/LW-152.md) | Restore dry run from an archive manifest | M3 | P0 | LW-136 |
+| [LW-153](issues/LW-153.md) | Plain-language grouped decisions over an archive plan | M3 | P2 | LW-147, LW-148 |
+| [LW-154](issues/LW-154.md) | Volume reservations visible to plans | M4 | P2 | LW-078 |
+| [LW-155](issues/LW-155.md) | Compute reclaim advice outside the interactive read | M5 | P0 | LW-131 |
+| [LW-156](issues/LW-156.md) | Recognise game-engine, launcher and virtual-machine stores | M5 | P0 | LW-155 |
+| [LW-157](issues/LW-157.md) | Show what links into a folder and where moved folders went | M4 | P0 | LW-003, LW-004 |
+| [LW-158](issues/LW-158.md) | Find the large duplicates, across roots and drives | M2 | P1 | LW-012 |
+| [LW-159](issues/LW-159.md) | Keep size history so growth has a name | M6 | P1 | LW-121 |
+| [LW-160](issues/LW-160.md) | Worktree evidence: merged, pushed, dirty and linked | M2I | P1 | LW-076, LW-157 |
+| [LW-161](issues/LW-161.md) | Name the leftovers: crash dumps, stalled downloads, runaway logs and leaked temp families | M5 | P1 | LW-155 |
+| [LW-162](issues/LW-162.md) | Account for space Windows holds | M5 | P2 | LW-131 |
+| [LW-163](issues/LW-163.md) | Refusals name the limit and the way forward | M2 | P2 | LW-016 |
+| [LW-164](issues/LW-164.md) | Link-aware sizes in archive previews | M3 | P1 | LW-147, LW-009 |

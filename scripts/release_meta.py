@@ -7,6 +7,7 @@ Python and locally as a dry run:
   py -3 scripts/release_meta.py notes --version V --ref SHA --sha SHA [--nightly] > notes.md
   py -3 scripts/release_meta.py latest-json --version V --tag nightly --installer X.exe --notes TEXT > latest.json
   py -3 scripts/release_meta.py retag latest.json --tag nightly-previous
+  git diff --name-only --no-renames OLD NEW | py -3 scripts/release_meta.py ships   (prints true or false)
 
 `latest.json` is the Tauri updater's static manifest; native/src/updates.rs reads it from
 `releases/download/<preview-latest|nightly|nightly-previous>/latest.json`.
@@ -27,6 +28,17 @@ REPO = "Chris0Jeky/Loomward"
 CORE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 # The updater's target for an x64 NSIS install (tauri-plugin-updater tries `-nsis` first).
 TARGETS = ("windows-x86_64-nsis", "windows-x86_64")
+
+
+# Nothing under these reaches the installer. Any other path, a new one included, counts as shipped.
+NOT_SHIPPED = (".agent-harness/", "app/prototype/", "backlog/", "docs/", "evidence/", "experiments/", "handoff/", "python/", "scripts/lanes/")
+
+
+def ships(paths: list[str]) -> bool:
+    """True when any changed path can change the installed app; also when there is no path to judge by."""
+    def inert(p: str) -> bool:
+        return p.startswith(NOT_SHIPPED) or p.startswith("tests/") or "/tests/" in p or ("/" not in p and p.endswith(".md"))
+    return not paths or not all(inert(p) for p in paths)
 
 
 def nightly_version(core: str, date: str, run: int) -> str:
@@ -83,12 +95,15 @@ def main(argv: list[str]) -> int:
     j.add_argument("--installer", required=True)
     j.add_argument("--notes", required=True)
     j.add_argument("--repo", default=REPO)
+    sub.add_parser("ships")
     t = sub.add_parser("retag")
     t.add_argument("manifest")
     t.add_argument("--tag", required=True)
     a = p.parse_args(argv)
     if a.cmd == "nightly-version":
         print(nightly_version(app_version(), a.date, a.run))
+    elif a.cmd == "ships":
+        print(str(ships([line.strip() for line in sys.stdin if line.strip()])).lower())
     elif a.cmd == "notes":
         rel = ROOT / ".github" / "release"
         banner = (rel / "nightly-banner.md").read_text(encoding="utf-8") if a.nightly else None

@@ -57,7 +57,9 @@ With `modified`/`attributes`, descendant details use at most 32 internal 200-row
 seconds across the plan; incomplete assessments and modified ranges are marked incomplete.
 These are observed entry timestamps, not usage evidence. Offline sources and same-volume
 copies ("not a backup") are flagged; physical-disk topology across different volumes is unknown.
-The optional folder name is one new Win32 name component. The shape is always `new folder only`,
+`copy_seconds` (low/high, per item and total) is an uncalibrated estimate for an external USB
+destination only, `null` otherwise, explained by `time_basis`; `small_files` and `slow_destination`
+warn about per-file overhead and USB-speed reads (LW-147, docs/54). The optional folder name is one new Win32 name component. The shape is always `new folder only`,
 and execution is always `owner_approval_required`, explaining the closed personal copy gate
 (docs/47 section 11). No plan, draft or operation is persisted.
 Each item and the total carry `copies_after_plan` (1: the archive copy would be the only one once originals

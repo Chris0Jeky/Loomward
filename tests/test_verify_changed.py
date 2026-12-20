@@ -45,8 +45,12 @@ class MappingTests(unittest.TestCase):
     def test_a_leaf_dependency_pulls_in_the_whole_chain(self):
         self.assertEqual(select(["crates/proto/src/a.rs"]).crates, ("core", "engine", "proto", "service"))
 
-    def test_dev_dependency_edges_count_as_dependents(self):
-        self.assertEqual(select(["crates/windows/src/a.rs"]).crates, ("engine", "service", "windows"))
+    def test_a_dev_dependency_selects_its_declarer_but_not_the_declarers_dependents(self):
+        self.assertEqual(select(["crates/windows/src/a.rs"]).crates, ("engine", "windows"))
+
+    def test_a_dev_dependency_is_followed_from_any_affected_crate(self):
+        packages = [pkg("leaf"), pkg("mid", "leaf"), pkg("user", dev=("mid",)), pkg("above", "user")]
+        self.assertEqual(verify.select_scope(["crates/leaf/src/a.rs"], packages, WS, {}).crates, ("leaf", "mid", "user"))
 
     def test_longest_directory_wins_so_core_extra_is_not_core(self):
         self.assertEqual(select(["crates/core-extra/src/a.rs"]).crates, ("core-extra",))
@@ -88,6 +92,47 @@ class FallbackTests(unittest.TestCase):
                 self.assertEqual((scope.full, scope.crates), (False, ()))
 
 
+class RootFileTests(unittest.TestCase):
+    def test_an_unlisted_root_file_selects_everything(self):
+        for path in [".gitattributes", ".editorconfig", "deny.toml", "build.rs"]:  # .gitattributes sets the bytes tests embed
+            with self.subTest(path=path):
+                self.assertTrue(select([path]).full)
+
+    def test_the_gate_on_personal_copies_is_where_the_effect_list_expects_it(self):
+        self.assertIn("copy_effect_gated", (ROOT / "crates/loomward-service/src/lib.rs").read_text(encoding="utf-8"))
+
+
+class EffectTests(unittest.TestCase):
+    """Code that can move or delete the user's files always gets every crate."""
+
+    def test_effect_paths_and_effect_calls_count(self):
+        for path, text in [
+            ("crates/loomward-operations/src/state.rs", ""), ("crates/loomward-windows/Cargo.toml", ""),
+            ("crates/loomward-service/src/copy/worker.rs", ""), ("crates/loomward-service/Cargo.toml", ""),
+            ("crates/loomward-service/src/lib.rs", "fn copy_effect_gated() {}"), ("crates/loomward-new/src/a.rs", "std::fs::remove_file(p)?"),
+            ("crates/loomward-new/src/a.rs", "SetFileInformationByHandle(h)"), ("crates/loomward-new/src/gone.rs", None),
+        ]:
+            with self.subTest(path=path):
+                self.assertTrue(verify.effect_path(path, text))
+
+    def test_plain_code_tests_and_docs_do_not_count(self):
+        for path, text in [
+            ("crates/loomward-learn/src/a.rs", "let x = 1;"), ("crates/loomward-learn/tests/a.rs", "fs::remove_file(p)"),
+            ("crates/loomward-learn/src/a_tests.rs", None), ("docs/a.md", None), ("app/src/a.ts", "remove_file"),
+        ]:
+            with self.subTest(path=path):
+                self.assertFalse(verify.effect_path(path, text))
+
+    def test_an_effect_selects_the_full_workspace(self):
+        path = "crates/learn/src/a.rs"
+        self.assertTrue(verify.select_scope([path], PACKAGES, WS, {}, {path}).full)
+
+    def test_every_effect_path_exists(self):
+        for prefix in verify.EFFECT_PATHS:  # a renamed module must not silently leave the list
+            with self.subTest(prefix=prefix):
+                self.assertTrue(list((ROOT / prefix).parent.glob(Path(prefix).name + "*")))
+
+
 class ReaderTests(unittest.TestCase):
     def test_a_doc_named_by_a_crate_selects_that_crate_and_its_dependents(self):
         reads = {"engine": ({"docs/47-copy-and-verify.md"}, False, False)}
@@ -97,7 +142,7 @@ class ReaderTests(unittest.TestCase):
     def test_cross_crate_include_str_selects_the_reader(self):
         reads = {"engine": ({scan_ref("../../windows/src/recycle_bin.rs")}, False, False)}
         scope = select(["crates/windows/src/recycle_bin.rs"], reads)
-        self.assertEqual(scope.crates, ("engine", "service", "windows"))
+        self.assertEqual(scope.crates, ("engine", "windows"))
 
     def test_a_directory_literal_covers_files_under_it(self):
         reads = {"learn": ({"docs/examples/"}, False, False)}
@@ -149,13 +194,32 @@ class ScanSourcesTests(unittest.TestCase):
         self.assertFalse(verify.scan_sources(['let r = base.join("../../contracts/v3");'])[1])
         self.assertFalse(verify.scan_sources(['let x = root.join("src"); std::fs::read_dir(x);'])[1])
         self.assertTrue(verify.scan_sources(['Command::new("py").args(["-3"])'])[2])
+
+    def test_a_tree_scan_names_its_test_unless_it_is_shared(self):
+        scan = 'let w = base.join("../..");\n    for e in std::fs::read_dir(w) {}\n'
+        text = f"mod t {{\n    #[test]\n    fn plain() {{\n    }}\n    #[test]\n    #[cfg(windows)]\n    fn scans() {{\n    {scan}    }}\n}}\n"
+        self.assertEqual(verify.scan_sources([text])[1], ("scans",))
+        one_line = text.replace("fn plain() {\n    }", "fn plain() {}")  # rustfmt writes an empty function on one line
+        self.assertEqual(verify.scan_sources([one_line])[1], ("scans",))
+        self.assertIs(verify.scan_sources([f"#[test]\nfn plain() {{}}\nfn helper() {{\n{scan}}}\n"])[1], True)
+        self.assertIs(verify.scan_sources([text, f"fn helper() {{\n{scan}}}\n"])[1], True)
+
+    def test_only_the_scanning_tests_join_an_unrelated_change(self):
+        reads = {"windows": (set(), ("scans",), False)}
+        scope = select(["crates/learn/src/a.rs"], reads)
+        self.assertEqual((scope.crates, scope.owners, scope.only), (("learn", "windows"), ("learn",), (("windows", ("scans",)),)))
+        self.assertEqual(select(["crates/windows/src/a.rs"], reads).only, ())  # its own change runs all of it
+        self.assertEqual(select(["Cargo.lock"], reads).only, ())
+        self.assertEqual(select(["crates/learn/src/a.rs"], {"windows": (set(), True, False)}).only, ())
+
+    def test_python_shell_out_is_told_from_other_commands(self):
         self.assertFalse(verify.scan_sources(['Command::new("cargo")'])[2])
 
 
 class SummaryTests(unittest.TestCase):
     def test_selected_run_says_selection_only_and_never_a_workspace_pass(self):
         text = "\n".join(verify.scope_summary(select(["crates/learn/src/a.rs"]), "origin/main"))
-        self.assertIn("selected crates only (learn); hosted CI runs the whole workspace", text)
+        self.assertIn("selected crates only (learn); hosted CI runs every job the change can affect", text)
         self.assertIn("Python suite: not run (no changed file is a Python input)", text)
         self.assertNotIn("full workspace", text)
         self.assertIn("crates/learn/src/a.rs -> crate learn", text)
@@ -272,15 +336,15 @@ class MainWiringTests(unittest.TestCase):
         code, calls, out = self.run_main(select(["crates/engine/src/a.rs"]))
         self.assertEqual(code, 0)
         flat = [" ".join(c) for c in calls]
-        self.assertIn("cargo test -p engine -p service --no-fail-fast", flat)
-        self.assertIn("cargo clippy -p engine -p service --all-targets -- -D warnings", flat)
+        self.assertTrue(any(c.endswith("scripts/rust_tests.py --first=engine engine service") for c in flat), flat)
+        self.assertIn("cargo clippy --locked --workspace --all-targets --all-features -- -D warnings", flat)
         self.assertIn("cargo fmt --all -- --check", flat)
-        self.assertFalse(any("--workspace" in c or "unittest" in c for c in flat))
+        self.assertFalse(any("unittest" in c for c in flat))
         self.assertIn("selected crates only", out.strip().splitlines()[-1])
 
-    def test_fallback_runs_the_default_rust_commands(self):
+    def test_fallback_runs_every_crate(self):
         _, calls, _ = self.run_main(select(["Cargo.lock"]))
-        self.assertIn(["cargo", "test", "--workspace", "--no-fail-fast"], calls)
+        self.assertTrue(any(c[1:] == ["scripts/rust_tests.py"] for c in calls), calls)
         self.assertFalse(any("unittest" in " ".join(c) for c in calls))
 
     def test_python_input_runs_the_python_suite(self):
@@ -291,7 +355,7 @@ class MainWiringTests(unittest.TestCase):
     def test_unknown_scope_falls_back_to_the_whole_default_run(self):
         _, calls, out = self.run_main(None, why="boom")
         self.assertTrue(any("unittest" in " ".join(c) for c in calls))
-        self.assertIn(["cargo", "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"], calls)
+        self.assertTrue(any(c[1:] == ["scripts/rust_tests.py"] for c in calls), calls)
         self.assertIn("boom", out)
 
     def test_without_the_flag_nothing_is_selected(self):

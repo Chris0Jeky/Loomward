@@ -393,7 +393,7 @@ fn v3_upgrade_preserves_observations_and_legacy_coverage() {
         })
         .unwrap();
     assert_eq!(slice.nodes[0].coverage, "complete");
-    assert_eq!(slice.nodes[0].files, 60);
+    assert_eq!(slice.nodes[0].files, Some(60));
     let db = Connection::open(tmp.path().join("catalog.db")).unwrap();
     assert_eq!(
         db.query_row("SELECT value FROM meta WHERE key='instance_id'", [], |r| {
@@ -570,9 +570,12 @@ fn slices_fold_exact_sums_and_keep_unknowns_visible_and_contract_shapes() {
         let mut sum = 0;
         for n in &s.nodes[1..] {
             assert_eq!(n.parent, Some(0));
-            sum += n.size_bytes.parse::<u64>().unwrap();
+            sum += n.size_bytes.as_ref().unwrap().parse::<u64>().unwrap();
         }
-        assert_eq!(sum, parent.size_bytes.parse::<u64>().unwrap());
+        assert_eq!(
+            sum,
+            parent.size_bytes.as_ref().unwrap().parse::<u64>().unwrap()
+        );
         assert!(parent.allocated_bytes.is_none());
         assert_eq!(parent.size_unknown_files, 9);
         assert_eq!(s.ordering, "exact");
@@ -721,7 +724,13 @@ fn live_overlay_requires_one_complete_arena_snapshot() {
     assert_eq!(slice.aggregate_state, "provisional_live");
     assert!(slice.live);
     assert!(!slice.complete);
-    assert_eq!(slice.nodes[0].logical_bytes, "100");
+    assert_eq!(slice.nodes[0].logical_bytes.as_deref(), Some("100"));
+    // A folder new in this run has only its live count: that is a total. Without one it is unknown.
+    let named = |name: &str| slice.nodes.iter().find(|n| n.name == name).unwrap();
+    assert_eq!(named("a").logical_bytes.as_deref(), Some("100"));
+    assert_eq!(named("a").files, Some(1));
+    assert_eq!(named("b").logical_bytes, None);
+    assert_eq!(named("b").files, None);
     validate("TreeSlice", serde_json::to_value(&slice).unwrap());
 }
 
@@ -1318,7 +1327,7 @@ fn atlas_arithmetic_is_checked_and_unscanned_generations_are_null() {
         if i == 1 {
             assert_eq!(
                 reader.slice(&req).unwrap().nodes[0].logical_bytes,
-                (2 * (i64::MAX as u64)).to_string()
+                Some((2 * (i64::MAX as u64)).to_string())
             );
         }
     }

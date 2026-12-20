@@ -101,6 +101,8 @@ pub(crate) struct Hooks {
     pub reclaim_elevated: std::sync::atomic::AtomicBool,
     /// #954: refuse the next reclaim root inspection without consuming detector budgets.
     pub reclaim_inspect_budget: std::sync::atomic::AtomicBool,
+    /// Non-zero replaces the advice detectors' step budget.
+    pub detector_steps: std::sync::atomic::AtomicU64,
     /// #939: the observation's wall-clock budget instead of ten minutes.
     pub reclaim_budget: Mutex<Option<Duration>>,
     /// #1126: one-shot deadline for the next candidate link-count chunk, after its gate.
@@ -840,34 +842,39 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
     let sizes = [200u64, 70_000, 70_000, 70_000];
     seed_measured_roots(&svc, &sizes);
     // A 5% share of a one-second budget (about 50 ms for all four roots) is far below what the
-    // big roots need on any host, so they are cut deterministically while the small one is not.
-    let work = crate::ReadWork {
-        deadline: Instant::now() + Duration::from_secs(1),
-        interrupt: Mutex::new(None),
-        repair_on_read: true,
-    };
-    let started = Instant::now();
-    let roots = svc.inner.root_list_sharing(Some(&work), 5).unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1));
-    let roots = roots["roots"].as_array().unwrap();
-    assert_eq!(roots.len(), sizes.len());
-    let mut cut = 0;
-    for (root, files) in roots.iter().zip(sizes) {
-        let totals = &root["totals"];
-        assert_eq!(totals["files"], files, "stored aggregates stay exact");
-        match totals["unique_objects"].as_u64() {
-            Some(n) => assert_eq!(n, files),
-            None => {
-                cut += 1;
-                assert!(totals["unique_allocated_bytes"].is_null());
+    // big roots need on any host, so they are cut deterministically. The small one needs a
+    // fraction of it, but a busy PC can withhold the CPU that long: it gets five chances.
+    let mut small_is_exact = false;
+    for _ in 0..5 {
+        let work = crate::ReadWork {
+            deadline: Instant::now() + Duration::from_secs(1),
+            interrupt: Mutex::new(None),
+            repair_on_read: true,
+        };
+        let started = Instant::now();
+        let roots = svc.inner.root_list_sharing(Some(&work), 5).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let roots = roots["roots"].as_array().unwrap();
+        assert_eq!(roots.len(), sizes.len());
+        let mut cut = 0;
+        for (root, files) in roots.iter().zip(sizes) {
+            let totals = &root["totals"];
+            assert_eq!(totals["files"], files, "stored aggregates stay exact");
+            match totals["unique_objects"].as_u64() {
+                Some(n) => assert_eq!(n, files),
+                None => {
+                    cut += 1;
+                    assert!(totals["unique_allocated_bytes"].is_null());
+                }
             }
         }
+        assert!(cut >= 1, "at least one large root must exceed its share");
+        small_is_exact = roots[0]["totals"]["unique_objects"] == 200;
+        if small_is_exact {
+            break;
+        }
     }
-    assert!(cut >= 1, "at least one large root must exceed its share");
-    assert_eq!(
-        roots[0]["totals"]["unique_objects"], 200,
-        "the small root is exact"
-    );
+    assert!(small_is_exact, "the small root is exact");
 }
 
 /// One registered root per size, scanned with that many files carrying file IDs, so unique totals

@@ -47,6 +47,9 @@ fn cut_reached(cut: Option<Instant>) -> bool {
     cut.is_some_and(|end| Instant::now() >= end)
 }
 
+/// Steps per detector and root while `reclaim.observe` gathers its candidates.
+const OBSERVE_DETECTOR_STEPS: u64 = 2_000_000;
+
 fn detector_budget(error: &loomward_catalog::Error, cut: Option<Instant>) -> bool {
     // `entry_with_path` surfaces our own progress-handler interrupt as raw SQL (#1172 review).
     let interrupted = matches!(error, loomward_catalog::Error::Sql(rusqlite::Error::SqliteFailure(e, _))
@@ -199,6 +202,11 @@ impl Inner {
             ..Default::default()
         };
         let mut reader = self.read_reader(work)?.without_repairs();
+        if !budgeted {
+            // `reclaim.observe` gathers inside a ticketed mutation whose reader has no deadline, so
+            // the step budget is its only bound: keep the smaller one.
+            reader.detector_steps = reader.detector_steps.min(OBSERVE_DETECTOR_STEPS);
+        }
         let cut = budgeted.then(|| {
             let now = Instant::now();
             now + deadline.saturating_duration_since(now) / 2

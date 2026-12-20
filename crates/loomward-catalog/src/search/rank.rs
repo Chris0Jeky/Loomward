@@ -168,7 +168,7 @@ impl Walk<'_> {
                 conn.prepare(&window_rows_sql(files, &keys, self.req.scope.as_deref()))?;
             let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
             while let Some(row) = rows.next()? {
-                let key: i64 = row.get(24)?;
+                let key: i64 = row.get(25)?;
                 out.push((raw(row)?, key));
             }
             if out.len() >= TOKEN_SCAN || keys.len() < TOKEN_SCAN || looked >= TOKEN_MAX {
@@ -290,7 +290,7 @@ fn context_list(walk: &mut Walk, conn: &Connection, qtokens: &[String], k: usize
         vals.truncate(8);
         let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
         while let Some(row) = rows.next()? {
-            let key: i64 = row.get(24)?;
+            let key: i64 = row.get(25)?;
             let hit = raw(row)?;
             let around = hit.parent.and_then(|p| folders.get(&p));
             let grandparent = around.and_then(|(parent, _)| *parent);

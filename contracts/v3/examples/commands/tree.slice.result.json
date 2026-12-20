@@ -25,9 +25,9 @@
       "allocated_bytes": "789000192",
       "files": 1200,
       "dirs": 140,
-      "child_count": 3,
+      "child_count": 4,
       "folded_count": null,
-      "coverage": "complete",
+      "coverage": "partial",
       "live": false,
       "ext_family": null,
       "modified_at": "2026-10-09T11:58:30Z",
@@ -47,8 +47,8 @@
           "tier_basis": "declared"
         },
         "permission": {
-          "state": "granted",
-          "reason": "metadata_grant_active"
+          "state": "partial",
+          "reason": "mixed_children"
         }
       }
     },
@@ -121,6 +121,43 @@
           "volume_id": null,
           "tier": null,
           "tier_basis": "unknown"
+        },
+        "permission": {
+          "state": "unknown",
+          "reason": "not_scanned"
+        }
+      }
+    },
+    {
+      "node_id": "nd_0004",
+      "parent": 0,
+      "kind": "dir",
+      "name": "Not read yet",
+      "depth": 1,
+      "size_bytes": null,
+      "size_unknown_files": 0,
+      "logical_bytes": null,
+      "allocated_bytes": null,
+      "files": null,
+      "dirs": null,
+      "child_count": null,
+      "folded_count": null,
+      "coverage": "unscanned",
+      "live": false,
+      "ext_family": null,
+      "modified_at": "2026-10-09T11:58:30Z",
+      "threads": {
+        "meaning": {
+          "state": "pending",
+          "label": null,
+          "share": null,
+          "source": null,
+          "collection_ids": []
+        },
+        "residency": {
+          "volume_id": "vo_lab1",
+          "tier": 1,
+          "tier_basis": "declared"
         },
         "permission": {
           "state": "unknown",

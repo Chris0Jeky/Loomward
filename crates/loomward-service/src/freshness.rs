@@ -1833,9 +1833,8 @@ mod refresh_tests {
     use crate::tests::{f3_wait_live, settle, start};
 
     fn lab() -> Option<crate::tests::Lab> {
-        // The lane's dedicated target directory keeps these roots outside its checkout.
-        let exe = std::env::current_exe().unwrap();
-        crate::tests::lab_in(tempfile::tempdir_in(exe.parent().unwrap()).unwrap())
+        // Not beside the test program: a checkout under a protected folder (`.claude`) would refuse it.
+        crate::tests::lab()
     }
 
     fn automatic(svc: &crate::Service) -> serde_json::Map<String, serde_json::Value> {

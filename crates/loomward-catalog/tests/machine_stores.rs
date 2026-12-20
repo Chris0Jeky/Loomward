@@ -1426,6 +1426,7 @@ fn exhausted_walk_budget_returns_partial_advice_and_does_not_poison_the_reader()
         INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
         SELECT ?1,?2,'synthetic-'||i,'path_observation','none',1,16,0,'complete',1,1,1 FROM n", params![lab.root, lab.dir]).unwrap();
     let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 2_000_000;
     let report = reader.machine_stores(lab.root, 200).unwrap();
     assert!(report.partial);
     assert!(report.budget_hit);
@@ -1452,7 +1453,9 @@ fn root_candidates_survive_an_exhausted_walk_budget() {
         SELECT ?1,?2,'synthetic-'||i,'path_observation','none',1,16,0,'complete',1,1,1 FROM n", params![lab.root, lab.dir]).unwrap();
     let bin = lab.directory(lab.dir, "$Recycle.Bin", 100);
     let pagefile = lab.file(lab.dir, "pagefile.sys", 200, Some(200));
-    let report = lab.report(200);
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 2_000_000;
+    let report = reader.machine_stores(lab.root, 200).unwrap();
     assert!(report.partial);
     assert!(report.budget_hit);
     assert!(!report.truncated);
@@ -1538,8 +1541,10 @@ fn exhausted_root_query_budget_is_still_an_error() {
             [lab.dir],
         )
         .unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 2_000_000;
     assert!(matches!(
-        lab.catalog.reader().unwrap().machine_stores(lab.root, 200),
+        reader.machine_stores(lab.root, 200),
         Err(Error::ResourceBudget)
     ));
 }
@@ -2090,4 +2095,39 @@ fn windows_leftover_rules_respect_the_shared_safety_filters() {
         .unwrap();
     assert_eq!((old.logical_bytes, old.allocated_bytes), (None, None));
     assert!(report.partial);
+}
+
+/// A root's walk must not cost more because other roots share the catalogue: the final joins once
+/// scanned every directory and file row, so an empty root beside a large one ran out of budget.
+#[test]
+fn other_roots_in_the_catalogue_do_not_add_work_to_a_walk() {
+    const SQL: &str = include_str!("../src/machine-stores.sql");
+    let lab = Lab::new();
+    lab.store(lab.dir, "npm", 42);
+    let mut stmt = lab
+        .db
+        .prepare(&format!("EXPLAIN QUERY PLAN {SQL}"))
+        .unwrap();
+    let plan: Vec<String> = stmt
+        .query_map(params![lab.dir, 763, 201, false], |r| r.get(3))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    for bad in ["SCAN d", "SCAN f", "AUTOMATIC"] {
+        assert!(!plan.iter().any(|l| l.contains(bad)), "{bad} in {plan:#?}");
+    }
+    drop(stmt);
+    // A second root whose rows alone would cost more than the budget below if they were read.
+    lab.db.execute("INSERT INTO root(grant_id,volume_id,state) SELECT grant_id+1000,volume_id,state FROM root WHERE id=?1", [lab.root]).unwrap();
+    let other = lab.db.last_insert_rowid();
+    lab.db.execute("INSERT INTO dir(root_id,name,id_quality,id_basis,depth,attrs,listing_state,born_run,seen_run) VALUES(?1,'Other','path_observation','none',0,16,'complete',1,1)", [other]).unwrap();
+    let other_dir = lab.db.last_insert_rowid();
+    lab.db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<50000)
+        INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
+        SELECT ?1,?2,'synthetic-'||i,'path_observation','none',1,16,0,'complete',1,1,1 FROM n", params![other, other_dir]).unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 100_000;
+    let report = reader.machine_stores(lab.root, 200).unwrap();
+    assert!(!report.budget_hit);
+    assert_eq!(report.candidates.len(), 1);
 }

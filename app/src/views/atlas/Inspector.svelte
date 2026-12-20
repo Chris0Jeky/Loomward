@@ -43,6 +43,8 @@
   // With some allocation unknown, the catalogue leaves allocated_bytes null but an allocated-basis
   // slice still carries the known subtotal in size_bytes: a lower bound, not nothing.
   const allocated = $derived(src ? src.allocated_bytes ?? (basis === 'allocated' ? src.size_bytes : null) : null);
+  // The engine never established totals for this node: no count to call a lower bound.
+  const untotalled = $derived(!!src && (src.files === null || src.dirs === null));
   const denied = $derived(src?.coverage === 'denied' || src?.threads.permission.state === 'denied');
   const unknowns = $derived.by(() => {
     const out: string[] = [];
@@ -51,6 +53,7 @@
     if (node.synthetic === 'fold') out.push(`${node.folded === null ? 'Some' : node.folded} items too small to draw at this scale${node.folded === null ? ' (the count is unknown)' : ''}; their bytes are kept in the total.`);
     if (src?.kind === 'other') out.push(`${formatCount(src.folded_count)} items folded by the engine into one node.`);
     if (denied) out.push('Access denied: contents, file count and size below here are unknown, not zero.');
+    else if (src && untotalled) out.push(`Coverage is ${human(src.coverage)} and nothing was counted here: size and contents are unknown, not zero.`);
     else if (src && src.coverage !== 'complete') out.push(`Coverage is ${human(src.coverage)}: counts are at least these.`);
     if (z.denied) out.push(`${z.denied} folder${z.denied > 1 ? 's' : ''} below here denied access: no area, no count.`);
     if (z.unmeasured) out.push(`${z.unmeasured} item${z.unmeasured > 1 ? 's' : ''} below here unmeasured.`);
@@ -83,7 +86,7 @@
         <div><dt>Logical</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: src.logical_bytes }, false)}<span class="unknown">unknown</span>{:else}{formatBytes(src.logical_bytes)}{/if}</dd></div>
         <div><dt>Allocated</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: allocated ?? '' }, true)}<span class="unknown">unknown</span>{:else}{src.size_unknown_files > 0 ? 'at least ' : ''}{formatBytes(allocated)}{/if}</dd></div>
         {#if src.kind !== 'file'}
-          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">access denied: unknown</span>{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
+          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">access denied: unknown</span>{:else if untotalled}<span class="unknown">unknown</span>{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
         {/if}
         <div><dt>Modified</dt><dd>{formatTime(src.modified_at)}</dd></div>
       </dl>

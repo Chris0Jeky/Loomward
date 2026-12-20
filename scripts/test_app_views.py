@@ -46,6 +46,16 @@ def wait_until(page, expression: str | Callable[[], bool], arg=None, timeout_ms:
         # Python predicates still need to dispatch intercepted browser requests.
         page.wait_for_timeout(50)
 
+def advance(page: Page, until, seconds: int = 20) -> None:
+    """Advance the page's fake clock a second at a time until `until()` holds; the caller's `expect` reports a miss.
+    One long jump can end between two polls, and a slow machine then waits for the next one in real time (#1231)."""
+    for _ in range(seconds):
+        if until():
+            return
+        page.clock.run_for(1000)
+        page.wait_for_timeout(50)  # let the replies arrive
+
+
 def ok(cond: bool, msg: str) -> None:
     if not cond:
         raise AssertionError(msg)
@@ -1465,15 +1475,13 @@ def check_process_strip_failures(browser) -> None:
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.evaluate("location.hash = '#/observatory'")
         strip = page.get_by_role('region', name='Processes', exact=True)
-        expect(strip.get_by_role('link')).to_have_count(1)
+        expect(strip.get_by_role('link')).to_have_count(1, timeout=15000)  # the first draw, in real time
         # Mark the resumed read: subscribe arrival alone does not mean its async poll settled.
         # This remains an old observation by the later Companion deep-link check.
         engine.process_observed_at = start.isoformat().replace('+00:00', 'Z')
         engine.invalidate()
-        for _ in range(30):
-            if len(engine.telemetry_calls) >= 3:
-                break
-            page.wait_for_timeout(100)
+        resumed = strip.locator(f'time[datetime="{engine.process_observed_at}"]')
+        advance(page, lambda: len(engine.telemetry_calls) >= 3 and resumed.count(), seconds=10)  # before the 15 s cadence could hide a missed epoch
         # The release is issued before the new subscribe, but both are separate requests, so their
         # arrival order at the engine is not guaranteed: check the set, not the order.
         first = engine.telemetry_calls[:3]
@@ -1490,28 +1498,28 @@ def check_process_strip_failures(browser) -> None:
             text: window.__stripStatus.textContent, focus: document.activeElement.id
           })).observe(window.__stripStatus, {childList: true, characterData: true, subtree: true});
         }""")
-        # Advance elapsed time AND scheduled callbacks across the 15 s process cadence.
+        # Advance elapsed time AND scheduled callbacks until the 15 s process cadence is due.
         # set_system_time only changes Date.now(); fixed offsets also lose time spent on reads.
         # Each following DOM assertion waits for the real request to settle before the next phase.
         for code in ('partial_coverage', 'capability_unavailable'):
             strip.get_by_role('link').first.focus()
             engine.process_error = code
-            page.clock.run_for(16000)
-            expect(strip.get_by_role('status')).to_contain_text('not sampled' if code == 'partial_coverage' else 'unavailable')
+            refused = 'not sampled' if code == 'partial_coverage' else 'unavailable'
+            advance(page, strip.get_by_role('status').filter(has_text=refused).count)
+            expect(strip.get_by_role('status')).to_contain_text(refused)
             expect(strip.get_by_text('synthetic process observation failure', exact=True)).to_be_visible()
             expect(strip.get_by_role('link')).to_have_count(0)
             expect(strip.get_by_role('heading', name='Processes', exact=True)).to_be_focused()
             ok(True, f'process strip: {code} stays visible and moves row focus to the stable heading')
-            spoken = 'not sampled' if code == 'partial_coverage' else 'unavailable'
             ok(page.evaluate("""text => {
               const status = window.__stripStatus;
               return status === document.querySelector('#strip-status') && status.isConnected
                 && status.getAttribute('role') === 'status' && status.getAttribute('aria-live') === 'polite'
                 && status.getAttribute('aria-atomic') === 'true'
                 && window.__stripAnnouncements.some(a => a.text.includes(text) && a.focus === 'strip-h');
-            }""", spoken), f'process strip: {code} updates the persistent live region after the focus move')
+            }""", refused), f'process strip: {code} updates the persistent live region after the focus move')
             engine.process_error = ''
-            page.clock.run_for(16000)
+            advance(page, strip.get_by_role('link').count)
             expect(strip.get_by_role('link')).to_have_count(1)
         engine.process_error = 'partial_coverage'
         engine.explain_partial_once = True
@@ -1521,14 +1529,15 @@ def check_process_strip_failures(browser) -> None:
         ok(len(engine.explain_calls) == 1 and page.locator('main [role=alert]').filter(has_text='synthetic process sample not ready').count() == 0,
            'Companion deep link: partial coverage waits honestly without a stale explanation alert')
         engine.process_error = ''
-        page.clock.run_for(16000)
+        advance(page, page.locator('table.procs tbody tr').count)
         expect(page.locator('table.procs tbody tr')).to_have_count(1)
+        page.clock.run_for(16000)  # a retry on a timer would show in this window
         expect(page.get_by_role('status').filter(has_text='Waiting for a fresh process sample.')).to_be_visible()
         ok(len(engine.explain_calls) == 1, 'Companion deep link: retained observations do not trigger a retry')
         # This observation is newer than the deep-link request, without predicting a future sample.
         observed_at = datetime.fromtimestamp(page.evaluate('Date.now()') / 1000, tz=timezone.utc)
         engine.process_observed_at = observed_at.isoformat().replace('+00:00', 'Z')
-        page.clock.run_for(16000)
+        advance(page, page.get_by_role('region', name='Explanation').count)
         expect(page.get_by_role('region', name='Explanation')).to_be_visible(timeout=10000)
         expect(page.get_by_role('heading', name='About this process')).to_be_focused()
         ok(len(engine.explain_calls) == 2 and engine.explain_calls[0] == engine.explain_calls[1],

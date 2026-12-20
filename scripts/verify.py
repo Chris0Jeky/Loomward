@@ -9,11 +9,13 @@ Flags:
                     is missing (#154, #186, #431). An explicit --app request returns
                     status 2 if any required app leg is unverified; executed failures
                     return 1 and take precedence. Plain verification keeps app optional.
-  --changed [BASE]  local loop only (#1016): test and lint just the workspace crates a diff
-                    (BASE...HEAD plus uncommitted and untracked files; default origin/main) can
-                    affect, plus the Python suite when Python inputs changed. Falls back to the
-                    full workspace when it cannot attribute a change. A selected run is never
-                    the full suite: hosted CI runs the whole workspace.
+  --changed [BASE]  the local loop (#1016): format, lint, and test just what a diff (BASE...HEAD plus
+                    uncommitted and untracked files; default origin/main) can affect: its crates and
+                    every crate that depends on them, the Python suite when a Python input changed, the
+                    app's check and unit tests when app/ or contracts/ changed. Runs every crate when it
+                    cannot attribute a change or the change can move or delete files. Builds in
+                    target/verify without disk flushes (scripts/rust_tests.py). Not run: doctests, the
+                    browser tests, native/, live HTTP. Hosted CI and main run those.
 """
 import argparse
 import importlib.util
@@ -25,6 +27,8 @@ import subprocess
 import sys
 from pathlib import Path, PurePath
 from typing import NamedTuple
+sys.path.insert(0,str(Path(__file__).resolve().parent))
+import rust_tests
 ROOT=Path(__file__).resolve().parents[1]
 # --- --changed scope selection (#1016). Pure functions first; the I/O is gather_scope. ---
 FALLBACK_DIRS=('contracts/','fixtures/','schemas/','.cargo/')  # read by crates from outside any crate
@@ -32,30 +36,53 @@ FALLBACK_FILES=('Cargo.toml','Cargo.lock','rustfmt.toml','.rustfmt.toml','clippy
 INERT_DIRS=('app/','backlog/','bucket/','docs/','evidence/','experiments/','handoff/','native/','packaging/','python/','scripts/','tests/','.github/','.agent-harness/')
 PYTHON_DIRS=('python/','tests/','fixtures/','contracts/','scripts/','schemas/','backlog/','docs/','native/','packaging/','handoff/','app/','.github/','evidence/')  # the Python tests read these (grep, 2026-10-30; .github/ workflows, actions and release notes, evidence/v3)
 PYTHON_FILES=('pyproject.toml',)
+INERT_FILES=('LICENSE','MANIFEST.sha256','.gitignore','pyproject.toml')  # with the root *.md files; any other root file is unknown
 STRING=re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+TEST_FN=re.compile(r'^(?P<i>[ \t]*)#\[test\]\n(?:(?P=i)#\[.*\n)*(?P=i)fn (?P<name>\w+)\([^\n]*(?<!\})\n.*?^(?P=i)\}$',re.M|re.S)  # rustfmt closes a function at its own indent; a one-line `fn a() {}` is left alone, or it would swallow the next one
 TREE_SCAN=re.compile(r'\.parent\(\)\s*\.unwrap\(\)\s*\.parent\(\)|join\("\.\./\.\."\)')
 PY_CALL=re.compile(r'Command::new\("(?:py|python3?)"\)')
+# Code that moves, deletes or fences the user's files. A change here runs every crate, whatever the graph says.
+EFFECT_PATHS=('crates/loomward-operations/','crates/loomward-windows/','crates/loomward-shell/','crates/loomward-backup/','crates/loomward-lab/','crates/loomward-service/src/copy','crates/loomward-service/src/reclaim','crates/loomward-service/src/paths.rs','crates/loomward-service/src/lab.rs','crates/loomward-service/src/backups','crates/loomward-service/src/lib.rs','crates/loomward-service/Cargo.toml')  # lib.rs holds the gate on personal copies (copy_effect_gated); Cargo.toml enables the copy code
+EFFECT_CALL=re.compile(r'\b(?:remove_file|remove_dir(?:_all)?|fs::rename|fs::copy|fs::hard_link|MoveFile\w*|DeleteFile\w*|RemoveDirectory\w*|ReplaceFile\w*|CopyFile\w*|SetFileInformationByHandle|NtSetInformationFile|SHFileOperation\w*|IFileOperation|set_len)\b')
 class Scope(NamedTuple):
-    full:bool;crates:tuple;reasons:tuple;python:tuple;native:bool;scanners:tuple
+    full:bool;crates:tuple;reasons:tuple;python:tuple;native:bool;scanners:tuple;changed:tuple=();owners:tuple=();only:tuple=()  # owners: crates holding a changed file; only: (crate, test names) when just its tree-scanning tests are needed
 def norm_ref(text):
     return re.sub(r'^(?:\.{1,2}/|/)+','',text.replace('\\','/'))
 def scan_sources(texts):
-    """Return (path-like string literals, reads the workspace tree, shells out to Python) for one crate's .rs texts.
+    """Return (path-like string literals, tests that read the workspace tree, shells out to Python) for one crate's .rs texts.
+    The middle value is a tuple of test names, or True when some tree read is not inside a #[test] function.
     ponytail: a text heuristic, not a Rust parser; a path built at run time from pieces that
     are not literals is invisible to it. Hosted CI runs the whole workspace and is the backstop."""
-    lits=set();scans=False;py=False
+    lits=set();scans=();py=False
     for text in texts:
         for raw in STRING.findall(text):
             ref=norm_ref(raw)
             if len(ref)>2 and ' ' not in ref and ('/' in ref or '.' in ref):lits.add(ref)
-        scans=scans or ('read_dir' in text and bool(TREE_SCAN.search(text)))
+        if 'read_dir' in text and TREE_SCAN.search(text):scans=merge_scans(scans,scanning_tests(text))
         py=py or bool(PY_CALL.search(text))
     return lits,scans,py
+def scanning_tests(text):
+    """Names of the #[test] functions that read the workspace tree, or True when that happens outside one."""
+    found=[];rest=text
+    for m in TEST_FN.finditer(text):
+        if TREE_SCAN.search(m.group(0)):found.append(m.group('name'));rest=rest.replace(m.group(0),'')
+    return True if TREE_SCAN.search(rest) else tuple(found)
+def merge_scans(a,b):
+    return True if a is True or b is True else a+b
 def names(lits,path):
     """True when a literal from a crate can be the file or a directory holding it."""
     return any(path==l or ('/' in l and (path.endswith('/'+l) or path.startswith(l.rstrip('/')+'/'))) for l in lits)
-def select_scope(changed,packages,workspace_root,reads):
+def effect_path(path,text):
+    """True when a changed Rust file can move or delete files. text is None for a file that is gone: that counts."""
+    if path.startswith(EFFECT_PATHS):return True
+    if not path.startswith('crates/') or not path.endswith('.rs') or '/tests/' in path or path.endswith('tests.rs'):return False
+    return text is None or bool(EFFECT_CALL.search(text))
+def select_scope(changed,packages,workspace_root,reads,effects=()):
     """Map changed repo-relative files to workspace crates and close over dependents.
+
+    A dependent is affected through normal and build dependencies at any depth. A dev-dependency reaches
+    only the crate that declares it: its tests use the changed crate, its own dependents never link it.
+    effects: the changed files that can move or delete files; any of them selects the whole workspace.
 
     Only a crate that owns a changed file has its dependents added: a crate that merely reads
     the file from disk (readers, tree scanners) sees the change itself, and its dependents do not.
@@ -63,10 +90,10 @@ def select_scope(changed,packages,workspace_root,reads):
     packages: `cargo metadata --no-deps` packages; reads: {crate: scan_sources(...)}."""
     root=PurePath(workspace_root)
     dirs={PurePath(p['manifest_path']).parent.relative_to(root).as_posix():p['name'] for p in packages}
-    members=set(dirs.values());rdeps={n:set() for n in members}
+    members=set(dirs.values());rdeps={n:set() for n in members};testers={n:set() for n in members}
     for p in packages:
         for d in p['dependencies']:
-            if d.get('path') and d['name'] in members:rdeps[d['name']].add(p['name'])
+            if d.get('path') and d['name'] in members:(testers if d.get('kind')=='dev' else rdeps)[d['name']].add(p['name'])
     scanners=tuple(sorted(n for n,r in reads.items() if r[1]));pyrunners=sorted(n for n,r in reads.items() if r[2])
     seeds=set();extra=set();why=[];full=[];python=[];native=False;rust_text=False
     for f in (c.replace('\\','/') for c in changed):
@@ -75,21 +102,25 @@ def select_scope(changed,packages,workspace_root,reads):
         rust_text=rust_text or f.endswith(('.rs','Cargo.toml'))
         owner=next((dirs[d] for d in sorted(dirs,key=len,reverse=True) if f.startswith(d+'/')),None)
         readers=sorted(n for n,r in reads.items() if n!=owner and names(r[0],f))+(pyrunners if f.startswith('python/') else [])
+        if f in effects:full.append(f'{f}: can move or delete files')
         if owner:seeds.add(owner);why.append(f'{f} -> crate {owner}')
         elif f.startswith('crates/'):full.append(f'{f}: inside crates/ but in no workspace member')
         elif f in FALLBACK_FILES or f.startswith(FALLBACK_DIRS) or f.startswith('rust-toolchain'):full.append(f'{f}: shared build or data input')
         elif readers:why.append(f'{f} -> read by crate {", ".join(readers)}')
-        elif f.startswith(INERT_DIRS) or '/' not in f:why.append(f'{f} -> no crate reads it')
+        elif f.startswith(INERT_DIRS) or f in INERT_FILES or ('/' not in f and f.endswith('.md')):why.append(f'{f} -> no crate reads it')
         else:full.append(f'{f}: cannot attribute this path to a crate')
         if owner and readers:why.append(f'{f} -> also read by crate {", ".join(readers)}')
         extra.update(readers)
     if scanners and (seeds or extra or rust_text):
-        extra.update(scanners);why.append('tree-scanning crate(s) always join a Rust change: '+', '.join(scanners))
-    todo=list(seeds)
+        why.append('tree-scanning tests always join a Rust change: '+', '.join(scanners))
+    owners=tuple(sorted(seeds));todo=list(seeds)
     while todo:
         for dep in rdeps[todo.pop()]:
             if dep not in seeds:seeds.add(dep);todo.append(dep)
-    return Scope(bool(full),tuple(sorted(members if full else seeds|extra)),tuple(full+why),tuple(python),native,scanners)
+    for crate in seeds:extra|=testers[crate]
+    joined=set(scanners) if scanners and (seeds or extra or rust_text) else set()
+    only=() if full else tuple((c,reads[c][1]) for c in sorted(joined-seeds-extra) if reads[c][1] is not True)
+    return Scope(bool(full),tuple(sorted(members if full else seeds|extra|joined)),tuple(full+why),tuple(python),native,scanners,tuple(changed),owners,only)
 def gather_scope(base,run=subprocess.run,root=ROOT):
     """Real I/O for --changed: returns (Scope, None) or (None, why the scope could not be computed)."""
     def out(cmd):
@@ -102,9 +133,15 @@ def gather_scope(base,run=subprocess.run,root=ROOT):
         meta=json.loads(out(['cargo','metadata','--no-deps','--format-version','1']))
         reads={}
         for p in meta['packages']:
-            texts=[f.read_text(encoding='utf-8',errors='replace') for f in Path(p['manifest_path']).parent.rglob('*.rs') if 'target' not in f.parts]
+            d=Path(p['manifest_path']).parent
+            texts=[f.read_text(encoding='utf-8',errors='replace') for f in d.rglob('*.rs') if 'target' not in f.relative_to(d).parts]
             reads[p['name']]=scan_sources(texts)
-        return select_scope(sorted(f for f in files if f),meta['packages'],meta['workspace_root'],reads),None
+        files=sorted(f for f in files if f)
+        def text(f):
+            try:return (Path(root)/f).read_text(encoding='utf-8',errors='replace')
+            except OSError:return None
+        effects={f for f in files if effect_path(f,text(f) if f.endswith('.rs') else '')}
+        return select_scope(files,meta['packages'],meta['workspace_root'],reads,effects),None
     except (RuntimeError,OSError,ValueError,KeyError) as e:return None,str(e)
 def scope_summary(scope,base,why=None):
     """Lines that state exactly what a --changed run covered; a selection is never called the workspace."""
@@ -113,7 +150,7 @@ def scope_summary(scope,base,why=None):
     python='Python suite: '+(f'ran (Python input changed: {", ".join(scope.python[:3])}{", ..." if len(scope.python)>3 else ""})' if scope.python else 'not run (no changed file is a Python input)')
     if scope.full:lines.append('SCOPE Rust: full workspace (fallback above); '+python)
     else:
-        lines.append(f'SCOPE Rust: selected crates only ({", ".join(scope.crates) or "none"}); hosted CI runs the whole workspace. Only cargo fmt covered the whole workspace. '+python)
+        lines.append(f'SCOPE Rust: selected crates only ({", ".join(scope.crates) or "none"}); hosted CI runs every job the change can affect. '+python)
     if scope.native:lines.append('native/ changed; native was not run (excluded from the workspace)')
     return lines
 def playwright_gap():
@@ -142,7 +179,7 @@ def run_app(legs,run,env):
     return True
 def main(argv=None,*,which=shutil.which,run=subprocess.run,isdir=os.path.isdir,e2e_gap=playwright_gap,scope_for=gather_scope):
     p=argparse.ArgumentParser();p.add_argument('--require-native',action='store_true');p.add_argument('--app',action='store_true',help='require Svelte app checks, build and Playwright e2e; exit 2 if unverified')
-    p.add_argument('--changed',nargs='?',const='origin/main',metavar='BASE',help='local loop: only the crates BASE...HEAD (default origin/main) can affect; hosted CI runs the whole workspace');a=p.parse_args(argv)
+    p.add_argument('--changed',nargs='?',const='origin/main',metavar='BASE',help='local loop: only the crates BASE...HEAD (default origin/main) can affect; hosted CI on main runs the whole workspace');a=p.parse_args(argv)
     env=dict(os.environ,PYTHONPATH=str(ROOT/'python'));failed=False
     commands=[('Python suite',[sys.executable,'-m','unittest','discover','-s','tests'])]
     scope=why=None;summary=[]
@@ -150,20 +187,30 @@ def main(argv=None,*,which=shutil.which,run=subprocess.run,isdir=os.path.isdir,e
         scope,why=scope_for(a.changed);summary=scope_summary(scope,a.changed,why)
         for line in summary:print(line,flush=True)
     if scope and not scope.python:commands=[]
+    loop_env=rust_tests.build_env(env)
     if which('cargo'):
-        if scope and not scope.full:
-            pkgs=[x for c in scope.crates for x in ('-p',c)]
+        if a.changed:
+            crates=() if scope is None or scope.full else scope.crates
+            only=dict(scope.only) if scope else {}
+            chosen=[f'{c}:{",".join(only[c])}' if c in only else c for c in crates]
+            first=[f'--first={",".join(scope.owners)}'] if scope and scope.owners else []
             commands.append(('Rust format (whole workspace)',['cargo','fmt','--all','--','--check']))
-            if pkgs:commands.extend([('Rust unit tests (selected crates)',['cargo','test',*pkgs,'--no-fail-fast']),('Rust lint (selected crates)',['cargo','clippy',*pkgs,'--all-targets','--','-D','warnings'])])
+            if scope is None or scope.full or crates:commands.extend([
+                ('Rust lint (whole workspace)',['cargo','clippy','--locked','--workspace','--all-targets','--all-features','--','-D','warnings']),
+                ('Rust unit tests ('+(f'{len(crates)} selected crates' if crates else 'whole workspace')+')',[sys.executable,'scripts/rust_tests.py',*first,*chosen])])
         else:commands.extend([('Rust format',['cargo','fmt','--all','--','--check']),('Rust unit tests',['cargo','test','--workspace','--no-fail-fast']),('Rust lint',['cargo','clippy','--workspace','--all-targets','--','-D','warnings'])])
     else:
         print('UNVERIFIED Rust: cargo is missing; no native success is claimed',flush=True)
         failed=a.require_native
     legs,notes=app_legs(ROOT,which,isdir,e2e_gap) if a.app else ([],[])
+    if not a.app and a.changed and (scope is None or any(f.startswith(('app/','contracts/')) for f in scope.changed)):
+        legs,notes=app_legs(ROOT,which,isdir,lambda:'not part of --changed')
+        legs=legs[:2]  # check and unit tests; the build and the browser tests are hosted CI's
+        if legs:notes=[]
     for line in notes:print(line,flush=True)
     for name,command in commands:
         print('\nRUN '+name,flush=True)
-        result=run(command,cwd=ROOT,env=env,check=False)
+        result=run(command,cwd=ROOT,env=loop_env if a.changed else env,check=False)
         if result.returncode:failed=True;print('FAIL '+name,flush=True)
         else:print('PASS '+name,flush=True)
     if not run_app(legs,run,env):failed=True

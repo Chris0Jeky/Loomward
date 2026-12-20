@@ -1777,5 +1777,211 @@
       "LW-041"
     ],
     "body_file": "backlog/issues/LW-146.md"
+  },
+  {
+    "id": "LW-147",
+    "title": "[LW-147] Preview copy time, small-file cost and slow destinations in archive plans",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "in_progress",
+    "depends_on": [
+      "LW-136"
+    ],
+    "body_file": "backlog/issues/LW-147.md"
+  },
+  {
+    "id": "LW-148",
+    "title": "[LW-148] Usage evidence from an application's own records, with honest coverage",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-138",
+      "LW-028"
+    ],
+    "body_file": "backlog/issues/LW-148.md"
+  },
+  {
+    "id": "LW-149",
+    "title": "[LW-149] File-level placement through application-aware path adapters",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-083"
+    ],
+    "body_file": "backlog/issues/LW-149.md"
+  },
+  {
+    "id": "LW-150",
+    "title": "[LW-150] Consumer-aware readiness before a move",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-149"
+    ],
+    "body_file": "backlog/issues/LW-150.md"
+  },
+  {
+    "id": "LW-151",
+    "title": "[LW-151] Move transaction: retirement with not-before, holds, unchanged source and a way back",
+    "milestone": "M4",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-042",
+      "LW-135",
+      "LW-152"
+    ],
+    "body_file": "backlog/issues/LW-151.md"
+  },
+  {
+    "id": "LW-152",
+    "title": "[LW-152] Restore dry run from an archive manifest",
+    "milestone": "M3",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-136"
+    ],
+    "body_file": "backlog/issues/LW-152.md"
+  },
+  {
+    "id": "LW-153",
+    "title": "[LW-153] Plain-language grouped decisions over an archive plan",
+    "milestone": "M3",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-148"
+    ],
+    "body_file": "backlog/issues/LW-153.md"
+  },
+  {
+    "id": "LW-154",
+    "title": "[LW-154] Volume reservations visible to plans",
+    "milestone": "M4",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-078"
+    ],
+    "body_file": "backlog/issues/LW-154.md"
+  },
+  {
+    "id": "LW-155",
+    "title": "[LW-155] Compute reclaim advice outside the interactive read",
+    "milestone": "M5",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-131"
+    ],
+    "body_file": "backlog/issues/LW-155.md"
+  },
+  {
+    "id": "LW-156",
+    "title": "[LW-156] Recognise game-engine, launcher and virtual-machine stores",
+    "milestone": "M5",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-155"
+    ],
+    "body_file": "backlog/issues/LW-156.md"
+  },
+  {
+    "id": "LW-157",
+    "title": "[LW-157] Show what links into a folder and where moved folders went",
+    "milestone": "M4",
+    "priority": "P0",
+    "status": "planned",
+    "depends_on": [
+      "LW-003",
+      "LW-004"
+    ],
+    "body_file": "backlog/issues/LW-157.md"
+  },
+  {
+    "id": "LW-158",
+    "title": "[LW-158] Find the large duplicates, across roots and drives",
+    "milestone": "M2",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-012"
+    ],
+    "body_file": "backlog/issues/LW-158.md"
+  },
+  {
+    "id": "LW-159",
+    "title": "[LW-159] Keep size history so growth has a name",
+    "milestone": "M6",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-121"
+    ],
+    "body_file": "backlog/issues/LW-159.md"
+  },
+  {
+    "id": "LW-160",
+    "title": "[LW-160] Worktree evidence: merged, pushed, dirty and linked",
+    "milestone": "M2I",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-076",
+      "LW-157"
+    ],
+    "body_file": "backlog/issues/LW-160.md"
+  },
+  {
+    "id": "LW-161",
+    "title": "[LW-161] Name the leftovers: crash dumps, stalled downloads, runaway logs and leaked temp families",
+    "milestone": "M5",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-155"
+    ],
+    "body_file": "backlog/issues/LW-161.md"
+  },
+  {
+    "id": "LW-162",
+    "title": "[LW-162] Account for space Windows holds",
+    "milestone": "M5",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-131"
+    ],
+    "body_file": "backlog/issues/LW-162.md"
+  },
+  {
+    "id": "LW-163",
+    "title": "[LW-163] Refusals name the limit and the way forward",
+    "milestone": "M2",
+    "priority": "P2",
+    "status": "planned",
+    "depends_on": [
+      "LW-016"
+    ],
+    "body_file": "backlog/issues/LW-163.md"
+  },
+  {
+    "id": "LW-164",
+    "title": "[LW-164] Link-aware sizes in archive previews",
+    "milestone": "M3",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-147",
+      "LW-009"
+    ],
+    "body_file": "backlog/issues/LW-164.md"
   }
 ]

@@ -22,7 +22,11 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
             } else {
                 50_000
             };
-            let scan = loomward_core::inventory::scan(Path::new(&args[1]), limit, 64)?;
+            // Native opens refuse an elevated token, so skip the probe once rather than per file.
+            let probe: Option<loomward_core::inventory::Probe<'_>> =
+                (!elevated()).then_some(&windows_probe);
+            let scan =
+                loomward_core::inventory::scan_with_probe(Path::new(&args[1]), limit, 64, probe)?;
             Ok(if cmd == "scan" { scan } else { summarise(scan) })
         }
         Some("plan") if args.len() == 2 => {
@@ -40,6 +44,40 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
         _ => Err(USAGE.into()),
     }
 }
+/// Windows allocation and hard-link identity, one metadata-only open per file (no content read,
+/// reparse entries not followed). Unknown (`None`) elsewhere, when elevated, or on any error.
+fn windows_probe(path: &Path) -> Option<loomward_core::inventory::Observed> {
+    let seen = loomward_windows::identity::observe_entry(path).ok()?;
+    // Only a 128-bit file ID is trusted to identify one object; a legacy 64-bit index (some
+    // network shares) may collide, so those names stay "link identity unknown".
+    let full_id = matches!(
+        seen.object.quality,
+        loomward_windows::identity::IdentityQuality::FileId128
+    );
+    let key = seen.object.file_id.iter().fold(
+        format!("{}:", seen.object.volume_serial),
+        |mut out, byte| {
+            out.push_str(&format!("{byte:02x}"));
+            out
+        },
+    );
+    Some(loomward_core::inventory::Observed {
+        allocated: seen.allocation.parse().ok(),
+        link_count: Some(u64::from(seen.link_count)),
+        object_key: full_id.then_some(key),
+    })
+}
+
+#[cfg(windows)]
+fn elevated() -> bool {
+    loomward_windows::enumerate::running_elevated()
+}
+
+#[cfg(not(windows))]
+fn elevated() -> bool {
+    false
+}
+
 /// Aggregates only: drops every per-file entry (names, paths, extensions) and keeps the totals,
 /// coverage and the newest modification time, so a folder can be sized without a listing leaving
 /// the process (sizes and dates only, e.g. for an owner's personal folders).
@@ -147,6 +185,29 @@ mod tests {
         assert!(receipt(vec![b' '; 64 * 1024 + 1].as_slice())
             .unwrap_err()
             .contains("64 KiB"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_scan_counts_a_hard_link_once_and_knows_allocation() {
+        // Hosted Windows runners are elevated; the metadata open refuses elevation by design.
+        if loomward_windows::enumerate::running_elevated() {
+            return;
+        }
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("build.pak"), vec![7_u8; 5000]).unwrap();
+        std::fs::hard_link(t.path().join("build.pak"), t.path().join("copy.pak")).unwrap();
+        std::fs::write(t.path().join("single.txt"), b"abc").unwrap();
+        let root = t.path().to_string_lossy().to_string();
+        let s = execute(&["scan-summary".into(), root]).unwrap();
+        let sum = &s["summary"];
+        assert_eq!(sum["logical_bytes"], 10_003);
+        assert_eq!(sum["unique_logical_bytes"], 5003);
+        assert_eq!(sum["hardlink_extra_logical_bytes"], 5000);
+        assert_eq!(sum["hardlinked_file_count"], 2);
+        assert_eq!(sum["link_identity_unknown_count"], 0);
+        assert_eq!(sum["allocated_unknown_count"], 0);
+        assert!(sum["unique_allocated_bytes_known_sum"].as_u64().unwrap() > 0);
     }
 
     #[test]

@@ -5,10 +5,11 @@ import type { Palette, SliceLike } from '../../viz/types.js';
 const RINGS = 4;
 
 function makeCtx() {
-  const arcs: number[] = [];
+  const arcs: number[] = [], texts: string[] = [];
   const noop = () => {};
   return {
     arcs,
+    texts,
     arc: (_x: number, _y: number, r: number) => { arcs.push(r); },
     beginPath: noop,
     moveTo: noop,
@@ -23,7 +24,7 @@ function makeCtx() {
     translate: noop,
     rotate: noop,
     drawImage: noop,
-    fillText: noop,
+    fillText: (t: string) => { texts.push(t); },
     setTransform: noop,
     setLineDash: noop,
     measureText: () => ({ width: 10 }),
@@ -55,7 +56,7 @@ const slice: SliceLike = {
   }],
 };
 
-function drawAtSize(width: number, height: number): number[] {
+function draw(width: number, height: number, shown: SliceLike = slice): { arcs: number[]; texts: string[] } {
   vi.stubGlobal('window', { devicePixelRatio: 1 });
   vi.stubGlobal('requestAnimationFrame', () => 0);
   vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -81,12 +82,12 @@ function drawAtSize(width: number, height: number): number[] {
   });
   const sb = createSunburst(canvas as unknown as HTMLCanvasElement, { palette, rings: RINGS });
   try {
-    sb.setSlice(slice);
+    sb.setSlice(shown);
     bounds.width = width;
     bounds.height = height;
     sb.resize();
     sb.renderFrame();
-    return main.arcs;
+    return main;
   } finally {
     sb.destroy();
   }
@@ -100,9 +101,16 @@ describe('sunburst resize geometry', () => {
     { width: 100, height: 100, centre: 31, tracks: [34.5, 36, 37.5, 39] },
     { width: 400, height: 500, centre: 36.84, tracks: [70.38, 101.92, 133.46, 165] },
   ])('paints the centre and ring tracks after resizing to $width by $height', ({ width, height, centre, tracks }) => {
-    const arcs = drawAtSize(width, height);
+    const { arcs } = draw(width, height);
     for (const radius of [centre, ...tracks]) {
       expect(arcs).toContainEqual(expect.closeTo(radius, 8));
     }
   });
+});
+
+// #1159: the centre names the anchor's size; null is "not established", never 0.
+it('writes "size unknown" at the centre when the anchor has no established totals', () => {
+  const unread = { ...slice.nodes[0]!, coverage: 'partial', size_bytes: null, logical_bytes: null, allocated_bytes: null, files: null, dirs: null, child_count: null };
+  expect(draw(200, 200, { ...slice, nodes: [unread] }).texts).toContain('size unknown');
+  expect(draw(200, 200).texts).not.toContain('size unknown');
 });

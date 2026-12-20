@@ -23,12 +23,12 @@
  * @property {string} kind             'atlas' | 'volume' | 'root' | 'dir' | 'file' | 'other'
  * @property {string} name
  * @property {number} depth
- * @property {string} size_bytes       exact decimal string under the slice's basis
+ * @property {string | null} size_bytes       exact decimal string under the slice's basis; null = not established, never 0
  * @property {number} size_unknown_files
- * @property {string} logical_bytes
+ * @property {string | null} logical_bytes
  * @property {string | null} allocated_bytes
- * @property {number} files
- * @property {number} dirs
+ * @property {number | null} files       null = not established
+ * @property {number | null} dirs
  * @property {number | null} child_count
  * @property {number | null} folded_count
  * @property {string} coverage

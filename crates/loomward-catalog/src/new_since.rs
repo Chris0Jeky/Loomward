@@ -271,7 +271,7 @@ fn read(conn: &Connection, root: i64, baseline: Option<i64>, cap: usize) -> Resu
     for id in tops {
         let key = NodeKey::Dir(id);
         let row = query::get(conn, key)?;
-        let known = row.state != "unknown";
+        let known = row.totals_known();
         out.largest_folders.push(NewFolder {
             node: key,
             path: path(conn, key)?,

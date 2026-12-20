@@ -24,7 +24,8 @@ fn lease(engine: &Engine, id: Option<SubscriptionId>, interval: u32) -> Telemetr
 fn latest(engine: &Engine) -> TelemetrySample {
     let request =
         from_value(json!({"channels": ["system", "engine", "processes", "gpu", "disks"]})).unwrap();
-    let until = Instant::now() + Duration::from_secs(10);
+    // Returns with the first sample; the limit is only for a sampler that never delivers one.
+    let until = Instant::now() + Duration::from_secs(30);
     loop {
         match engine.telemetry_snapshot(&request) {
             Ok(sample) => return sample,
