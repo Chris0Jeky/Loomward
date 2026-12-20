@@ -1,0 +1,332 @@
+//! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
+//! orphaned, locked, ignored, linked, nested and filtered worktrees.
+use loomward_worktrees::{assess_repo, recheck, Options, RepoReport, Verdict, Worktree};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+fn sh(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+        .args(args)
+        .env("GIT_AUTHOR_NAME", "fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+struct Lab {
+    _tmp: tempfile::TempDir,
+    root: PathBuf,
+    primary: PathBuf,
+}
+
+impl Lab {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let origin = root.join("origin.git");
+        std::fs::create_dir(&origin).unwrap();
+        sh(&origin, &["init", "--bare", "-q"]);
+        let primary = root.join("primary");
+        sh(&root, &["clone", "-q", origin.to_str().unwrap(), "primary"]);
+        std::fs::write(primary.join("a.txt"), "a\n").unwrap();
+        std::fs::write(primary.join(".gitignore"), "node_modules/\n.env\nlink\n").unwrap();
+        sh(&primary, &["add", "."]);
+        sh(&primary, &["commit", "-q", "-m", "base"]);
+        sh(&primary, &["push", "-q", "origin", "main"]);
+        sh(&primary, &["remote", "set-head", "origin", "main"]);
+        Self {
+            _tmp: tmp,
+            root,
+            primary,
+        }
+    }
+
+    /// A worktree on a new branch at origin/main (pushed by construction).
+    fn add(&self, name: &str) -> PathBuf {
+        let path = self.root.join(name);
+        sh(
+            &self.primary,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                path.to_str().unwrap(),
+                "origin/main",
+            ],
+        );
+        path
+    }
+
+    fn report(&self, options: Options) -> RepoReport {
+        let r = assess_repo(&self.primary, options, SystemTime::now());
+        assert!(r.error.is_none(), "{:?}", r.error);
+        r
+    }
+
+    fn find(&self, report: &RepoReport, path: &Path) -> Worktree {
+        let want = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+        report
+            .worktrees
+            .iter()
+            .find(|w| {
+                std::fs::canonicalize(&w.path).unwrap_or(PathBuf::from(&w.path)) == want
+                    || w.path
+                        .ends_with(path.file_name().unwrap().to_str().unwrap())
+            })
+            .cloned()
+            .unwrap_or_else(|| panic!("{path:?} not listed"))
+    }
+}
+
+fn now_ok() -> Options {
+    Options {
+        idle_days: 0.0,
+        ..Options::default()
+    }
+}
+
+#[test]
+fn clean_pushed_idle_worktree_is_a_candidate_with_a_plain_remove() {
+    let lab = Lab::new();
+    let wt = lab.add("done");
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    assert_eq!(w.pushed, Some(true));
+    assert_eq!(w.merged_into_default, Some(true));
+    assert_eq!(w.dirty, Some(false));
+    let step = w.owner_step.unwrap();
+    assert!(
+        step.contains("worktree remove") && !step.contains("--force"),
+        "{step}"
+    );
+    assert!(!step.contains("branch"), "never deletes a branch: {step}");
+}
+
+#[test]
+fn the_primary_is_never_a_candidate() {
+    let lab = Lab::new();
+    let r = lab.report(now_ok());
+    assert!(r.worktrees[0].primary);
+    assert_eq!(r.worktrees[0].verdict, Verdict::Keep);
+}
+
+#[test]
+fn unpushed_commits_keep_it() {
+    let lab = Lab::new();
+    let wt = lab.add("local");
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    sh(&wt, &["add", "b.txt"]);
+    sh(&wt, &["commit", "-q", "-m", "local only"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.pushed, Some(false));
+    assert_eq!(w.verdict, Verdict::Keep);
+}
+
+#[test]
+fn untracked_or_modified_files_keep_it() {
+    let lab = Lab::new();
+    let wt = lab.add("dirty");
+    std::fs::write(wt.join("notes.md"), "unsaved thought\n").unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.dirty, Some(true));
+    assert_eq!(w.dirty_sample, vec!["notes.md".to_string()]);
+    assert_eq!(w.verdict, Verdict::Keep);
+}
+
+#[test]
+fn detached_pushed_head_is_assessed_like_a_branch() {
+    let lab = Lab::new();
+    let path = lab.root.join("detached");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            path.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let w = lab.find(&lab.report(now_ok()), &path);
+    assert!(w.branch.is_none());
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+}
+
+#[test]
+fn locked_worktrees_are_kept() {
+    let lab = Lab::new();
+    let wt = lab.add("leased");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "lock",
+            "--reason",
+            "agent lease",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Keep);
+    assert!(w.reasons.iter().any(|r| r.contains("agent lease")));
+}
+
+#[test]
+fn an_orphaned_worktree_is_reported_not_offered() {
+    let lab = Lab::new();
+    let wt = lab.add("gone");
+    std::fs::remove_dir_all(&wt).unwrap();
+    let r = lab.report(now_ok());
+    let w = r
+        .worktrees
+        .iter()
+        .find(|w| w.path.ends_with("gone"))
+        .unwrap();
+    assert!(w.orphaned);
+    assert_eq!(w.verdict, Verdict::Review);
+    assert!(w.owner_step.is_none());
+}
+
+#[test]
+fn recent_activity_keeps_it() {
+    let lab = Lab::new();
+    let wt = lab.add("busy");
+    let w = lab.find(&lab.report(Options::default()), &wt);
+    assert_eq!(w.verdict, Verdict::Keep);
+    assert!(w.reasons.iter().any(|r| r.contains("in use")));
+}
+
+#[test]
+fn caches_pass_but_other_ignored_files_need_review() {
+    let lab = Lab::new();
+    let wt = lab.add("ignored");
+    std::fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
+    std::fs::write(wt.join("node_modules/pkg/index.js"), "x").unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.ignored_caches, vec!["node_modules/".to_string()]);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+
+    std::fs::write(wt.join(".env"), "TOKEN=synthetic\n").unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.ignored_other, vec![".env".to_string()]);
+    assert_eq!(w.verdict, Verdict::Review);
+    assert!(w.owner_step.is_none());
+}
+
+#[test]
+fn a_checkout_hidden_in_a_cache_keeps_it() {
+    // The reaper's review finding: another repository's work inside an ignored cache was deleted with it.
+    let lab = Lab::new();
+    let wt = lab.add("outer");
+    let inner = wt.join("node_modules/inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    sh(&inner, &["init", "-q"]);
+    std::fs::write(inner.join("work.txt"), "someone else's\n").unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.nested_checkouts, vec!["node_modules/inner".to_string()]);
+    assert_eq!(w.verdict, Verdict::Keep);
+}
+
+#[test]
+fn links_inside_need_review() {
+    let lab = Lab::new();
+    let wt = lab.add("linked");
+    let target = lab.root.join("outside");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("precious.txt"), "do not delete\n").unwrap();
+    let made = if cfg!(windows) {
+        Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(wt.join("link"))
+            .arg(&target)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    } else {
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, wt.join("link")).is_ok()
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    assert!(made, "could not make the fixture link");
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.links_inside, vec!["link".to_string()]);
+    assert_eq!(w.verdict, Verdict::Review);
+    assert!(target.join("precious.txt").exists());
+}
+
+#[test]
+fn a_configured_filter_means_status_never_runs() {
+    let lab = Lab::new();
+    let wt = lab.add("filtered");
+    let marker = lab.root.join("filter-ran");
+    // If status ever ran this clean filter, the marker would appear.
+    sh(
+        &lab.primary,
+        &[
+            "config",
+            "filter.spy.clean",
+            &format!("sh -c 'touch \"{}\"; cat'", marker.display()),
+        ],
+    );
+    std::fs::write(wt.join(".gitattributes"), "*.txt filter=spy\n").unwrap();
+    std::fs::write(wt.join("a.txt"), "b\n").unwrap(); // same size, new content: status must hash it
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.dirty, None);
+    assert_eq!(w.verdict, Verdict::Unknown);
+    assert!(!marker.exists(), "the report ran a configured filter");
+    // Control: an ordinary status does run it, so the absence above is the guard's doing.
+    sh(&wt, &["status", "--porcelain"]);
+    assert!(
+        marker.exists(),
+        "fixture filter never runs; the test proves nothing"
+    );
+}
+
+#[test]
+fn recheck_re_proves_one_worktree_and_sees_new_work() {
+    let lab = Lab::new();
+    let wt = lab.add("again");
+    assert_eq!(
+        recheck(&wt, now_ok()).unwrap().verdict,
+        Verdict::RetireCandidate
+    );
+    std::fs::write(wt.join("late.txt"), "written after the report\n").unwrap();
+    assert_eq!(recheck(&wt, now_ok()).unwrap().verdict, Verdict::Keep);
+    assert!(recheck(&lab.root.join("nowhere"), now_ok()).is_err());
+}
+
+#[test]
+fn reporting_changes_nothing() {
+    let lab = Lab::new();
+    let wt = lab.add("untouched");
+    std::fs::write(wt.join("a.txt"), "edited\n").unwrap();
+    let gitdir = PathBuf::from(sh(&wt, &["rev-parse", "--absolute-git-dir"]).trim());
+    let index = std::fs::read(gitdir.join("index")).unwrap();
+    let list = sh(&lab.primary, &["worktree", "list", "--porcelain"]);
+    let branches = sh(&lab.primary, &["branch", "-a"]);
+    lab.report(now_ok());
+    assert_eq!(std::fs::read(gitdir.join("index")).unwrap(), index);
+    assert_eq!(sh(&lab.primary, &["worktree", "list", "--porcelain"]), list);
+    assert_eq!(sh(&lab.primary, &["branch", "-a"]), branches);
+    assert!(wt.join("a.txt").exists());
+}

@@ -1,0 +1,747 @@
+//! Worktree retirement evidence (LW-160, docs/56): which linked Git worktrees of a repository the owner
+//! could retire with a plain `git worktree remove`, and why every other one stays.
+//!
+//! Report first and read-only. Loomward never removes, moves, prunes or locks a worktree, never deletes a
+//! branch, a folder or a remote ref, and never fetches (invariants 1 and 2). It names the owner's command and
+//! re-proves one worktree on demand (`recheck`) right before the owner runs it, the one idea of the retired
+//! estate reaper (claude-config#1552) that matters most: what was true at report time is not proof later.
+//!
+//! Git runs only as read commands that run no hook, filter or configured command: system and global config are
+//! not loaded, optional locks are off (so `status` never rewrites the index), fsmonitor and hooks are off, and
+//! `status` is skipped (dirty state `unknown`) when the repository's own config names a filter driver or an
+//! fsmonitor. Anything unreadable is `unknown`, and no worktree is ever called safe.
+#![forbid(unsafe_code)]
+
+use serde::Serialize;
+use std::ffi::OsStr;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime};
+
+pub const SCHEMA: &str = "loomward.worktrees/1";
+/// The estate reaper's floor (claude-config#1522): a worktree touched in the last three days may be in use.
+pub const DEFAULT_IDLE_DAYS: f64 = 3.0;
+/// Entries visited per worktree when looking for links and nested checkouts; more is `unknown`, not clean.
+pub const DEFAULT_WALK_BUDGET: usize = 200_000;
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+const LIST_CAP: usize = 25;
+/// A real directory with one of these names is regenerable build or dependency output.
+const CACHE_NAMES: [&str; 2] = ["node_modules", "__pycache__"];
+/// A cache only with a marker inside: `pyvenv.cfg` or a signed `CACHEDIR.TAG`.
+const MARKED_CACHE_NAMES: [&str; 4] = [".venv", "target", "dist", "build"];
+const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    pub idle_days: f64,
+    pub walk_budget: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            idle_days: DEFAULT_IDLE_DAYS,
+            walk_budget: DEFAULT_WALK_BUDGET,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// Every check passed: the owner may retire it with the named command, after a fresh `recheck`.
+    RetireCandidate,
+    /// Something here would be lost or is in use: leave it.
+    Keep,
+    /// Nothing would be lost through Git, but a person should look first (ignored files, links, submodules).
+    Review,
+    /// A check could not be read; never treated as clean.
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Worktree {
+    pub path: String,
+    pub primary: bool,
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub locked: Option<String>,
+    pub orphaned: bool,
+    /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD` and its root folder changed.
+    pub idle_days: Option<f64>,
+    /// HEAD is reachable from a remote-tracking ref, as of the last fetch.
+    pub pushed: Option<bool>,
+    /// HEAD is reachable from `refs/remotes/origin/HEAD`, as of the last fetch.
+    pub merged_into_default: Option<bool>,
+    /// Modified, staged or untracked entries (`git worktree remove` refuses these).
+    pub dirty: Option<bool>,
+    pub dirty_sample: Vec<String>,
+    /// Ignored directories recognised as regenerable caches.
+    pub ignored_caches: Vec<String>,
+    /// Other ignored entries: `git worktree remove` deletes them without asking.
+    pub ignored_other: Vec<String>,
+    /// Symbolic links and junctions inside: on Windows a removal can delete through a junction.
+    pub links_inside: Vec<String>,
+    /// Folders inside holding their own `.git`: another repository's or worktree's work.
+    pub nested_checkouts: Vec<String>,
+    pub verdict: Verdict,
+    pub reasons: Vec<String>,
+    /// The owner's command, only for a retire candidate. Plain remove: no `--force`, branch kept.
+    pub owner_step: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RepoReport {
+    pub repo: String,
+    pub default_ref: Option<String>,
+    /// Modification time of `FETCH_HEAD` (seconds since the epoch): "pushed" is as of this fetch.
+    pub last_fetch_epoch: Option<u64>,
+    pub worktrees: Vec<Worktree>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub schema: &'static str,
+    pub idle_days: f64,
+    pub repos: Vec<RepoReport>,
+    pub totals: Totals,
+    pub note: &'static str,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Totals {
+    pub linked: usize,
+    pub retire_candidate: usize,
+    pub keep: usize,
+    pub review: usize,
+    pub unknown: usize,
+}
+
+pub const NOTE: &str = "Read-only evidence, as of the last fetch: Loomward removed nothing and fetched nothing. \
+A retire candidate is not an approval and not 'safe': run `loomward-native worktrees recheck <path>` right \
+before the owner step, close any program working inside it first, and note that `git worktree remove` also \
+deletes the worktree's ignored files. Branches, folders outside the worktree and remotes are never touched.";
+
+/// Assess every worktree of each repository (any checkout of it may be named).
+pub fn report(repos: &[PathBuf], options: Options) -> Report {
+    let now = SystemTime::now();
+    let repos: Vec<RepoReport> = repos.iter().map(|r| assess_repo(r, options, now)).collect();
+    let mut totals = Totals::default();
+    for wt in repos
+        .iter()
+        .flat_map(|r| &r.worktrees)
+        .filter(|w| !w.primary)
+    {
+        totals.linked += 1;
+        match wt.verdict {
+            Verdict::RetireCandidate => totals.retire_candidate += 1,
+            Verdict::Keep => totals.keep += 1,
+            Verdict::Review => totals.review += 1,
+            Verdict::Unknown => totals.unknown += 1,
+        }
+    }
+    Report {
+        schema: SCHEMA,
+        idle_days: options.idle_days,
+        repos,
+        totals,
+        note: NOTE,
+    }
+}
+
+/// Re-prove one worktree from scratch, right before the owner removes it.
+pub fn recheck(worktree: &Path, options: Options) -> Result<Worktree, String> {
+    let repo = assess_repo(worktree, options, SystemTime::now());
+    if let Some(error) = repo.error {
+        return Err(error);
+    }
+    let want = same_path_key(worktree);
+    repo.worktrees
+        .into_iter()
+        .find(|w| same_path_key(Path::new(&w.path)) == want)
+        .ok_or_else(|| "not a worktree of the repository it sits in".into())
+}
+
+pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport {
+    let mut out = RepoReport {
+        repo: repo.display().to_string(),
+        default_ref: None,
+        last_fetch_epoch: None,
+        worktrees: Vec::new(),
+        error: None,
+    };
+    let listing = match git(repo, &["worktree", "list", "--porcelain"]) {
+        Ok(text) => text,
+        Err(e) => {
+            out.error = Some(format!("git worktree list: {e}"));
+            return out;
+        }
+    };
+    let entries = parse_worktree_list(&listing);
+    let Some(first) = entries.first() else {
+        out.error = Some("git listed no worktrees".into());
+        return out;
+    };
+    let primary_path = first.path.clone();
+    out.repo = primary_path.clone();
+    if let Ok(common) = git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    ) {
+        out.last_fetch_epoch = mtime(&Path::new(common.trim()).join("FETCH_HEAD"))
+            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs());
+    }
+    out.default_ref = git(repo, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.bare {
+            continue;
+        }
+        out.worktrees.push(assess_worktree(
+            entry,
+            index == 0,
+            &primary_path,
+            out.default_ref.as_deref(),
+            options,
+            now,
+        ));
+    }
+    out
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ListEntry {
+    pub path: String,
+    pub head: Option<String>,
+    pub branch: Option<String>,
+    pub bare: bool,
+    pub detached: bool,
+    pub locked: Option<String>,
+    pub prunable: bool,
+}
+
+/// `git worktree list --porcelain`: blank-line separated records.
+pub fn parse_worktree_list(text: &str) -> Vec<ListEntry> {
+    let mut out = Vec::new();
+    let mut cur: Option<ListEntry> = None;
+    for line in text.lines() {
+        if let Some(path) = line.strip_prefix("worktree ") {
+            out.extend(cur.take());
+            cur = Some(ListEntry {
+                path: path.to_string(),
+                ..ListEntry::default()
+            });
+            continue;
+        }
+        let Some(e) = cur.as_mut() else { continue };
+        if let Some(h) = line.strip_prefix("HEAD ") {
+            e.head = Some(h.to_string());
+        } else if let Some(b) = line.strip_prefix("branch ") {
+            e.branch = Some(b.strip_prefix("refs/heads/").unwrap_or(b).to_string());
+        } else if line == "bare" {
+            e.bare = true;
+        } else if line == "detached" {
+            e.detached = true;
+        } else if line == "locked" || line.starts_with("locked ") {
+            e.locked = Some(line.strip_prefix("locked ").unwrap_or("").to_string());
+        } else if line == "prunable" || line.starts_with("prunable ") {
+            e.prunable = true;
+        }
+    }
+    out.extend(cur);
+    out
+}
+
+fn assess_worktree(
+    entry: &ListEntry,
+    primary: bool,
+    primary_path: &str,
+    default_ref: Option<&str>,
+    options: Options,
+    now: SystemTime,
+) -> Worktree {
+    let mut wt = Worktree {
+        path: entry.path.clone(),
+        primary,
+        branch: entry.branch.clone(),
+        head: entry.head.clone(),
+        locked: entry.locked.clone(),
+        orphaned: entry.prunable,
+        idle_days: None,
+        pushed: None,
+        merged_into_default: None,
+        dirty: None,
+        dirty_sample: Vec::new(),
+        ignored_caches: Vec::new(),
+        ignored_other: Vec::new(),
+        links_inside: Vec::new(),
+        nested_checkouts: Vec::new(),
+        verdict: Verdict::Keep,
+        reasons: Vec::new(),
+        owner_step: None,
+    };
+    if primary {
+        wt.reasons
+            .push("the primary checkout is never a candidate".into());
+        return wt;
+    }
+    let path = PathBuf::from(&entry.path);
+    if entry.prunable || !path.is_dir() {
+        wt.orphaned = true;
+        wt.verdict = Verdict::Review;
+        wt.reasons.push(
+            "orphaned: its folder is missing (perhaps on a disconnected drive); `git worktree prune --dry-run` shows what Git would forget".into(),
+        );
+        return wt;
+    }
+    let mut keep = Vec::new();
+    let mut review = Vec::new();
+    let mut unknown = Vec::new();
+    if let Some(reason) = &entry.locked {
+        keep.push(if reason.is_empty() {
+            "locked".to_string()
+        } else {
+            format!("locked: {reason}")
+        });
+    }
+
+    // Activity: the reaper's idle clock, plus the folder itself.
+    let gitdir = git(&path, &["rev-parse", "--absolute-git-dir"])
+        .ok()
+        .map(|s| PathBuf::from(s.trim()));
+    let mut stamps: Vec<SystemTime> = [mtime(&path)].into_iter().flatten().collect();
+    if let Some(g) = &gitdir {
+        stamps.extend(
+            ["HEAD", "index", "logs/HEAD"]
+                .iter()
+                .filter_map(|f| mtime(&g.join(f))),
+        );
+    }
+    wt.idle_days = stamps
+        .iter()
+        .max()
+        .map(|t| now.duration_since(*t).unwrap_or_default().as_secs_f64() / 86_400.0);
+    match wt.idle_days {
+        Some(d) if d < options.idle_days => keep.push(format!(
+            "active {d:.1} days ago (under {} days): it may be in use",
+            options.idle_days
+        )),
+        None => unknown.push("last activity unreadable".to_string()),
+        _ => {}
+    }
+
+    // Pushed and merged, from refs as of the last fetch (never fetched here).
+    match entry.head.as_deref() {
+        Some(head) if is_hex_id(head) => {
+            wt.pushed = git(
+                &path,
+                &[
+                    "for-each-ref",
+                    "--contains",
+                    head,
+                    "--format=%(refname)",
+                    "refs/remotes",
+                ],
+            )
+            .ok()
+            .map(|s| s.lines().any(|l| !l.ends_with("/HEAD")));
+            wt.merged_into_default = default_ref.and_then(|d| {
+                git_status_code(&path, &["merge-base", "--is-ancestor", head, d])
+                    .ok()
+                    .and_then(|code| match code {
+                        0 => Some(true),
+                        1 => Some(false),
+                        _ => None,
+                    })
+            });
+        }
+        _ => unknown.push("HEAD unreadable or unborn".into()),
+    }
+    match wt.pushed {
+        Some(false) => keep.push("HEAD is on no remote-tracking branch: unpushed commits".into()),
+        None => unknown.push("could not tell whether HEAD is pushed".into()),
+        Some(true) => {}
+    }
+
+    // Dirty and ignored, through one status that runs no configured command.
+    if path.join(".gitmodules").exists() {
+        review.push("holds submodules, whose contents were not inspected".into());
+    }
+    match status_blockers(&path) {
+        Some(why) => unknown.push(why),
+        None => match git_bytes(
+            &path,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--ignored=matching",
+                "--ignore-submodules=all",
+            ],
+        ) {
+            Ok(raw) => {
+                let mut dirty = Vec::new();
+                let mut fields = raw.split(|b| *b == 0);
+                while let Some(item) = fields.next() {
+                    if item.len() < 4 {
+                        continue;
+                    }
+                    let code = &item[..2];
+                    if code[0] == b'R' || code[0] == b'C' {
+                        fields.next(); // the rename's or copy's source name
+                    }
+                    let rel = String::from_utf8_lossy(&item[3..]).into_owned();
+                    if code == b"!!" {
+                        if is_cache_dir(&path.join(rel.trim_end_matches('/'))) {
+                            wt.ignored_caches.push(rel);
+                        } else {
+                            wt.ignored_other.push(rel);
+                        }
+                    } else if code[0] != b' ' || code[1] != b' ' {
+                        dirty.push(rel);
+                    }
+                }
+                wt.dirty = Some(!dirty.is_empty());
+                if !dirty.is_empty() {
+                    keep.push(format!("{} modified or untracked entries", dirty.len()));
+                }
+                wt.dirty_sample = dirty.into_iter().take(LIST_CAP).collect();
+                if !wt.ignored_other.is_empty() {
+                    review.push(format!(
+                        "{} ignored entries that are not caches; removal would delete them",
+                        wt.ignored_other.len()
+                    ));
+                }
+            }
+            Err(e) => unknown.push(format!("git status: {e}")),
+        },
+    }
+
+    // Links and nested checkouts, without following any link.
+    let walk = walk(&path, options.walk_budget);
+    wt.links_inside = walk.links;
+    wt.nested_checkouts = walk.nested;
+    if !wt.nested_checkouts.is_empty() {
+        keep.push("another checkout or worktree lives inside it".into());
+    }
+    if !wt.links_inside.is_empty() {
+        review.push(
+            "holds links or junctions: unlink them first, or the removal can delete what they point at".into(),
+        );
+    }
+    if walk.incomplete {
+        unknown.push(format!(
+            "walk stopped at {} entries or an unreadable folder; links and nested checkouts unknown",
+            options.walk_budget
+        ));
+    }
+
+    cap(&mut wt.ignored_caches);
+    cap(&mut wt.ignored_other);
+    cap(&mut wt.links_inside);
+    cap(&mut wt.nested_checkouts);
+    wt.verdict = if !keep.is_empty() {
+        Verdict::Keep
+    } else if !unknown.is_empty() {
+        Verdict::Unknown
+    } else if !review.is_empty() {
+        Verdict::Review
+    } else {
+        Verdict::RetireCandidate
+    };
+    wt.reasons = keep.into_iter().chain(unknown).chain(review).collect();
+    if wt.verdict == Verdict::RetireCandidate {
+        wt.reasons.push(match wt.merged_into_default {
+            Some(true) => "clean, pushed, merged into the default branch, idle".into(),
+            _ => "clean, pushed (not proven merged into the default branch), idle".into(),
+        });
+        wt.owner_step = Some(format!(
+            "git -C \"{primary_path}\" worktree remove \"{}\"",
+            entry.path
+        ));
+    }
+    wt
+}
+
+fn cap(list: &mut Vec<String>) {
+    list.truncate(LIST_CAP);
+}
+
+fn is_hex_id(s: &str) -> bool {
+    (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Why `git status` must not run here: the repository's own config names a filter or fsmonitor command.
+fn status_blockers(worktree: &Path) -> Option<String> {
+    let config = match git(worktree, &["config", "--list", "--show-scope"]) {
+        Ok(text) => text,
+        Err(e) => return Some(format!("git config unreadable: {e}")),
+    };
+    let named = config.lines().find_map(|line| {
+        let (_scope, kv) = line.split_once('\t')?;
+        let (key, value) = kv.split_once('=').unwrap_or((kv, ""));
+        let key = key.to_ascii_lowercase();
+        let fsmonitor =
+            key == "core.fsmonitor" && !matches!(value, "false" | "0" | "no" | "off" | "");
+        (key.starts_with("filter.") || fsmonitor).then_some(key)
+    });
+    named.map(|key| format!("dirty state unknown: the repository config sets {key}, so status would run a configured command"))
+}
+
+pub fn is_cache_dir(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.is_dir() || is_link(&meta) {
+        return false;
+    }
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or("");
+    if CACHE_NAMES.contains(&name) {
+        return true;
+    }
+    if !MARKED_CACHE_NAMES.contains(&name) {
+        return false;
+    }
+    if path.join("pyvenv.cfg").is_file() {
+        return true;
+    }
+    let mut head = [0u8; 43];
+    std::fs::File::open(path.join("CACHEDIR.TAG"))
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && head == CACHEDIR_SIGNATURE
+}
+
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub links: Vec<String>,
+    pub nested: Vec<String>,
+    pub incomplete: bool,
+}
+
+fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return true;
+        }
+    }
+    meta.file_type().is_symlink()
+}
+
+/// Every entry under `root` except its own `.git`, caches included (a nested checkout may hide in one).
+pub fn walk(root: &Path, budget: usize) -> Walk {
+    let mut out = Walk::default();
+    let mut seen = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(read) = std::fs::read_dir(&dir) else {
+            out.incomplete = true;
+            continue;
+        };
+        for item in read {
+            let Ok(item) = item else {
+                out.incomplete = true;
+                continue;
+            };
+            seen += 1;
+            if seen > budget {
+                out.incomplete = true;
+                return out;
+            }
+            let p = item.path();
+            let rel = || {
+                p.strip_prefix(root)
+                    .unwrap_or(&p)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            };
+            if dir == root && item.file_name() == ".git" {
+                continue;
+            }
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                out.incomplete = true;
+                continue;
+            };
+            if is_link(&meta) {
+                out.links.push(rel());
+            } else if meta.is_dir() {
+                if std::fs::symlink_metadata(p.join(".git")).is_ok() {
+                    out.nested.push(rel());
+                } else {
+                    stack.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::symlink_metadata(path).ok()?.modified().ok()
+}
+
+fn same_path_key(path: &Path) -> String {
+    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
+    if cfg!(windows) {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
+}
+
+/// A read-only git with no system or global config, no hooks, no fsmonitor, no optional locks and no prompt.
+fn git_command(dir: &Path, args: &[&str]) -> Command {
+    let mut cmd = Command::new("git");
+    let nowhere = std::env::temp_dir().join("loomward-worktrees-no-config-does-not-exist");
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", &nowhere)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+        ])
+        .arg("-c")
+        .arg(format!("core.hooksPath={}", nowhere.display()))
+        .arg("--no-pager")
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
+    let mut child = git_command(dir, args)
+        .spawn()
+        .map_err(|e| format!("git did not start: {e}"))?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let mut stderr = child.stderr.take().expect("piped");
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stdout.read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let start = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if start.elapsed() > GIT_TIMEOUT {
+            // Our own child, never a user process.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("timed out after {}s", GIT_TIMEOUT.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stdout = out.join().unwrap_or_default();
+    let stderr = err.join().unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), stdout, stderr))
+}
+
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    let (code, out, err) = run(dir, args)?;
+    if code == 0 {
+        Ok(out)
+    } else {
+        Err(first_line(&err, code))
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+    git_bytes(dir, args).map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+fn git_status_code(dir: &Path, args: &[&str]) -> Result<i32, String> {
+    run(dir, args).map(|(code, _, _)| code)
+}
+
+fn first_line(err: &str, code: i32) -> String {
+    let line = err
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    format!("exit {code}: {line}")
+}
+
+/// Human summary, one line per linked worktree, grouped by repository.
+pub fn render_text(report: &Report) -> String {
+    let mut out = String::new();
+    for repo in &report.repos {
+        out.push_str(&format!("{}\n", repo.repo));
+        if let Some(e) = &repo.error {
+            out.push_str(&format!("  error: {e}\n"));
+        }
+        for wt in repo.worktrees.iter().filter(|w| !w.primary) {
+            let verdict = serde_json::to_value(wt.verdict)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            out.push_str(&format!("  [{verdict}] {}\n", wt.path));
+            for r in &wt.reasons {
+                out.push_str(&format!("      - {r}\n"));
+            }
+            if let Some(step) = &wt.owner_step {
+                out.push_str(&format!("      owner step: {step}\n"));
+            }
+        }
+    }
+    let t = &report.totals;
+    out.push_str(&format!(
+        "{} linked worktrees: {} retire candidates, {} keep, {} review, {} unknown\n{}\n",
+        t.linked, t.retire_candidate, t.keep, t.review, t.unknown, report.note
+    ));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_porcelain_records() {
+        let text = "worktree /r\nHEAD 1111111111111111111111111111111111111111\nbranch refs/heads/main\n\n\
+worktree /r/wt\nHEAD 2222222222222222222222222222222222222222\ndetached\nlocked agent lease\n\n\
+worktree /gone\nHEAD 3333333333333333333333333333333333333333\nbranch refs/heads/x\nprunable gitdir file points to non-existent location\n";
+        let e = parse_worktree_list(text);
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].branch.as_deref(), Some("main"));
+        assert!(e[1].detached);
+        assert_eq!(e[1].locked.as_deref(), Some("agent lease"));
+        assert!(e[2].prunable);
+    }
+
+    #[test]
+    fn hex_ids_only() {
+        assert!(is_hex_id(&"a".repeat(40)));
+        assert!(!is_hex_id("--output=x"));
+    }
+}
