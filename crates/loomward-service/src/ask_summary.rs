@@ -168,7 +168,11 @@ fn candidate(row: &Value) -> Value {
     item
 }
 
+/// The first failure is the cause; a later one (often the deadline) must not hide it.
 fn record(root: &mut Value, e: &ErrorBody) {
+    if !root["error"].is_null() {
+        return;
+    }
     root["error"] = if e.code == ErrorCode::DeadlineExceeded {
         json!("deadline")
     } else {
@@ -246,10 +250,8 @@ fn name(v: &Value) -> String {
     // A filename must not introduce an apparent assurance into the prose.
     let lower = cleaned.to_ascii_lowercase();
     for (i, c) in cleaned.char_indices() {
-        if lower[i..].starts_with("safe to")
-            || lower[i..].starts_with("safely")
-            || "[]<>`".contains(c)
-        {
+        // Every "safe", whatever follows it: safe_to_delete, SafeToRemove and "safe  to" alike.
+        if lower[i..].starts_with("safe") || "[]<>`".contains(c) {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -428,8 +430,12 @@ fn render(roots: &mut [Value], notes: &[Value]) -> Answer {
         }
     }
     for note in notes {
-        let mut topic = word(note, "topic").replace('_', " ");
-        topic[..1].make_ascii_uppercase();
+        let raw = word(note, "topic").replace('_', " ");
+        let mut chars = raw.chars();
+        let topic: String = chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default();
         a.line(&format!("- {topic}: {}", word(note, "note")));
     }
     let truncated = a.truncated;
@@ -512,5 +518,37 @@ mod tests {
         assert!(a.text.ends_with("Ask reads the catalogue only."));
         assert_eq!(a.text.matches("[h").count(), a.citations.len());
         assert!(a.citations.len() <= CITATIONS);
+    }
+
+    #[test]
+    fn ask_summary_names_cannot_carry_safe_wording_in_any_spelling() {
+        for raw in [
+            "safe_to_delete",
+            "Safe-To-Remove",
+            "SafeToDelete",
+            "safe  to",
+            "x safely",
+        ] {
+            let shown = name(&json!({ "name": raw })).to_ascii_lowercase();
+            assert!(!shown.contains("safe"), "{raw} -> {shown}");
+        }
+        let notes = [
+            json!({"topic":"","note":"n"}),
+            json!({"topic":"éa_b","note":"n"}),
+        ];
+        let a = render(&mut [], &notes);
+        assert!(
+            a.text.contains("- : n") && a.text.contains("- Éa b: n"),
+            "{}",
+            a.text
+        );
+    }
+
+    #[test]
+    fn ask_summary_keeps_the_first_error() {
+        let mut root = json!({ "error": null });
+        record(&mut root, &fail(ErrorCode::NotFound, "gone"));
+        record(&mut root, &fail(ErrorCode::DeadlineExceeded, "deadline"));
+        assert_eq!(root["error"], "not_found");
     }
 }

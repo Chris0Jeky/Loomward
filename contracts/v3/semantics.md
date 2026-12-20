@@ -1078,7 +1078,10 @@ Only complete candidates with known allocation get `review_candidate`. All other
 A review candidate conveys no permission. Errors retain the affected root. Only lines that fit
 both the text and citation limits receive citations. The size list, the review candidates and the
 unknowns each have their own share of those limits, so a long size list never hides the candidates, the
-unknowns or the closing statement. Structured rows remain available on truncation.
+unknowns or the closing statement. Structured rows remain available on truncation. "Reads only" covers the
+catalogue and state databases: like any `tree.children` read, a long listing may leave an unused paging cursor in
+memory, which the bounded cursor cache evicts. A name's every "safe" is escaped in the prose, so a filename cannot
+put an assurance into the answer.
 
 - **Who may call.** Every `ask.*` command is the owner's. A client principal (`ask:local`, `mcp:<name>`) reaches
   the grant-scoped search and space reads in section 10 only and is refused `permission_denied` on `ask.*`, whatever its grant says.
