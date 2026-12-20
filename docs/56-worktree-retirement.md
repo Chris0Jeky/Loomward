@@ -33,7 +33,9 @@ with a one-minute deadline:
 - It reads the root itself when the root is a checkout, else its direct child checkouts, one per repository
   (a linked worktree beside its primary checkout is not a second repository), at most 32.
 - A repository whose git dir lies outside the granted folder is not opened, and neither is one whose git would
-  read outside it (borrowed objects through `alternates`, or a configuration `[include]`). A worktree outside the
+  read outside it as far as its files show (a link among the git dir's entries, `alternates`, a configuration
+  `[include]`, or `core.excludesFile`, `core.attributesFile` or `core.worktree`). That check is coarse and
+  conservative, not a sandbox: git itself is not confined. A worktree outside the
   folder is listed as `unknown` with no path and nothing read: it is shown so it is not mistaken for absent.
 - Everything runs under the request deadline, less a margin. A worktree not reached in time is `unknown`, and a
   listing that ran out of time is an error on its repository, never an empty list.

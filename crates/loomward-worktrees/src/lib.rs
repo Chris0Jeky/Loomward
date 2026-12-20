@@ -744,6 +744,11 @@ pub fn common_dir_within(checkout: &Path, scope: Option<&Path>) -> Result<PathBu
     if outside(&dir) {
         return Err(OUTSIDE);
     }
+    if scope.is_some()
+        && std::fs::symlink_metadata(dir.join("commondir")).is_ok_and(|m| is_link(&m))
+    {
+        return Err("its git folder links elsewhere: not inspected");
+    }
     let Ok(text) = std::fs::read_to_string(dir.join("commondir")) else {
         return Ok(dir);
     };
@@ -759,10 +764,25 @@ pub fn common_dir_within(checkout: &Path, scope: Option<&Path>) -> Result<PathBu
     Ok(common)
 }
 
-/// Why git would read outside a repository's own folder, from its files: borrowed objects
-/// (`objects/info/alternates`, from `clone --shared` or `--reference`) or configuration that includes
-/// other files (`[include]`, `[includeIf]`). Such a repository is refused when a scope applies.
+/// Why git would read outside a repository's own folder, from its files: a link among the git dir's own
+/// entries, borrowed objects (`objects/info/alternates`, from `clone --shared` or `--reference`), or
+/// configuration that includes other files or names a file or work tree elsewhere (`[include]`,
+/// `[includeIf]`, `core.excludesFile`, `core.attributesFile`, `core.worktree`). Such a repository is
+/// refused when a scope applies. Deliberately coarse: a key in any section counts.
 fn reaches_outside(common: &Path) -> Option<&'static str> {
+    let linked = [
+        "config",
+        "commondir",
+        "objects",
+        "refs",
+        "info",
+        "config.worktree",
+    ]
+    .iter()
+    .any(|n| std::fs::symlink_metadata(common.join(n)).is_ok_and(|m| is_link(&m)));
+    if linked {
+        return Some("its git folder links elsewhere: not inspected");
+    }
     if common.join("objects/info/alternates").exists() {
         return Some("it borrows objects from another repository (alternates): not inspected");
     }
@@ -770,13 +790,23 @@ fn reaches_outside(common: &Path) -> Option<&'static str> {
     if let Ok(list) = std::fs::read_dir(common.join("worktrees")) {
         configs.extend(list.flatten().map(|e| e.path().join("config.worktree")));
     }
-    let includes = configs.iter().any(|c| {
-        std::fs::read_to_string(c).is_ok_and(|text| {
-            text.lines()
-                .any(|l| l.trim_start().to_ascii_lowercase().starts_with("[include"))
-        })
+    let risky = |line: &str| {
+        let line = line.replace('\u{feff}', "").to_ascii_lowercase();
+        if line.contains("[include") {
+            return true;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            return false;
+        };
+        let key = key.rsplit(']').next().unwrap_or("").trim();
+        matches!(key, "excludesfile" | "attributesfile" | "worktree")
+    };
+    let reads_elsewhere = configs.iter().any(|c| {
+        std::fs::symlink_metadata(c).is_ok_and(|m| is_link(&m))
+            || std::fs::read_to_string(c).is_ok_and(|text| text.lines().any(risky))
     });
-    includes.then_some("its Git configuration includes other files: not inspected")
+    reads_elsewhere
+        .then_some("its Git configuration reads files outside the repository: not inspected")
 }
 
 /// The repositories to report for a granted folder: the folder itself when it is a checkout, else

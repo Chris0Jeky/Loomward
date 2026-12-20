@@ -625,13 +625,35 @@ fn a_scoped_report_refuses_a_repository_that_reads_outside_itself() {
     // Configuration that includes another file.
     let mut config = std::fs::read_to_string(common.join("config")).unwrap();
     config.push_str("[includeIf \"gitdir:x/\"]\n\tpath = elsewhere.cfg\n");
-    std::fs::write(common.join("config"), config).unwrap();
+    std::fs::write(common.join("config"), &config).unwrap();
     let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
     assert!(
-        r.error.as_deref().unwrap().contains("includes other files"),
+        r.error.as_deref().unwrap().contains("reads files outside"),
         "{:?}",
         r.error
     );
+    // Forms a line-start check would miss: a byte-order mark, a header after another on one line,
+    // and keys naming files or a work tree elsewhere.
+    let clean = config.replace("[includeIf \"gitdir:x/\"]\n\tpath = elsewhere.cfg\n", "");
+    for extra in [
+        "\u{feff}[include]\n\tpath = x.cfg\n",
+        "[core] [include]\n\tpath = x.cfg\n",
+        "[core]\n\texcludesFile = x\n",
+        "[core]\n\tAttributesFile = x\n",
+        "[core] worktree = x\n",
+    ] {
+        std::fs::write(common.join("config"), format!("{clean}{extra}")).unwrap();
+        let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+        assert!(r.error.is_some(), "{extra:?} was not refused");
+    }
+    // extensions.worktreeConfig is not core.worktree.
+    std::fs::write(
+        common.join("config"),
+        format!("{clean}[extensions]\n\tworktreeConfig = false\n"),
+    )
+    .unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_none(), "{:?}", r.error);
     // Unscoped (the owner's own CLI), the same repository is still read.
     assert!(lab.report(now_ok()).error.is_none());
 }
