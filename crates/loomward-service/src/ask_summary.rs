@@ -377,6 +377,7 @@ fn render(roots: &mut [Value], notes: &[Value]) -> Answer {
         ANSWER_CHARS - 2_500,
         CITATIONS,
     );
+    // The caveats come first: a long list may be cut, but never the warning that qualifies it.
     let mut caveats: Vec<&str> = vec![];
     for root in roots.iter() {
         for row in root["candidates"].as_array().unwrap() {
@@ -384,6 +385,13 @@ fn render(roots: &mut [Value], notes: &[Value]) -> Answer {
             if !caveats.contains(&caveat) {
                 caveats.push(caveat);
             }
+        }
+    }
+    for caveat in caveats {
+        a.line(&format!("  Caveat: {caveat}"));
+    }
+    for root in roots.iter() {
+        for row in root["candidates"].as_array().unwrap() {
             a.entry(
                 root,
                 row,
@@ -400,9 +408,6 @@ fn render(roots: &mut [Value], notes: &[Value]) -> Answer {
     }
     if candidates == 0 {
         a.line("- none found");
-    }
-    for caveat in caveats {
-        a.line(&format!("  Caveat: {caveat}"));
     }
     a.section("Unknown:", ANSWER_CHARS - 200, CITATIONS);
     for root in roots.iter() {
@@ -550,5 +555,25 @@ mod tests {
         record(&mut root, &fail(ErrorCode::NotFound, "gone"));
         record(&mut root, &fail(ErrorCode::DeadlineExceeded, "deadline"));
         assert_eq!(root["error"], "not_found");
+    }
+
+    #[test]
+    fn ask_summary_keeps_the_caveat_when_candidates_overflow_their_budget() {
+        let cand = json!({"name":"target","node_id":"nd_03","coverage":"complete",
+            "allocated_bytes":"9000","provider":"cargo","kind":"build_output",
+            "verdict":"review_candidate","uncertainty":"Names only."});
+        let mut roots = vec![
+            json!({
+                "root_id":"rt_1","node_id":"nd_02","name":"root","coverage":"complete",
+                "largest":[],"candidates":vec![cand; 5]
+            });
+            64
+        ];
+        let a = render(&mut roots, &[]);
+        assert!(a.truncated);
+        let caveat = a.text.find("Caveat: Names only.").expect("caveat kept");
+        let first = a.text.find("- target [h").unwrap();
+        assert!(caveat < first, "{}", a.text);
+        assert!(a.text.ends_with("Ask reads the catalogue only."));
     }
 }
