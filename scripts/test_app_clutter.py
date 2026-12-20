@@ -100,7 +100,7 @@ def live_clutter(page: Page, token: str, check, live_call) -> None:
     page.evaluate("location.hash = '#/clutter'")
     expect(page.get_by_role('heading', name='Developer clutter', level=1)).to_be_visible()
     expect(page.get_by_text('Not assessed yet', exact=True).first).to_be_visible()
-    check(page.locator('main p.bad.live').inner_text() == '', 'clutter: the view loaded from the engine with no error')
+    check(page.locator('#clutter-error').inner_text() == '', 'clutter: the view loaded from the engine with no error')
     check(page.get_by_role('table', name=re.compile('^Candidate folders')).count() == 0, 'clutter: no table where nothing was found')
     # LW-160 over HTTP: an unknown root is refused; the lab root, which is no Git checkout, answers an empty report.
     gone = live_call(page, token, 'worktrees.report', {'root_id': 'rt_unknownroot'})
