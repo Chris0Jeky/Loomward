@@ -35,7 +35,9 @@ jobs:
         run: python3 scripts/ci_plan.py HEAD^1 ${{ github.event_name != 'pull_request' && '--all' || '' }} | tee -a "$GITHUB_OUTPUT"
   python:
     strategy:
-      fail-fast: false
+      # Pull requests stop a matrix at its first red leg: in every recorded red run (25 Nov to 20 Dec)
+      # the sibling legs failed on the same test or compile error. main and manual runs keep every leg.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         os: [ubuntu-latest, windows-latest]
         python: ['3.11', '3.13']
@@ -54,7 +56,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.native == 'true'
     strategy:
-      fail-fast: false
+      # Pull requests stop a matrix at its first red leg: in every recorded red run (25 Nov to 20 Dec)
+      # the sibling legs failed on the same test or compile error. main and manual runs keep every leg.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
@@ -213,7 +217,9 @@ jobs:
     needs: plan
     if: needs.plan.outputs.app == 'true' || needs.plan.outputs.live == 'true'
     strategy:
-      fail-fast: false
+      # Pull requests stop a matrix at its first red leg: in every recorded red run (25 Nov to 20 Dec)
+      # the sibling legs failed on the same test or compile error. main and manual runs keep every leg.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         # A Rust-only change reaches the app through the live HTTP server, which only Linux runs.
         os: ${{ fromJSON(needs.plan.outputs.app == 'true' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest"]') }}
