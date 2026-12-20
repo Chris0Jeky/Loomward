@@ -822,6 +822,7 @@ dependencies = [
  "loomward-shell",
  "loomward-telemetry",
  "loomward-windows",
+ "loomward-worktrees",
  "proptest",
  "rusqlite",
  "serde",

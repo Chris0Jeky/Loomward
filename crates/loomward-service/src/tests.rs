@@ -9606,6 +9606,8 @@ mod duplicates_tests;
 mod forget_tests;
 #[path = "learning_tests.rs"]
 mod learning_tests;
+#[path = "worktrees_tests.rs"]
+mod worktrees_tests;
 
 #[cfg(test)]
 #[path = "collections_tests.rs"]

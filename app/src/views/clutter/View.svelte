@@ -6,6 +6,7 @@
   import { session } from '../../lib/stores/session.svelte';
   import { escapedName } from '../../lib/format/names';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
+  import Worktrees from './Worktrees.svelte';
   import type { DeveloperClutterReport, Root } from '../../lib/contracts.gen';
   import { allocatedText, countText, COVERAGE_WORDS, KIND_WORDS, outcome, PROVIDER_WORDS, sizeText, TOPIC_WORDS } from './model';
 
@@ -110,6 +111,8 @@
     {/if}
   {/if}
 </section>
+
+{#if selected}<Worktrees rootId={selected} />{/if}
 
 {#if report}
   <section class="panel" aria-labelledby="clutter-not-assessed">

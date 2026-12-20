@@ -24,6 +24,24 @@ loomward-native worktrees recheck WORKTREE [--idle-days N]
 reasons, grouped by repository, as JSON (`loomward.worktrees/1`) or `--text`. `recheck` re-proves one worktree
 from scratch and exits 0 only when it is still a retire candidate (1 otherwise, 2 on error).
 
+## In the app
+
+The Developer clutter view has a Worktrees panel for the selected granted root. It calls `worktrees.report`
+(`contracts/v3/semantics.md`, "Worktrees"), an owner-only, synchronous read that the panel runs only when asked,
+with a one-minute deadline:
+
+- It reads the root itself when the root is a checkout, else its direct child checkouts, one per repository
+  (a linked worktree beside its primary checkout is not a second repository), at most 32.
+- A repository whose git dir lies outside the granted folder is not opened, and neither is one whose git would
+  read outside it as far as its files show (a link among the git dir's entries, `alternates`, a configuration
+  `[include]`, or `core.excludesFile`, `core.attributesFile` or `core.worktree`). That check is coarse and
+  conservative, not a sandbox: git itself is not confined. A worktree outside the
+  folder is listed as `unknown` with no path and nothing read: it is shown so it is not mistaken for absent.
+- Everything runs under the request deadline, less a margin. A worktree not reached in time is `unknown`, and a
+  listing that ran out of time is an error on its repository, never an empty list.
+- Paths are relative to the granted root. The owner step is text for the owner to run; the app shows it and
+  runs nothing.
+
 ## Verdicts
 
 | Verdict | When |
@@ -88,4 +106,4 @@ towards `keep`.
 ## Next
 
 A Loomward-run removal would be a file effect and needs its own `LW-*` issue and Windows safety gate
-(invariant 1). The report is also not yet wired into the reclaim planner's `StaleWorktrees` topic or the app.
+(invariant 1). The report is not yet wired into the reclaim planner.

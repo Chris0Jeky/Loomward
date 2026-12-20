@@ -19,7 +19,7 @@ const NOT_ASSESSED: [(&str, &str); 3] = [
     ),
     (
         "stale_worktrees",
-        "Stale worktrees need lease and dirty-state evidence, which is not collected yet (LW-076).",
+        "Worktrees are not part of this advice: the Worktrees panel reads them from Git for this folder (LW-160).",
     ),
 ];
 

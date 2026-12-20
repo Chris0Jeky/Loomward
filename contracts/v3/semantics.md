@@ -1110,6 +1110,30 @@ put an assurance into the answer.
 - **No authority.** The answer is text. A suggestion in it is a proposal for the owner to act on elsewhere; no Ask
   command executes, approves or drafts anything.
 
+## Worktrees (LW-160)
+
+`worktrees.report` reads the Git worktrees under one active granted root live, through `loomward-worktrees`
+(docs/56): hardened git that never fetches or runs hooks, filters or signature programs, and a bounded walk. It is
+evidence for the owner's decision, never an action.
+
+- **Who may call.** The owner only; no client or MCP principal. Admission is that of a content check (q-10): an
+  active grant of the session's dataset class, live, and for a personal session inside today's path fences.
+- **What is read.** The root when it is a checkout, else its direct child checkouts, one per repository, at most
+  32 (`repos_truncated`). A repository whose git dir is outside the root answers an `error` and is not opened; a
+  worktree outside the root is listed with `path` null, `outside_scope` true and verdict `unknown`, nothing read.
+  The check reads only the checkout's own `.git` pointer and, once that is inside, its `commondir`. A repository
+  whose files show git would read outside it (a link among its git dir's entries, `objects/info/alternates`,
+  `[include]`/`[includeIf]`, `core.excludesFile`, `core.attributesFile` or `core.worktree` in its configuration)
+  answers an `error` and is not run. The check is conservative, not a sandbox. `worktrees_truncated` says a repository has more than the 256 listed.
+- **Time.** Synchronous under the request deadline (30 s by default; the app asks for 60 s) less 1.5 s. A worktree
+  not reached is `unknown` with a time-budget reason; a repository whose listing ran out answers an `error` with
+  no worktrees; either sets `budget_hit`. One report reads at a time (`busy`, retryable, reason
+  `worktrees_reading`).
+- **Unknown stays unknown.** `pushed`, `merged_into_default`, `dirty` and `idle_days` are null when not read,
+  never false or zero. A repository with an `error` lists no worktrees: absent, not clean.
+- **No effect.** `owner_step` is present only on a `retire_candidate`: a plain `git worktree remove` for the owner
+  to run, never `--force`, never run by Loomward. Nothing is written, removed, pruned or fetched.
+
 ## Developer clutter (LW-119)
 
 `clutter.developer` answers advice for one active granted root from the catalogue alone (recorded names and

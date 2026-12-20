@@ -100,6 +100,7 @@ commands! {
     SearchQuery = "search.query", SearchRequest, SearchPage, [Tauri, Http], 2, [];
     StatsBreakdown = "stats.breakdown", BreakdownRequest, Breakdown, [Tauri, Http], 2, [];
     ClutterDeveloper = "clutter.developer", DeveloperClutterRequest, DeveloperClutterReport, [Tauri, Http], 2, [];
+    WorktreesReport = "worktrees.report", WorktreesReportRequest, WorktreeReport, [Tauri, Http], 2, [];
     ProjectsFind = "projects.find", ProjectsRequest, ProjectsPage, [Tauri, Http], 2, [];
     InsightFolder = "insight.folder", InsightFolderRequest, InsightFolder, [Tauri, Http], 2, [];
     ChangesNewSince = "changes.new_since", ChangesNewSinceRequest, ChangesNewSince, [Tauri, Http], 2, [];

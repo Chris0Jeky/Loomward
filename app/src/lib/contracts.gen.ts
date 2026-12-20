@@ -2864,6 +2864,64 @@ export interface ClutterNotAssessed {
   note: string;
 }
 
+export interface WorktreesReportRequest {
+  root_id: RootId;
+}
+
+/** retire_candidate is evidence for the owner's decision, never a claim that removal is safe. */
+export type WorktreeVerdict = "retire_candidate" | "keep" | "review" | "unknown";
+
+/** path is relative to the granted root (. for the root) and null outside it. null booleans and idle_days are unknown, never false or zero. The lists are relative to the worktree, at most 25 each. owner_step is text for the owner to run, only on a retire_candidate. */
+export interface WorktreeEntry {
+  path: string | null;
+  primary: boolean;
+  branch: string | null;
+  head: string | null;
+  locked: string | null;
+  orphaned: boolean;
+  outside_scope: boolean;
+  idle_days: number | null;
+  pushed: boolean | null;
+  merged_into_default: boolean | null;
+  dirty: boolean | null;
+  dirty_sample: string[];
+  ignored_caches: string[];
+  ignored_other: string[];
+  links_inside: string[];
+  nested_checkouts: string[];
+  verdict: WorktreeVerdict;
+  reasons: string[];
+  owner_step: string | null;
+}
+
+/** A repository with an error lists no worktrees: absent, not clean. */
+export interface WorktreeRepo {
+  path: string;
+  default_ref: string | null;
+  error: string | null;
+  worktrees: WorktreeEntry[];
+  /** More worktrees exist than are listed; totals count only the listed ones. */
+  worktrees_truncated: boolean;
+}
+
+export interface WorktreeTotals {
+  retire_candidate: Count;
+  keep: Count;
+  review: Count;
+  unknown: Count;
+}
+
+/** LW-160 worktree evidence for one granted root, observed at observed_at. Read-only; no file effect. */
+export interface WorktreeReport {
+  root_id: RootId;
+  observed_at: Timestamp;
+  idle_threshold_days: number;
+  repos_truncated: boolean;
+  budget_hit: boolean;
+  repos: WorktreeRepo[];
+  totals: WorktreeTotals;
+}
+
 /** Developer-clutter advice (LW-119) from recorded names only. Never a delete action or a disposability claim; no file or process effect. */
 export interface DeveloperClutterReport {
   root_id: RootId;
@@ -2918,6 +2976,7 @@ export interface CommandMap {
   "reclaim.plan": { request: ReclaimPlanRequest; result: ReclaimPlan };
   "reclaim.observe": { request: ReclaimObserveRequest; result: JobResult };
   "reclaim.sample": { request: ReclaimSampleRequest; result: ReclaimRelief };
+  "worktrees.report": { request: WorktreesReportRequest; result: WorktreeReport };
   "clutter.developer": { request: DeveloperClutterRequest; result: DeveloperClutterReport };
   "taxonomy.get": { request: EmptyRequest; result: Taxonomy };
   "feedback.record": { request: FeedbackRequest; result: FeedbackResult };
@@ -3022,6 +3081,7 @@ export const COMMANDS = {
   "reclaim.plan": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "reclaim.observe": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "reclaim.sample": { adapters: ["tauri", "http"], wave: 2, events: [] },
+  "worktrees.report": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "clutter.developer": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "taxonomy.get": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "feedback.record": { adapters: ["tauri", "http"], wave: 3, events: ["learning.updated"] },
