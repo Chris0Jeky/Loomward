@@ -1121,6 +1121,9 @@ evidence for the owner's decision, never an action.
 - **What is read.** The root when it is a checkout, else its direct child checkouts, one per repository, at most
   32 (`repos_truncated`). A repository whose git dir is outside the root answers an `error` and is not opened; a
   worktree outside the root is listed with `path` null, `outside_scope` true and verdict `unknown`, nothing read.
+  The check reads only the checkout's own `.git` pointer and, once that is inside, its `commondir`. A repository
+  whose git would read outside it (`objects/info/alternates`, or `[include]`/`[includeIf]` in its configuration)
+  answers an `error` and is not run. `worktrees_truncated` says a repository has more than the 256 listed.
 - **Time.** Synchronous under the request deadline (30 s by default; the app asks for 60 s) less 1.5 s. A worktree
   not reached is `unknown` with a time-budget reason; a repository whose listing ran out answers an `error` with
   no worktrees; either sets `budget_hit`. One report reads at a time (`busy`, retryable, reason

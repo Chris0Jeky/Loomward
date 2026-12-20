@@ -32,8 +32,9 @@ with a one-minute deadline:
 
 - It reads the root itself when the root is a checkout, else its direct child checkouts, one per repository
   (a linked worktree beside its primary checkout is not a second repository), at most 32.
-- A repository whose git dir lies outside the granted folder is not opened. A worktree outside the folder is
-  listed as `unknown` with no path and nothing read: it is shown so it is not mistaken for absent.
+- A repository whose git dir lies outside the granted folder is not opened, and neither is one whose git would
+  read outside it (borrowed objects through `alternates`, or a configuration `[include]`). A worktree outside the
+  folder is listed as `unknown` with no path and nothing read: it is shown so it is not mistaken for absent.
 - Everything runs under the request deadline, less a margin. A worktree not reached in time is `unknown`, and a
   listing that ran out of time is an error on its repository, never an empty list.
 - Paths are relative to the granted root. The owner step is text for the owner to run; the app shows it and
