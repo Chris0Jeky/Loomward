@@ -809,30 +809,64 @@ fn reaches_outside(common: &Path) -> Option<&'static str> {
         .then_some("its Git configuration reads files outside the repository: not inspected")
 }
 
+/// What `discover` found. A listing that failed or stopped early is said so, never an empty list.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub checkouts: Vec<PathBuf>,
+    /// More repositories than `cap`, or the deadline stopped the listing: some may be missing.
+    pub truncated: bool,
+    /// The deadline passed while listing.
+    pub deadline_hit: bool,
+    /// The folder could not be listed at all.
+    pub error: Option<String>,
+    /// Entries that could not be read: any of them may be a checkout.
+    pub unreadable: usize,
+}
+
 /// The repositories to report for a granted folder: the folder itself when it is a checkout, else
 /// its direct children that are (never deeper), one checkout per repository (the primary when it is
-/// among them, so linked worktrees beside it are not reported twice), at most `cap`; the second value
-/// says more were skipped.
-pub fn discover(root: &Path, cap: usize) -> (Vec<PathBuf>, bool) {
+/// among them, so linked worktrees beside it are not reported twice), at most `cap`, until `deadline`.
+pub fn discover(root: &Path, cap: usize, deadline: Option<Instant>) -> Discovery {
+    let mut out = Discovery::default();
     if git_dir_of(root).is_some() {
-        return (vec![root.to_path_buf()], false);
+        out.checkouts.push(root.to_path_buf());
+        return out;
     }
-    let mut children: Vec<PathBuf> = std::fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| std::fs::symlink_metadata(e.path()).is_ok_and(|m| m.is_dir() && !is_link(&m)))
-        .map(|e| e.path())
-        .collect();
+    let list = match std::fs::read_dir(root) {
+        Ok(list) => list,
+        Err(e) => {
+            out.error = Some(format!("the folder could not be listed: {e}"));
+            return out;
+        }
+    };
+    let mut children = Vec::new();
+    for entry in list {
+        if past(deadline) {
+            out.truncated = true;
+            out.deadline_hit = true;
+            break;
+        }
+        match entry.and_then(|e| std::fs::symlink_metadata(e.path()).map(|m| (e.path(), m))) {
+            Ok((path, meta)) if meta.is_dir() && !is_link(&meta) => children.push(path),
+            Ok(_) => {}
+            Err(_) => out.unreadable += 1,
+        }
+    }
     children.sort();
     let mut by_repo: Vec<(String, PathBuf, bool)> = Vec::new();
     for child in children {
-        // A checkout whose repository is outside is kept, keyed by itself, so its report says so;
-        // nothing outside is read to find out more.
+        if past(deadline) {
+            out.truncated = true;
+            out.deadline_hit = true;
+            break;
+        }
+        // Only a child with no `.git` at all is passed over. A checkout that is refused or cannot be
+        // read (repository outside, a linked git folder, an unreadable `.git`) is kept, keyed by
+        // itself, so its report says why; nothing outside is read to find out more.
         let key = match common_dir_within(&child, Some(root)) {
             Ok(common) => same_path_key(&common),
-            Err(OUTSIDE) => same_path_key(&child),
-            Err(_) => continue,
+            Err(_) if std::fs::symlink_metadata(child.join(".git")).is_err() => continue,
+            Err(_) => same_path_key(&child),
         };
         let primary = git_dir_of(&child).is_some_and(|d| same_path_key(&d) == key);
         match by_repo.iter_mut().find(|(k, _, _)| *k == key) {
@@ -841,9 +875,9 @@ pub fn discover(root: &Path, cap: usize) -> (Vec<PathBuf>, bool) {
             None => by_repo.push((key, child, primary)),
         }
     }
-    let more = by_repo.len() > cap;
-    let found = by_repo.into_iter().take(cap).map(|(_, p, _)| p).collect();
-    (found, more)
+    out.truncated |= by_repo.len() > cap;
+    out.checkouts = by_repo.into_iter().take(cap).map(|(_, p, _)| p).collect();
+    out
 }
 
 /// `path` lies at or below `scope`, both resolved (links followed, case folded on Windows).

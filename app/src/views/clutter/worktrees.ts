@@ -33,7 +33,8 @@ export type WorktreeOutcome = 'none' | 'list' | 'errors-only';
 
 /** An empty report is "no checkout here"; one whose every repository failed says nothing about the folder. */
 export function worktreeOutcome(r: WorktreeReport): WorktreeOutcome {
-  if (!r.repos.length) return 'none';
+  // Nothing listed because the time ran out is not "no checkout here".
+  if (!r.repos.length) return r.budget_hit || r.repos_truncated ? 'errors-only' : 'none';
   return r.repos.some((repo) => repo.error === null) ? 'list' : 'errors-only';
 }
 
