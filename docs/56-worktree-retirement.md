@@ -57,7 +57,8 @@ for good.
 
 This PR's own review added two more: a worktree whose HEAD is pushed but whose HEAD reflog reaches detached
 commits nothing else holds, and edits hidden from `git status` by skip-worktree or assume-unchanged, both of
-which a plain `git worktree remove` would lose without refusing. Each has a fixture that failed before the fix.
+which a plain `git worktree remove` would lose without refusing. Each has a fixture that failed before the fix. A second round found that `git log` runs `gpg.program` when the
+repository sets `log.showSignature`, even with `--format=%H`; that is now off, with a fixture and a control.
 
 **Left behind on purpose:** salvaging ignored files (here they make the worktree `review` instead), remote-branch
 deletion, the move-aside rename, a scheduler and an act mode.
@@ -66,7 +67,7 @@ deletion, the move-aside rename, a scheduler and an act mode.
 
 Loomward has no Git library; it runs the `git` on `PATH` with system and global config not loaded
 (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` pointed at nothing), `GIT_OPTIONAL_LOCKS=0` (status never rewrites the
-index), `core.fsmonitor=false`, hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
+index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` runs), hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
 `rev-parse`, `log -g`, `rev-list`, `ls-files -v`, `symbolic-ref`, `for-each-ref --contains`, `merge-base --is-ancestor`, `config --list` and `status`.
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and

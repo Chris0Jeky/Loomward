@@ -383,3 +383,76 @@ fn edits_hidden_by_skip_worktree_need_review() {
     let w = lab.find(&lab.report(now_ok()), &wt);
     assert_eq!(w.verdict, Verdict::Review, "{:?}", w.reasons);
 }
+
+#[test]
+fn a_configured_signature_program_never_runs() {
+    // Round-2 review finding: log.showSignature would make `git log -g` run gpg.program.
+    let lab = Lab::new();
+    let path = lab.root.join("signed");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            path.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    let marker = lab.root.join("gpg-ran");
+    // gpg.program is spawned without a shell: point it at a script that leaves a marker.
+    let program = lab.root.join("fakegpg.sh");
+    let marker_text = marker.to_string_lossy().replace('\\', "/");
+    std::fs::write(
+        &program,
+        format!("#!/bin/sh\ntouch \"{marker_text}\"\nexit 1\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    sh(&lab.primary, &["config", "log.showSignature", "true"]);
+    sh(
+        &lab.primary,
+        &[
+            "config",
+            "gpg.program",
+            &program.to_string_lossy().replace('\\', "/"),
+        ],
+    );
+    // A commit carrying a (bogus) signature, visited by the worktree's HEAD.
+    let tree = sh(&path, &["rev-parse", "HEAD^{tree}"]);
+    let parent = sh(&path, &["rev-parse", "HEAD"]);
+    let body = format!(
+        "tree {}\nparent {}\nauthor f <f@example.invalid> 1 +0000\ncommitter f <f@example.invalid> 1 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n -----END PGP SIGNATURE-----\n\nsigned\n",
+        tree.trim(),
+        parent.trim()
+    );
+    let file = lab.root.join("signed-commit.txt");
+    std::fs::write(&file, body).unwrap();
+    let id = sh(
+        &path,
+        &["hash-object", "-t", "commit", "-w", file.to_str().unwrap()],
+    );
+    sh(&path, &["checkout", "-q", "--detach", id.trim()]);
+    sh(&path, &["checkout", "-q", "--detach", "origin/main"]);
+    let w = lab.find(&lab.report(now_ok()), &path);
+    assert_eq!(w.verdict, Verdict::Keep, "{:?}", w.reasons);
+    assert!(
+        !marker.exists(),
+        "the report ran a configured signature program"
+    );
+    // Control: an ordinary reflog listing does run it.
+    let _ = Command::new("git")
+        .arg("-C")
+        .arg(&path)
+        .args(["log", "-g", "--format=%H", "HEAD"])
+        .output();
+    assert!(
+        marker.exists(),
+        "fixture gpg.program never runs; the test proves nothing"
+    );
+}

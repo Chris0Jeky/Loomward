@@ -528,7 +528,17 @@ fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, Stri
         ));
     }
     // The HEAD reflog of a linked worktree lives in its own git dir.
-    let mut ids: Vec<String> = match git(worktree, &["log", "-g", "--format=%H", "HEAD", "--"]) {
+    let mut ids: Vec<String> = match git(
+        worktree,
+        &[
+            "log",
+            "-g",
+            "--no-show-signature",
+            "--format=%H",
+            "HEAD",
+            "--",
+        ],
+    ) {
         Ok(text) => text
             .lines()
             .filter(|l| is_hex_id(l))
@@ -574,8 +584,12 @@ fn hidden_from_status(worktree: &Path) -> Result<usize, String> {
 
 fn quotable(a: &str, b: &str) -> bool {
     [a, b].iter().all(|s| {
-        !s.chars()
-            .any(|c| matches!(c, '"' | '$' | '`' | '%' | '!' | '\n' | '\r'))
+        !s.chars().any(|c| {
+            matches!(
+                c,
+                '"' | '$' | '`' | '%' | '!' | '\n' | '\r' | '\u{201C}' | '\u{201D}' | '\u{201E}'
+            )
+        })
     })
 }
 
@@ -735,6 +749,8 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
             "core.fsmonitor=false",
             "-c",
             "core.untrackedCache=false",
+            "-c",
+            "log.showSignature=false",
         ])
         .arg("-c")
         .arg(format!("core.hooksPath={}", nowhere.display()))
@@ -864,6 +880,10 @@ worktree /odd\nname\0HEAD 2222222222222222222222222222222222222222\0detached\0\0
         assert!(quotable("C:/r", "C:/r/.claude/worktrees/a-b_c"));
         assert!(!quotable("/r", "/r/$(touch x)"));
         assert!(!quotable("/r", "/r/%PATH%"));
+        assert!(
+            !quotable("C:/r", "C:/r/a\u{201D}; calc"),
+            "PowerShell closes a string at curly quotes"
+        );
     }
 
     #[test]
