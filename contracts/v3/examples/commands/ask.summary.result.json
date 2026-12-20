@@ -1,0 +1,8 @@
+{
+  "generated_at": "2026-10-26T12:00:00.000Z",
+  "roots": [],
+  "answer": "What is using space (by allocated size, largest first; folders include their subfolders, so these figures overlap and are not added up):\n- none found\nWhat you could review to free space (developer build outputs and installs, from recorded names; contents not checked):\n- none found\nUnknown:\n- Space actually recovered by any change is unknown until measured.\nNothing was moved or deleted: Ask reads the catalogue only.",
+  "answer_truncated": false,
+  "citations": [],
+  "not_assessed": []
+}

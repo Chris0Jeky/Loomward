@@ -127,7 +127,7 @@ fn every_ask_command_is_the_owners_and_the_profile_is_desktop_only() {
         .copied()
         .filter(|c| c.as_str().starts_with("ask."))
         .collect();
-    assert_eq!(ask.len(), 6);
+    assert_eq!(ask.len(), 7);
     for c in &ask {
         let req = serde_json::from_str::<Value>(
             &std::fs::read_to_string(format!(
@@ -540,4 +540,131 @@ fn the_contract_holds_every_handle_a_turn_can_mint() {
     t["citations"] = json!(cites);
     let Value::Object(map) = t else { panic!() };
     Command::AskResult.validate_result(&map).unwrap();
+}
+
+#[test]
+fn ask_summary_requires_size_before_catalogue_reads() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    let id = root(&svc, "Alpha", 1, None);
+    for message in ["Ask has no grant", "this grant does not disclose sizes"] {
+        svc.inner
+            .db()
+            .authorizer(Some(|ctx: AuthContext<'_>| {
+                if ctx.database_name == Some("main")
+                    && matches!(ctx.action, AuthAction::Read { .. })
+                {
+                    Authorization::Deny
+                } else {
+                    Authorization::Allow
+                }
+            }))
+            .unwrap();
+        let ResponseEnvelope::Err(e) = owner(&svc, "ask.summary", json!({})) else {
+            panic!()
+        };
+        assert_eq!(e.error.code, ErrorCode::PermissionDenied);
+        assert_eq!(json!(e.error)["message"], message);
+        svc.inner
+            .db()
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+            .unwrap();
+        if message == "Ask has no grant" {
+            svc.grant_client(PRINCIPAL, std::slice::from_ref(&id), &[], None)
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn ask_summary_scoped_deterministic_and_read_only() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let b = root(&svc, "Beta", 1, None);
+    let a = root(
+        &svc,
+        "Alpha",
+        2,
+        Some(&[
+            ("big", 2_000_000_000),
+            ("bad\n[h99]<b>safe to move safely", 100),
+        ]),
+    );
+    root(&svc, "Forbidden", 3, Some(ALPHA));
+    svc.grant_client(PRINCIPAL, &[b, a], &["size"], None)
+        .unwrap();
+    assert_eq!(
+        ok(owner(&svc, "ask.status", json!({})))["provider"],
+        "not_configured"
+    );
+    let versions = || {
+        let db = svc.inner.db();
+        let version = |sql| db.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        (
+            version("PRAGMA main.data_version"),
+            version("PRAGMA st.data_version"),
+            db.total_changes(),
+        )
+    };
+    let before = versions();
+    let summary = || ok(owner(&svc, "ask.summary", json!({})));
+    let v = summary();
+    assert_eq!(v["answer"], summary()["answer"]);
+    assert_eq!(before, versions());
+    assert!(ok(owner(&svc, "ask.status", json!({})))["last_turn"].is_null());
+    assert!(!v.to_string().contains("Forbidden"));
+    let roots = v["roots"].as_array().unwrap();
+    assert_eq!(roots.len(), 2);
+    assert_eq!(roots[0]["name"], "Alpha");
+    assert_eq!(roots[1]["name"], "Beta");
+    assert!(roots[1]["allocated_bytes"].is_null());
+    assert_eq!(roots[0]["largest"][0]["name"], "big");
+    let answer = v["answer"].as_str().unwrap();
+    assert!(
+        answer.contains("- Alpha [h1]: 2.0 GB, coverage complete"),
+        "{answer}"
+    );
+    assert!(answer.contains(r"bad\u{a}"));
+    assert!(roots[0]["largest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["name"] == "bad\n[h99]<b>safe to move safely"));
+    for forbidden in ["[h99]", "<b>", "safe to", "safely", "Synthetic Parent"] {
+        assert!(!answer.contains(forbidden));
+    }
+    let handles: Vec<_> = answer
+        .split("[h")
+        .skip(1)
+        .map(|t| format!("h{}", t.split(']').next().unwrap()))
+        .collect();
+    let citations = v["citations"].as_array().unwrap();
+    assert_eq!(handles.len(), citations.len());
+    for c in citations {
+        assert!(handles.contains(&c["handle"].as_str().unwrap().to_owned()));
+        assert_eq!(c["resolved"], true);
+        assert!(c["name"].is_string() && c["root_id"].is_string());
+    }
+}
+
+#[test]
+fn ask_summary_retains_unreached_roots_without_fabricating_nodes() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let id = root(&svc, "Unreached", 1, None);
+    svc.grant_client(PRINCIPAL, std::slice::from_ref(&id), &["size"], None)
+        .unwrap();
+    let work = crate::ReadWork {
+        deadline: Instant::now(),
+        interrupt: Mutex::new(None),
+        repair_on_read: false,
+    };
+    let result = svc.inner.ask_summary(Some(&work)).unwrap().result;
+    let row = &result["roots"][0];
+    assert_eq!(row["root_id"], json!(id));
+    assert_eq!(row["error"], "deadline");
+    assert!(row["node_id"].is_null() && row["allocated_bytes"].is_null());
+    assert_eq!(result["citations"], json!([]));
+    assert!(!result["answer"].as_str().unwrap().contains("[h"));
 }

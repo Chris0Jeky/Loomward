@@ -443,6 +443,7 @@ impl Inner {
             AlertsList => self.alerts_list(work),
             AlertsConfigure => self.alerts_configure(req.decode_payload()?),
             AskStatus => self.ask_status(),
+            AskSummary => self.ask_summary(work),
             AskConfigure => self.ask_configure(req.decode_payload()?),
             AskGrant => self.ask_grant(req.decode_payload()?),
             ClientsGrant => self.clients_grant(req.decode_payload()?),

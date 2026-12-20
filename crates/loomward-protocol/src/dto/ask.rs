@@ -195,3 +195,74 @@ pub struct AskTurnRecord {
     pub tool_calls_total: Count,
     pub rounds: BoundedVec<AskRound, 0, 9>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskMoveVerdict {
+    ReviewCandidate,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSummaryEntry {
+    pub handle: Text<8>,
+    pub node_id: NodeId,
+    pub name: Text<260>,
+    pub kind: EntryRowKind,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub allocated_bytes: Option<Bytes>,
+    pub coverage: CoverageState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSummaryCandidate {
+    pub handle: Text<8>,
+    pub node_id: NodeId,
+    pub name: Text<260>,
+    pub provider: DeveloperClutterProvider,
+    pub kind: DeveloperClutterKind,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub allocated_bytes: Option<Bytes>,
+    pub coverage: CoverageState,
+    pub verdict: AskMoveVerdict,
+    pub reason: Text<256>,
+    pub uncertainty: Text<512>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSummaryRoot {
+    pub handle: Text<8>,
+    pub root_id: RootId,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub node_id: Option<NodeId>,
+    pub name: Text<260>,
+    pub coverage: CoverageState,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub generation: Option<Generation>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub scanned_at: Option<Timestamp>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub allocated_bytes: Option<Bytes>,
+    pub largest: BoundedVec<AskSummaryEntry, 0, 5>,
+    pub largest_truncated: bool,
+    pub candidates: BoundedVec<AskSummaryCandidate, 0, 5>,
+    pub candidates_truncated: bool,
+    pub candidates_partial: bool,
+    pub candidates_budget_hit: bool,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub error: Option<Text<128>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AskSummary {
+    pub generated_at: Timestamp,
+    pub roots: BoundedVec<AskSummaryRoot, 0, 64>,
+    pub answer: Text<16000>,
+    pub answer_truncated: bool,
+    pub citations: BoundedVec<AskCitation, 0, 160>,
+    pub not_assessed: BoundedVec<ClutterNotAssessed, 0, 8>,
+}
