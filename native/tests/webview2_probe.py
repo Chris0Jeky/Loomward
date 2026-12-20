@@ -256,7 +256,8 @@ def drive_picker(folder: Path, done: list, accept: bool, stop: threading.Event, 
             button = {user32.GetDlgCtrlID(h): h for h in kids if cls(h) == 'Button'}
             # BS_DEFPUSHBUTTON on Cancel (IDCANCEL 2): a stray Enter declines.
             default_cancel = 2 in button and user32.GetWindowLongW(button[2], -16) & 0x0F == 1
-            names = str(folder) in text
+            # The box shows the path through dialogs::readable, which doubles each backslash.
+            names = str(folder) in text or str(folder).replace('\\', '\\\\') in text
             done.append(f'confirmation shown: names the folder {names}, Cancel is the default {default_cancel}')
             choice = 1 if accept and names else 2
             if choice in button:
