@@ -1,0 +1,127 @@
+{
+  "root_id": "rt_1",
+  "observed_at": "2026-12-20T18:00:00.000Z",
+  "idle_threshold_days": 3,
+  "repos_truncated": false,
+  "budget_hit": false,
+  "repos": [
+    {
+      "path": "sample-app",
+      "default_ref": "refs/remotes/origin/main",
+      "error": null,
+      "worktrees": [
+        {
+          "path": "sample-app",
+          "primary": true,
+          "branch": "main",
+          "head": "3f6c2a9e0b1d4c5e6f7a8b9c0d1e2f3a4b5c6d7e",
+          "locked": null,
+          "orphaned": false,
+          "outside_scope": false,
+          "idle_days": null,
+          "pushed": null,
+          "merged_into_default": null,
+          "dirty": null,
+          "dirty_sample": [],
+          "ignored_caches": [],
+          "ignored_other": [],
+          "links_inside": [],
+          "nested_checkouts": [],
+          "verdict": "keep",
+          "reasons": [
+            "the primary checkout is never a candidate"
+          ],
+          "owner_step": null
+        },
+        {
+          "path": "sample-app-wt-docs",
+          "primary": false,
+          "branch": "docs-pass",
+          "head": "3f6c2a9e0b1d4c5e6f7a8b9c0d1e2f3a4b5c6d7e",
+          "locked": null,
+          "orphaned": false,
+          "outside_scope": false,
+          "idle_days": 12,
+          "pushed": true,
+          "merged_into_default": true,
+          "dirty": false,
+          "dirty_sample": [],
+          "ignored_caches": [
+            "node_modules/"
+          ],
+          "ignored_other": [],
+          "links_inside": [],
+          "nested_checkouts": [],
+          "verdict": "retire_candidate",
+          "reasons": [
+            "idle 12 days",
+            "pushed and merged into origin/main",
+            "clean; only regenerable caches are ignored"
+          ],
+          "owner_step": "git -C \"C:\\Lab\\sample-app\" worktree remove \"C:\\Lab\\sample-app-wt-docs\""
+        },
+        {
+          "path": "sample-app-wt-feature",
+          "primary": false,
+          "branch": "feature",
+          "head": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b",
+          "locked": null,
+          "orphaned": false,
+          "outside_scope": false,
+          "idle_days": 0,
+          "pushed": false,
+          "merged_into_default": false,
+          "dirty": true,
+          "dirty_sample": [
+            "src/lib.rs"
+          ],
+          "ignored_caches": [],
+          "ignored_other": [],
+          "links_inside": [],
+          "nested_checkouts": [],
+          "verdict": "keep",
+          "reasons": [
+            "dirty: 1 changed entries",
+            "has commits on no remote"
+          ],
+          "owner_step": null
+        },
+        {
+          "path": null,
+          "primary": false,
+          "branch": "elsewhere",
+          "head": "3f6c2a9e0b1d4c5e6f7a8b9c0d1e2f3a4b5c6d7e",
+          "locked": null,
+          "orphaned": false,
+          "outside_scope": true,
+          "idle_days": null,
+          "pushed": null,
+          "merged_into_default": null,
+          "dirty": null,
+          "dirty_sample": [],
+          "ignored_caches": [],
+          "ignored_other": [],
+          "links_inside": [],
+          "nested_checkouts": [],
+          "verdict": "unknown",
+          "reasons": [
+            "outside the granted folder: not inspected"
+          ],
+          "owner_step": null
+        }
+      ]
+    },
+    {
+      "path": "tools",
+      "default_ref": null,
+      "error": "git worktree list: stopped at the time budget",
+      "worktrees": []
+    }
+  ],
+  "totals": {
+    "retire_candidate": 1,
+    "keep": 2,
+    "review": 0,
+    "unknown": 1
+  }
+}
