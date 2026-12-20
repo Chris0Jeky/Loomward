@@ -67,7 +67,7 @@ deletion, the move-aside rename, a scheduler and an act mode.
 
 Loomward has no Git library; it runs the `git` on `PATH` with system and global config not loaded
 (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` pointed at nothing), `GIT_OPTIONAL_LOCKS=0` (status never rewrites the
-index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` runs), hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
+index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` runs), `GIT_NO_LAZY_FETCH=1`, hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
 `rev-parse`, `log -g`, `rev-list`, `ls-files -v`, `symbolic-ref`, `for-each-ref --contains`, `merge-base --is-ancestor`, `config --list` and `status`.
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and
@@ -76,6 +76,8 @@ towards `keep`.
 
 ## Limits
 
+- A partial clone (`extensions.partialClone` or a promisor remote) is not assessed at all: Git can fetch missing
+  objects on demand, even during `status`, and Git before 2.44 cannot be told not to.
 - Push state is as of the last fetch. A branch deleted on the remote after a merge commit still counts through
   the default branch; a squash merge would not, so it stays `keep` (the estate does not squash).
 - No open-handle check: close any editor, terminal or agent session inside a worktree before removing it, or

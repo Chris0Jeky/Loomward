@@ -456,3 +456,19 @@ fn a_configured_signature_program_never_runs() {
         "fixture gpg.program never runs; the test proves nothing"
     );
 }
+
+#[test]
+fn a_partial_clone_is_not_assessed() {
+    // Codex review finding: status in a partial clone can fetch missing objects from the promisor remote.
+    let lab = Lab::new();
+    lab.add("lazy");
+    sh(&lab.primary, &["config", "remote.origin.promisor", "true"]);
+    let r = assess_repo(&lab.primary, now_ok(), SystemTime::now());
+    assert!(
+        r.error.as_deref().unwrap_or("").contains("partial clone"),
+        "{:?}",
+        r.error
+    );
+    assert!(r.worktrees.is_empty());
+    assert!(recheck(&lab.root.join("lazy"), now_ok()).is_err());
+}

@@ -172,6 +172,28 @@ pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport
         worktrees: Vec::new(),
         error: None,
     };
+    // A partial clone fetches missing objects on demand, even from `status`: never touch one.
+    match git(repo, &["config", "--list"]) {
+        Ok(config) => {
+            if let Some(key) = config.lines().find_map(|l| {
+                let (key, value) = l.split_once('=').unwrap_or((l, ""));
+                let key = key.to_ascii_lowercase();
+                let promisor = key.starts_with("remote.")
+                    && key.ends_with(".promisor")
+                    && !matches!(value, "false" | "0" | "no" | "off");
+                (key == "extensions.partialclone" || promisor).then_some(key)
+            }) {
+                out.error = Some(format!(
+                    "a partial clone ({key}): not assessed, since Git may fetch missing objects"
+                ));
+                return out;
+            }
+        }
+        Err(e) => {
+            out.error = Some(format!("git config: {e}"));
+            return out;
+        }
+    }
     let listing = match git(repo, &["worktree", "list", "--porcelain", "-z"]) {
         Ok(text) => text,
         Err(e) => {
@@ -733,6 +755,8 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // Git 2.44+: never fetch a missing object (partial clones are also refused up front).
+        .env("GIT_NO_LAZY_FETCH", "1")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
