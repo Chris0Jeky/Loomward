@@ -16,6 +16,7 @@ import { isSound } from '../../src/views/tiers/plan';
 import { collectionCoverage, searchableCollections, type CollectionCoverage } from '../../src/views/explorer/collection-search';
 import type { Collection } from '../../src/lib/contracts.gen';
 import { planFind } from '../../src/lib/search/find';
+import { contextToSave } from '../../src/views/explorer/context';
 import { reserveBytes, reserveDraft } from '../../src/views/tiers/reserve';
 import rootList from '../../../contracts/v3/examples/commands/roots.list.result.json';
 import type { Root } from '../../src/lib/contracts.gen';
@@ -879,7 +880,7 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     route: { search: '' },
     session: { client: { call }, epoch: 0, connectionEpoch: 0, state: 'connected', handle: (e: Error) => e.message },
     untrack, tick: async () => {}, document: { activeElement: null }, HTMLElement: class {},
-    LoomwardError, fallbackStep, onRefetchError, resolveTrail, planFind, collectionCoverage, searchableCollections,
+    LoomwardError, fallbackStep, onRefetchError, resolveTrail, planFind, contextToSave, collectionCoverage, searchableCollections,
     PAGE: 50, gen: 0, startsRequest: 0, inspection: 0, abort: null, inspectAbort: null, pageGen: null,
     starts: [] as { id: string; name: string }[], trail: [] as { id: string; name: string }[],
     get here() { return this.trail.at(-1); },
@@ -887,10 +888,13 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     searching: false, query: '', extension: '', minBytes: '', kind: 'any', basis: 'logical', sort: 'size_desc',
     next: null as string | null, total: null, error: '', busy: false,
     notice: '', gone: null as { lost: string; now: string | null } | null,
-    collectionChoices: [] as Collection[], submittedCollection: null as Collection | null, collectionProgress: null as CollectionCoverage | null,
-    rootChoices: [] as Root[], rootChoice: '' as string | null, submittedRoot: null as Root | null,
+    // The view keeps only the submitted IDs; the scopes are `$derived` from the current choice lists.
+    collectionChoices: [] as Collection[], submittedCollectionId: null as string | null, collectionProgress: null as CollectionCoverage | null,
+    get submittedCollection(): Collection | null { return this.collectionChoices.find(c => c.collection_id === this.submittedCollectionId) ?? null; },
+    rootChoices: [] as Root[], rootChoice: '' as string | null, submittedRootId: null as string | null,
+    get submittedRoot(): Root | null { return this.rootChoices.find(r => r.root_id === this.submittedRootId) ?? null; },
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
-    scopedSearchOpen: false, mountedConnection: 0, reconnectScopePending: false,
+    scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
