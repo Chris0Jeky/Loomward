@@ -116,8 +116,29 @@ def stop(_a) -> int:
     if not SESSION.exists():
         print('no try is running')
         return 0
-    pid = json.loads(SESSION.read_text(encoding='utf-8'))['pid']
-    subprocess.run(['taskkill', '/PID', str(pid), '/T'], capture_output=True)
+    session = json.loads(SESSION.read_text(encoding='utf-8'))
+    pid = session['pid']
+    # Only the window this try started: the PID may since belong to another program.
+    probe = subprocess.run(['powershell', '-NoProfile', '-Command', f'(Get-Process -Id {pid} -ErrorAction SilentlyContinue).Path'],
+                           capture_output=True, text=True)
+    running = probe.stdout.strip()
+    if not running:
+        SESSION.unlink()
+        print(f'pid {pid} is no longer running; the try is cleared')
+        return 0
+    if Path(running).resolve() != Path(session['exe']).resolve():
+        print(f'pid {pid} is now {running}, not the try window: left alone; remove {SESSION} by hand', file=sys.stderr)
+        return 1
+    # Close the window as a person would and wait; only a window that will not close is ended by force,
+    # with its WebView2 children.
+    closed = subprocess.run(['powershell', '-NoProfile', '-Command',
+                             f'$p = Get-Process -Id {pid}; [void]$p.CloseMainWindow(); $p.WaitForExit(15000)'],
+                            capture_output=True, text=True)
+    if closed.stdout.strip() != 'True':
+        forced = subprocess.run(['taskkill', '/PID', str(pid), '/T', '/F'], capture_output=True, text=True)
+        if forced.returncode != 0:
+            print(f'could not close pid {pid}: {forced.stderr.strip()}', file=sys.stderr)
+            return 1
     SESSION.unlink()
     print(f'closed pid {pid}')
     return 0
