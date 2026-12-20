@@ -860,12 +860,13 @@ pub fn discover(root: &Path, cap: usize, deadline: Option<Instant>) -> Discovery
             out.deadline_hit = true;
             break;
         }
-        // A checkout whose repository is outside is kept, keyed by itself, so its report says so;
-        // nothing outside is read to find out more.
+        // Only a child with no `.git` at all is passed over. A checkout that is refused or cannot be
+        // read (repository outside, a linked git folder, an unreadable `.git`) is kept, keyed by
+        // itself, so its report says why; nothing outside is read to find out more.
         let key = match common_dir_within(&child, Some(root)) {
             Ok(common) => same_path_key(&common),
-            Err(OUTSIDE) => same_path_key(&child),
-            Err(_) => continue,
+            Err(_) if std::fs::symlink_metadata(child.join(".git")).is_err() => continue,
+            Err(_) => same_path_key(&child),
         };
         let primary = git_dir_of(&child).is_some_and(|d| same_path_key(&d) == key);
         match by_repo.iter_mut().find(|(k, _, _)| *k == key) {

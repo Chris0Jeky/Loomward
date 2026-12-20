@@ -694,3 +694,19 @@ fn discovery_says_when_it_could_not_list_or_ran_out_of_time() {
     assert!(d.deadline_hit && d.truncated, "{d:?}");
     assert!(d.checkouts.is_empty());
 }
+
+#[test]
+fn discovery_keeps_a_checkout_it_refuses_so_the_refusal_is_reported() {
+    let lab = Lab::new();
+    let odd = lab.root.join("odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    // A `.git` that names no git dir: not readable as a checkout, but not "no checkout" either.
+    std::fs::write(odd.join(".git"), "not a gitdir line\n").unwrap();
+    let plain = lab.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let found = discover(&lab.root, 10, None).checkouts;
+    assert!(found.iter().any(|p| p.ends_with("odd")), "{found:?}");
+    assert!(!found.iter().any(|p| p.ends_with("plain")), "{found:?}");
+    let r = assess_repo_in(&odd, Options::default(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_some(), "{r:?}");
+}

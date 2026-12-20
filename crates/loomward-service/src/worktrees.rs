@@ -108,7 +108,7 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
             )
         })
     });
-    let repos_truncated = found.truncated;
+    let mut repos_truncated = found.truncated;
     let mut repos: Vec<Value> = found
         .checkouts
         .iter()
@@ -135,6 +135,8 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
         })
         .collect();
     if let Some(error) = listing_error {
+        // Making room for the row drops a repository: say some are missing.
+        repos_truncated |= repos.len() > MAX_REPOS - 1;
         repos.truncate(MAX_REPOS - 1);
         repos.push(json!({
             "path": ".",
