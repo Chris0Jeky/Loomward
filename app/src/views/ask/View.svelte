@@ -30,6 +30,8 @@
   let opened = $state<Opened | null>(null);
   let openedEl = $state<HTMLElement | null>(null);
   let generation = 0;
+  /** The summary's own counter: a question does not cancel it, a grant change or a resync does. */
+  let summaryGen = 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const scope = $derived(scopeOf(roots, status?.grant ?? null));
@@ -42,6 +44,7 @@
 
   async function load(): Promise<void> {
     if (!session.client) return;
+    dropSummary();
     const mine = ++generation;
     loading = true; error = '';
     try {
@@ -52,6 +55,12 @@
     } catch (e) {
       if (mine === generation) { error = session.handle(e); status = null; }
     } finally { if (mine === generation) loading = false; }
+  }
+
+  /** A summary answers for the grant it was read under; drop it (and any reply still on its way) when that changes. */
+  function dropSummary(): void {
+    summaryGen++; summary = null; summarising = false;
+    if (opened?.from === 'summary') opened = null;
   }
 
   async function read(turnId: string, mine: number): Promise<void> {
@@ -84,13 +93,13 @@
   async function summarise(): Promise<void> {
     if (!session.client || summarising || !canSummarise) return;
     error = ''; notice = ''; opened = null; summarising = true;
-    const mine = generation;
+    const mine = ++summaryGen;
     try {
       const { result } = await session.client.call('ask.summary', {});
-      if (mine !== generation) return;
+      if (mine !== summaryGen) return;
       summary = result; notice = 'Disk summary ready.';
-    } catch (e) { if (mine === generation) error = session.handle(e); }
-    finally { summarising = false; }
+    } catch (e) { if (mine === summaryGen) error = session.handle(e); }
+    finally { if (mine === summaryGen) summarising = false; }
   }
 
   /** An owner command that answers with the new status. */
@@ -98,7 +107,7 @@
     if (!session.client) return;
     error = ''; notice = '';
     try {
-      status = (await run()).result; notice = done; summary = null;
+      status = (await run()).result; notice = done; dropSummary();
     } catch (e) { error = session.handle(e); }
   }
 

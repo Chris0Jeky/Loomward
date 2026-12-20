@@ -1,6 +1,5 @@
-import type { AskField, AskStatus, AskSummary, AskToolUse, AskTurnRecord, ErrorCode, RootList, SearchPage, SearchRequest } from '../contracts.gen';
+import type { AskCitation, AskField, AskStatus, AskSummary, AskSummaryEntry, AskSummaryRoot, AskToolUse, AskTurnRecord, ErrorCode, RootList, SearchPage, SearchRequest } from '../contracts.gen';
 import askStatusFixture from '../../../../contracts/v3/examples/commands/ask.status.result.json';
-import askSummaryFixture from '../../../../contracts/v3/examples/commands/ask.summary.result.json';
 
 const FIELDS: AskField[] = ['path', 'size', 'modified', 'attributes', 'volumes'];
 const STOP = new Set(['where', 'which', 'what', 'files', 'file', 'folder', 'folders', 'show', 'find', 'delete', 'move', 'the', 'and', 'please', 'guess', 'largest', 'biggest', 'are', 'my', 'any', 'can', 'you']);
@@ -17,7 +16,11 @@ export const MOCK_ASK_PROFILE_DIGEST_INPUT = 'http://127.0.0.1:11434/v1\u0000fak
 export function createAskMock(
   now: () => Date,
   fail: (code: ErrorCode, message: string, detail?: Record<string, unknown> | null) => never,
-  deps: { roots: () => RootList; search: (p: SearchRequest) => SearchPage },
+  deps: {
+    roots: () => RootList; search: (p: SearchRequest) => SearchPage;
+    /** A root's top-level folders, largest allocation first: real mock node ids, so citations open. */
+    largest: (rootId: string) => { node_id: string; name: string; allocated_bytes: string | null; coverage: AskSummaryEntry['coverage'] }[];
+  },
 ) {
   const profile = { base_url: 'http://127.0.0.1:11434/v1', model: 'fake-synthetic-model' };
   let grant: AskStatus['grant'] = null;
@@ -38,6 +41,36 @@ export function createAskMock(
       last_turn: turn?.turn_id ?? null,
     };
   };
+
+  /** The engine's shape over granted live roots only: sizes, citations, unknowns; no candidates in the mock. */
+  function summarise(): AskSummary {
+    const live = active();
+    const shown = (n: string) => n.replace(/[[\]<>`\p{Cc}\p{Cf}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
+    const size = (b: string | null) => (b === null ? 'unknown size' : `${(Number(b) / 1e6).toFixed(1)} MB`);
+    let next = 1;
+    const citations: AskCitation[] = [];
+    const lines = ['What is using space (by allocated size, largest first; folders include their subfolders, so these figures overlap and are not added up):'];
+    const unknown: string[] = [];
+    const roots: AskSummaryRoot[] = deps.roots().roots.filter((r) => grant!.roots.includes(r.root_id) && live.has(r.root_id)).map((r) => {
+      const name = r.display_path.text;
+      const largest: AskSummaryEntry[] = deps.largest(r.root_id).slice(0, 5).map((e) => ({ handle: `h${next++}`, kind: 'dir' as const, ...e }));
+      lines.push(`- ${shown(name)}: unknown size, coverage ${r.scan.coverage}, scanned ${r.scan.finished_at?.slice(0, 10) ?? 'unknown'}`);
+      for (const e of largest) {
+        lines.push(`  - ${shown(e.name)} [${e.handle}]: ${size(e.allocated_bytes)}`);
+        citations.push({ handle: e.handle, node_id: e.node_id, name: e.name, root_id: r.root_id, resolved: true });
+      }
+      if (r.scan.coverage !== 'complete') unknown.push(`- ${shown(name)}: coverage ${r.scan.coverage}, so sizes may be lower bounds.`);
+      return {
+        handle: `h${next++}`, root_id: r.root_id, node_id: null, name, coverage: r.scan.coverage, generation: r.scan.generation,
+        scanned_at: r.scan.finished_at, allocated_bytes: null, largest, largest_truncated: false,
+        candidates: [], candidates_truncated: false, candidates_partial: true, candidates_budget_hit: false, error: null,
+      };
+    });
+    if (!roots.length) lines.push('- none found');
+    lines.push('What you could review to free space (developer build outputs and installs, from recorded names; contents not checked):', '- none found');
+    lines.push('Unknown:', ...unknown, '- Space actually recovered by any change is unknown until measured.', 'Nothing was moved or deleted: Ask reads the catalogue only.');
+    return { generated_at: now().toISOString(), roots, answer: lines.join('\n'), answer_truncated: false, citations, not_assessed: [] };
+  }
 
   async function run(t: AskTurnRecord): Promise<void> {
     const q = t.question.toLowerCase();
@@ -102,7 +135,7 @@ export function createAskMock(
       if (Object.keys(p).length) fail('invalid_request', 'ask.summary takes no fields');
       if (!grant) fail('permission_denied', 'Ask has no grant');
       if (!grant!.fields.includes('size')) fail('permission_denied', 'this grant does not disclose sizes');
-      return { ...structuredClone(askSummaryFixture as AskSummary), generated_at: now().toISOString() };
+      return summarise();
     },
     'ask.result': (p: Record<string, unknown>) => {
       if (!turn || p.turn_id !== turn.turn_id) fail('not_found', 'unknown turn');

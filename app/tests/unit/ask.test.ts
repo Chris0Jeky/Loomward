@@ -72,6 +72,13 @@ describe('ask summary on the mock transport', () => {
     const { result } = await c.call('ask.summary', {});
     expect((await c.call('ask.status', {})).result.last_turn).toBeNull();
     expect(result.answer).toContain('Nothing was moved or deleted');
+    // Only the granted root, every citation in it and named in the text by its bracketed handle.
+    expect(result.roots.map((r) => r.root_id)).toEqual([id]);
+    expect(result.citations.length).toBeGreaterThan(0);
+    for (const c of result.citations) {
+      expect(c.root_id).toBe(id);
+      expect(result.answer).toContain(`[${c.handle}]`);
+    }
   });
 });
 
@@ -150,7 +157,7 @@ describe('ask view resync', () => {
       let reads = 0;
       const session = { client: { call: vi.fn(async (command: string) => ({ result: command === 'ask.status' ? { last_turn: 'at_1' } : command === 'roots.list' ? { roots: [] } : { turn_id: 'at_1', state: ++reads >= 3 ? 'completed' : 'running' } })) }, handle: String };
       const view = new Function('session', `
-        let generation = 0, pollTimer, turn = null, status, roots, loading, error, notice;
+        let generation = 0, pollTimer, turn = null, status, roots, loading, error, notice, summaryGen = 0, summary = null, summarising = false, opened = null;
         const POLL_MS = 400;
         ${js}
         return { load, state: () => turn?.state, resync: () => { generation++; clearTimeout(pollTimer); } };
@@ -165,5 +172,42 @@ describe('ask view resync', () => {
       await view.load();
       expect(reads).toBe(3); // A settled, unchanged turn needs no polling.
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
+  });
+});
+
+describe('ask view summary', () => {
+  const source = readFileSync(new URL('../../src/views/ask/View.svelte', import.meta.url), 'utf8');
+  const slice = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to));
+  const js = ts.transpileModule(slice('function dropSummary()', 'async function read(') + slice('async function summarise()', '/** An owner command'),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+  const harness = () => {
+    let release!: (v: unknown) => void;
+    const session = { client: { call: vi.fn(() => new Promise((r) => { release = r; })) }, handle: String };
+    const view = new Function('session', `
+      let generation = 0, summaryGen = 0, summary = null, summarising = false, opened = null, error = '', notice = '';
+      const canSummarise = true;
+      ${js}
+      return { summarise, dropSummary, ask: () => { generation++; }, summary: () => summary, busy: () => summarising };
+    `)(session) as { summarise(): Promise<void>; dropSummary(): void; ask(): void; summary(): unknown; busy(): boolean };
+    return { view, reply: (v: unknown) => release({ result: v }) };
+  };
+
+  it('drops a reply that arrives after the grant changed or the view resynced', async () => {
+    const { view, reply } = harness();
+    const pending = view.summarise();
+    view.dropSummary();
+    reply({ answer: 'stale' });
+    await pending;
+    expect(view.summary()).toBeNull();
+    expect(view.busy()).toBe(false);
+  });
+
+  it('is not cancelled by a question asked while it runs', async () => {
+    const { view, reply } = harness();
+    const pending = view.summarise();
+    view.ask();
+    reply({ answer: 'fresh' });
+    await pending;
+    expect(view.summary()).toEqual({ answer: 'fresh' });
   });
 });
