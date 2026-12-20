@@ -205,7 +205,7 @@ fn candidates_carry_anchor_kind_and_recorded_sizes_ranked_largest_first() {
             },
             {
                 "topic": "stale_worktrees",
-                "note": "Stale worktrees need lease and dirty-state evidence, which is not collected yet (LW-076)."
+                "note": "Worktrees are not part of this advice: the Worktrees panel reads them from Git for this folder (LW-160)."
             }
         ])
     );

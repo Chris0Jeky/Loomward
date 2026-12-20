@@ -8,6 +8,7 @@ description = "Loomward v0.3 view service: the typed ViewService both adapters c
 
 [dependencies]
 loomward-protocol = { path = "../loomward-protocol" }
+loomward-worktrees = { path = "../loomward-worktrees" }
 loomward-engine = { path = "../loomward-engine" }
 loomward-catalog = { path = "../loomward-catalog" }
 # LW-138: the labelling rules and the fact-only explainer behind `insight.folder`.

@@ -52,6 +52,7 @@ mod reclaim;
 mod sink;
 #[cfg(test)]
 mod tests;
+mod worktrees;
 
 pub use client_refs::{ClientReference, ClientReferenceIds};
 pub use clients::CLIENT_FIELDS;
@@ -161,6 +162,8 @@ pub(crate) struct Inner {
     pub(crate) ask: ask::Asks,
     /// #1106: the newest finished `coverage.result` reports (covers.rs).
     covers: covers::Results,
+    /// LW-160: one `worktrees.report` reads at a time (worktrees.rs).
+    worktrees_busy: std::sync::atomic::AtomicBool,
     /// Three-second display hints only; native admission never trusts this cache.
     root_presence_cache: Mutex<handlers::RootPresenceCache>,
     #[cfg(test)]
@@ -396,6 +399,7 @@ impl Service {
             metadata_cursors: cursors::Cursors::new(16),
             ask: Default::default(),
             covers: Default::default(),
+            worktrees_busy: Default::default(),
             root_presence_cache: Default::default(),
             #[cfg(test)]
             hooks: Default::default(),
@@ -614,6 +618,8 @@ fn default_deadline(c: Command) -> u64 {
         Command::TreeSlice => 5_000,
         Command::SearchQuery => 3_000,
         Command::PlacementSimulate | Command::AskSummary => 10_000,
+        // Live git under a time budget (worktrees.rs); the app asks for a minute.
+        Command::WorktreesReport => 30_000,
         c if is_mutation(c) => 5_000,
         _ => 2_000,
     }

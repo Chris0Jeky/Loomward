@@ -107,7 +107,7 @@ struct Plan {
 }
 
 impl Inner {
-    fn coverage_root(&self, id: &RootId) -> Result<db::RootRow, ErrorBody> {
+    pub(crate) fn coverage_root(&self, id: &RootId) -> Result<db::RootRow, ErrorBody> {
         let row = self.root_row(id.as_str())?;
         let root = db::roots(&self.db(), Some(row))
             .map_err(sql_error)?
@@ -124,7 +124,11 @@ impl Inner {
         Ok(root)
     }
 
-    fn coverage_granted(&self, root: &db::RootRow, id: &RootId) -> Result<GrantedRoot, ErrorBody> {
+    pub(crate) fn coverage_granted(
+        &self,
+        root: &db::RootRow,
+        id: &RootId,
+    ) -> Result<GrantedRoot, ErrorBody> {
         let granted = self.engine.granted_root(
             id.clone(),
             root.grant,
