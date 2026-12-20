@@ -544,23 +544,27 @@ fn a_spent_deadline_leaves_worktrees_unknown_not_clean() {
 #[test]
 fn discovery_takes_the_folder_or_its_direct_children() {
     let lab = Lab::new();
-    let (found, more) = discover(&lab.primary, 10);
+    let d = discover(&lab.primary, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
     assert_eq!(found, vec![lab.primary.clone()]);
     assert!(!more);
     // The lab folder is no checkout: its repository one level down is, once, through its primary
     // checkout even though a linked worktree ("a-child") sorts first. The bare origin.git is none.
     let wt = lab.add("a-child");
-    let (found, more) = discover(&lab.root, 10);
+    let d = discover(&lab.root, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
     assert_eq!(found, vec![lab.primary.clone()]);
     assert!(!more);
     // A second repository makes two; a cap of one says more were skipped.
     let other = lab.root.join("other");
     std::fs::create_dir(&other).unwrap();
     sh(&other, &["init", "-q"]);
-    let (found, more) = discover(&lab.root, 10);
+    let d = discover(&lab.root, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
     assert_eq!(found.len(), 2);
     assert!(!more);
-    let (found, more) = discover(&lab.root, 1);
+    let d = discover(&lab.root, 1, None);
+    let (found, more) = (d.checkouts, d.truncated);
     assert_eq!(found.len(), 1);
     assert!(more);
     assert_eq!(relative_to(&wt, &lab.root).as_deref(), Some("a-child"));
@@ -598,7 +602,7 @@ fn an_outside_git_dir_is_refused_before_its_commondir_is_read() {
         .unwrap()
         .contains("outside the granted folder"));
     // Discovery still lists it, so the report says why, without reading further.
-    let (found, _) = discover(&outer, 10);
+    let found = discover(&outer, 10, None).checkouts;
     assert_eq!(found.len(), 1);
 }
 
@@ -677,4 +681,16 @@ fn relative_paths_cut_at_whole_names_only() {
             Some("\u{1E9E}x/K")
         );
     }
+}
+
+#[test]
+fn discovery_says_when_it_could_not_list_or_ran_out_of_time() {
+    let lab = Lab::new();
+    // A folder that cannot be listed is an error, never an empty list.
+    let d = discover(&lab.root.join("no-such-folder"), 10, None);
+    assert!(d.error.is_some() && d.checkouts.is_empty());
+    // A spent deadline stops the listing and says some may be missing.
+    let d = discover(&lab.root, 10, Some(std::time::Instant::now()));
+    assert!(d.deadline_hit && d.truncated, "{d:?}");
+    assert!(d.checkouts.is_empty());
 }

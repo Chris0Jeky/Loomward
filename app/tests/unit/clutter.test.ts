@@ -194,6 +194,7 @@ describe('worktrees (LW-160)', () => {
     const spent = (await c.call('worktrees.report', { root_id: 'rt_mock_9' })).result;
     expect(spent.budget_hit).toBe(true);
     expect(worktreeOutcome(spent)).toBe('errors-only');
+    expect(worktreeOutcome({ ...empty, budget_hit: true, repos_truncated: true })).toBe('errors-only');
     const mixed = { repos: [{ error: 'x' }, { error: null }] } as unknown as WorktreeReport;
     expect(worktreeOutcome(mixed)).toBe('list');
   });

@@ -90,15 +90,27 @@ fn entry(w: &Worktree, root: &Path) -> Value {
 
 /// The wire report for the checkouts found under `root`, assessed until `budget_end`.
 pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: u32) -> Value {
-    let (checkouts, repos_truncated) = discover(root, MAX_REPOS);
+    let found = discover(root, MAX_REPOS, Some(budget_end));
     let options = Options {
         idle_days: f64::from(idle_days),
         deadline: Some(budget_end),
         ..Options::default()
     };
     let mut totals = [0u64; 4];
-    let mut budget_hit = false;
-    let repos: Vec<Value> = checkouts
+    let mut budget_hit = found.deadline_hit;
+    // A folder that could not be listed, in whole or in part, says so as a repository row: an empty
+    // list would read as "no checkout here".
+    let listing_error = found.error.clone().or_else(|| {
+        (found.unreadable > 0).then(|| {
+            format!(
+                "{} entries in the folder could not be read; any of them may be a checkout",
+                found.unreadable
+            )
+        })
+    });
+    let repos_truncated = found.truncated;
+    let mut repos: Vec<Value> = found
+        .checkouts
         .iter()
         .map(|checkout| {
             let report: RepoReport =
@@ -122,6 +134,16 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
             })
         })
         .collect();
+    if let Some(error) = listing_error {
+        repos.truncate(MAX_REPOS - 1);
+        repos.push(json!({
+            "path": ".",
+            "default_ref": null,
+            "error": clip(&error, 1024),
+            "worktrees": [],
+            "worktrees_truncated": false,
+        }));
+    }
     json!({
         "root_id": root_id,
         "observed_at": ts_ns(now_ns()),

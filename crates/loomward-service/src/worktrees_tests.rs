@@ -156,10 +156,16 @@ fn a_spent_budget_is_reported_and_lists_nothing_as_clean() {
     let tmp = tempfile::tempdir().unwrap();
     let root = lab(tmp.path());
     let report = valid(&build(&root, "rt_1", Instant::now(), 3));
-    assert!(report.budget_hit);
-    let repo = &report.repos[0];
-    assert!(repo.error.as_deref().unwrap().contains("time budget"));
-    assert!(repo.worktrees.is_empty());
+    // Discovery itself stops: nothing is listed, and the report says some may be missing.
+    assert!(report.budget_hit && report.repos_truncated, "{report:?}");
+    assert!(report.repos.iter().all(|r| r
+        .worktrees
+        .iter()
+        .all(|w| w.verdict == WorktreeVerdict::Unknown)));
+    // Time enough to list but not to assess: the repository answers an error, never a clean list.
+    let t = Instant::now() + Duration::from_millis(1);
+    let report = valid(&build(&root, "rt_1", t, 3));
+    assert!(report.budget_hit, "{report:?}");
 }
 
 #[test]
@@ -243,4 +249,25 @@ fn a_granted_lab_folder_is_reported_through_the_service() {
     let primary = &report.repos[0].worktrees[0];
     assert!(primary.primary);
     assert_eq!(primary.path.as_deref(), Some("."));
+}
+
+#[test]
+fn a_folder_that_cannot_be_listed_is_reported_as_unread_not_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = tmp.path().join("gone");
+    let report = valid(&build(
+        &gone,
+        "rt_1",
+        Instant::now() + Duration::from_secs(5),
+        3,
+    ));
+    assert_eq!(report.repos.len(), 1);
+    let row = &report.repos[0];
+    assert_eq!(row.path.as_str(), ".");
+    assert!(row
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("could not be listed"));
+    assert!(row.worktrees.is_empty());
 }
