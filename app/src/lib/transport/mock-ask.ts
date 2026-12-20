@@ -1,5 +1,6 @@
-import type { AskField, AskStatus, AskToolUse, AskTurnRecord, ErrorCode, RootList, SearchPage, SearchRequest } from '../contracts.gen';
+import type { AskField, AskStatus, AskSummary, AskToolUse, AskTurnRecord, ErrorCode, RootList, SearchPage, SearchRequest } from '../contracts.gen';
 import askStatusFixture from '../../../../contracts/v3/examples/commands/ask.status.result.json';
+import askSummaryFixture from '../../../../contracts/v3/examples/commands/ask.summary.result.json';
 
 const FIELDS: AskField[] = ['path', 'size', 'modified', 'attributes', 'volumes'];
 const STOP = new Set(['where', 'which', 'what', 'files', 'file', 'folder', 'folders', 'show', 'find', 'delete', 'move', 'the', 'and', 'please', 'guess', 'largest', 'biggest', 'are', 'my', 'any', 'can', 'you']);
@@ -96,6 +97,12 @@ export function createAskMock(
       const running = structuredClone(turn);
       setTimeout(() => void run(running), 150);
       return running;
+    },
+    'ask.summary': (p: Record<string, unknown>): AskSummary => {
+      if (Object.keys(p).length) fail('invalid_request', 'ask.summary takes no fields');
+      if (!grant) fail('permission_denied', 'Ask has no grant');
+      if (!grant!.fields.includes('size')) fail('permission_denied', 'this grant does not disclose sizes');
+      return { ...structuredClone(askSummaryFixture as AskSummary), generated_at: now().toISOString() };
     },
     'ask.result': (p: Record<string, unknown>) => {
       if (!turn || p.turn_id !== turn.turn_id) fail('not_found', 'unknown turn');

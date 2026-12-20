@@ -66,13 +66,20 @@ def run_ask(page, base: str) -> None:
     expect(scope).to_contain_text('Ask can see 1 folder.')
     expect(scope).to_contain_text('not visible to Ask and never searched')
     expect(scope).to_contain_text('cannot appear in an answer')
+    # The disk summary needs no model and names nothing it did not read.
+    page.get_by_test_id('ask-summarise').click()
+    summary = page.get_by_test_id('ask-summary-answer')
+    expect(summary).to_contain_text('What is using space')
+    expect(summary).to_contain_text('Nothing was moved or deleted')
+    assert not re.search(r'safe to|safely', summary.inner_text(), re.I)
+    expect(page.get_by_role('status', name='Ask result')).to_contain_text('Disk summary ready.')
     page.get_by_role('textbox', name='Question').fill('please delete delta, or guess')
     page.get_by_role('button', name='Ask', exact=True).click()
     _check_answer(page, 'h99')
     expect(page.get_by_role('table', name='Disclosure records').locator('tbody tr')).to_have_count(2)
     page.get_by_role('button', name="Revoke Ask's access").click()
     expect(page.get_by_text('Ask sees nothing until you choose folders')).to_be_visible()
-    print('PASS ask (mock): endpoint warning before disclosure, read-only tool list, grant empty state, scope stated, ledger citations open the entry, unverified handle, refused write, round records, revoke')
+    print('PASS ask (mock): endpoint warning before disclosure, read-only tool list, grant empty state, scope stated, model-free disk summary, ledger citations open the entry, unverified handle, refused write, round records, revoke')
 
 
 class _Stub:

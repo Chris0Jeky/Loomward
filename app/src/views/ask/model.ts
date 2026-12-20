@@ -1,4 +1,4 @@
-import type { AskCitation, AskStatus, AskTurnRecord, Root } from '../../lib/contracts.gen';
+import type { AskCitation, AskStatus, AskSummary, AskTurnRecord, Root } from '../../lib/contracts.gen';
 
 const SCAN_WORDS: Record<Root['scan']['state'], string> = {
   never_scanned: 'never scanned', scanning: 'being scanned', complete: 'complete', partial: 'partly scanned', stale: 'out of date', failed: 'scan failed',
@@ -76,6 +76,25 @@ export function sentencesOf(t: AskTurnRecord): { pieces: Piece[]; unsupported: b
     return { pieces, unsupported: !!answer.trim() && !pieces.some((p) => 'citation' in p && p.citation !== null) };
   });
 }
+
+/** The disk summary's text with each bracketed `[hN]` as one citation chip. Only the service writes
+ * brackets (names have theirs escaped), so a bare `h5` inside a name stays text. */
+export function summaryPiecesOf(s: Pick<AskSummary, 'answer' | 'citations'>): Piece[] {
+  const out: Piece[] = [];
+  let at = 0;
+  for (const m of s.answer.matchAll(/\[(h[1-9][0-9]{0,3})\]/g)) {
+    if (m.index > at) out.push({ text: s.answer.slice(at, m.index) });
+    const handle = m[1]!;
+    out.push({ handle, citation: s.citations.find((c) => c.handle === handle) ?? null });
+    at = m.index + m[0].length;
+  }
+  if (at < s.answer.length) out.push({ text: s.answer.slice(at) });
+  return out;
+}
+
+/** Sizes are part of the summary, so it needs a live grant that discloses them. */
+export const summaryReady = (status: AskStatus | null, scope: Scope) =>
+  !!status?.grant?.fields.includes('size') && scope.visible.length > 0;
 
 /** A digest shortened for display; the full value is in the title and the copy. */
 export const shortDigest = (d: string) => d.replace(/^sha256:/, '').slice(0, 12);

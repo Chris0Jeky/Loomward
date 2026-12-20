@@ -6,8 +6,8 @@ import * as askModel from '../../src/views/ask/model';
 import { Client, LoomwardError } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import { MOCK_ASK_PROFILE_DIGEST_INPUT } from '../../src/lib/transport/mock-ask';
-import type { AskStatus, AskTurnRecord, Root } from '../../src/lib/contracts.gen';
-import { piecesOf, providerOf, scopeOf, scopeSentence } from '../../src/views/ask/model';
+import type { AskStatus, AskSummary, AskTurnRecord, Root } from '../../src/lib/contracts.gen';
+import { piecesOf, providerOf, scopeOf, scopeSentence, summaryPiecesOf, summaryReady } from '../../src/views/ask/model';
 
 const client = () => new Client(createMockTransport({ count: 400 }));
 
@@ -60,6 +60,21 @@ describe('ask on the mock transport', () => {
   });
 });
 
+describe('ask summary on the mock transport', () => {
+  it('refuses without a grant or without sizes, and starts no model turn', async () => {
+    const c = client();
+    await expect(c.call('ask.summary', {})).rejects.toMatchObject({ code: 'permission_denied' });
+    const { result: roots } = await c.call('roots.list', {});
+    const id = roots.roots.find((r) => r.grant_state === 'active')!.root_id;
+    await c.call('ask.grant', { roots: [id], fields: ['path'] });
+    await expect(c.call('ask.summary', {})).rejects.toMatchObject({ code: 'permission_denied' });
+    await c.call('ask.grant', { roots: [id], fields: ['path', 'size'] });
+    const { result } = await c.call('ask.summary', {});
+    expect((await c.call('ask.status', {})).result.last_turn).toBeNull();
+    expect(result.answer).toContain('Nothing was moved or deleted');
+  });
+});
+
 describe('ask model', () => {
   const root = (id: string, state: Root['scan']['state'] = 'complete'): Root => ({
     root_id: id, display_path: { text: id, truncated: false }, origin: 'fixture', dataset_class: 'synthetic', volume_id: null, granted_at: '2026-10-17T00:00:00Z',
@@ -81,6 +96,24 @@ describe('ask model', () => {
     expect(p).toEqual([
       { handle: 'h1', citation: t.citations[0] }, { text: ' is it, not ' }, { handle: 'h2', citation: null }, { text: ' or ah3.' },
     ]);
+  });
+
+  it('cites only bracketed summary handles, so a bare h5 inside a name stays text', () => {
+    const c = { handle: 'h1', node_id: 'nd_1', resolved: true, name: 'h5', root_id: 'rt_a' };
+    const s = { answer: '- h5 [h1]: 3.0 KB\n- x [h9]: unknown size', citations: [c] } as unknown as AskSummary;
+    expect(summaryPiecesOf(s)).toEqual([
+      { text: '- h5 ' }, { handle: 'h1', citation: c }, { text: ': 3.0 KB\n- x ' }, { handle: 'h9', citation: null }, { text: ': unknown size' },
+    ]);
+  });
+
+  it('offers the summary only over a live grant that discloses sizes', () => {
+    const visible = { visible: [{}], hidden: [], unknown: [] } as unknown as ReturnType<typeof scopeOf>;
+    const none = { ...visible, visible: [] };
+    const st = (fields: string[]) => ({ grant: { roots: ['rt_a'], fields, granted_at: '' } }) as unknown as AskStatus;
+    expect(summaryReady(st(['path', 'size']), visible)).toBe(true);
+    expect(summaryReady(st(['path']), visible)).toBe(false);
+    expect(summaryReady(st(['size']), none)).toBe(false);
+    expect(summaryReady(null, visible)).toBe(false);
   });
 
   it('marks sentences without a ledger-backed citation unsupported, including invented handles', () => {
