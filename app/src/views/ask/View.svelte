@@ -6,8 +6,8 @@
   import { session } from '../../lib/stores/session.svelte';
   import { formatBytes } from '../../lib/format/bytes';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import type { AskField, AskStatus, AskTurnRecord, AskCitation, NodeDetail, Root } from '../../lib/contracts.gen';
-  import { FAILURE_WORDS, sentencesOf, providerOf, scopeOf, scopeSentence, shortDigest } from './model';
+  import type { AskField, AskStatus, AskSummary, AskTurnRecord, AskCitation, NodeDetail, Root } from '../../lib/contracts.gen';
+  import { FAILURE_WORDS, sentencesOf, providerOf, scopeOf, scopeSentence, shortDigest, summaryPiecesOf, summaryReady } from './model';
 
   const FIELD_WORDS: Record<AskField, string> = { path: 'Paths inside the folder', size: 'Sizes', modified: 'Modified dates', attributes: 'Attributes', volumes: 'Drive capacity and free space (no Ask tool reads it yet)' };
   const POLL_MS = 400;
@@ -15,6 +15,8 @@
   let status = $state<AskStatus | null>(null);
   let roots = $state<Root[]>([]);
   let turn = $state<AskTurnRecord | null>(null);
+  let summary = $state<AskSummary | null>(null);
+  let summarising = $state(false);
   let question = $state('');
   let error = $state('');
   let notice = $state('');
@@ -24,20 +26,25 @@
   let pickFields = $state<AskField[]>(['path', 'size', 'modified']);
   let profileUrl = $state('http://127.0.0.1:11434/v1');
   let profileModel = $state('');
-  let opened = $state<{ citation: AskCitation; detail: NodeDetail | null; error: string } | null>(null);
+  type Opened = { citation: AskCitation; detail: NodeDetail | null; error: string; from: 'summary' | 'turn' };
+  let opened = $state<Opened | null>(null);
   let openedEl = $state<HTMLElement | null>(null);
   let generation = 0;
+  /** The summary's own counter: a question does not cancel it, a grant change or a resync does. */
+  let summaryGen = 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
 
   const scope = $derived(scopeOf(roots, status?.grant ?? null));
   const provider = $derived(providerOf(status, turn));
   const active = $derived(roots.filter((r) => r.grant_state === 'active'));
   const desktop = $derived(session.mode === 'tauri');
+  const canSummarise = $derived(summaryReady(status, scope));
   const canAsk = $derived(status?.provider === 'local' && scope.visible.length > 0 && turn?.state !== 'running');
   const label = (r: Root) => r.display_path.text;
 
   async function load(): Promise<void> {
     if (!session.client) return;
+    dropSummary();
     const mine = ++generation;
     loading = true; error = '';
     try {
@@ -48,6 +55,12 @@
     } catch (e) {
       if (mine === generation) { error = session.handle(e); status = null; }
     } finally { if (mine === generation) loading = false; }
+  }
+
+  /** A summary answers for the grant it was read under; drop it (and any reply still on its way) when that changes. */
+  function dropSummary(): void {
+    summaryGen++; summary = null; summarising = false;
+    if (opened?.from === 'summary') opened = null;
   }
 
   async function read(turnId: string, mine: number): Promise<void> {
@@ -77,12 +90,24 @@
     finally { sending = false; }
   }
 
+  async function summarise(): Promise<void> {
+    if (!session.client || summarising || !canSummarise) return;
+    error = ''; notice = ''; opened = null; summarising = true;
+    const mine = ++summaryGen;
+    try {
+      const { result } = await session.client.call('ask.summary', {});
+      if (mine !== summaryGen) return;
+      summary = result; notice = 'Disk summary ready.';
+    } catch (e) { if (mine === summaryGen) error = session.handle(e); }
+    finally { if (mine === summaryGen) summarising = false; }
+  }
+
   /** An owner command that answers with the new status. */
   async function owner(run: () => Promise<{ result: AskStatus }>, done: string): Promise<void> {
     if (!session.client) return;
     error = ''; notice = '';
     try {
-      status = (await run()).result; notice = done;
+      status = (await run()).result; notice = done; dropSummary();
     } catch (e) { error = session.handle(e); }
   }
 
@@ -91,12 +116,12 @@
     void owner(() => session.client!.call('ask.grant', { roots: pickRoots, fields: pickFields }), 'Ask may now see the folders you chose. Revoke it at any time.');
   };
 
-  async function open(c: AskCitation): Promise<void> {
-    opened = { citation: c, detail: null, error: '' };
+  async function open(c: AskCitation, from: 'summary' | 'turn' = 'turn'): Promise<void> {
+    opened = { citation: c, detail: null, error: '', from };
     try {
       const { result } = await session.client!.call('node.inspect', { node_id: c.node_id });
-      if (opened?.citation === c) opened = { citation: c, detail: result, error: '' };
-    } catch (e) { if (opened?.citation === c) opened = { citation: c, detail: null, error: session.handle(e) }; }
+      if (opened?.citation === c) opened = { citation: c, detail: result, error: '', from };
+    } catch (e) { if (opened?.citation === c) opened = { citation: c, detail: null, error: session.handle(e), from }; }
     await tick(); openedEl?.focus();
   }
 
@@ -106,6 +131,16 @@
     return () => { generation++; clearTimeout(pollTimer); };
   });
 </script>
+
+{#snippet cited(o: Opened)}
+  <div class="opened" tabindex="-1" bind:this={openedEl} role="region" aria-label="Cited entry">
+    {#if o.detail}
+      <p><strong><VisibleName name={o.detail.row.name} /></strong> · {o.detail.row.kind} · {formatBytes(o.detail.row.logical_bytes)}{#if o.detail.row.coverage !== 'complete'} · <span class="unknown">coverage {o.detail.row.coverage}</span>{/if}</p>
+      <p class="muted small"><VisibleName name={o.detail.display_path.text} /></p>
+      <p class="small"><a href="#/explorer">Open Explorer</a> to browse around it.</p>
+    {:else if o.error}<p class="bad">{o.error}</p>{:else}<p class="muted">Opening {o.citation.handle}…</p>{/if}
+  </div>
+{/snippet}
 
 <h1>Ask</h1>
 <p class="lede">Ask a model on this machine where things are, what a folder holds, or which files match a description. It looks things up with the same search you use and cites every entry it names.</p>
@@ -160,6 +195,19 @@
   {/if}
 </section>
 
+<section class="panel" aria-labelledby="ask-summary">
+  <h2 id="ask-summary">Disk summary</h2>
+  <p class="muted">What is using space in the folders Ask may see, and which developer build outputs you could review. No model is needed: it reads the catalogue only, and every entry it names is cited.</p>
+  <button class="btn" type="button" data-testid="ask-summarise" aria-disabled={!canSummarise || summarising} onclick={() => void summarise()}>{summarising ? 'Summarising…' : 'Summarise disk use'}</button>
+  {#if !loading && status && !canSummarise}<p class="muted small">{scope.visible.length ? 'The summary needs sizes: grant Ask the Sizes detail.' : 'The summary reads only folders Ask may see, and it sees none yet.'}</p>{/if}
+  {#if summary}
+    <p class="answer" data-testid="ask-summary-answer">{#each summaryPiecesOf(summary) as p, i (i)}{#if 'text' in p}{p.text}{:else if p.citation}<button class="cite" type="button" aria-label={`Citation ${p.handle}: ${p.citation.name ?? 'entry no longer readable'}`} onclick={() => void open(p.citation!, 'summary')}><span class="h">{p.handle}</span></button>{:else}<span class="tag warn">{p.handle} · unverified reference</span>{/if}{/each}</p>
+    {#if summary.answer_truncated}<p class="muted small">The summary was shortened. Every row is still in the full result.</p>{/if}
+    <p class="muted small">Generated {new Date(summary.generated_at).toLocaleString()}. Each root shows its own scan date. A review candidate is not a recommendation to delete.</p>
+    {#if opened?.from === 'summary'}{@render cited(opened)}{/if}
+  {/if}
+</section>
+
 <section class="panel" aria-labelledby="ask-q">
   <h2 id="ask-q">Question</h2>
   <form class="ask-form" onsubmit={(e) => { e.preventDefault(); void ask(); }}>
@@ -187,15 +235,7 @@
       {#if turn.answer_truncated}<p class="muted small">The answer was cut at 16,000 characters.</p>{/if}
       <p class="muted small">Plain text from the model. Suggestions are not actions: nothing here runs, moves or approves anything.</p>
     {/if}
-    {#if opened}
-      <div class="opened" tabindex="-1" bind:this={openedEl} role="region" aria-label="Cited entry">
-        {#if opened.detail}
-          <p><strong><VisibleName name={opened.detail.row.name} /></strong> · {opened.detail.row.kind} · {formatBytes(opened.detail.row.logical_bytes)}{#if opened.detail.row.coverage !== 'complete'} · <span class="unknown">coverage {opened.detail.row.coverage}</span>{/if}</p>
-          <p class="muted small"><VisibleName name={opened.detail.display_path.text} /></p>
-          <p class="small"><a href="#/explorer">Open Explorer</a> to browse around it.</p>
-        {:else if opened.error}<p class="bad">{opened.error}</p>{:else}<p class="muted">Opening {opened.citation.handle}…</p>{/if}
-      </div>
-    {/if}
+    {#if opened?.from === 'turn'}{@render cited(opened)}{/if}
     {#if turn.state !== 'running'}
       <h3>What Ask looked up</h3>
       {#if turn.tool_calls.length}

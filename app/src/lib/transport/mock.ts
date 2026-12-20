@@ -467,7 +467,13 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   };
 
   // LW-118: a scripted fake model over this transport's own roots and search; no endpoint, no network.
-  Object.assign(handlers, createAskMock(now, failWith, { roots: () => handlers['roots.list']!({}) as RootList, search }));
+  Object.assign(handlers, createAskMock(now, failWith, {
+    roots: () => handlers['roots.list']!({}) as RootList, search,
+    largest: (id) => tree.nodes
+      .filter((n) => n.kind === 'dir' && topOf(n).length === 2 && rootId(topOf(n)[0]!) === id)
+      .sort((a, b) => ((a.allocated ?? -1n) === (b.allocated ?? -1n) ? a.index - b.index : (a.allocated ?? -1n) > (b.allocated ?? -1n) ? -1 : 1))
+      .map((n) => ({ node_id: n.id, name: n.name, allocated_bytes: n.allocated === null ? null : n.allocated.toString(), coverage: n.coverage })),
+  }));
   Object.assign(handlers, createClientMock(now, fail, () => handlers['roots.list']!({}) as RootList));
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,

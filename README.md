@@ -79,7 +79,7 @@ What is built, with the caveats that matter. Anything not in this table is not b
 | Forget a revoked root | Built. | Deletes Loomward's own records of a root you revoked, never your files. |
 | Accessibility | Checked. | The Playwright suite has a `--a11y` leg for names, focus, announcements, zoom reflow and contrast. |
 | Find (search index over granted roots) | Built. | Owner-local FTS5 name index behind `search.query`. Receipts in [evidence/v3/search-v1.md](evidence/v3/search-v1.md). |
-| Ask (chat over read-only tools) | Built for a local provider. | The owner configures one loopback provider profile on the desktop and grants `ask:local`; every tool call goes through that grant, and the answer is text. A cloud provider waits on q-5. [docs/46](docs/46-find-and-ask.md) |
+| Ask (chat over read-only tools) | Built for a local provider; the disk summary needs none. | The owner configures one loopback provider profile on the desktop and grants `ask:local`; every tool call goes through that grant, and the answer is text. A cloud provider waits on q-5. "Summarise disk use" (`ask.summary`) answers what is using space and which build outputs could be reviewed, with citations and unknowns, without any model. [docs/46](docs/46-find-and-ask.md) |
 | Copy-and-verify (first file effect) | Built for synthetic lab sessions only; copying your files waits on gate C8. | Behind its own safety gate ([LW-124](backlog/issues/LW-124.md)). |
 
 ## Architecture

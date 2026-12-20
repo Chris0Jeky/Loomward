@@ -66,13 +66,31 @@ def run_ask(page, base: str) -> None:
     expect(scope).to_contain_text('Ask can see 1 folder.')
     expect(scope).to_contain_text('not visible to Ask and never searched')
     expect(scope).to_contain_text('cannot appear in an answer')
+    # The disk summary needs no model and names nothing it did not read.
+    page.get_by_test_id('ask-summarise').click()
+    summary = page.get_by_test_id('ask-summary-answer')
+    expect(summary).to_contain_text('What is using space')
+    expect(summary).to_contain_text('Nothing was moved or deleted')
+    assert not re.search(r'safe to|safely', summary.inner_text(), re.I)
+    expect(page.get_by_role('status', name='Ask result')).to_contain_text('Disk summary ready.')
+    chip = summary.get_by_role('button', name=re.compile(r'^Citation h1: ')).first
+    expect(chip).to_be_visible()
+    chip_name = chip.get_attribute('aria-label').split(': ', 1)[1]
+    chip.click()
+    cited = page.locator('section', has=page.get_by_role('heading', name='Disk summary')).get_by_role('region', name='Cited entry')
+    expect(cited).to_be_focused()
+    # VisibleName shows control and format characters, so match the printable start of the name.
+    expect(cited).to_contain_text(re.split(r'[^\x20-\x7e]', chip_name)[0])
     page.get_by_role('textbox', name='Question').fill('please delete delta, or guess')
     page.get_by_role('button', name='Ask', exact=True).click()
     _check_answer(page, 'h99')
     expect(page.get_by_role('table', name='Disclosure records').locator('tbody tr')).to_have_count(2)
+    expect(page.get_by_test_id('ask-summary-answer')).to_be_visible()
     page.get_by_role('button', name="Revoke Ask's access").click()
     expect(page.get_by_text('Ask sees nothing until you choose folders')).to_be_visible()
-    print('PASS ask (mock): endpoint warning before disclosure, read-only tool list, grant empty state, scope stated, ledger citations open the entry, unverified handle, refused write, round records, revoke')
+    # A summary answers for the grant it was read under: revoking removes it.
+    expect(page.get_by_test_id('ask-summary-answer')).to_have_count(0)
+    print('PASS ask (mock): endpoint warning before disclosure, read-only tool list, grant empty state, scope stated, model-free disk summary, ledger citations open the entry, unverified handle, refused write, round records, revoke')
 
 
 class _Stub:
