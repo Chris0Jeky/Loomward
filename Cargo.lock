@@ -678,6 +678,7 @@ dependencies = [
  "loomward-protocol",
  "loomward-service",
  "loomward-windows",
+ "loomward-worktrees",
  "rusqlite",
  "serde_json",
  "sha2",
@@ -861,6 +862,15 @@ dependencies = [
  "sha2",
  "tempfile",
  "windows-sys",
+]
+
+[[package]]
+name = "loomward-worktrees"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

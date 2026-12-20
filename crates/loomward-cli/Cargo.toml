@@ -17,6 +17,7 @@ loomward-operations = { path = "../loomward-operations" }
 loomward-protocol = { path = "../loomward-protocol" }
 loomward-service = { path = "../loomward-service" }
 loomward-windows = { path = "../loomward-windows" }
+loomward-worktrees = { path = "../loomward-worktrees" }
 rusqlite = { version = "0.39.0", features = ["bundled"] }
 serde_json.workspace = true
 
