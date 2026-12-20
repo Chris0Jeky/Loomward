@@ -29,10 +29,31 @@ def run_clutter(page: Page, base: str) -> None:
     expect(items).to_have_count(3)
     for i in range(3):
         expect(items.nth(i)).to_contain_text('Not assessed yet')
-    # Advice only: the one button reads again, nothing acts on a folder.
+    # Advice only: one button reads the advice again and one reads worktrees; nothing acts on a folder.
     buttons = page.locator('main').get_by_role('button')
-    expect(buttons).to_have_count(1)
-    expect(buttons.first).to_have_text('Look again')
+    expect(buttons).to_have_count(2)
+    expect(buttons.nth(0)).to_have_text('Look again')
+    expect(buttons.nth(1)).to_have_text('Read worktrees')
+    # LW-160 worktrees run only when asked, then show evidence and the owner's own plain remove step.
+    worktrees = page.get_by_role('region', name=re.compile('^Worktrees'))
+    expect(worktrees.get_by_role('table')).to_have_count(0)
+    buttons.nth(1).click()
+    wt_table = worktrees.get_by_role('table', name=re.compile('^Worktrees of sample-app'))
+    expect(wt_table).to_be_visible()
+    expect(worktrees.get_by_role('heading', level=2)).to_contain_text('4 worktrees, 1 looking finished, 1 unknown')
+    wt_rows = wt_table.locator('tbody tr')
+    expect(wt_rows).to_have_count(4)
+    expect(wt_rows.nth(1)).to_contain_text('Looks finished')
+    expect(wt_rows.nth(1)).to_contain_text('idle 12 days')
+    step = wt_rows.nth(1).locator('pre code')
+    expect(step).to_contain_text('worktree remove')
+    assert '--force' not in step.inner_text(), 'the owner step never forces'
+    expect(wt_rows.nth(2)).to_contain_text('not pushed')
+    expect(wt_rows.nth(3)).to_contain_text('Outside this folder')
+    expect(wt_rows.nth(3)).to_contain_text('Unknown')
+    expect(wt_rows.nth(3)).to_contain_text('outside the granted folder: not read')
+    expect(worktrees.get_by_text('git worktree list: stopped at the time budget')).to_be_visible()
+    expect(page.locator('main').get_by_role('button')).to_have_count(2)
     # The root with no evidence is never reported clean.
     select = page.get_by_label('Granted root')
     options = select.locator('option')
@@ -41,18 +62,25 @@ def run_clutter(page: Page, base: str) -> None:
     expect(page.get_by_text('None found in what has been scanned. That is not a clean result.')).to_be_visible()
     expect(page.get_by_text('This root is not fully known.')).to_be_visible()
     expect(table).to_have_count(0)
+    # Another root clears the worktree report rather than showing the first root's worktrees.
+    expect(wt_table).to_have_count(0)
+    page.get_by_role('button', name='Read worktrees').click()
+    expect(worktrees.get_by_text('No Git checkout is in this folder or directly inside it.')).to_be_visible()
     # A search that ran out of budget says so and lists nothing.
     select.select_option(value='rt_mock_9')
     expect(page.get_by_text('The search ran out of budget.')).to_be_visible()
     expect(table).to_have_count(0)
     expect(page.get_by_text('No build output or cache folder is recorded')).to_have_count(0)
+    page.get_by_role('button', name='Read worktrees').click()
+    expect(worktrees.get_by_text('The time budget ran out.')).to_be_visible()
+    expect(worktrees.get_by_text('No repository here could be read. That is not a clean result.')).to_be_visible()
     # A phone-width window scrolls the table, not the page.
     page.set_viewport_size({'width': 390, 'height': 844})
     select.select_option(index=0)
     expect(table).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'the page scrolls sideways at 390px'
     page.set_viewport_size({'width': 1440, 'height': 900})
-    print('PASS developer clutter (mock): ranked advice, unknown size, not-assessed, partial and budget-hit states, no action')
+    print('PASS developer clutter (mock): ranked advice, unknown size, not-assessed, partial and budget-hit states, worktrees on request, no action')
 
 
 def live_clutter(page: Page, token: str, check, live_call) -> None:
@@ -74,4 +102,12 @@ def live_clutter(page: Page, token: str, check, live_call) -> None:
     expect(page.get_by_text('Not assessed yet', exact=True).first).to_be_visible()
     check(page.locator('main p.bad.live').inner_text() == '', 'clutter: the view loaded from the engine with no error')
     check(page.get_by_role('table', name=re.compile('^Candidate folders')).count() == 0, 'clutter: no table where nothing was found')
-    print('PASS live developer clutter: unknown root refused, a scanned root answers an honest report')
+    # LW-160 over HTTP: an unknown root is refused; the lab root, which is no Git checkout, answers an empty report.
+    gone = live_call(page, token, 'worktrees.report', {'root_id': 'rt_unknownroot'})
+    check(not gone['ok'] and gone['error']['code'] == 'not_found', f'worktrees.report refuses an unknown root: {gone}')
+    wt = live_call(page, token, 'worktrees.report', {'root_id': roots[0]['root_id']})
+    check(wt['ok'] and wt['result']['repos'] == [] and wt['result']['budget_hit'] is False, f'worktrees.report answers over HTTP: {wt}')
+    page.get_by_role('button', name='Read worktrees').click()
+    expect(page.get_by_text('No Git checkout is in this folder or directly inside it.')).to_be_visible()
+    check(page.locator('#worktrees-error').inner_text() == '', 'worktrees: read from the engine with no error')
+    print('PASS live developer clutter: unknown root refused, a scanned root answers an honest report, worktrees read live')

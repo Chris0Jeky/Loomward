@@ -17,7 +17,7 @@ export const PROVIDER_WORDS: Record<DeveloperClutterProvider, string> = {
 export const TOPIC_WORDS: Record<ClutterTopic, string> = {
   regeneration_cost: 'Rebuild cost',
   model_host_lifecycle: 'Model files and hosts',
-  stale_worktrees: 'Stale worktrees',
+  stale_worktrees: 'Worktrees in this advice',
 };
 
 export const COVERAGE_WORDS: Record<string, string> = {
