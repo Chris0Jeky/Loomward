@@ -74,6 +74,7 @@ describe('ask summary on the mock transport', () => {
     expect(result.answer).toContain('Nothing was moved or deleted');
     // Only the granted root, every citation in it and named in the text by its bracketed handle.
     expect(result.roots.map((r) => r.root_id)).toEqual([id]);
+    expect(result.roots[0]!.largest_truncated).toBe(result.roots[0]!.largest.length === 5);
     expect(result.citations.length).toBeGreaterThan(0);
     for (const c of result.citations) {
       expect(c.root_id).toBe(id);

@@ -53,7 +53,8 @@ export function createAskMock(
     const unknown: string[] = [];
     const roots: AskSummaryRoot[] = deps.roots().roots.filter((r) => grant!.roots.includes(r.root_id) && live.has(r.root_id)).map((r) => {
       const name = r.display_path.text;
-      const largest: AskSummaryEntry[] = deps.largest(r.root_id).slice(0, 5).map((e) => ({ handle: `h${next++}`, kind: 'dir' as const, ...e }));
+      const all = deps.largest(r.root_id);
+      const largest: AskSummaryEntry[] = all.slice(0, 5).map((e) => ({ handle: `h${next++}`, kind: 'dir' as const, ...e }));
       lines.push(`- ${shown(name)}: unknown size, coverage ${r.scan.coverage}, scanned ${r.scan.finished_at?.slice(0, 10) ?? 'unknown'}`);
       for (const e of largest) {
         lines.push(`  - ${shown(e.name)} [${e.handle}]: ${size(e.allocated_bytes)}`);
@@ -62,7 +63,7 @@ export function createAskMock(
       if (r.scan.coverage !== 'complete') unknown.push(`- ${shown(name)}: coverage ${r.scan.coverage}, so sizes may be lower bounds.`);
       return {
         handle: `h${next++}`, root_id: r.root_id, node_id: null, name, coverage: r.scan.coverage, generation: r.scan.generation,
-        scanned_at: r.scan.finished_at, allocated_bytes: null, largest, largest_truncated: false,
+        scanned_at: r.scan.finished_at, allocated_bytes: null, largest, largest_truncated: all.length > largest.length,
         candidates: [], candidates_truncated: false, candidates_partial: true, candidates_budget_hit: false, error: null,
       };
     });
