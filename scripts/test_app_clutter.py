@@ -102,12 +102,14 @@ def live_clutter(page: Page, token: str, check, live_call) -> None:
     expect(page.get_by_text('Not assessed yet', exact=True).first).to_be_visible()
     check(page.locator('#clutter-error').inner_text() == '', 'clutter: the view loaded from the engine with no error')
     check(page.get_by_role('table', name=re.compile('^Candidate folders')).count() == 0, 'clutter: no table where nothing was found')
-    # LW-160 over HTTP: an unknown root is refused; the lab root, which is no Git checkout, answers an empty report.
+    # LW-160 over HTTP: an unknown root is refused, and so is the live fixture root, which is no registered lab
+    # root: worktrees.report is admitted like a content check (q-10), and the panel shows the refusal, not a list.
     gone = live_call(page, token, 'worktrees.report', {'root_id': 'rt_unknownroot'})
     check(not gone['ok'] and gone['error']['code'] == 'not_found', f'worktrees.report refuses an unknown root: {gone}')
     wt = live_call(page, token, 'worktrees.report', {'root_id': roots[0]['root_id']})
-    check(wt['ok'] and wt['result']['repos'] == [] and wt['result']['budget_hit'] is False, f'worktrees.report answers over HTTP: {wt}')
+    check(not wt['ok'] and wt['error']['code'] == 'permission_denied' and (wt['error']['detail'] or {}).get('reason') == 'synthetic_session_requires_lab_root',
+          f'worktrees.report admits lab roots only in a synthetic session: {wt}')
     page.get_by_role('button', name='Read worktrees').click()
-    expect(page.get_by_text('No Git checkout is in this folder or directly inside it.')).to_be_visible()
-    check(page.locator('#worktrees-error').inner_text() == '', 'worktrees: read from the engine with no error')
-    print('PASS live developer clutter: unknown root refused, a scanned root answers an honest report, worktrees read live')
+    expect(page.locator('#worktrees-error')).not_to_have_text('')
+    check(page.get_by_role('region', name=re.compile('^Worktrees')).get_by_role('table').count() == 0, 'worktrees: a refused read lists nothing')
+    print('PASS live developer clutter: unknown root refused, a scanned root answers an honest report, worktrees admission enforced')
