@@ -202,6 +202,8 @@
     if (!info || info.capabilities.observation.metadata_scan) return '';
     return 'This build reports that it cannot scan here. The service declines a scan and says why.';
   });
+  // The recipient ID stays stable on the wire after the teacher model pin changed.
+  const teacherRecipientLabel = (recipient: string) => recipient === 'codex_cli_gpt_6_1_sol' ? 'GPT-6.2 Sol' : recipient;
   const grantActive = (g: Grant) => g.revoked_at === null;
   const effects = $derived(Object.entries(session.info?.capabilities.effects ?? {}).filter(([name]) => name !== 'content_read'));
   const observation = $derived(Object.entries(session.info?.capabilities.observation ?? {}));
@@ -370,16 +372,17 @@
   {#if grants}
     <ul class="list">
       {#each grants.grants as g (g.grant_id)}
+        {@const recipient = g.kind === 'teacher_disclosure' ? teacherRecipientLabel(g.recipient) : ''}
         <li>
           {#if g.kind === 'metadata_root'}
             <strong>Metadata root</strong> {#if g.forgotten_at}<span class="muted">(name forgotten)</span>{:else}<VisibleName name={rootLabel(g.root_id)} />{/if} via {g.granted_via.replaceAll('_', ' ')}, granted {formatTime(g.granted_at)}
             {#if grantActive(g)}<span class="muted small"> · ends with the root's revocation above</span>{/if}
           {:else}
-            <strong>Teacher disclosure</strong> to <code>{g.recipient}</code>: {g.item_count} items, fields {g.fields.join(', ')}; {g.used ? 'used' : 'unused'}, confirmed by {g.confirmed_via.replaceAll('_', ' ')}, expires {formatTime(g.expires_at)}
+            <strong>Teacher disclosure</strong> to <VisibleName name={recipient} />: {g.item_count} items, fields {g.fields.join(', ')}; {g.used ? 'used' : 'unused'}, confirmed by {g.confirmed_via.replaceAll('_', ' ')}, expires {formatTime(g.expires_at)}
           {/if}
           <span class="tag" class:warn={!grantActive(g)}>{g.revoked_at ? `revoked ${formatTime(g.revoked_at)}` : 'active'}{g.kind === 'metadata_root' && g.forgotten_at ? ` · forgotten ${formatTime(g.forgotten_at)}` : ''}</span>
           {#if g.kind === 'teacher_disclosure' && grantActive(g)}
-            <button class="btn small" type="button" aria-label={`Revoke… teacher disclosure to ${escapedName(g.recipient)}`} onclick={() => void ask({ kind: 'grant', id: g.grant_id, label: `Teacher disclosure to ${g.recipient}` })}>Revoke…</button>
+            <button class="btn small" type="button" aria-label={`Revoke… teacher disclosure to ${escapedName(recipient)}`} onclick={() => void ask({ kind: 'grant', id: g.grant_id, label: `Teacher disclosure to ${recipient}` })}>Revoke…</button>
           {/if}
         </li>
       {:else}
