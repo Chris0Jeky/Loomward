@@ -109,13 +109,15 @@
           ],
           "owner_step": null
         }
-      ]
+      ],
+      "worktrees_truncated": false
     },
     {
       "path": "tools",
       "default_ref": null,
       "error": "git worktree list: stopped at the time budget",
-      "worktrees": []
+      "worktrees": [],
+      "worktrees_truncated": false
     }
   ],
   "totals": {

@@ -76,6 +76,7 @@
               </tbody>
             </table>
           </div>
+          {#if repo.worktrees_truncated}<p class="muted small">More worktrees exist than are shown; the first {repo.worktrees.length} are listed and counted.</p>{/if}
         {/if}
       {/each}
       {#if report.repos_truncated}<p class="muted small">More repositories are in this folder than one report reads. The first {report.repos.length} are shown.</p>{/if}

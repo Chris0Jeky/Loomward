@@ -94,6 +94,8 @@ pub struct Worktree {
     pub reasons: Vec<String>,
     /// The owner's command, only for a retire candidate. Plain remove: no `--force`, branch kept.
     pub owner_step: Option<String>,
+    /// Left `unknown` with the deadline passed: not reached, or a check stopped at the time budget.
+    pub deadline_hit: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,6 +106,8 @@ pub struct RepoReport {
     pub last_fetch_epoch: Option<u64>,
     pub worktrees: Vec<Worktree>,
     pub error: Option<String>,
+    /// The error came with the deadline passed: the listing stopped at the time budget.
+    pub deadline_hit: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -183,25 +187,38 @@ pub fn assess_repo_in(
     scope: Option<&Path>,
 ) -> RepoReport {
     DEADLINE.with(|d| d.set(options.deadline));
+    let mut out = assess_scoped(repo, options, now, scope);
+    out.deadline_hit = out.error.is_some() && past(options.deadline);
+    out
+}
+
+fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn assess_scoped(
+    repo: &Path,
+    options: Options,
+    now: SystemTime,
+    scope: Option<&Path>,
+) -> RepoReport {
     let mut out = RepoReport {
         repo: repo.display().to_string(),
         default_ref: None,
         last_fetch_epoch: None,
         worktrees: Vec::new(),
         error: None,
+        deadline_hit: false,
     };
     if let Some(scope) = scope {
-        match common_dir_of(repo) {
-            Some(dir) if inside(&dir, scope) => {}
-            Some(_) => {
-                out.error =
-                    Some("its repository lives outside the granted folder: not inspected".into());
-                return out;
-            }
-            None => {
-                out.error = Some("not a Git checkout".into());
-                return out;
-            }
+        // Decided from the checkout's own files, before git runs and before any file outside is read.
+        let refusal = match common_dir_within(repo, Some(scope)) {
+            Ok(common) => reaches_outside(&common),
+            Err(why) => Some(why),
+        };
+        if let Some(why) = refusal {
+            out.error = Some(why.into());
+            return out;
         }
     }
     // A partial clone fetches missing objects on demand, even from `status`: never touch one.
@@ -256,19 +273,21 @@ pub fn assess_repo_in(
         if entry.bare {
             continue;
         }
-        let late = options.deadline.is_some_and(|d| Instant::now() >= d);
+        let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
         out.worktrees.push(if outside || (late && index > 0) {
             unassessed(entry, index == 0, outside)
         } else {
-            assess_worktree(
+            let mut wt = assess_worktree(
                 entry,
                 index == 0,
                 &primary_path,
                 out.default_ref.as_deref(),
                 options,
                 now,
-            )
+            );
+            wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
+            wt
         });
     }
     out
@@ -350,6 +369,7 @@ fn assess_worktree(
         verdict: Verdict::Keep,
         reasons: Vec::new(),
         owner_step: None,
+        deadline_hit: false,
     };
     if primary {
         wt.reasons
@@ -662,7 +682,7 @@ fn unassessed(entry: &ListEntry, primary: bool, outside: bool) -> Worktree {
         branch: entry.branch.clone(),
         head: entry.head.clone(),
         locked: entry.locked.clone(),
-        orphaned: false,
+        orphaned: entry.prunable,
         outside_scope: outside,
         idle_days: None,
         pushed: None,
@@ -684,6 +704,7 @@ fn unassessed(entry: &ListEntry, primary: bool, outside: bool) -> Worktree {
             "not assessed: the time budget ran out; look again".into()
         }],
         owner_step: None,
+        deadline_hit: !outside && !primary,
     }
 }
 
@@ -710,16 +731,52 @@ pub fn git_dir_of(checkout: &Path) -> Option<PathBuf> {
 /// The repository a checkout belongs to: its git dir, or for a linked worktree the git dir its
 /// `commondir` names. Read from files, without running git.
 pub fn common_dir_of(checkout: &Path) -> Option<PathBuf> {
-    let dir = git_dir_of(checkout)?;
+    common_dir_within(checkout, None).ok()
+}
+
+const OUTSIDE: &str = "its repository lives outside the granted folder: not inspected";
+
+/// As `common_dir_of`, but with a scope nothing outside it is read: a git dir outside is refused
+/// before its `commondir` is opened, and a common dir outside is refused too.
+pub fn common_dir_within(checkout: &Path, scope: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let outside = |p: &Path| scope.is_some_and(|s| !inside(p, s));
+    let dir = git_dir_of(checkout).ok_or("not a Git checkout")?;
+    if outside(&dir) {
+        return Err(OUTSIDE);
+    }
     let Ok(text) = std::fs::read_to_string(dir.join("commondir")) else {
-        return Some(dir);
+        return Ok(dir);
     };
-    let common = Path::new(text.lines().next()?.trim());
-    Some(if common.is_absolute() {
+    let common = Path::new(text.lines().next().unwrap_or("").trim());
+    let common = if common.is_absolute() {
         common.to_path_buf()
     } else {
         dir.join(common)
-    })
+    };
+    if outside(&common) {
+        return Err(OUTSIDE);
+    }
+    Ok(common)
+}
+
+/// Why git would read outside a repository's own folder, from its files: borrowed objects
+/// (`objects/info/alternates`, from `clone --shared` or `--reference`) or configuration that includes
+/// other files (`[include]`, `[includeIf]`). Such a repository is refused when a scope applies.
+fn reaches_outside(common: &Path) -> Option<&'static str> {
+    if common.join("objects/info/alternates").exists() {
+        return Some("it borrows objects from another repository (alternates): not inspected");
+    }
+    let mut configs = vec![common.join("config"), common.join("config.worktree")];
+    if let Ok(list) = std::fs::read_dir(common.join("worktrees")) {
+        configs.extend(list.flatten().map(|e| e.path().join("config.worktree")));
+    }
+    let includes = configs.iter().any(|c| {
+        std::fs::read_to_string(c).is_ok_and(|text| {
+            text.lines()
+                .any(|l| l.trim_start().to_ascii_lowercase().starts_with("[include"))
+        })
+    });
+    includes.then_some("its Git configuration includes other files: not inspected")
 }
 
 /// The repositories to report for a granted folder: the folder itself when it is a checkout, else
@@ -740,10 +797,13 @@ pub fn discover(root: &Path, cap: usize) -> (Vec<PathBuf>, bool) {
     children.sort();
     let mut by_repo: Vec<(String, PathBuf, bool)> = Vec::new();
     for child in children {
-        let Some(common) = common_dir_of(&child) else {
-            continue;
+        // A checkout whose repository is outside is kept, keyed by itself, so its report says so;
+        // nothing outside is read to find out more.
+        let key = match common_dir_within(&child, Some(root)) {
+            Ok(common) => same_path_key(&common),
+            Err(OUTSIDE) => same_path_key(&child),
+            Err(_) => continue,
         };
-        let key = same_path_key(&common);
         let primary = git_dir_of(&child).is_some_and(|d| same_path_key(&d) == key);
         match by_repo.iter_mut().find(|(k, _, _)| *k == key) {
             Some(slot) if primary && !slot.2 => *slot = (key, child, true),
@@ -762,7 +822,8 @@ pub fn inside(path: &Path, scope: &Path) -> bool {
     p == s || p.starts_with(&format!("{s}/"))
 }
 
-/// `path` below `scope` with `/` separators, `.` for the scope itself; `None` outside it.
+/// `path` below `scope` with `/` separators, `.` for the scope itself; `None` outside it. Compared
+/// component by component (case folded on Windows), so the cut never falls inside a name.
 pub fn relative_to(path: &Path, scope: &Path) -> Option<String> {
     let (p, s) = (same_path_key_raw(path), same_path_key_raw(scope));
     let fold = |x: &str| {
@@ -772,11 +833,18 @@ pub fn relative_to(path: &Path, scope: &Path) -> Option<String> {
             x.to_string()
         }
     };
-    if fold(&p) == fold(&s) {
-        return Some(".".into());
+    let mut parts = p.split('/');
+    for want in s.split('/') {
+        if fold(parts.next()?) != fold(want) {
+            return None;
+        }
     }
-    let prefix = format!("{s}/");
-    (fold(&p).starts_with(&fold(&prefix))).then(|| p[prefix.len()..].to_string())
+    let rest: Vec<&str> = parts.collect();
+    Some(if rest.is_empty() {
+        ".".into()
+    } else {
+        rest.join("/")
+    })
 }
 
 fn cap(list: &mut Vec<String>) {

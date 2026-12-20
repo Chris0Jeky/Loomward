@@ -567,3 +567,92 @@ fn discovery_takes_the_folder_or_its_direct_children() {
     assert_eq!(relative_to(&lab.root, &lab.root).as_deref(), Some("."));
     assert_eq!(relative_to(&lab.root, &wt), None);
 }
+
+#[test]
+fn an_outside_git_dir_is_refused_before_its_commondir_is_read() {
+    let lab = Lab::new();
+    let outer = lab.root.join("granted");
+    std::fs::create_dir(&outer).unwrap();
+    let away = outer.join("away");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "away",
+            away.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    // Its git dir lives in the primary's .git, outside `granted`. Point that git dir's `commondir`
+    // back inside the scope: a check that read it first would wrongly accept the repository.
+    let gitdir = loomward_worktrees::git_dir_of(&away).unwrap();
+    std::fs::write(gitdir.join("commondir"), outer.to_str().unwrap()).unwrap();
+    assert!(loomward_worktrees::common_dir_within(&away, Some(&outer)).is_err());
+    let r = assess_repo_in(&away, now_ok(), SystemTime::now(), Some(&outer));
+    assert!(r
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("outside the granted folder"));
+    // Discovery still lists it, so the report says why, without reading further.
+    let (found, _) = discover(&outer, 10);
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn a_scoped_report_refuses_a_repository_that_reads_outside_itself() {
+    let lab = Lab::new();
+    let common = lab.primary.join(".git");
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // Borrowed objects, as from `clone --shared`.
+    std::fs::write(
+        common.join("objects/info/alternates"),
+        "../../origin.git/objects\n",
+    )
+    .unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(
+        r.error.as_deref().unwrap().contains("alternates"),
+        "{:?}",
+        r.error
+    );
+    assert!(r.worktrees.is_empty());
+    std::fs::remove_file(common.join("objects/info/alternates")).unwrap();
+    // Configuration that includes another file.
+    let mut config = std::fs::read_to_string(common.join("config")).unwrap();
+    config.push_str("[includeIf \"gitdir:x/\"]\n\tpath = elsewhere.cfg\n");
+    std::fs::write(common.join("config"), config).unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(
+        r.error.as_deref().unwrap().contains("includes other files"),
+        "{:?}",
+        r.error
+    );
+    // Unscoped (the owner's own CLI), the same repository is still read.
+    assert!(lab.report(now_ok()).error.is_none());
+}
+
+#[test]
+fn relative_paths_cut_at_whole_names_only() {
+    let base = std::env::temp_dir().join("lw-no-such-dir-160");
+    let p = |s: &str| base.join(s);
+    assert_eq!(
+        relative_to(&p("root/a/b"), &p("root")).as_deref(),
+        Some("a/b")
+    );
+    assert_eq!(relative_to(&p("root"), &p("root")).as_deref(), Some("."));
+    assert_eq!(relative_to(&p("rootx/a"), &p("root")), None);
+    assert_eq!(relative_to(&p("other"), &p("root")), None);
+    if cfg!(windows) {
+        // Case folds per name; the remainder keeps its own spelling, even where lowercasing
+        // changes a character's length.
+        assert_eq!(
+            relative_to(&p("ROOT/\u{1E9E}x/K"), &p("root")).as_deref(),
+            Some("\u{1E9E}x/K")
+        );
+    }
+}

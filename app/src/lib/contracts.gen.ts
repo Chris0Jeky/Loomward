@@ -2900,6 +2900,8 @@ export interface WorktreeRepo {
   default_ref: string | null;
   error: string | null;
   worktrees: WorktreeEntry[];
+  /** More worktrees exist than are listed; totals count only the listed ones. */
+  worktrees_truncated: boolean;
 }
 
 export interface WorktreeTotals {

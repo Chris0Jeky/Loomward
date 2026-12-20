@@ -103,12 +103,7 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
         .map(|checkout| {
             let report: RepoReport =
                 assess_repo_in(checkout, options, SystemTime::now(), Some(root));
-            let late = |s: &str| s.contains("time budget");
-            budget_hit |= report.error.as_deref().is_some_and(late)
-                || report
-                    .worktrees
-                    .iter()
-                    .any(|w| w.reasons.iter().any(|r| late(r)));
+            budget_hit |= report.deadline_hit || report.worktrees.iter().any(|w| w.deadline_hit);
             let worktrees: Vec<Value> = report
                 .worktrees
                 .iter()
@@ -123,6 +118,7 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
                 "default_ref": report.default_ref.as_deref().map(|r| clip(r, 1024)),
                 "error": report.error.as_deref().map(|e| clip(e, 1024)),
                 "worktrees": if report.error.is_some() { Vec::new() } else { worktrees },
+                "worktrees_truncated": report.worktrees.len() > MAX_WORKTREES,
             })
         })
         .collect();

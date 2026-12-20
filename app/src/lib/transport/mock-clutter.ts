@@ -42,7 +42,7 @@ export function createClutterMock(
       const base = structuredClone(worktreeFixture) as unknown as WorktreeReport;
       base.root_id = id as string;
       if (id === budgetRoot) {
-        return { ...base, budget_hit: true, repos: [{ path: '.', default_ref: null, error: 'git worktree list: stopped at the time budget', worktrees: [] }], totals: { retire_candidate: 0, keep: 0, review: 0, unknown: 0 } };
+        return { ...base, budget_hit: true, repos: [{ path: '.', default_ref: null, error: 'git worktree list: stopped at the time budget', worktrees: [], worktrees_truncated: false }], totals: { retire_candidate: 0, keep: 0, review: 0, unknown: 0 } };
       }
       if (at > 0) return { ...base, repos: [], totals: { retire_candidate: 0, keep: 0, review: 0, unknown: 0 } };
       return base;

@@ -67,6 +67,8 @@ pub struct WorktreeRepo {
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub error: Option<Text<1024>>,
     pub worktrees: BoundedVec<WorktreeEntry, 0, 256>,
+    /// More worktrees exist than are listed; `totals` counts only the listed ones.
+    pub worktrees_truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
