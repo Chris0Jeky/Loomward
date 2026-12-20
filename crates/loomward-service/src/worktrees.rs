@@ -108,10 +108,18 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
             )
         })
     });
-    let mut repos_truncated = found.truncated;
+    // The error row takes one repository slot: leave that repository unassessed, so totals count only
+    // the rows sent, and say some are missing.
+    let room = if listing_error.is_some() {
+        MAX_REPOS - 1
+    } else {
+        MAX_REPOS
+    };
+    let repos_truncated = found.truncated || found.checkouts.len() > room;
     let mut repos: Vec<Value> = found
         .checkouts
         .iter()
+        .take(room)
         .map(|checkout| {
             let report: RepoReport =
                 assess_repo_in(checkout, options, SystemTime::now(), Some(root));
@@ -135,9 +143,6 @@ pub(crate) fn build(root: &Path, root_id: &str, budget_end: Instant, idle_days: 
         })
         .collect();
     if let Some(error) = listing_error {
-        // Making room for the row drops a repository: say some are missing.
-        repos_truncated |= repos.len() > MAX_REPOS - 1;
-        repos.truncate(MAX_REPOS - 1);
         repos.push(json!({
             "path": ".",
             "default_ref": null,
