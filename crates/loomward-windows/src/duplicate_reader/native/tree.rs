@@ -1131,6 +1131,10 @@ fn streams(file: &File) -> Observation<BTreeMap<Vec<u16>, u64>> {
     }
     let bytes =
         unsafe { std::slice::from_raw_parts(buffer.as_ptr().cast::<u8>(), buffer.len() * 8) };
+    parse_stream_buffer(bytes)
+}
+
+fn parse_stream_buffer(bytes: &[u8]) -> Observation<BTreeMap<Vec<u16>, u64>> {
     let mut found = BTreeMap::new();
     let mut offset = 0;
     loop {
@@ -1143,6 +1147,9 @@ fn streams(file: &File) -> Observation<BTreeMap<Vec<u16>, u64>> {
         }
         if length == 0 && next == 0 {
             break;
+        }
+        if length == 0 {
+            return Err("malformed_streams");
         }
         let name: Vec<_> = bytes
             .get(offset + 24..offset + 24 + length)
@@ -2261,5 +2268,13 @@ mod tests {
                 &"cancelled"
             );
         }
+    }
+
+    #[test]
+    fn streams_rejects_zero_length_name_with_nonzero_next() {
+        // Include a complete zeroed terminator at byte 32.
+        let mut bytes = [0u8; 56];
+        bytes[..4].copy_from_slice(&32u32.to_le_bytes());
+        assert_eq!(parse_stream_buffer(&bytes), Err("malformed_streams"));
     }
 }
