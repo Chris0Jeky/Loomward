@@ -204,6 +204,13 @@ fn summary_u64(s: &Value, key: &str) -> Option<u64> {
 /// One root's observed group, or why it is left out of the scenario (the plan never sees it).
 fn group(root: &RootSpec, summary: &Value, now_ns: i128) -> Value {
     let complete = summary["coverage"]["complete_under_policy"] == true;
+    // The scanner counts entries it passed over (beyond the depth bound, reparse points, system
+    // folders) as skipped, not as a limit hit; any of them may hold bytes or the newest write.
+    let skipped = summary["coverage"]["skipped_count"].as_u64() != Some(0);
+    // A hard-linked object frees nothing unless every one of its names leaves too, and the scan
+    // only sees the names inside this root; unknown link identity is the same unknown.
+    let links_open = summary_u64(summary, "hardlinked_file_count") != Some(0)
+        || summary_u64(summary, "link_identity_unknown_count") != Some(0);
     let unique_logical = summary_u64(summary, "unique_logical_bytes").unwrap_or(0);
     let allocated_known = summary_u64(summary, "allocated_unknown_count") == Some(0);
     // Space relieved on the source is what the files occupy there; logical size stands in when
@@ -225,6 +232,10 @@ fn group(root: &RootSpec, summary: &Value, now_ns: i128) -> Value {
     let heat = age_days.map(heat_from_newest_write);
     let excluded = if !complete {
         Some("scan_incomplete")
+    } else if skipped {
+        Some("scan_skipped_entries")
+    } else if links_open {
+        Some("hardlink_relief_unknown")
     } else if unique_logical == 0 || source_bytes == 0 {
         Some("no_bytes")
     } else {
@@ -237,6 +248,7 @@ fn group(root: &RootSpec, summary: &Value, now_ns: i128) -> Value {
         "excluded_reason": excluded,
         "coverage": summary["coverage"],
         "file_count": summary["summary"]["file_count"],
+        "hardlinked_file_count": summary["summary"]["hardlinked_file_count"],
         "link_identity_unknown_count": summary["summary"]["link_identity_unknown_count"],
         "source_bytes": source_bytes,
         "destination_bytes": destination_bytes,
@@ -516,13 +528,71 @@ mod tests {
             days_since_move: None,
             max_entries: 10,
         };
-        let summary = json!({"coverage": {"complete_under_policy": true}, "summary": {
-            "file_count": 2, "unique_logical_bytes": 10, "unique_allocated_bytes_known_sum": 0,
+        let summary = json!({"coverage": {"complete_under_policy": true, "skipped_count": 0}, "summary": {
+            "hardlinked_file_count": 0, "link_identity_unknown_count": 0, "file_count": 2, "unique_logical_bytes": 10, "unique_allocated_bytes_known_sum": 0,
             "allocated_unknown_count": 2, "newest_mtime_ns": "1", "mtime_unknown_count": 1}});
         let g = group(&r, &summary, now_ns());
         assert!(g["heat"].is_null());
         assert_eq!(g["bytes_basis"], "unique_logical");
         assert_eq!(g["source_bytes"], 10);
+    }
+
+    fn spec_root() -> RootSpec {
+        RootSpec {
+            id: "g".into(),
+            path: PathBuf::new(),
+            volume_id: "hdd".into(),
+            pinned: false,
+            active: false,
+            protected: false,
+            days_since_move: Some(400),
+            max_entries: 10,
+        }
+    }
+
+    fn whole_summary() -> Value {
+        json!({"coverage": {"complete_under_policy": true, "skipped_count": 0}, "summary": {
+            "file_count": 1, "unique_logical_bytes": 10, "unique_allocated_bytes_known_sum": 4096,
+            "allocated_unknown_count": 0, "hardlinked_file_count": 0,
+            "link_identity_unknown_count": 0, "newest_mtime_ns": "1", "mtime_unknown_count": 0}})
+    }
+
+    #[test]
+    fn skipped_entries_leave_a_root_out() {
+        assert_eq!(
+            group(&spec_root(), &whole_summary(), now_ns())["included"],
+            true
+        );
+        // Depth-bound subtrees count as skipped while complete_under_policy stays true.
+        let mut s = whole_summary();
+        s["coverage"]["skipped_count"] = 1.into();
+        let g = group(&spec_root(), &s, now_ns());
+        assert_eq!(g["excluded_reason"], "scan_skipped_entries");
+    }
+
+    #[test]
+    fn hard_links_or_unknown_link_identity_leave_a_root_out() {
+        for key in ["hardlinked_file_count", "link_identity_unknown_count"] {
+            let mut s = whole_summary();
+            s["summary"][key] = 2.into();
+            let g = group(&spec_root(), &s, now_ns());
+            assert_eq!(g["excluded_reason"], "hardlink_relief_unknown", "{key}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_real_hard_link_in_a_root_is_not_counted_as_relief() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("data");
+        write_aged(&data, "a.bin", 100, DAY * 400);
+        std::fs::hard_link(data.join("a.bin"), t.path().join("outside.bin")).unwrap();
+        let out = run(&spec(vec![root("data", &data)]), &observe()).unwrap();
+        assert_eq!(
+            out["groups"][0]["excluded_reason"],
+            "hardlink_relief_unknown"
+        );
+        assert_eq!(out["plan"]["proposals"], json!([]));
     }
 
     #[test]
