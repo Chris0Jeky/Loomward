@@ -172,7 +172,7 @@ pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport
         worktrees: Vec::new(),
         error: None,
     };
-    let listing = match git(repo, &["worktree", "list", "--porcelain"]) {
+    let listing = match git(repo, &["worktree", "list", "--porcelain", "-z"]) {
         Ok(text) => text,
         Err(e) => {
             out.error = Some(format!("git worktree list: {e}"));
@@ -225,11 +225,16 @@ pub struct ListEntry {
     pub prunable: bool,
 }
 
-/// `git worktree list --porcelain`: blank-line separated records.
+/// `git worktree list --porcelain [-z]`: NUL-separated fields with `-z`, else lines; an empty field ends a record.
 pub fn parse_worktree_list(text: &str) -> Vec<ListEntry> {
     let mut out = Vec::new();
     let mut cur: Option<ListEntry> = None;
-    for line in text.lines() {
+    let fields: Vec<&str> = if text.contains('\0') {
+        text.split('\0').collect()
+    } else {
+        text.lines().collect()
+    };
+    for line in fields {
         if let Some(path) = line.strip_prefix("worktree ") {
             out.extend(cur.take());
             cur = Some(ListEntry {
@@ -367,6 +372,12 @@ fn assess_worktree(
         None => unknown.push("could not tell whether HEAD is pushed".into()),
         Some(true) => {}
     }
+    // Removal deletes the worktree's git dir: its HEAD reflog, `refs/worktree/*`, `refs/bisect/*` and any
+    // operation in progress. Commits only they reach would be lost.
+    match only_here(&path, gitdir.as_deref()) {
+        Ok(found) => keep.extend(found),
+        Err(e) => unknown.push(e),
+    }
 
     // Dirty and ignored, through one status that runs no configured command.
     if path.join(".gitmodules").exists() {
@@ -423,6 +434,14 @@ fn assess_worktree(
         },
     }
 
+    match hidden_from_status(&path) {
+        Ok(0) => {}
+        Ok(n) => review.push(format!(
+            "{n} files are marked assume-unchanged or skip-worktree: status cannot see their edits, and removal deletes them"
+        )),
+        Err(e) => unknown.push(format!("git ls-files: {e}")),
+    }
+
     // Links and nested checkouts, without following any link.
     let walk = walk(&path, options.walk_budget);
     wt.links_inside = walk.links;
@@ -456,6 +475,12 @@ fn assess_worktree(
         Verdict::RetireCandidate
     };
     wt.reasons = keep.into_iter().chain(unknown).chain(review).collect();
+    if wt.verdict == Verdict::RetireCandidate && !quotable(primary_path, &entry.path) {
+        wt.verdict = Verdict::Review;
+        wt.reasons.push(
+            "its path holds a character a shell could expand inside double quotes; quote the remove by hand".into(),
+        );
+    }
     if wt.verdict == Verdict::RetireCandidate {
         wt.reasons.push(match wt.merged_into_default {
             Some(true) => "clean, pushed, merged into the default branch, idle".into(),
@@ -467,6 +492,91 @@ fn assess_worktree(
         ));
     }
     wt
+}
+
+/// Commit history and state only this worktree's git dir holds: reasons to keep it, or an error.
+fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, String> {
+    let gitdir = gitdir.ok_or("git dir unreadable")?;
+    let mut found = Vec::new();
+    let busy: Vec<&str> = [
+        "rebase-merge",
+        "rebase-apply",
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "BISECT_LOG",
+    ]
+    .into_iter()
+    .filter(|f| gitdir.join(f).exists())
+    .collect();
+    if !busy.is_empty() {
+        found.push(format!("an operation is in progress ({})", busy.join(", ")));
+    }
+    let refs = git(
+        worktree,
+        &[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/worktree",
+            "refs/bisect",
+        ],
+    )?;
+    let refs = refs.lines().filter(|l| !l.is_empty()).count();
+    if refs > 0 {
+        found.push(format!(
+            "{refs} worktree-only refs (refs/worktree, refs/bisect)"
+        ));
+    }
+    // The HEAD reflog of a linked worktree lives in its own git dir.
+    let mut ids: Vec<String> = match git(worktree, &["log", "-g", "--format=%H", "HEAD", "--"]) {
+        Ok(text) => text
+            .lines()
+            .filter(|l| is_hex_id(l))
+            .map(str::to_string)
+            .collect(),
+        Err(_) if !gitdir.join("logs/HEAD").exists() => Vec::new(),
+        Err(e) => return Err(format!("HEAD reflog unreadable: {e}")),
+    };
+    ids.sort();
+    ids.dedup();
+    for chunk in ids.chunks(200) {
+        let mut args = vec!["rev-list", "--count"];
+        args.extend(chunk.iter().map(String::as_str));
+        args.extend(["--not", "--branches", "--remotes", "--tags"]);
+        let n: usize = git(worktree, &args)?
+            .trim()
+            .parse()
+            .map_err(|_| "rev-list count unreadable")?;
+        if n > 0 {
+            found.push(format!(
+                "this worktree's HEAD history reaches commits on no branch, tag or remote (at least {n}); removal drops that history"
+            ));
+            break;
+        }
+    }
+    Ok(found)
+}
+
+/// Tracked files whose edits `git status` (and so `git worktree remove`) cannot see: assume-unchanged (a
+/// lowercase tag) anywhere, skip-worktree (`S`) where the file is present (sparse checkouts leave theirs absent).
+fn hidden_from_status(worktree: &Path) -> Result<usize, String> {
+    let raw = git_bytes(worktree, &["ls-files", "-v", "-z"])?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .filter(|f| f.len() > 2)
+        .filter(|f| {
+            let tag = f[0];
+            let rel = String::from_utf8_lossy(&f[2..]).into_owned();
+            tag.is_ascii_lowercase() || (tag == b'S' && worktree.join(rel).exists())
+        })
+        .count())
+}
+
+fn quotable(a: &str, b: &str) -> bool {
+    [a, b].iter().all(|s| {
+        !s.chars()
+            .any(|c| matches!(c, '"' | '$' | '`' | '%' | '!' | '\n' | '\r'))
+    })
 }
 
 fn cap(list: &mut Vec<String>) {
@@ -614,6 +724,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
         .env_remove("GIT_INDEX_FILE")
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        .env_remove("GIT_NAMESPACE")
         .arg("-C")
         .arg(dir)
         .args([
@@ -737,6 +851,19 @@ worktree /gone\nHEAD 3333333333333333333333333333333333333333\nbranch refs/heads
         assert!(e[1].detached);
         assert_eq!(e[1].locked.as_deref(), Some("agent lease"));
         assert!(e[2].prunable);
+        let z = "worktree /r\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0\
+worktree /odd\nname\0HEAD 2222222222222222222222222222222222222222\0detached\0\0";
+        let e = parse_worktree_list(z);
+        assert_eq!(e.len(), 2);
+        assert_eq!(e[1].path, "/odd\nname");
+        assert!(e[1].detached);
+    }
+
+    #[test]
+    fn shell_expandable_paths_get_no_step() {
+        assert!(quotable("C:/r", "C:/r/.claude/worktrees/a-b_c"));
+        assert!(!quotable("/r", "/r/$(touch x)"));
+        assert!(!quotable("/r", "/r/%PATH%"));
     }
 
     #[test]

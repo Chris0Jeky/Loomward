@@ -29,8 +29,8 @@ from scratch and exits 0 only when it is still a retire candidate (1 otherwise, 
 | Verdict | When |
 |---|---|
 | `retire_candidate` | linked (not primary), not locked, folder present, idle at least `--idle-days` (default 3), HEAD reachable from a remote-tracking ref as of the last fetch, no modified, staged or untracked entry, ignored entries only recognised caches, no link or junction inside, no nested checkout, walk complete |
-| `keep` | locked; recent activity; unpushed HEAD; dirty; a nested checkout inside |
-| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); links or junctions inside; submodules |
+| `keep` | locked; recent activity; unpushed HEAD; commits only the worktree's own HEAD reflog reaches (a plain remove deletes that reflog); `refs/worktree/*` or `refs/bisect/*`; a rebase, merge, cherry-pick, revert or bisect in progress; dirty; a nested checkout inside |
+| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
 | `unknown` | anything unreadable: HEAD, push state, activity, a status the guard refused to run, a walk over budget |
 
 Only a candidate gets an owner step, always `git -C "<primary>" worktree remove "<path>"`: no `--force` (so Git
@@ -55,6 +55,10 @@ whatever repository it belongs to. Late junctions and the salvage copy's integri
 or copied, and `recheck` walks again. Remote-branch deletion, the source of the other findings, is out of scope
 for good.
 
+This PR's own review added two more: a worktree whose HEAD is pushed but whose HEAD reflog reaches detached
+commits nothing else holds, and edits hidden from `git status` by skip-worktree or assume-unchanged, both of
+which a plain `git worktree remove` would lose without refusing. Each has a fixture that failed before the fix.
+
 **Left behind on purpose:** salvaging ignored files (here they make the worktree `review` instead), remote-branch
 deletion, the move-aside rename, a scheduler and an act mode.
 
@@ -63,7 +67,7 @@ deletion, the move-aside rename, a scheduler and an act mode.
 Loomward has no Git library; it runs the `git` on `PATH` with system and global config not loaded
 (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` pointed at nothing), `GIT_OPTIONAL_LOCKS=0` (status never rewrites the
 index), `core.fsmonitor=false`, hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
-`rev-parse`, `symbolic-ref`, `for-each-ref --contains`, `merge-base --is-ancestor`, `config --list` and `status`.
+`rev-parse`, `log -g`, `rev-list`, `ls-files -v`, `symbolic-ref`, `for-each-ref --contains`, `merge-base --is-ancestor`, `config --list` and `status`.
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and
 the report does not. Dropping global config can make a file the owner ignores globally look untracked; that errs

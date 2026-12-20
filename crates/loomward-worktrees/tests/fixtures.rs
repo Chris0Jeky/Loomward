@@ -330,3 +330,56 @@ fn reporting_changes_nothing() {
     assert_eq!(sh(&lab.primary, &["branch", "-a"]), branches);
     assert!(wt.join("a.txt").exists());
 }
+
+#[test]
+fn commits_only_the_worktree_history_reaches_keep_it() {
+    // Review finding on this PR: detached commits, then a checkout of a pushed commit.
+    let lab = Lab::new();
+    let path = lab.root.join("wandered");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            path.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    std::fs::write(path.join("b.txt"), "b\n").unwrap();
+    sh(&path, &["add", "b.txt"]);
+    sh(&path, &["commit", "-q", "-m", "detached work"]);
+    sh(&path, &["checkout", "-q", "--detach", "origin/main"]);
+    let w = lab.find(&lab.report(now_ok()), &path);
+    assert_eq!(w.pushed, Some(true), "HEAD itself is pushed");
+    assert_eq!(w.verdict, Verdict::Keep, "{:?}", w.reasons);
+    assert!(w.reasons.iter().any(|r| r.contains("HEAD history")));
+}
+
+#[test]
+fn worktree_only_refs_keep_it() {
+    let lab = Lab::new();
+    let wt = lab.add("bisecting");
+    sh(&wt, &["update-ref", "refs/worktree/mark", "HEAD"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Keep, "{:?}", w.reasons);
+}
+
+#[test]
+fn edits_hidden_by_skip_worktree_need_review() {
+    // Review finding on this PR: status, and so a plain remove, cannot see these edits.
+    let lab = Lab::new();
+    let wt = lab.add("hidden");
+    sh(&wt, &["update-index", "--skip-worktree", "a.txt"]);
+    std::fs::write(wt.join("a.txt"), "private local edit\n").unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.dirty, Some(false), "status really is blind to it");
+    assert_eq!(w.verdict, Verdict::Review, "{:?}", w.reasons);
+    assert!(w.owner_step.is_none());
+
+    let wt = lab.add("assumed");
+    sh(&wt, &["update-index", "--assume-unchanged", "a.txt"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Review, "{:?}", w.reasons);
+}
