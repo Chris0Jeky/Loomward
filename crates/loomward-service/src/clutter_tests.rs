@@ -444,3 +444,63 @@ fn only_the_owner_asks_and_an_unknown_or_revoked_root_is_not_found() {
     ));
     assert_eq!(e.code, ErrorCode::NotFound);
 }
+
+#[test]
+fn ask_summary_ranks_allocations_and_only_reviews_measured_manifest_outputs() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let mut tree = projects();
+    tree.files.push(("unmeasured", 9_000_000, None));
+    let id = scanned(&svc, 1, &tree);
+    let other = scanned(&svc, 2, &dir("", &[("known", 1_200_000)], vec![]));
+    let smaller = scanned(&svc, 3, &dir("", &[("tiny", 1_000)], vec![]));
+    let ids = [id.clone(), other.clone(), smaller.clone()]
+        .map(|id| serde_json::from_value(json!(id)).unwrap());
+    svc.grant_client("ask:local", &ids, &["size"], None)
+        .unwrap();
+    let summary = || json!(ok("ask.summary", call(&svc, "ask.summary", json!({}))).0);
+    let v = summary();
+    let roots = &v["roots"];
+    assert_eq!(roots[0]["root_id"], other);
+    assert_eq!(roots[1]["root_id"], smaller);
+    assert_eq!(roots[2]["root_id"], id);
+    assert!(roots[2]["allocated_bytes"].is_null());
+    let sizes: Vec<_> = roots[2]["largest"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["allocated_bytes"].clone())
+        .collect();
+    assert_eq!(
+        json!(sizes),
+        json!(["198010", "99000", "8110", "1015", null])
+    );
+    let candidates = &roots[2]["candidates"];
+    assert_eq!(candidates.as_array().unwrap().len(), 2);
+    assert_eq!(candidates[0]["name"], "target");
+    assert_eq!(candidates[0]["allocated_bytes"], "8000");
+    assert_eq!(candidates[0]["verdict"], "review_candidate");
+    assert_eq!(candidates[1]["name"], "node_modules");
+    let answer = v["answer"].as_str().unwrap();
+    assert!(answer.contains("cargo build output, 8.0 KB): review candidate."));
+    assert_eq!(answer.matches("Stale worktrees:").count(), 1);
+    assert!(!answer.contains("safe to") && !answer.contains("safely"));
+    assert!(answer.contains("Synthetic 1 [h5]: unknown size"));
+    assert_eq!(v["citations"].as_array().unwrap().len(), 12);
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET sub_complete=0,listing_state='incomplete' WHERE name='target'",
+            [],
+        )
+        .unwrap();
+    let partial = summary();
+    let target = partial["roots"][2]["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "target")
+        .unwrap();
+    assert_eq!(target["coverage"], "partial");
+    assert_eq!(target["verdict"], "unknown");
+}

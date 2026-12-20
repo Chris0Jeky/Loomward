@@ -214,6 +214,15 @@ impl Inner {
     /// `client`'s live, unexpired grant, with its roots narrowed to those still granted to the
     /// owner. No grant, an expired one and a revoked one all read the same.
     pub(crate) fn client_grant(&self, client: &str) -> Result<ClientGrant, ErrorBody> {
+        self.checked_client_grant(client, false, "this client has no disclosure grant")
+    }
+
+    pub(crate) fn checked_client_grant(
+        &self,
+        client: &str,
+        require_size: bool,
+        missing: &str,
+    ) -> Result<ClientGrant, ErrorBody> {
         let conn = self.db();
         let row: Option<(i64, String, String)> = conn
             .query_row(
@@ -224,11 +233,16 @@ impl Inner {
             .optional()
             .map_err(sql_error)?;
         let Some((epoch, roots, fields)) = row else {
+            return Err(fail(ErrorCode::PermissionDenied, missing));
+        };
+        let fields: Vec<String> = serde_json::from_str(&fields)
+            .map_err(|_| fail(ErrorCode::InternalError, "unreadable client grant"))?;
+        if require_size && !fields.iter().any(|f| f == "size") {
             return Err(fail(
                 ErrorCode::PermissionDenied,
-                "this client has no disclosure grant",
+                "this grant does not disclose sizes",
             ));
-        };
+        }
         let roots = conn
             .prepare("SELECT r.id FROM main.root r JOIN st.root_grant g ON g.id=r.grant_id WHERE g.state='active' AND g.id IN (SELECT value FROM json_each(?1)) ORDER BY r.id")
             .and_then(|mut s| {
@@ -236,8 +250,6 @@ impl Inner {
                     .collect::<rusqlite::Result<Vec<i64>>>()
             })
             .map_err(sql_error)?;
-        let fields = serde_json::from_str(&fields)
-            .map_err(|_| fail(ErrorCode::InternalError, "unreadable client grant"))?;
         Ok(ClientGrant {
             client: client.to_owned(),
             epoch,

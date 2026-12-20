@@ -18,6 +18,7 @@
 mod alerts;
 mod apps;
 mod ask;
+mod ask_summary;
 mod backups;
 mod changes;
 mod client_commands;
@@ -612,7 +613,7 @@ fn default_deadline(c: Command) -> u64 {
     match c {
         Command::TreeSlice => 5_000,
         Command::SearchQuery => 3_000,
-        Command::PlacementSimulate => 10_000,
+        Command::PlacementSimulate | Command::AskSummary => 10_000,
         c if is_mutation(c) => 5_000,
         _ => 2_000,
     }
@@ -833,6 +834,7 @@ impl ViewService for Service {
                     | Command::ClientsRevoke
                     | Command::AskRevoke
                     | Command::AskTurn
+                    | Command::AskSummary
                     | Command::AskResult
             )
         {

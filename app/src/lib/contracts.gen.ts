@@ -2635,6 +2635,57 @@ export interface AskRound {
   outcome: string;
 }
 
+export type AskMoveVerdict = "review_candidate" | "unknown";
+
+export interface AskSummaryEntry {
+  handle: string;
+  node_id: NodeId;
+  name: string;
+  kind: "dir" | "file";
+  allocated_bytes: NullableBytes;
+  coverage: CoverageState;
+}
+
+export interface AskSummaryCandidate {
+  handle: string;
+  node_id: NodeId;
+  name: string;
+  provider: DeveloperClutterProvider;
+  kind: DeveloperClutterKind;
+  allocated_bytes: NullableBytes;
+  coverage: CoverageState;
+  verdict: AskMoveVerdict;
+  reason: string;
+  uncertainty: string;
+}
+
+export interface AskSummaryRoot {
+  handle: string;
+  root_id: RootId;
+  node_id: NodeId | null;
+  name: string;
+  coverage: CoverageState;
+  generation: NullableGeneration;
+  scanned_at: NullableTimestamp;
+  allocated_bytes: NullableBytes;
+  largest: AskSummaryEntry[];
+  largest_truncated: boolean;
+  candidates: AskSummaryCandidate[];
+  candidates_truncated: boolean;
+  candidates_partial: boolean;
+  candidates_budget_hit: boolean;
+  error: string | null;
+}
+
+export interface AskSummary {
+  generated_at: Timestamp;
+  roots: AskSummaryRoot[];
+  answer: string;
+  answer_truncated: boolean;
+  citations: AskCitation[];
+  not_assessed: ClutterNotAssessed[];
+}
+
 /** The answer is the model's text: plain text, never an instruction, an approval or an effect. */
 export interface AskTurnRecord {
   turn_id: AskTurnId;
@@ -2919,6 +2970,7 @@ export interface CommandMap {
   "clients.revoke": { request: ClientRevokeRequest; result: ClientRevokeResult };
   "ask.grant": { request: AskGrantRequest; result: AskStatus };
   "ask.revoke": { request: EmptyRequest; result: AskStatus };
+  "ask.summary": { request: EmptyRequest; result: AskSummary };
   "ask.turn": { request: AskTurnRequest; result: AskTurnRecord };
   "ask.result": { request: AskTurnRef; result: AskTurnRecord };
 }
@@ -3022,6 +3074,7 @@ export const COMMANDS = {
   "clients.revoke": { adapters: ["tauri"], wave: 3, events: [] },
   "ask.grant": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.revoke": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "ask.summary": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.turn": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.result": { adapters: ["tauri", "http"], wave: 3, events: [] },
 } as const satisfies Record<CommandKey, {

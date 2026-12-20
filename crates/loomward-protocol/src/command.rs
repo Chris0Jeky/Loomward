@@ -157,6 +157,7 @@ commands! {
     ClientsList = "clients.list", EmptyRequest, ClientGrantList, [Tauri], 3, [];
     ClientsRevoke = "clients.revoke", ClientRevokeRequest, ClientRevokeResult, [Tauri], 3, [];
     AskRevoke = "ask.revoke", EmptyRequest, AskStatus, [Tauri, Http], 3, [];
+    AskSummary = "ask.summary", EmptyRequest, AskSummary, [Tauri, Http], 3, [];
     AskTurn = "ask.turn", AskTurnRequest, AskTurnRecord, [Tauri, Http], 3, [];
     AskResult = "ask.result", AskTurnRef, AskTurnRecord, [Tauri, Http], 3, [];
 }
