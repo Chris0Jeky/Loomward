@@ -2007,6 +2007,7 @@ dependencies = [
  "loomward-shell",
  "loomward-telemetry",
  "loomward-windows",
+ "loomward-worktrees",
  "rusqlite",
  "serde",
  "serde_json",
@@ -2040,6 +2041,14 @@ dependencies = [
  "serde_json",
  "sha2",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "loomward-worktrees"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

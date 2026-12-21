@@ -1,5 +1,6 @@
 import resultFixture from '../../../../contracts/v3/examples/commands/clutter.developer.result.json';
-import type { DeveloperClutterReport, ErrorCode, Root } from '../contracts.gen';
+import worktreeFixture from '../../../../contracts/v3/examples/commands/worktrees.report.result.json';
+import type { DeveloperClutterReport, ErrorCode, Root, WorktreeReport } from '../contracts.gen';
 
 /**
  * `clutter.developer` on the mock transport: the contract's invented report for the first root, an
@@ -29,6 +30,22 @@ export function createClutterMock(
       if (at > 0) return { ...base, candidates: [], partial: true };
       const candidates = base.candidates.slice(0, limit as number);
       return { ...base, candidates, truncated: candidates.length < base.candidates.length };
+    },
+    // LW-160: the contract's invented worktrees for the first root, a spent time budget for the hostile
+    // root and no checkout for the rest. Nothing here reads Git.
+    'worktrees.report': (p: Record<string, unknown>): WorktreeReport => {
+      const id = p.root_id;
+      if (Object.keys(p).length !== 1 || typeof id !== 'string') fail('invalid_request', 'Expected root_id.');
+      const list = roots();
+      const at = list.findIndex((r) => r.root_id === id);
+      if (at < 0 || list[at]!.grant_state !== 'active') fail('not_found', 'unknown root');
+      const base = structuredClone(worktreeFixture) as unknown as WorktreeReport;
+      base.root_id = id as string;
+      if (id === budgetRoot) {
+        return { ...base, budget_hit: true, repos: [{ path: '.', default_ref: null, error: 'git worktree list: stopped at the time budget', worktrees: [], worktrees_truncated: false }], totals: { retire_candidate: 0, keep: 0, review: 0, unknown: 0 } };
+      }
+      if (at > 0) return { ...base, repos: [], totals: { retire_candidate: 0, keep: 0, review: 0, unknown: 0 } };
+      return base;
     },
   };
 }

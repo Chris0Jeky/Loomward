@@ -1,6 +1,9 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
-use loomward_worktrees::{assess_repo, recheck, Options, RepoReport, Verdict, Worktree};
+use loomward_worktrees::{
+    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
+    Worktree,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -471,4 +474,239 @@ fn a_partial_clone_is_not_assessed() {
     );
     assert!(r.worktrees.is_empty());
     assert!(recheck(&lab.root.join("lazy"), now_ok()).is_err());
+}
+
+#[test]
+fn a_scope_confines_what_is_opened() {
+    let lab = Lab::new();
+    let inner = lab.add("inner-wt");
+    let outer = lab.root.join("elsewhere");
+    std::fs::create_dir(&outer).unwrap();
+    let away = outer.join("away");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "away",
+            away.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    // Scope: the whole lab. Both are inspected.
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(r.worktrees.iter().all(|w| !w.outside_scope));
+    // Scope: the primary checkout only. Its repository is inside; the linked worktrees are not.
+    let r = assess_repo_in(
+        &lab.primary,
+        now_ok(),
+        SystemTime::now(),
+        Some(&lab.primary),
+    );
+    assert!(r.error.is_none(), "{:?}", r.error);
+    let w = lab.find(&r, &away);
+    assert!(w.outside_scope);
+    assert_eq!(w.verdict, Verdict::Unknown);
+    assert!(w.pushed.is_none() && w.owner_step.is_none());
+    assert!(lab.find(&r, &inner).outside_scope);
+    // Scope: a folder that holds only a linked worktree. Its repository is outside, so nothing is opened.
+    let r = assess_repo_in(&away, now_ok(), SystemTime::now(), Some(&outer));
+    assert!(r
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("outside the granted folder"));
+    assert!(r.worktrees.is_empty());
+}
+
+#[test]
+fn a_spent_deadline_leaves_worktrees_unknown_not_clean() {
+    let lab = Lab::new();
+    let wt = lab.add("late");
+    let options = Options {
+        idle_days: 0.0,
+        deadline: Some(std::time::Instant::now()),
+        ..Options::default()
+    };
+    // Even the listing stops at the budget: the repository answers an error, never a clean list.
+    let r = assess_repo(&lab.primary, options, SystemTime::now());
+    assert!(
+        r.error.as_deref().unwrap().contains("time budget"),
+        "{:?}",
+        r.error
+    );
+    assert!(r.worktrees.is_empty());
+    let _ = wt;
+}
+
+#[test]
+fn discovery_takes_the_folder_or_its_direct_children() {
+    let lab = Lab::new();
+    let d = discover(&lab.primary, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
+    assert_eq!(found, vec![lab.primary.clone()]);
+    assert!(!more);
+    // The lab folder is no checkout: its repository one level down is, once, through its primary
+    // checkout even though a linked worktree ("a-child") sorts first. The bare origin.git is none.
+    let wt = lab.add("a-child");
+    let d = discover(&lab.root, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
+    assert_eq!(found, vec![lab.primary.clone()]);
+    assert!(!more);
+    // A second repository makes two; a cap of one says more were skipped.
+    let other = lab.root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    sh(&other, &["init", "-q"]);
+    let d = discover(&lab.root, 10, None);
+    let (found, more) = (d.checkouts, d.truncated);
+    assert_eq!(found.len(), 2);
+    assert!(!more);
+    let d = discover(&lab.root, 1, None);
+    let (found, more) = (d.checkouts, d.truncated);
+    assert_eq!(found.len(), 1);
+    assert!(more);
+    assert_eq!(relative_to(&wt, &lab.root).as_deref(), Some("a-child"));
+    assert_eq!(relative_to(&lab.root, &lab.root).as_deref(), Some("."));
+    assert_eq!(relative_to(&lab.root, &wt), None);
+}
+
+#[test]
+fn an_outside_git_dir_is_refused_before_its_commondir_is_read() {
+    let lab = Lab::new();
+    let outer = lab.root.join("granted");
+    std::fs::create_dir(&outer).unwrap();
+    let away = outer.join("away");
+    sh(
+        &lab.primary,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "away",
+            away.to_str().unwrap(),
+            "origin/main",
+        ],
+    );
+    // Its git dir lives in the primary's .git, outside `granted`. Point that git dir's `commondir`
+    // back inside the scope: a check that read it first would wrongly accept the repository.
+    let gitdir = loomward_worktrees::git_dir_of(&away).unwrap();
+    std::fs::write(gitdir.join("commondir"), outer.to_str().unwrap()).unwrap();
+    assert!(loomward_worktrees::common_dir_within(&away, Some(&outer)).is_err());
+    let r = assess_repo_in(&away, now_ok(), SystemTime::now(), Some(&outer));
+    assert!(r
+        .error
+        .as_deref()
+        .unwrap()
+        .contains("outside the granted folder"));
+    // Discovery still lists it, so the report says why, without reading further.
+    let found = discover(&outer, 10, None).checkouts;
+    assert_eq!(found.len(), 1);
+}
+
+#[test]
+fn a_scoped_report_refuses_a_repository_that_reads_outside_itself() {
+    let lab = Lab::new();
+    let common = lab.primary.join(".git");
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // Borrowed objects, as from `clone --shared`.
+    std::fs::write(
+        common.join("objects/info/alternates"),
+        "../../origin.git/objects\n",
+    )
+    .unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(
+        r.error.as_deref().unwrap().contains("alternates"),
+        "{:?}",
+        r.error
+    );
+    assert!(r.worktrees.is_empty());
+    std::fs::remove_file(common.join("objects/info/alternates")).unwrap();
+    // Configuration that includes another file.
+    let mut config = std::fs::read_to_string(common.join("config")).unwrap();
+    config.push_str("[includeIf \"gitdir:x/\"]\n\tpath = elsewhere.cfg\n");
+    std::fs::write(common.join("config"), &config).unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(
+        r.error.as_deref().unwrap().contains("reads files outside"),
+        "{:?}",
+        r.error
+    );
+    // Forms a line-start check would miss: a byte-order mark, a header after another on one line,
+    // and keys naming files or a work tree elsewhere.
+    let clean = config.replace("[includeIf \"gitdir:x/\"]\n\tpath = elsewhere.cfg\n", "");
+    for extra in [
+        "\u{feff}[include]\n\tpath = x.cfg\n",
+        "[core] [include]\n\tpath = x.cfg\n",
+        "[core]\n\texcludesFile = x\n",
+        "[core]\n\tAttributesFile = x\n",
+        "[core] worktree = x\n",
+    ] {
+        std::fs::write(common.join("config"), format!("{clean}{extra}")).unwrap();
+        let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+        assert!(r.error.is_some(), "{extra:?} was not refused");
+    }
+    // extensions.worktreeConfig is not core.worktree.
+    std::fs::write(
+        common.join("config"),
+        format!("{clean}[extensions]\n\tworktreeConfig = false\n"),
+    )
+    .unwrap();
+    let r = assess_repo_in(&lab.primary, now_ok(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_none(), "{:?}", r.error);
+    // Unscoped (the owner's own CLI), the same repository is still read.
+    assert!(lab.report(now_ok()).error.is_none());
+}
+
+#[test]
+fn relative_paths_cut_at_whole_names_only() {
+    let base = std::env::temp_dir().join("lw-no-such-dir-160");
+    let p = |s: &str| base.join(s);
+    assert_eq!(
+        relative_to(&p("root/a/b"), &p("root")).as_deref(),
+        Some("a/b")
+    );
+    assert_eq!(relative_to(&p("root"), &p("root")).as_deref(), Some("."));
+    assert_eq!(relative_to(&p("rootx/a"), &p("root")), None);
+    assert_eq!(relative_to(&p("other"), &p("root")), None);
+    if cfg!(windows) {
+        // Case folds per name; the remainder keeps its own spelling, even where lowercasing
+        // changes a character's length.
+        assert_eq!(
+            relative_to(&p("ROOT/\u{1E9E}x/K"), &p("root")).as_deref(),
+            Some("\u{1E9E}x/K")
+        );
+    }
+}
+
+#[test]
+fn discovery_says_when_it_could_not_list_or_ran_out_of_time() {
+    let lab = Lab::new();
+    // A folder that cannot be listed is an error, never an empty list.
+    let d = discover(&lab.root.join("no-such-folder"), 10, None);
+    assert!(d.error.is_some() && d.checkouts.is_empty());
+    // A spent deadline stops the listing and says some may be missing.
+    let d = discover(&lab.root, 10, Some(std::time::Instant::now()));
+    assert!(d.deadline_hit && d.truncated, "{d:?}");
+    assert!(d.checkouts.is_empty());
+}
+
+#[test]
+fn discovery_keeps_a_checkout_it_refuses_so_the_refusal_is_reported() {
+    let lab = Lab::new();
+    let odd = lab.root.join("odd");
+    std::fs::create_dir_all(&odd).unwrap();
+    // A `.git` that names no git dir: not readable as a checkout, but not "no checkout" either.
+    std::fs::write(odd.join(".git"), "not a gitdir line\n").unwrap();
+    let plain = lab.root.join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let found = discover(&lab.root, 10, None).checkouts;
+    assert!(found.iter().any(|p| p.ends_with("odd")), "{found:?}");
+    assert!(!found.iter().any(|p| p.ends_with("plain")), "{found:?}");
+    let r = assess_repo_in(&odd, Options::default(), SystemTime::now(), Some(&lab.root));
+    assert!(r.error.is_some(), "{r:?}");
 }

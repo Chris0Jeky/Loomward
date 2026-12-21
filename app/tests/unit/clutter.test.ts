@@ -5,6 +5,8 @@ import { Client, LoomwardError } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import type { DeveloperClutterReport } from '../../src/lib/contracts.gen';
 import { allocatedText, countText, KIND_WORDS, outcome, PROVIDER_WORDS, sizeText, TOPIC_WORDS } from '../../src/views/clutter/model';
+import { evidence, placeText, totalsText, VERDICT_WORDS, worktreeOutcome } from '../../src/views/clutter/worktrees';
+import type { WorktreeEntry, WorktreeReport } from '../../src/lib/contracts.gen';
 
 const now = () => new Date('2026-10-17T12:00:00Z');
 const client = () => new Client(createMockTransport({ now }));
@@ -162,5 +164,44 @@ describe('developer clutter view', () => {
     expect(source).toContain('{allocatedText(c)}');
     expect(source).not.toMatch(/<tfoot|\.reduce\s*\(|\b(?:grand_total|total_bytes|total_logical_bytes|total_allocated_bytes)\b/i);
     expect(source).not.toMatch(/\b(?:grand|combined) total\s*[:{]/i);
+  });
+});
+
+describe('worktrees (LW-160)', () => {
+  it('has a word for every verdict and says unknown, never "no", for what was not read', async () => {
+    expect(Object.keys(VERDICT_WORDS).sort()).toEqual(['keep', 'retire_candidate', 'review', 'unknown']);
+    const c = client();
+    const [first] = await rootIds(c);
+    const { result } = await c.call('worktrees.report', { root_id: first! });
+    const [primary, finished, busy, outside] = result.repos[0]!.worktrees as [WorktreeEntry, WorktreeEntry, WorktreeEntry, WorktreeEntry];
+    expect(evidence(primary)).toEqual(['the main checkout']);
+    expect(evidence(finished)).toEqual(['idle 12 days', 'pushed', 'merged', 'no changes']);
+    expect(evidence(busy)).toEqual(['changed today', 'not pushed', 'not merged', 'has changes']);
+    expect(evidence(outside)).toEqual(['outside the granted folder: not read']);
+    expect(placeText(outside)).toBe('Outside this folder');
+    const unread = { ...finished, idle_days: null, pushed: null, merged_into_default: null, dirty: null };
+    expect(evidence(unread)).toEqual(['idle time unknown', 'push state unknown', 'merge state unknown', 'changes unknown']);
+    expect(totalsText(result)).toBe('4 worktrees, 1 looking finished, 1 unknown');
+    expect(finished.owner_step).toContain('worktree remove');
+    expect(finished.owner_step).not.toContain('--force');
+  });
+
+  it('never reads an empty or failed report as clean', async () => {
+    const c = client();
+    const ids = await rootIds(c);
+    const empty = (await c.call('worktrees.report', { root_id: ids[1]! })).result;
+    expect(worktreeOutcome(empty)).toBe('none');
+    const spent = (await c.call('worktrees.report', { root_id: 'rt_mock_9' })).result;
+    expect(spent.budget_hit).toBe(true);
+    expect(worktreeOutcome(spent)).toBe('errors-only');
+    expect(worktreeOutcome({ ...empty, budget_hit: true, repos_truncated: true })).toBe('errors-only');
+    const mixed = { repos: [{ error: 'x' }, { error: null }] } as unknown as WorktreeReport;
+    expect(worktreeOutcome(mixed)).toBe('list');
+  });
+
+  it('refuses an unknown root and a payload with more than root_id', async () => {
+    const c = client();
+    await expect(c.call('worktrees.report', { root_id: 'rt_nowhere' })).rejects.toMatchObject({ code: 'not_found' });
+    await expect(c.call('worktrees.report', { root_id: 'rt_nowhere', limit: 5 } as never)).rejects.toMatchObject({ code: 'invalid_request' });
   });
 });

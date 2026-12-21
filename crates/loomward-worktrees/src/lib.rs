@@ -36,6 +36,8 @@ const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55"
 pub struct Options {
     pub idle_days: f64,
     pub walk_budget: usize,
+    /// Past this instant no further worktree is assessed (each becomes `unknown`) and no git call outlives it.
+    pub deadline: Option<Instant>,
 }
 
 impl Default for Options {
@@ -43,6 +45,7 @@ impl Default for Options {
         Self {
             idle_days: DEFAULT_IDLE_DAYS,
             walk_budget: DEFAULT_WALK_BUDGET,
+            deadline: None,
         }
     }
 }
@@ -68,6 +71,8 @@ pub struct Worktree {
     pub head: Option<String>,
     pub locked: Option<String>,
     pub orphaned: bool,
+    /// Outside the granted folder the report was asked about: listed by Git, never opened or inspected.
+    pub outside_scope: bool,
     /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD` and its root folder changed.
     pub idle_days: Option<f64>,
     /// HEAD is reachable from a remote-tracking ref, as of the last fetch.
@@ -89,6 +94,8 @@ pub struct Worktree {
     pub reasons: Vec<String>,
     /// The owner's command, only for a retire candidate. Plain remove: no `--force`, branch kept.
     pub owner_step: Option<String>,
+    /// Left `unknown` with the deadline passed: not reached, or a check stopped at the time budget.
+    pub deadline_hit: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +106,8 @@ pub struct RepoReport {
     pub last_fetch_epoch: Option<u64>,
     pub worktrees: Vec<Worktree>,
     pub error: Option<String>,
+    /// The error came with the deadline passed: the listing stopped at the time budget.
+    pub deadline_hit: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,13 +174,53 @@ pub fn recheck(worktree: &Path, options: Options) -> Result<Worktree, String> {
 }
 
 pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport {
+    assess_repo_in(repo, options, now, None)
+}
+
+/// As `assess_repo`, confined to `scope`: a repository whose git dir lies outside it is not opened at all,
+/// and a worktree outside it is listed (`outside_scope`) but never inspected. Paths are compared after
+/// resolving links, so a link inside the scope does not widen it.
+pub fn assess_repo_in(
+    repo: &Path,
+    options: Options,
+    now: SystemTime,
+    scope: Option<&Path>,
+) -> RepoReport {
+    DEADLINE.with(|d| d.set(options.deadline));
+    let mut out = assess_scoped(repo, options, now, scope);
+    out.deadline_hit = out.error.is_some() && past(options.deadline);
+    out
+}
+
+fn past(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
+fn assess_scoped(
+    repo: &Path,
+    options: Options,
+    now: SystemTime,
+    scope: Option<&Path>,
+) -> RepoReport {
     let mut out = RepoReport {
         repo: repo.display().to_string(),
         default_ref: None,
         last_fetch_epoch: None,
         worktrees: Vec::new(),
         error: None,
+        deadline_hit: false,
     };
+    if let Some(scope) = scope {
+        // Decided from the checkout's own files, before git runs and before any file outside is read.
+        let refusal = match common_dir_within(repo, Some(scope)) {
+            Ok(common) => reaches_outside(&common),
+            Err(why) => Some(why),
+        };
+        if let Some(why) = refusal {
+            out.error = Some(why.into());
+            return out;
+        }
+    }
     // A partial clone fetches missing objects on demand, even from `status`: never touch one.
     match git(repo, &["config", "--list"]) {
         Ok(config) => {
@@ -224,14 +273,22 @@ pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport
         if entry.bare {
             continue;
         }
-        out.worktrees.push(assess_worktree(
-            entry,
-            index == 0,
-            &primary_path,
-            out.default_ref.as_deref(),
-            options,
-            now,
-        ));
+        let late = past(options.deadline);
+        let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
+        out.worktrees.push(if outside || (late && index > 0) {
+            unassessed(entry, index == 0, outside)
+        } else {
+            let mut wt = assess_worktree(
+                entry,
+                index == 0,
+                &primary_path,
+                out.default_ref.as_deref(),
+                options,
+                now,
+            );
+            wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
+            wt
+        });
     }
     out
 }
@@ -299,6 +356,7 @@ fn assess_worktree(
         head: entry.head.clone(),
         locked: entry.locked.clone(),
         orphaned: entry.prunable,
+        outside_scope: false,
         idle_days: None,
         pushed: None,
         merged_into_default: None,
@@ -311,6 +369,7 @@ fn assess_worktree(
         verdict: Verdict::Keep,
         reasons: Vec::new(),
         owner_step: None,
+        deadline_hit: false,
     };
     if primary {
         wt.reasons
@@ -478,7 +537,7 @@ fn assess_worktree(
     }
     if walk.incomplete {
         unknown.push(format!(
-            "walk stopped at {} entries or an unreadable folder; links and nested checkouts unknown",
+            "walk stopped (at {} entries, the time budget or an unreadable folder); links and nested checkouts unknown",
             options.walk_budget
         ));
     }
@@ -615,6 +674,243 @@ fn quotable(a: &str, b: &str) -> bool {
     })
 }
 
+/// A worktree listed but not looked at: outside the scope, or past the deadline.
+fn unassessed(entry: &ListEntry, primary: bool, outside: bool) -> Worktree {
+    Worktree {
+        path: entry.path.clone(),
+        primary,
+        branch: entry.branch.clone(),
+        head: entry.head.clone(),
+        locked: entry.locked.clone(),
+        orphaned: entry.prunable,
+        outside_scope: outside,
+        idle_days: None,
+        pushed: None,
+        merged_into_default: None,
+        dirty: None,
+        dirty_sample: Vec::new(),
+        ignored_caches: Vec::new(),
+        ignored_other: Vec::new(),
+        links_inside: Vec::new(),
+        nested_checkouts: Vec::new(),
+        verdict: if primary {
+            Verdict::Keep
+        } else {
+            Verdict::Unknown
+        },
+        reasons: vec![if outside {
+            "outside the granted folder: not inspected".into()
+        } else {
+            "not assessed: the time budget ran out; look again".into()
+        }],
+        owner_step: None,
+        deadline_hit: !outside && !primary,
+    }
+}
+
+/// The git dir a checkout points at, read from its `.git` (a folder, or a file naming one), without running git.
+pub fn git_dir_of(checkout: &Path) -> Option<PathBuf> {
+    let dot = checkout.join(".git");
+    let meta = std::fs::symlink_metadata(&dot).ok()?;
+    if meta.is_dir() && !is_link(&meta) {
+        return Some(dot);
+    }
+    if !meta.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot).ok()?;
+    let target = text.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let target = Path::new(target);
+    Some(if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        checkout.join(target)
+    })
+}
+
+/// The repository a checkout belongs to: its git dir, or for a linked worktree the git dir its
+/// `commondir` names. Read from files, without running git.
+pub fn common_dir_of(checkout: &Path) -> Option<PathBuf> {
+    common_dir_within(checkout, None).ok()
+}
+
+const OUTSIDE: &str = "its repository lives outside the granted folder: not inspected";
+
+/// As `common_dir_of`, but with a scope nothing outside it is read: a git dir outside is refused
+/// before its `commondir` is opened, and a common dir outside is refused too.
+pub fn common_dir_within(checkout: &Path, scope: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let outside = |p: &Path| scope.is_some_and(|s| !inside(p, s));
+    let dir = git_dir_of(checkout).ok_or("not a Git checkout")?;
+    if outside(&dir) {
+        return Err(OUTSIDE);
+    }
+    if scope.is_some()
+        && std::fs::symlink_metadata(dir.join("commondir")).is_ok_and(|m| is_link(&m))
+    {
+        return Err("its git folder links elsewhere: not inspected");
+    }
+    let Ok(text) = std::fs::read_to_string(dir.join("commondir")) else {
+        return Ok(dir);
+    };
+    let common = Path::new(text.lines().next().unwrap_or("").trim());
+    let common = if common.is_absolute() {
+        common.to_path_buf()
+    } else {
+        dir.join(common)
+    };
+    if outside(&common) {
+        return Err(OUTSIDE);
+    }
+    Ok(common)
+}
+
+/// Why git would read outside a repository's own folder, from its files: a link among the git dir's own
+/// entries, borrowed objects (`objects/info/alternates`, from `clone --shared` or `--reference`), or
+/// configuration that includes other files or names a file or work tree elsewhere (`[include]`,
+/// `[includeIf]`, `core.excludesFile`, `core.attributesFile`, `core.worktree`). Such a repository is
+/// refused when a scope applies. Deliberately coarse: a key in any section counts.
+fn reaches_outside(common: &Path) -> Option<&'static str> {
+    let linked = [
+        "config",
+        "commondir",
+        "objects",
+        "refs",
+        "info",
+        "config.worktree",
+    ]
+    .iter()
+    .any(|n| std::fs::symlink_metadata(common.join(n)).is_ok_and(|m| is_link(&m)));
+    if linked {
+        return Some("its git folder links elsewhere: not inspected");
+    }
+    if common.join("objects/info/alternates").exists() {
+        return Some("it borrows objects from another repository (alternates): not inspected");
+    }
+    let mut configs = vec![common.join("config"), common.join("config.worktree")];
+    if let Ok(list) = std::fs::read_dir(common.join("worktrees")) {
+        configs.extend(list.flatten().map(|e| e.path().join("config.worktree")));
+    }
+    let risky = |line: &str| {
+        let line = line.replace('\u{feff}', "").to_ascii_lowercase();
+        if line.contains("[include") {
+            return true;
+        }
+        let Some((key, _)) = line.split_once('=') else {
+            return false;
+        };
+        let key = key.rsplit(']').next().unwrap_or("").trim();
+        matches!(key, "excludesfile" | "attributesfile" | "worktree")
+    };
+    let reads_elsewhere = configs.iter().any(|c| {
+        std::fs::symlink_metadata(c).is_ok_and(|m| is_link(&m))
+            || std::fs::read_to_string(c).is_ok_and(|text| text.lines().any(risky))
+    });
+    reads_elsewhere
+        .then_some("its Git configuration reads files outside the repository: not inspected")
+}
+
+/// What `discover` found. A listing that failed or stopped early is said so, never an empty list.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Discovery {
+    pub checkouts: Vec<PathBuf>,
+    /// More repositories than `cap`, or the deadline stopped the listing: some may be missing.
+    pub truncated: bool,
+    /// The deadline passed while listing.
+    pub deadline_hit: bool,
+    /// The folder could not be listed at all.
+    pub error: Option<String>,
+    /// Entries that could not be read: any of them may be a checkout.
+    pub unreadable: usize,
+}
+
+/// The repositories to report for a granted folder: the folder itself when it is a checkout, else
+/// its direct children that are (never deeper), one checkout per repository (the primary when it is
+/// among them, so linked worktrees beside it are not reported twice), at most `cap`, until `deadline`.
+pub fn discover(root: &Path, cap: usize, deadline: Option<Instant>) -> Discovery {
+    let mut out = Discovery::default();
+    if git_dir_of(root).is_some() {
+        out.checkouts.push(root.to_path_buf());
+        return out;
+    }
+    let list = match std::fs::read_dir(root) {
+        Ok(list) => list,
+        Err(e) => {
+            out.error = Some(format!("the folder could not be listed: {e}"));
+            return out;
+        }
+    };
+    let mut children = Vec::new();
+    for entry in list {
+        if past(deadline) {
+            out.truncated = true;
+            out.deadline_hit = true;
+            break;
+        }
+        match entry.and_then(|e| std::fs::symlink_metadata(e.path()).map(|m| (e.path(), m))) {
+            Ok((path, meta)) if meta.is_dir() && !is_link(&meta) => children.push(path),
+            Ok(_) => {}
+            Err(_) => out.unreadable += 1,
+        }
+    }
+    children.sort();
+    let mut by_repo: Vec<(String, PathBuf, bool)> = Vec::new();
+    for child in children {
+        if past(deadline) {
+            out.truncated = true;
+            out.deadline_hit = true;
+            break;
+        }
+        // Only a child with no `.git` at all is passed over. A checkout that is refused or cannot be
+        // read (repository outside, a linked git folder, an unreadable `.git`) is kept, keyed by
+        // itself, so its report says why; nothing outside is read to find out more.
+        let key = match common_dir_within(&child, Some(root)) {
+            Ok(common) => same_path_key(&common),
+            Err(_) if std::fs::symlink_metadata(child.join(".git")).is_err() => continue,
+            Err(_) => same_path_key(&child),
+        };
+        let primary = git_dir_of(&child).is_some_and(|d| same_path_key(&d) == key);
+        match by_repo.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(slot) if primary && !slot.2 => *slot = (key, child, true),
+            Some(_) => {}
+            None => by_repo.push((key, child, primary)),
+        }
+    }
+    out.truncated |= by_repo.len() > cap;
+    out.checkouts = by_repo.into_iter().take(cap).map(|(_, p, _)| p).collect();
+    out
+}
+
+/// `path` lies at or below `scope`, both resolved (links followed, case folded on Windows).
+pub fn inside(path: &Path, scope: &Path) -> bool {
+    let (p, s) = (same_path_key(path), same_path_key(scope));
+    p == s || p.starts_with(&format!("{s}/"))
+}
+
+/// `path` below `scope` with `/` separators, `.` for the scope itself; `None` outside it. Compared
+/// component by component (case folded on Windows), so the cut never falls inside a name.
+pub fn relative_to(path: &Path, scope: &Path) -> Option<String> {
+    let (p, s) = (same_path_key_raw(path), same_path_key_raw(scope));
+    let fold = |x: &str| {
+        if cfg!(windows) {
+            x.to_lowercase()
+        } else {
+            x.to_string()
+        }
+    };
+    let mut parts = p.split('/');
+    for want in s.split('/') {
+        if fold(parts.next()?) != fold(want) {
+            return None;
+        }
+    }
+    let rest: Vec<&str> = parts.collect();
+    Some(if rest.is_empty() {
+        ".".into()
+    } else {
+        rest.join("/")
+    })
+}
+
 fn cap(list: &mut Vec<String>) {
     list.truncate(LIST_CAP);
 }
@@ -699,7 +995,11 @@ pub fn walk(root: &Path, budget: usize) -> Walk {
                 continue;
             };
             seen += 1;
-            if seen > budget {
+            let late = seen % 1024 == 0
+                && DEADLINE
+                    .with(|d| d.get())
+                    .is_some_and(|d| Instant::now() >= d);
+            if seen > budget || late {
                 out.incomplete = true;
                 return out;
             }
@@ -736,14 +1036,28 @@ fn mtime(path: &Path) -> Option<SystemTime> {
 }
 
 fn same_path_key(path: &Path) -> String {
-    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = p.to_string_lossy().replace('\\', "/");
-    let s = s.strip_prefix("//?/").unwrap_or(&s).trim_end_matches('/');
+    let s = same_path_key_raw(path);
     if cfg!(windows) {
         s.to_lowercase()
     } else {
-        s.to_string()
+        s
     }
+}
+
+/// Resolved, `/`-separated, no verbatim prefix or trailing slash; case kept.
+fn same_path_key_raw(path: &Path) -> String {
+    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = p.to_string_lossy().replace('\\', "/");
+    let s = s.strip_prefix("//?/").unwrap_or(&s);
+    let s = s
+        .strip_prefix("UNC/")
+        .map_or(s.to_string(), |rest| format!("//{rest}"));
+    s.trim_end_matches('/').to_string()
+}
+
+thread_local! {
+    /// The current report's deadline, so no git call outlives it.
+    static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
 /// A read-only git with no system or global config, no hooks, no fsmonitor, no optional locks and no prompt.
@@ -807,11 +1121,18 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
             break status;
         }
-        if start.elapsed() > GIT_TIMEOUT {
+        let past_deadline = DEADLINE
+            .with(|d| d.get())
+            .is_some_and(|d| Instant::now() >= d);
+        if start.elapsed() > GIT_TIMEOUT || past_deadline {
             // Our own child, never a user process.
             let _ = child.kill();
             let _ = child.wait();
-            return Err(format!("timed out after {}s", GIT_TIMEOUT.as_secs()));
+            return Err(if past_deadline {
+                "stopped at the time budget".to_string()
+            } else {
+                format!("timed out after {}s", GIT_TIMEOUT.as_secs())
+            });
         }
         std::thread::sleep(Duration::from_millis(20));
     };

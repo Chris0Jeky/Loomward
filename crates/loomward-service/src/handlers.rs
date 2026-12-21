@@ -523,6 +523,7 @@ impl Inner {
             SearchQuery => self.search(req, work, None),
             StatsBreakdown => self.breakdown(req, work),
             ClutterDeveloper => self.clutter_developer(req, work),
+            WorktreesReport => self.worktrees_report(req, work),
             ProjectsFind => self.projects_find(req, work),
             InsightFolder => self.insight_folder(req, work),
             ChangesNewSince => self.changes_new_since(req, work),
