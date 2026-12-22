@@ -12,7 +12,7 @@
   import { hasHiddenCharacters, escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
-  import { fallbackStep, onRefetchError, resolveTrail, type Crumb } from './refetch';
+  import { fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf, type Crumb } from './refetch';
   import { contextToSave, restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
@@ -393,9 +393,9 @@
     const ctl = (startsAbort = new AbortController());
     if (!refreshOnly) abort = ctl;
     try {
-      const { result } = await c.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 1, max_nodes: 16, min_share: 0, basis: 'logical', include_files: false }, { signal: ctl.signal });
+      const { result } = await c.call('tree.slice', { anchor: { kind: 'atlas' }, ...STARTS_SLICE }, { signal: ctl.signal });
       if (starting !== startsRequest) return false;
-      const fresh = result.nodes.filter((n) => n.parent === 0).map((n) => ({ id: n.node_id, name: n.name }));
+      const fresh = startsOf(result.nodes);
       starts = fresh;
       if (refreshOnly) return true;
       if (mine !== gen) return false;

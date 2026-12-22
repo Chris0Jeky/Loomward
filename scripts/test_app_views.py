@@ -258,7 +258,8 @@ class FakeEngine:
             delay, root = self.slice_queue.pop(0) if self.slice_queue else (0.0, 'Fake Root')
             time.sleep(delay)
             return {'anchor_node_id': 'nd_atlas', 'basis': 'logical', 'root_generations': [], 'complete': True, 'live': False, 'ordering': 'exact', 'truncated': False,
-                    'nodes': [{'node_id': 'nd_atlas', 'parent': None, 'name': 'Atlas'}, {'node_id': 'nd_' + self.node_prefix + root.replace(' ', '_'), 'parent': 0, 'name': root}]}
+                    'nodes': [{'node_id': 'nd_atlas', 'kind': 'atlas', 'parent': None, 'name': 'Atlas'}, {'node_id': 'nd_volume', 'kind': 'volume', 'parent': 0, 'name': root},
+                              {'node_id': 'nd_' + self.node_prefix + root.replace(' ', '_'), 'kind': 'root', 'parent': 1, 'name': root}][:1 + p['depth']]}  # one level per depth, as the engine answers
         if cmd == 'node.inspect' and self.left_out and p['node_id'] == 'nd_item-000.txt':
             self.left_out_asked.append(req.get('expected_generation'))
             result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
