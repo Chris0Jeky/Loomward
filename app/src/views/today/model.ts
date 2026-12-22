@@ -129,18 +129,24 @@ export function volumeRows(volumes: Volume[], roots: Root[] | null, now: number)
   });
 }
 
+const ENGINE_NAME_MAX = 64; // characters the engine keeps of a volume's name
+const leaf = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+
 /**
  * The engine names a volume after the first folder granted on it, so "My stuff is 94% full" would be said of the drive.
- * Such a volume is called "The drive with My stuff"; any other name is kept.
+ * Such a name becomes "The drive with My stuff" (with the whole path when folders of that name sit on two drives); any other
+ * name is kept. Only roots in the current list are matched, so this never brings back the name of a forgotten folder.
  */
-export function nameDrives(volumes: Volume[], roots: Root[] | null): Volume[] {
-  return volumes.map((v) => {
-    const folder = roots?.filter((r) => r.volume_id === v.volume_id).map((r) => r.display_path.text)
-      .find((path) => v.display_name === path || v.display_name === leaf(path));
-    return folder === undefined ? v : { ...v, display_name: `The drive with ${leaf(folder)}` };
-  });
+export function driveName(name: string, volumeId: string | null, roots: Root[] | null): string {
+  if (volumeId === null || !roots) return name;
+  const named = (text: string) => text === name || ([...name].length === ENGINE_NAME_MAX && text.startsWith(name));
+  const path = roots.filter((r) => r.volume_id === volumeId).map((r) => r.display_path.text).find((p) => named(p) || named(leaf(p)));
+  if (path === undefined) return name;
+  const shared = roots.some((r) => r.volume_id !== volumeId && leaf(r.display_path.text) === leaf(path));
+  return `The drive with ${shared ? path : leaf(path)}`;
 }
-const leaf = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+export const nameDrives = (volumes: Volume[], roots: Root[] | null): Volume[] =>
+  volumes.map((v) => ({ ...v, display_name: driveName(v.display_name, v.volume_id, roots) }));
 
 /** Granted folders that sit on no listed volume: their space cannot be placed, and that is said. */
 export function unplacedRoots(volumes: Volume[], roots: Root[]): number {
@@ -298,7 +304,7 @@ export function needsYou(src: Sources, now: number): { section: Section; items: 
       const about = `alert-${i.kind}-${i.volume_id ?? ''}-${i.root_id ?? ''}`;
       const n = (seen.get(about) ?? 0) + 1;
       seen.set(about, n);
-      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: (i.root_id ? null : src.volumes?.find((v) => v.volume_id === i.volume_id)?.display_name) ?? i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.root_id ? i.label : driveName(i.label, i.volume_id, src.roots), volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);

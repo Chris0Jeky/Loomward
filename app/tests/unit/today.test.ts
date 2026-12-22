@@ -62,6 +62,21 @@ describe('nameDrives', () => {
     expect(names('My stuff', [{ ...mine, volume_id: 'vo_b' }])).toEqual(['My stuff']);
     expect(names('My stuff', null)).toEqual(['My stuff']);
   });
+  it('knows a name the engine cut at 64 characters', () => {
+    const long = 'n'.repeat(70);
+    expect(names('n'.repeat(64), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual([`The drive with ${long}`]);
+    expect(names('n'.repeat(63), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual(['n'.repeat(63)]);
+  });
+  it('tells two drives apart by the path when both hold a folder of that name', () => {
+    const other = root({ root_id: 'rt_2', volume_id: 'vo_b', display_path: { text: 'D:\\My stuff', truncated: false } });
+    expect(names('My stuff', [mine, other])).toEqual(['The drive with C:\\made up\\My stuff']);
+  });
+  it('renames a drive alert from its own label, never from the cached drive list, and leaves a folder alert alone', () => {
+    const item = (over: Partial<AlertItem>) => ({ kind: 'low_space', status: 'alert', label: 'My stuff', volume_id: 'vo_a', root_id: null, measured_bytes: '1', threshold_bytes: '2', capacity_bytes: '3', coverage: 'complete', ...over }) as AlertItem;
+    const alerts = { settings: {}, items: [item({}), item({ label: 'opaque-key' }), item({ kind: 'fast_growth', label: 'My stuff', root_id: 'rt_1' })] } as unknown as AlertReport;
+    const src: Sources = { volumes: [volume({ display_name: 'a forgotten folder' })], roots: [mine], alerts, jobs: null, reclaim: new Map() };
+    expect(needsYou(src, NOW)[0]!.items.map((n) => n.name)).toEqual(['The drive with My stuff', 'opaque-key', 'My stuff']);
+  });
 });
 
 describe('volume rows', () => {
