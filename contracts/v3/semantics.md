@@ -22,7 +22,7 @@ clients (`app/`). The shapes are in `view-service.schema.json`; the command and 
 
 ## 2. Deadlines
 
-- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms and `search.query` 3,000 ms;
+- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms and `gone.answer` 60,000 ms;
   mutations 5,000 ms. Maximum 60,000 ms; larger values are `invalid_request`.
 - A deadline bounds **how long the caller waits**, not whether a mutation commits. For reads, the server stops
   work at the deadline and returns `deadline_exceeded` (or a partial page with `budget_hit: true` where the
@@ -1394,6 +1394,36 @@ be opened when no other of its size could, so nothing was read against it), `wai
 or `empty_files`. `listed` is false when some folder was not fully listed, a junction included: there may be files
 nobody has counted. The counts say how much was compared. They are not a verdict on any folder and never permission
 to delete.
+
+## If it were gone
+
+`gone.answer { node_ids }` says what would be lost without the chosen folders (1 to 64 folder nodes; a granted folder
+counts as one, so choosing every granted folder of a drive is losing the drive). It is a rehearsal: it reads metadata
+only, writes nothing, and is never permission to delete. Owner-only like `compare.start`. A file node is
+`invalid_request`; a node of a revoked folder is `not_found`.
+
+Every catalogued file in a chosen folder is counted in exactly one place:
+
+- `elsewhere`: a file outside the chosen folders was read against it byte by byte in the same comparison and is equal,
+  and is another file on the disk. For this answer both were looked at again: number, size, times and attributes are
+  still what was compared. Up to four equal files are tried.
+- `other_name`: only another name of the same file stays outside. It survives the folder, not the disk.
+- `only_here`: no catalogued file outside has its size, or every one that has was read against it and differs. Equal
+  files are counted once; the rest are `again`.
+- `not_known`, with `reasons`: `waiting` (it or a file of its size outside was not compared yet), `refused` (could not
+  be read), `left_out` (never read), `changed` (it, or every equal file outside, is no longer what was compared) and
+  `not_looked` (the deadline came first, or the folder with the copy is away).
+- `empty_files`.
+
+`links` counts junctions and symbolic links: they are never followed, so a file seen through one is neither a copy nor
+a loss. Each chosen folder is listed again on the disk. `not_listed` counts folders the last scan did not finish;
+`changed_folders` counts folders that now hold a name the scan did not see, or that could not be looked at.
+
+`verdict` is `some_lost` when any file is `only_here`. It is `nothing_lost` only when no file is `only_here`,
+`other_name` or `not_known`, and no chosen folder is unlisted or changed. Everything else is `not_known`. "Only here"
+means in none of the folders Loomward has read: a copy on a disk or in a cloud it was never shown is not seen. Only
+default data streams were compared. `lost` names the folders with `only_here` files, largest first, at most 200;
+`lost_folders` is how many there are. The answer is synchronous and describes the moment in `looked_at`.
 
 ## Coverage check (#1106)
 
