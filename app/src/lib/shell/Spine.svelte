@@ -158,6 +158,7 @@
   .group-btn:hover, .group-btn[aria-expanded='true'], .group-btn[aria-current], .group-btn.lit { color: var(--text); }
   .group-btn:hover svg, .group-btn[aria-expanded='true'] svg { transform: scale(1.14); }
   .group-btn.lit svg { color: var(--accent); filter: drop-shadow(0 0 9px color-mix(in srgb, var(--accent) 60%, transparent)); }
+  .group-btn:hover svg, .group-btn:focus-visible svg { transform-origin: 50% 0; animation: sway calc(var(--dur) * 5) var(--ease); }
   .group-btn:active svg { transform: scale(0.94); }
   .group-btn[aria-current]::before {
     content: ''; position: absolute; inset: 14px auto 14px 0; width: 3px; border-radius: 0 3px 3px 0;

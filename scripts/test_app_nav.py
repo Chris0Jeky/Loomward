@@ -177,6 +177,19 @@ def run_overview(new_page, check) -> None:
         page.context.close()
 
 
+def run_sway(new_page, check) -> None:
+    """What hangs by a thread swings once when it is touched, and not at all with reduced motion."""
+    for motion, swings in (('no-preference', True), ('reduce', False)):
+        page = new_page(1280, 800, reduced_motion=motion)
+        page.get_by_role('navigation', name='Views').get_by_role('button', name='System', exact=True).hover()
+        page.wait_for_timeout(120)
+        turned = page.evaluate("getComputedStyle(document.querySelector('.group-btn:hover svg')).rotate")
+        check((turned not in ('none', '0deg')) == swings, f'sway ({motion}): the group icon is at {turned}')
+        page.wait_for_timeout(1300)
+        check(page.evaluate("getComputedStyle(document.querySelector('.group-btn:hover svg')).rotate") in ('none', '0deg'), f'sway ({motion}): it rests again while the mouse stays')
+        page.context.close()
+
+
 def run_nav(browser: Browser, base: str, check) -> None:
     """Spine and drawer: mouse, keyboard, touch, phone, high zoom."""
     errors: list[str] = []
@@ -354,4 +367,5 @@ def run_nav(browser: Browser, base: str, check) -> None:
     page.context.close()
     run_find(new_page, check)
     run_overview(new_page, check)
+    run_sway(new_page, check)
     check(not errors, f'navigation: no page errors {errors[:2]}')

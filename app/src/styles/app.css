@@ -25,6 +25,12 @@ h1 { font-size: clamp(1.9rem, 1.5rem + 1.3vw, 2.6rem); line-height: 1.1; }
 h2 { font-size: 1.3rem; }
 p { margin: 0 0 0.75em; }
 a { color: var(--accent); }
+/* Something that hangs by a thread and was touched: it swings once and rests. With reduced motion --dur is 0 and it never moves. */
+@keyframes sway {
+  20% { rotate: var(--sway, 5deg); }
+  45% { rotate: calc(var(--sway, 5deg) * -0.6); }
+  70% { rotate: calc(var(--sway, 5deg) * 0.28); }
+}
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -60,9 +66,10 @@ code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
   border-radius: var(--radius);
   padding: 6px 12px;
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), transform var(--dur) var(--ease);
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
+.btn:active:not(:disabled):not([aria-disabled='true']) { transform: scale(0.97); }
 .btn:disabled, .btn[aria-disabled='true'] { opacity: 0.5; cursor: default; }
 .btn[aria-pressed='true'], .btn[aria-current='true'] {
   background: var(--accent);

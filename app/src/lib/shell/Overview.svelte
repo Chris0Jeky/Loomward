@@ -120,6 +120,8 @@
   .decisions li::before { background: repeating-linear-gradient(135deg, var(--t) 0 4px, var(--u) 4px 8px); }
   .system li::before { background: repeating-linear-gradient(90deg, var(--t) 0 4px, var(--u) 4px 8px); }
   li:hover, li:focus-within { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 14px 38px color-mix(in srgb, var(--accent) 14%, transparent); }
+  li { --sway: 0.9deg; transform-origin: 50% 0; }
+  li:hover, li:has(a:focus-visible) { animation: sway calc(var(--dur) * 5) var(--ease); }
   li:active { transform: scale(0.97); }
   a { font: var(--head-weight) 1.25rem/1.2 var(--head-font); color: var(--text); text-decoration: none; }
   a::after { content: ''; position: absolute; inset: 0; border-radius: 6px; } /* the whole tile is the target */
