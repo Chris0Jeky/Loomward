@@ -28,6 +28,7 @@
   const inDrawer = () => !!document.activeElement?.closest('.drawer');
   const links = (id: string) => [...(nav?.querySelectorAll<HTMLElement>(`#drawer-${id} a`) ?? [])];
   function enter(id: Panel): void {
+    if (id !== 'find') before = null; // only Escape from the finder goes back to where Ctrl K was pressed
     flushSync(() => drawer.show(id)); // hidden links take no focus; the next key must already land in the drawer
     if (id === 'find') { nav?.querySelector<HTMLInputElement>('#find-q')?.select(); return; }
     const all = links(id);
@@ -48,7 +49,7 @@
     const id = drawer.open;
     const inside = inDrawer();
     drawer.close();
-    const from = before?.isConnected ? before : null;
+    const from = id === 'find' && before?.isConnected ? before : null;
     before = null;
     if (!inside) return;
     const group = navGroups.find((g) => from?.closest(`#drawer-${g.id}`))?.id;
@@ -77,7 +78,7 @@
       return;
     }
     const group = navGroups[['1', '2', '3'].indexOf(singleKeys.of(e) ?? '')];
-    if (group) { e.preventDefault(); before = null; enter(group.id); }
+    if (group) { e.preventDefault(); enter(group.id); }
   }
 </script>
 

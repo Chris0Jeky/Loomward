@@ -71,7 +71,14 @@ def run_find(new_page, check) -> None:
     page.keyboard.press('Escape')
     expect(nav.get_by_role('link', name='Learning review', exact=True)).to_be_focused()
     check(True, 'find: Escape reopens the drawer Ctrl K was pressed in, on the same link')
+    page.keyboard.press('Control+k')
+    page.keyboard.press('Shift+Tab')
+    page.keyboard.press('ArrowUp')
+    page.keyboard.press('ArrowRight')
+    expect(nav.get_by_role('list', name='System', exact=True)).to_be_visible()
     page.keyboard.press('Escape')
+    expect(nav.get_by_role('button', name='System', exact=True)).to_be_focused()
+    check(nav.get_by_role('link').count() == 0, 'find: once another group is opened, Escape belongs to that group')
 
     # 1 2 3 open a group; not while someone types, and not once they are turned off (2.1.4)
     page.get_by_placeholder('Search names').press('1')
@@ -98,12 +105,15 @@ def run_find(new_page, check) -> None:
     for width, height in ((320, 256), (1280, 400)):
         page = new_page(width, height)
         page.keyboard.press('Control+k')
-        for act in (lambda: page.keyboard.press('ArrowUp'), lambda: page.keyboard.type('zzz'), lambda: page.keyboard.press('Control+a'), lambda: page.keyboard.type('up')):
-            act()
+        page.add_style_tag(content='.said { font-size: 1.3rem !important }')  # a status line that wraps leaves less room
+        for text, key in (('', 'ArrowUp'), ('zzz', ''), ('up', ''), ('e', 'ArrowDown'), ('e', 'ArrowUp')):
+            page.locator('#find-q').fill(text)
+            if key:
+                page.keyboard.press(key)
             page.wait_for_timeout(150)
-            seen = page.evaluate('''() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(), f = r('#find-q'), o = r('[role="option"][aria-selected="true"]');
-                return f.top >= 0 && f.bottom <= innerHeight && (!o || (o.top >= f.bottom && o.bottom <= innerHeight + 1)); }''')
-            check(seen, f'2.4.11 find at {width}x{height}: the field and the chosen row are both on screen')
+            seen = page.evaluate('''() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(), f = r('#drawer-find .ask'), o = r('[role="option"][aria-selected="true"]');
+                return !!o && f.top >= 0 && f.bottom <= innerHeight && o.top >= f.bottom - 1 && o.bottom <= innerHeight + 1; }''')
+            check(seen, f'2.4.11 find at {width}x{height}: the field and the chosen row are both on screen ({text or key})')
         page.context.close()
 
 
