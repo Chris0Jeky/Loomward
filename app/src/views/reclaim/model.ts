@@ -45,11 +45,11 @@ export const OBSERVE_EXPLAINER =
 
 const UNITS = ['b', 'k', 'm', 'g', 't'];
 
-/** "10 GB", "1.5tb" or a bare number of bytes. Units are binary, as in Explorer's size filter: GB means GiB. */
+/** "10 GB", "1.5tb" or a bare number of bytes. Units are binary, as in Explorer's size filter: GB means GiB. A part of a byte counts as one more. */
 export function targetBytes(text: string): bigint | null {
   const sized = /^(\d{1,15})(?:\.(\d{1,3}))?\s*(b|[kmgt]i?b)$/i.exec(text.trim());
   const bytes = sized
-    ? (BigInt(sized[1]! + (sized[2] ?? '').padEnd(3, '0')) * 1024n ** BigInt(UNITS.indexOf(sized[3]![0]!.toLowerCase()))) / 1000n
+    ? (BigInt(sized[1]! + (sized[2] ?? '').padEnd(3, '0')) * 1024n ** BigInt(UNITS.indexOf(sized[3]![0]!.toLowerCase())) + 999n) / 1000n
     : parseBytes(text.trim());
   return bytes !== null && bytes <= 18446744073709551615n ? bytes : null;
 }
@@ -58,11 +58,12 @@ export function selectionComparison(result: ReclaimSelection | null, target: str
   const need = targetBytes(target);
   if (!target.trim()) return 'Say how much space you want, for example 10 GB.';
   if (need === null) return 'That is not a size Loomward can read. Write it like 500 MB, 10 GB or 1.5 TB.';
+  const read = `The target is ${formatBytes(String(need))}.`; // how the text was understood: a bare 10 is ten bytes
   const bytes = result?.status === 'recorded' ? parseBytes(result.reclaimable_bytes) : null;
-  if (bytes === null) return 'Target coverage is unknown.';
+  if (bytes === null) return `${read} Target coverage is unknown.`;
   return bytes >= need
-    ? `The recorded estimate covers the target, with ${formatBytes(String(bytes - need))} above it.`
-    : `The recorded estimate is ${formatBytes(String(need - bytes))} short of the target.`;
+    ? `${read} The recorded estimate covers the target, with ${formatBytes(String(bytes - need))} above it.`
+    : `${read} The recorded estimate is ${formatBytes(String(need - bytes))} short of the target.`;
 }
 
 /** Plain words for a refused or failed observe request. The service's own text is the fallback. */
