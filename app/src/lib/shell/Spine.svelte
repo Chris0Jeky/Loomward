@@ -106,7 +106,7 @@
       <li>
         <button type="button" class="group-btn" class:lit={g.views.some((v) => finder.hits.has(v.name))} data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
           aria-current={here === g.id ? 'true' : undefined}
-          onclick={() => press(g.id)} onpointerenter={() => { came = g.id; }} onpointermove={(e) => rest(g.id, e)}>
+          onclick={() => press(g.id)} onpointerenter={() => { came = g.id; drawer.hold(); }} onpointermove={(e) => rest(g.id, e)}>
           <svg viewBox="0 0 30 30" aria-hidden="true">
             {#if g.id === 'workspace'}<path d="M4 8h22M4 15h22M4 22h22" /><path class="soft" d="M9 5v6M21 5v6M15 12v6M9 19v6M21 19v6" />
             {:else if g.id === 'decisions'}<path d="M15 26V15M15 15C15 9 7 11 6 4M15 15c0-6 8-4 9-11" /><circle cx="15" cy="15" r="2.4" />
@@ -132,7 +132,7 @@
     {/each}
     <li>
       <button type="button" class="group-btn" data-group="find" aria-expanded={drawer.open === 'find'} aria-controls="drawer-find" aria-keyshortcuts="Control+K" title="Ctrl K"
-        onclick={() => press('find')} onpointerenter={() => { came = 'find'; }} onpointermove={(e) => rest('find', e)}>
+        onclick={() => press('find')} onpointerenter={() => { came = 'find'; drawer.hold(); }} onpointermove={(e) => rest('find', e)}>
         <svg viewBox="0 0 30 30" aria-hidden="true"><circle class="ring" cx="13" cy="13" r="8" /><path d="M19 19l7 7" /></svg>
         Find
       </button>
