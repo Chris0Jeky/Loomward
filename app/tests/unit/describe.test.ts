@@ -28,6 +28,9 @@ describe('describeSize', () => {
     expect(describeSize(node({ size_bytes: '2048' }, { size: 2048 }))).toContain('2.00 KiB');
     expect(describeNode(node({ size_bytes: '0' }))).toContain('0 B');
   });
+  it('an excluded folder reads not counted', () => {
+    expect(describeSize(node({ size_bytes: '0', kind: 'dir', coverage: 'excluded' }))).toBe('not counted');
+  });
   it('a synthetic cell keeps its derived size and its note', () => {
     expect(describeSize(node(null, { synthetic: 'remainder', size: 1024 }))).toContain('1.00 KiB');
   });

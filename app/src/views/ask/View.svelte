@@ -4,7 +4,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import { session } from '../../lib/stores/session.svelte';
-  import { formatBytes } from '../../lib/format/bytes';
+  import { entryBytes } from '../../lib/format/bytes';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { AskField, AskStatus, AskSummary, AskTurnRecord, AskCitation, NodeDetail, Root } from '../../lib/contracts.gen';
   import { FAILURE_WORDS, sentencesOf, providerOf, scopeOf, scopeSentence, shortDigest, summaryPiecesOf, summaryReady } from './model';
@@ -135,7 +135,7 @@
 {#snippet cited(o: Opened)}
   <div class="opened" tabindex="-1" bind:this={openedEl} role="region" aria-label="Cited entry">
     {#if o.detail}
-      <p><strong><VisibleName name={o.detail.row.name} /></strong> · {o.detail.row.kind} · {formatBytes(o.detail.row.logical_bytes)}{#if o.detail.row.coverage !== 'complete'} · <span class="unknown">coverage {o.detail.row.coverage}</span>{/if}</p>
+      <p><strong><VisibleName name={o.detail.row.name} /></strong> · {o.detail.row.kind} · {entryBytes(o.detail.row, o.detail.row.logical_bytes)}{#if o.detail.row.coverage !== 'complete'} · <span class="unknown">coverage {o.detail.row.coverage}</span>{/if}</p>
       <p class="muted small"><VisibleName name={o.detail.display_path.text} /></p>
       <p class="small"><a href="#/explorer">Open Explorer</a> to browse around it.</p>
     {:else if o.error}<p class="bad">{o.error}</p>{:else}<p class="muted">Opening {o.citation.handle}…</p>{/if}

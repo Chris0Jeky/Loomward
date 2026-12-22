@@ -1,5 +1,5 @@
 // Shared by the Atlas and Observatory views (lane L10): palette from tokens, and slice navigation.
-import { formatBytes, parseBytes } from '../../lib/format/bytes';
+import { entryBytes, parseBytes, formatBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
 import { escapedName } from '../../lib/format/names';
 import { session } from '../../lib/stores/session.svelte';
@@ -95,7 +95,7 @@ export function describeSize(n: NodeInfo, below?: Map<string, number>): string {
   const inside = below?.get(n.id) ?? 0;
   const denied = isDenied(src);
   // the basis is not known here, so files of unknown allocation always count
-  const size = sizeUnknown(src, true) ? `size unknown${denied ? ', access denied' : ''}` : formatBytes(src.size_bytes);
+  const size = sizeUnknown(src, true) ? `size unknown${denied ? ', access denied' : ''}` : entryBytes(src, src.size_bytes);
   const deniedText = below ? (inside ? ` · ${deniedBelowText(inside)}` : '') : z ? ` · ${z} access denied` : '';
   return `${size}${deniedText}${src.size_unknown_files ? ` · ${src.size_unknown_files} alloc unknown` : ''}`;
 }

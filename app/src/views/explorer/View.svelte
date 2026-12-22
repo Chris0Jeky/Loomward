@@ -8,7 +8,7 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { formatBytes } from '../../lib/format/bytes';
+  import { entryBytes, uncounted } from '../../lib/format/bytes';
   import { hasHiddenCharacters, escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
@@ -703,9 +703,9 @@
               {#if r.location_hint}<div class="muted small">in <VisibleName name={r.location_hint.text} />{#if r.location_hint.truncated} <span class="tag warn">truncated</span>{/if}</div>{/if}
             </th>
             <td>{r.kind}</td>
-            <td class="r num">{formatBytes(r.logical_bytes)}</td>
-            <td class="r num">{#if r.allocated_bytes === null}<span class="unknown">unknown</span>{:else}{formatBytes(r.allocated_bytes)}{/if}</td>
-            <td class="r num">{r.kind === 'file' ? '–' : formatCount(r.files)}</td>
+            <td class="r num">{entryBytes(r, r.logical_bytes)}</td>
+            <td class="r num">{#if r.allocated_bytes === null}<span class="unknown">unknown</span>{:else}{entryBytes(r, r.allocated_bytes)}{/if}</td>
+            <td class="r num">{r.kind === 'file' ? '–' : uncounted(r) && !r.files ? 'not counted' : formatCount(r.files)}</td>
             <td class="nowrap">{formatTime(r.modified_at)}</td>
             <td>
               {#if found.get(r.node_id)}<span class="tag">{found.get(r.node_id)?.match_kind}</span>{/if}
@@ -732,7 +732,7 @@
 {#if detail}
   <section class="panel" aria-label="Node inspector">
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
-    <p class="muted">Logical size {formatBytes(detail.row.logical_bytes)} · {detail.row.kind}</p>
+    <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
     <h3>Meaning thread</h3>
     <NodeMeaning nodeId={detail.row.node_id} />

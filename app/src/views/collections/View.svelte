@@ -5,7 +5,7 @@
   import { onDestroy, tick, untrack } from 'svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { LoomwardError } from '../../lib/transport/client';
-  import { formatBytes } from '../../lib/format/bytes';
+  import { entryBytes, formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount } from '../../lib/format/time';
   import { Say } from '../../lib/ui/say.svelte';
@@ -186,7 +186,7 @@
         {#each members as member (member.member_id)}
           <tr><th scope="row">{#if member.entry}<VisibleName name={member.entry.name} />{:else}Unresolved member <span class="muted">{member.member_id}</span>{/if}</th>
             <td>{#if member.status === 'resolved'}Resolved{:else}<span class="tag warn">{member.status === 'root_revoked' ? 'Root revoked' : member.status === 'root_unavailable' ? 'Root unavailable' : 'Object unavailable'}</span>{/if}</td>
-            <td class="r num">{formatBytes(member.entry?.logical_bytes ?? null)}</td>
+            <td class="r num">{member.entry ? entryBytes(member.entry, member.entry.logical_bytes) : 'unknown'}</td>
             <td>{#if member.entry?.location_hint}<VisibleName name={member.entry.location_hint.text} />{:else}<span class="unknown">unknown</span>{/if}</td>
             <td>{#if current?.kind === 'human'}
               <label><input type="checkbox" value={member.member_id} bind:group={selectedMembers}

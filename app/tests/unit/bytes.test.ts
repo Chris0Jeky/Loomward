@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bytesToNumber, formatBytes, parseBytes } from '../../src/lib/format/bytes';
+import { bytesToNumber, entryBytes, formatBytes, parseBytes } from '../../src/lib/format/bytes';
 import { formatCount, formatTime } from '../../src/lib/format/time';
 
 describe('bytes', () => {
@@ -15,6 +15,13 @@ describe('bytes', () => {
     expect(formatBytes('not-a-number')).toBe('unknown');
     expect(formatBytes('0')).toBe('0 B');
     expect(bytesToNumber(null)).toBeNull();
+  });
+  it('reads the 0 of an excluded folder as not counted, and every other 0 as 0', () => {
+    expect(entryBytes({ kind: 'dir', coverage: 'excluded' }, '0')).toBe('not counted');
+    expect(entryBytes({ kind: 'dir', coverage: 'excluded' }, null)).toBe('unknown');
+    expect(entryBytes({ kind: 'dir', coverage: 'complete' }, '0')).toBe('0 B');
+    expect(entryBytes({ kind: 'file', coverage: 'excluded' }, '0')).toBe('0 B'); // an excluded file keeps its own observed size
+    expect(entryBytes({ kind: 'dir', coverage: 'excluded' }, '2048')).toBe('2.00 KiB');
   });
   it('formats binary units', () => {
     expect(formatBytes('1023')).toBe('1023 B');
