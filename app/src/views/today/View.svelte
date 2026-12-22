@@ -162,7 +162,7 @@
 
   // What needs you: J and K move through it, and a thread runs from the one in hand to its disk.
   let board = $state<HTMLElement>();
-  let over = $state<string | null>(null); // under the mouse
+  let over = $state<string | null>(null); // under a mouse that moves: one that rests while J scrolls the page says nothing
   let held = $state<string | null>(null); // with the focus: it stays when the mouse goes by
   const hand = $derived.by(() => {
     const need = needs.flatMap((s) => s.items).find((n) => n.key === (over ?? held));
@@ -277,7 +277,7 @@
           <ul class="needs">
             {#each s.items.slice(0, SHOWN) as n, i (n.key)}
               {@const disk = nameOf(n.volume)}
-              <li data-need={n.key} onpointerenter={() => { over = n.key; }} onpointerleave={() => { over = null; }} onfocusin={() => { held = n.key; }} onfocusout={() => { held = null; }}>
+              <li data-need={n.key} onpointermove={(e) => { if (e.movementX || e.movementY) over = n.key; }} onpointerleave={() => { over = null; }} onfocusin={() => { held = n.key; over = null; }} onfocusout={() => { held = null; }}>
                 <span id={`need-${s.section}-${i}`}>{#if n.name}<strong><VisibleName name={n.name} /></strong>{/if} {n.text}{#if disk !== null && disk !== n.name}<span class="sr-only"> On <VisibleName name={disk} />.</span>{/if}</span>
                 <a href={`#/${n.view}`} aria-describedby={`need-${s.section}-${i}`}>{n.linkText}</a>
               </li>
