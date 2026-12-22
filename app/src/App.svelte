@@ -46,7 +46,10 @@
     const top = main.getBoundingClientRect().top + window.scrollY;
     window.scrollTo(0, top > window.innerHeight / 2 ? top : 0);
     const h = main.querySelector('h1');
-    if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+    if (!h) return;
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+    if (h.getBoundingClientRect().bottom > window.innerHeight) h.scrollIntoView(); // large text in a short window pushes it below
   }
   $effect(() => {
     document.title = `${current?.title ?? 'Loomward'} · Loomward`;

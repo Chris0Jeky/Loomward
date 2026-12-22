@@ -71,9 +71,13 @@
     return () => clearInterval(timer);
   });
 
+  // A link may name a volume (`#/reclaim?volume=<id>`). It counts once, so a later choice in the list stands.
+  let applied: string | null = null;
+  let askedMissing = $state(false);
   $effect(() => {
     const c = session.client;
     void session.epoch;
+    const asked = new URLSearchParams(route.search).get('volume');
     let current = true;
     if (c) void (async () => {
       generation++; report = null; selectionResult = null; loading = true; error = '';
@@ -81,7 +85,12 @@
         const { result } = await c.call('volumes.list', {});
         if (!current) return;
         volumes = result.volumes;
-        if (!volumes.some((v) => v.volume_id === selected)) { selected = defaultVolume(volumes, new URLSearchParams(route.search).get('volume')); members = []; }
+        const wanted = asked === applied ? null : asked;
+        applied = asked;
+        if (wanted !== null || !volumes.some((v) => v.volume_id === selected)) {
+          selected = defaultVolume(volumes, wanted); members = [];
+          askedMissing = wanted !== null && selected !== wanted;
+        }
         await untrack(() => read(selected));
       } catch (e) { if (current) { error = session.handle(e); loading = false; } }
     })();
@@ -130,7 +139,7 @@
   <div class="controls">
     <div class="lw-field">
       <label class="lbl" for="reclaim-volume">Volume to review</label>
-      <select id="reclaim-volume" bind:value={selected} disabled={loading || !volumes.length || observe.active} onchange={(e) => { selected = e.currentTarget.value; members = []; selectionResult = null; void read(selected); }}>
+      <select id="reclaim-volume" bind:value={selected} disabled={loading || !volumes.length || observe.active} onchange={(e) => { selected = e.currentTarget.value; askedMissing = false; members = []; selectionResult = null; void read(selected); }}>
         {#each volumes as v (v.volume_id)}<option value={v.volume_id}>{escapedName(v.display_name)}</option>{/each}
       </select>
     </div>
@@ -142,6 +151,7 @@
   <p class="live muted" class:has={!!lines.status} role="status" aria-label="Observation status">{lines.status}</p>
   <p class="live bad" class:has={!!lines.problem} role="status" aria-label="Observation problem">{lines.problem}</p>
   {#if !loading && !volumes.length && !error}<p class="empty">No recorded volume is available.</p>{/if}
+  <p class="live" class:has={askedMissing && !!selected} role="status" aria-label="Volume asked for">{askedMissing && selected ? 'The volume this link asked for is not listed any more. Another one is shown.' : ''}</p>
   <p class="live bad" class:has={!!error} role="alert">{error}</p>
 </section>
 
