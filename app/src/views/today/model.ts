@@ -278,9 +278,14 @@ export function largestGroup(plan: ReclaimPlan): { name: string; text: string } 
 /** The "needs you" items, grouped by section in display order. Sections with nothing in them are left out. */
 export function needsYou(src: Sources, now: number): { section: Section; items: Need[] }[] {
   const items: Need[] = [];
-  for (const [n, i] of (src.alerts?.items ?? []).entries()) {
+  const seen = new Map<string, number>();
+  for (const i of src.alerts?.items ?? []) {
     if (i.status === 'alert') {
-      items.push({ key: `alert-${n}`, section: 'alerts', name: i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      // The key names what the alert is about, not its place in the list: a refresh that adds one must not turn this one into another.
+      const about = `alert-${i.kind}-${i.volume_id ?? ''}-${i.root_id ?? ''}`;
+      const n = (seen.get(about) ?? 0) + 1;
+      seen.set(about, n);
+      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);

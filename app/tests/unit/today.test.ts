@@ -443,6 +443,16 @@ describe('new since the last scan', () => {
   });
 });
 
+it('keeps an alert the same item when a refresh puts another one before it, and names the volume of each', async () => {
+  const report = (await client().call('alerts.list', {})).result;
+  const low = report.items.find((i) => i.status === 'alert')!;
+  const about = (volume_id: string): AlertItem => ({ ...low, volume_id: volume_id as AlertItem['volume_id'], root_id: null, label: volume_id });
+  const keys = (...ids: string[]) => new Map(needsYou({ volumes: [], roots: [], jobs: [], reclaim: new Map(), alerts: { ...report, items: ids.map(about) } }, NOW)[0]!.items.map((n) => [n.key, n.volume]));
+  const [key] = [...keys('vo_g').keys()];
+  expect(keys('vo_c', 'vo_g').get(key!)).toBe('vo_g');
+  expect(keys('vo_g', 'vo_g').size).toBe(2); // two alike still have a key each
+});
+
 describe('the disk on show', () => {
   const free = (id: string, gib: bigint, over: Partial<Volume> = {}) => volume({ volume_id: id, free_bytes: String(gib * GiB), ...over });
 
