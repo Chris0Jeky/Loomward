@@ -210,17 +210,28 @@ impl Reader {
                     },
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
+            // The same shield as `by_size`: a scan may have left a folder above out since the work was listed.
+            let mut shield = conn.prepare_cached(
+                "WITH RECURSIVE a(id,parent_id,out) AS (
+                    SELECT id,parent_id,listing_state='excluded' OR flags & ?2 != 0 FROM dir WHERE id=?1
+                    UNION SELECT d.id,d.parent_id,d.listing_state='excluded' OR d.flags & ?2 != 0
+                        FROM dir d JOIN a ON d.id=a.parent_id)
+                SELECT EXISTS(SELECT 1 FROM a WHERE out)",
+            )?;
             let mut folders: HashMap<i64, Option<String>> = HashMap::new();
             let mut files = Vec::with_capacity(found.len());
             for (dir, name, mut file) in found {
                 if let std::collections::hash_map::Entry::Vacant(slot) = folders.entry(dir) {
                     let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
-                    let whole = !path.truncated && path.ancestors.len() < MAX_DIRECTORY_CHAIN_LENGTH;
+                    let shielded: bool = shield.query_row(params![dir, NEVER_READ], |r| r.get(0))?;
+                    let whole = !shielded
+                        && !path.truncated
+                        && path.ancestors.len() < MAX_DIRECTORY_CHAIN_LENGTH;
                     slot.insert(whole.then(|| {
                         path.ancestors[1..].iter().map(|p| format!("{}\\", p.name)).collect()
                     }));
                 }
-                // A path too deep to spell stays unsettled.
+                // A folder left out, or a path too deep to spell, stays unsettled.
                 if let Some(folder) = &folders[&dir] {
                     file.candidate.relative = format!("{folder}{name}");
                     files.push(file);
