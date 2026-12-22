@@ -20,6 +20,7 @@ class Session {
   state = $state<Connection>('connecting');
   mode = $state<TransportMode | 'none'>('none');
   info = $state<SessionInfo | null>(null);
+  /** Why there is no connection. It stays while a new attempt runs, and goes when one succeeds. */
   reason = $state('');
   /** Bumped whenever data may be stale (reconnect, `stream.lagged`, `tree.invalidated`, `roots.changed`). */
   epoch = $state(0);
@@ -37,6 +38,8 @@ class Session {
   private streamFailed = false;
   /** Epoch of the event stream (`stream.hello`), not to be confused with `epoch` above; a change means the engine restarted. */
   private streamEpoch: string | null = null;
+  /** `retry` replaced the stream, and with it the place to resume from: what happened in between is only seen by a refetch. */
+  private replaced = false;
 
   /** Confirmed engine restarts, excluding the first subscription and same-epoch heartbeats. */
   engineRestarts = 0;
@@ -50,6 +53,22 @@ class Session {
   /** Dataset class of the connected session, or null when unknown. */
   get datasetClass(): DatasetClass | null {
     return this.state === 'connected' ? (this.info?.dataset_class ?? null) : null;
+  }
+
+  /** What can bring the connection back: this page can try again, it must be reloaded, or it has no session address at all. */
+  get way(): 'retry' | 'reload' | 'address' {
+    void this.state; void this.reason; // the two fields below change only together with these
+    return this.streamFailed ? 'reload' : this.client ? 'retry' : 'address';
+  }
+  /** Try now instead of at the next planned moment. A failure plans the next one as usual. */
+  retry(): void {
+    if (this.state !== 'unavailable' || !this.client || this.streamFailed) return;
+    // As on a first load: the call first, then a new event stream. The old stream may be waiting for its next attempt,
+    // and answered calls alone would then read as connected while nothing live arrives.
+    this.stopStream?.();
+    this.stopStream = null;
+    this.replaced = true;
+    void this.connect();
   }
 
   async start(): Promise<void> {
@@ -140,7 +159,8 @@ class Session {
         this.engineRestarts++;
         this.connectionEpoch++;
       }
-      if (this.streamEpoch !== next) this.epoch++; // initial subscription or restarted engine
+      if (this.streamEpoch !== next || this.replaced) this.epoch++; // initial or replaced subscription, or restarted engine
+      this.replaced = false;
       this.streamEpoch = next;
     } else if (ev.event === 'stream.lagged' || ev.event === 'tree.invalidated' || ev.event === 'roots.changed') {
       if (ev.event === 'stream.lagged' && ev.data.reason === 'epoch_changed') this.connectionEpoch++;
