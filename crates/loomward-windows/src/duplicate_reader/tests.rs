@@ -1388,6 +1388,8 @@ mod native {
         fs::write(root.join("real/c"), b"same").unwrap();
         crate::fixtures::junction(&root.join("link"), &root.join("real")).unwrap();
         let changed = entry(root, "changed");
+        // Windows stamps files by a coarse clock: written in the same tick, the time would not move.
+        std::thread::sleep(std::time::Duration::from_millis(50));
         fs::write(root.join("changed"), b"diff").unwrap();
         let behind = Entry {
             relative: "link/c".into(),
