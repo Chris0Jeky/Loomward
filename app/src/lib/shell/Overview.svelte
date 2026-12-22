@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { flushSync, tick } from 'svelte';
+  import { flushSync, tick, untrack } from 'svelte';
   import { route } from '../stores/route.svelte';
+  import { session } from '../stores/session.svelte';
   import { singleKeys } from '../stores/keys.svelte';
   import { navGroups } from '../../views';
   import { nearest } from './nearest';
@@ -10,22 +11,30 @@
   let dialog = $state<HTMLDialogElement>();
   const tile = (name: string) => dialog?.querySelector<HTMLElement>(`[data-view="${CSS.escape(name)}"]`) ?? null;
 
+  // One element at a time carries the name the browser pairs the two pictures by.
+  let marked: HTMLElement | null = null;
+  function mark(el: HTMLElement | null | undefined): void {
+    marked?.style.removeProperty('view-transition-name');
+    marked = el ?? null;
+    marked?.style.setProperty('view-transition-name', 'stage');
+  }
+  let running: ViewTransition | null = null;
   /** `from` turns into `to` while `change` happens. Without motion, or without the browser's help, the change just happens. */
   async function morph(from: HTMLElement | null | undefined, to: () => HTMLElement | null | undefined, change: () => void | Promise<void>): Promise<void> {
     if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) { await change(); return; }
-    from?.style.setProperty('view-transition-name', 'stage');
-    let end: HTMLElement | null | undefined;
-    const run = document.startViewTransition(async () => {
-      from?.style.removeProperty('view-transition-name');
-      await change();
-      end = to();
-      end?.style.setProperty('view-transition-name', 'stage');
-    });
+    mark(from);
+    const run = document.startViewTransition(async () => { mark(null); await change(); mark(to()); });
+    running = run;
     // A second key press cuts the first movement short; that rejects `ready`, and is not an error.
     run.ready.catch(() => {});
     await run.finished.catch(() => {});
-    end?.style.removeProperty('view-transition-name');
+    if (running === run) { running = null; mark(null); } // else a newer movement has the mark
   }
+  // The engine going away must be seen: no picture of old figures, and nothing on top of the message.
+  $effect(() => {
+    if (session.state === 'connected') return;
+    untrack(() => { opening = false; running?.skipTransition(); dialog?.close(); });
+  });
 
   // The browser takes its picture of the page before a change happens. What is pressed in that moment counts:
   // Escape takes an opening back, and a second Enter does not choose twice.
@@ -35,6 +44,9 @@
   export function open(): void {
     if (!dialog || dialog.open || opening) return;
     opening = true;
+    // A navigation drawer closes behind the dialog, so the way back from one of its links is its group's button.
+    const drawer = document.activeElement?.closest('.drawer');
+    if (drawer) document.querySelector<HTMLElement>(`[aria-controls="${drawer.id}"]`)?.focus();
     void morph(page(), () => tile(route.name), () => {
       if (!opening) return;
       opening = false;
@@ -54,9 +66,10 @@
       leaving = false;
       dialog?.close();
       if (name === route.name) { onstay(); return; }
-      const turned = new Promise((done) => window.addEventListener('hashchange', done, { once: true }));
+      const turned = new Promise((done) => window.addEventListener('hashchange', done, { once: true, signal: AbortSignal.timeout(500) }));
+      const late = new Promise((done) => setTimeout(done, 500)); // no event comes when the address already is this one
       location.hash = `#/${name}`;
-      await turned;
+      await Promise.race([turned, late]);
       flushSync();
       await tick();
     });
