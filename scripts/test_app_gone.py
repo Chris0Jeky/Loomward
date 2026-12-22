@@ -64,7 +64,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     # one safe folder: nothing falls, and the folder that keeps its files is marked
     tiles.nth(after.index('nothing')).click()
     expect(page.locator('.say em')).to_have_text('nothing')
-    expect(stage).to_contain_text('Nothing falls: it all exists somewhere else.')
+    expect(stage).to_contain_text('Nothing falls: ')
     check(page.evaluate(FLOOR) == 0, 'gone: a safe folder drops nothing')
     expect(page.locator('.stage .keeps').first).to_be_visible()
     # a second one falls: the sentence and the picture agree

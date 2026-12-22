@@ -81,14 +81,15 @@
     stop = undefined;
     const c = session.client, ids = out;
     if (!c || !ids.length) { report = null; answered = []; asking = false; return; }
-    const mine = (stop = new AbortController());
+    const mine = (stop = new AbortController()), at = session.connectionEpoch;
+    const stands = () => stop === mine && at === session.connectionEpoch; // another connection may be another engine
     asking = true;
     try {
       const { result } = await c.call('gone.answer', { node_ids: [...ids] }, { deadlineMs: 60_000, signal: mine.signal });
-      if (stop !== mine) return;
+      if (!stands()) return;
       report = result; answered = ids; every = false; problem = '';
     } catch (e) {
-      if (stop !== mine) return;
+      if (!stands()) return;
       report = null; answered = [];
       problem = e instanceof LoomwardError && e.code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
     } finally { if (stop === mine) asking = false; }
@@ -111,6 +112,7 @@
   }
 
   onMount(() => () => { stop?.abort(); stop = undefined; rootsTicket++; planTicket++; });
+  $effect(() => { void session.connectionEpoch; untrack(() => { stop?.abort(); stop = undefined; asking = false; report = null; answered = []; }); });
   $effect(() => { void session.connectionEpoch; void scans.settled; untrack(() => void loadRoots()); });
   $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
   $effect(() => { if (compare.settled) untrack(() => void ask()); });

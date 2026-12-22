@@ -16,9 +16,9 @@ export class Compare {
 
   get active(): boolean { return this.job !== null && isActive(this.job.state); }
 
-  /** Another connection may be another engine: its jobs are not this one's. */
+  /** Another connection may be another engine: its jobs and counts are not this one's. */
   private align(): number {
-    if (this.connection !== session.connectionEpoch) { this.connection = session.connectionEpoch; this.job = null; this.ticket++; }
+    if (this.connection !== session.connectionEpoch) { this.connection = session.connectionEpoch; this.job = null; this.status = null; this.ticket++; }
     return this.connection;
   }
   private apply(job: Job): void {
@@ -45,11 +45,12 @@ export class Compare {
   private async count(): Promise<void> {
     const c = session.client;
     if (!c) return;
-    const mine = ++this.ticket;
+    const at = this.align(), mine = ++this.ticket;
+    const stands = () => mine === this.ticket && at === session.connectionEpoch;
     try {
       const { result } = await c.call('compare.status', {}, { deadlineMs: 15_000 });
-      if (mine === this.ticket) { this.status = result; this.problem = ''; }
-    } catch (e) { const said = session.handle(e); if (mine === this.ticket) { this.status = null; this.problem = said; } }
+      if (stands()) { this.status = result; this.problem = ''; }
+    } catch (e) { const said = session.handle(e); if (stands()) { this.status = null; this.problem = said; } }
   }
   /** Events carry progress; this covers a lost one. */
   async refresh(): Promise<void> {

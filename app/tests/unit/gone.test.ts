@@ -139,6 +139,26 @@ describe('on the mock', () => {
       expect(f.elsewhere.files + f.only_here.files + f.again.files + f.not_known.files + f.other_name.files + f.empty_files).toBe(all[i]!.files);
     }
   });
+  it('the counts of one connection are never shown on the next', async () => {
+    const compare = new Compare();
+    await compare.sync();
+    expect(compare.status).not.toBeNull();
+    const counts = (await client.call('compare.status', {})).result;
+    let answer!: (r: unknown) => void;
+    const late = new Promise((done) => { answer = done; });
+    session.client = { call: async (command: string) => (command === 'compare.status' ? late : { result: { jobs: [] } }) } as unknown as Client;
+    session.connectionEpoch++;
+    const again = compare.sync();
+    expect(compare.status).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    session.connectionEpoch++;
+    answer({ result: counts });
+    await again;
+    expect(compare.status).toBeNull();
+    session.client = client;
+    await compare.sync();
+    expect(compare.status).not.toBeNull();
+  });
   it('a folder inside another chosen one adds nothing', async () => {
     const p = await plan(), whole = await ask(p.root.id), both = await ask(p.root.id, p.tiles[0]!.id);
     expect(both.folders[0]).toEqual(whole.folders[0]);
