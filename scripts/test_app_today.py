@@ -154,6 +154,12 @@ def run_today(browser: Browser, base: str, check) -> None:
 
 def run_thread(browser: Browser, base: str, check) -> None:
     """J and K through what needs you, and the thread from the item in hand to its disk."""
+    def hover(item) -> None:
+        item.scroll_into_view_if_needed()
+        box = item.bounding_box()
+        for x in (10, 30):  # the first move after a scroll reports no distance
+            page.mouse.move(box['x'] + x, box['y'] + 12)
+
     page = browser.new_context(viewport={'width': 1280, 'height': 800}).new_page()
     page.set_default_timeout(8000)
     page.goto(f'{base}/?transport=mock#/today')
@@ -179,8 +185,17 @@ def run_thread(browser: Browser, base: str, check) -> None:
     page.keyboard.press('j')
     expect(page.locator('.picks .lit')).to_have_count(1)
     expect(links.nth(1)).to_have_accessible_description(re.compile(r'On \S'))
+    # a mouse that rests on another item does not take the thread from the keyboard, not even when the page scrolls under it
+    hover(needs.first)
+    expect(page.locator('.wire')).to_have_count(0)
+    page.keyboard.press('k')
+    page.keyboard.press('j')
+    expect(links.nth(1)).to_be_focused()
+    page.wait_for_timeout(300)
+    line = links.nth(1).evaluate("(a) => { const r = a.closest('li').getBoundingClientRect(), p = document.querySelector('.wire path'), b = p.ownerSVGElement.getBoundingClientRect(), y = p.getPointAtLength(0).y + b.top; return y > r.top && y < r.bottom; }")
+    check(line, 'today: the thread is on the item J went to, with the mouse resting on another')
     # a mouse passing over another item borrows the thread; the one with the focus has it again afterwards
-    needs.last.hover()
+    hover(needs.last)
     expect(page.locator('.wire')).to_have_count(1)
     lent = page.locator('.wire path').get_attribute('d')
     page.mouse.move(1000, 40)
@@ -189,7 +204,7 @@ def run_thread(browser: Browser, base: str, check) -> None:
     page.get_by_role('heading', name='Today', level=1).click()
     links.nth(1).evaluate('(a) => a.blur()')
     expect(page.locator('.wire')).to_have_count(0)
-    needs.nth(1).hover()
+    hover(needs.nth(1))
     expect(page.locator('.wire')).to_have_count(1)
     check(True, 'today: the thread follows a hand on the item as well, and goes with it')
     page.context.close()
