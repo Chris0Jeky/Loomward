@@ -8,6 +8,8 @@
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import Cloth from '../../lib/cloth/Cloth.svelte';
+  import { threadPath } from '../../lib/cloth/thread';
+  import { singleKeys } from '../../lib/stores/keys.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
@@ -157,12 +159,48 @@
   const low = $derived(isLow(open?.id));
   const steps = $derived(open ? nextSteps(open.id, roots, reclaim, newSinceRows) : []);
   const count = $derived(needs.reduce((n, s) => n + s.items.length, 0));
+
+  // What needs you: J and K move through it, and a thread runs from the one in hand to its disk.
+  let board = $state<HTMLElement>();
+  let over = $state<string | null>(null); // under a mouse that moves: one that rests while J scrolls the page says nothing
+  let held = $state<string | null>(null); // with the focus: it stays when the mouse goes by
+  const hand = $derived.by(() => {
+    const need = needs.flatMap((s) => s.items).find((n) => n.key === (over ?? held));
+    return need && nameOf(need.volume) !== null ? { key: need.key, volume: need.volume! } : null;
+  });
+  let thread = $state('');
+  const nameOf = (id: string | null) => rows.find((v) => v.id === id)?.name ?? null;
+  function lay(): void {
+    const line = hand && board?.querySelector(`[data-need="${CSS.escape(hand.key)}"]`);
+    const disk = hand && board?.querySelector(`[data-volume="${CSS.escape(hand.volume)}"]`);
+    if (!line || !disk) { thread = ''; return; }
+    const o = board!.getBoundingClientRect(), a = line.getBoundingClientRect(), b = disk.getBoundingClientRect(), edge = disk.parentElement!.getBoundingClientRect(); // the disks reach the page's edge, the lines do not
+    thread = threadPath({ from: { x: a.left - o.left - 6, y: a.top - o.top + 24 }, to: { x: b.left - o.left + b.width / 2, y: b.bottom - o.top }, margin: (a.left + edge.left) / 2 - o.left, gap: b.bottom < edge.bottom - 2 ? 0 : 8 }); // between two rows of disks it lies on the line that parts them
+  }
+  $effect(() => {
+    void hand; void rows;
+    if (!board) return;
+    lay();
+    const seen = new ResizeObserver(lay);
+    seen.observe(board);
+    return () => seen.disconnect();
+  });
+  function keys(e: KeyboardEvent): void {
+    const by = { j: 1, k: -1 }[singleKeys.of(e) ?? ''];
+    const links = [...(board?.querySelectorAll<HTMLElement>('.needs a') ?? [])];
+    if (!by || !links.length) return;
+    e.preventDefault();
+    const at = links.indexOf(document.activeElement as HTMLElement);
+    links[at < 0 ? (by > 0 ? 0 : links.length - 1) : (at + by + links.length) % links.length]!.focus();
+  }
   function pick(id: string): void {
     picked = id;
     const v = rows.find((x) => x.id === id);
     if (v) said = `${escapedName(v.name)}${statement(v)}. ${v.space}.`;
   }
 </script>
+
+<svelte:window onkeydown={keys} />
 
 <section class="hero" aria-labelledby="today-say">
   <div class="cloth"><Cloth large used={open?.used ?? null} tier={volume?.tier.tier ?? null} tight={low} /></div>
@@ -189,10 +227,11 @@
     {#each problems as p, n (n)}<p class="muted small">{p}</p>{/each}
   </section>
 {:else}
+  <div class="board" bind:this={board}>
   {#if rows.length}
     <div class="picks" role="group" aria-label="Volumes">
       {#each rows as v (v.id)}
-        <button type="button" aria-pressed={v.id === open?.id} onclick={() => pick(v.id)}>
+        <button type="button" data-volume={v.id} class:lit={hand?.volume === v.id} aria-pressed={v.id === open?.id} onclick={() => pick(v.id)}>
           <strong><VisibleName name={v.name} /></strong>
           <span class="strip" class:blank={v.used === null}><Cloth used={v.used} tier={volumes.items?.find((x) => x.volume_id === v.id)?.tier.tier ?? null} tight={isLow(v.id)} /></span>
           <span class:unknown={v.used === null}>{v.space}</span>
@@ -229,16 +268,18 @@
   <div class="below">
     <section aria-labelledby="today-needs">
       <h2 id="today-needs">{count === 0 ? 'Needs you' : count === 1 ? 'One thing needs you' : `${count} things need you`}</h2>
+      {#if count > 1 && singleKeys.on}<p class="keys muted small"><kbd>J</kbd> <kbd>K</kbd> move through them</p>{/if}
       {#if needs.length === 0}
         <p>{needsEmptyText(missing.length, unevaluated)}</p>
       {:else}
         {#each needs as s (s.section)}
           <h3>{SECTION_TITLES[s.section]}</h3>
           <ul class="needs">
-            {#each s.items.slice(0, SHOWN) as n (n.key)}
-              <li>
-                <span>{#if n.name}<strong><VisibleName name={n.name} /></strong>{/if} {n.text}</span>
-                <a href={`#/${n.view}`}>{n.linkText}</a>
+            {#each s.items.slice(0, SHOWN) as n, i (n.key)}
+              {@const disk = nameOf(n.volume)}
+              <li data-need={n.key} onpointermove={(e) => { if (e.movementX || e.movementY) over = n.key; }} onpointerleave={() => { over = null; }} onfocusin={() => { held = n.key; over = null; }} onfocusout={() => { held = null; }}>
+                <span id={`need-${s.section}-${i}`}>{#if n.name}<strong><VisibleName name={n.name} /></strong>{/if} {n.text}{#if disk !== null && disk !== n.name}<span class="sr-only"> On <VisibleName name={disk} />.</span>{/if}</span>
+                <a href={`#/${n.view}`} aria-describedby={`need-${s.section}-${i}`}>{n.linkText}</a>
               </li>
             {/each}
           </ul>
@@ -278,6 +319,9 @@
         </section>
       {/if}
     </div>
+  </div>
+
+  {#if thread}{#key hand?.key}<svg class="wire" aria-hidden="true"><path d={thread} pathLength="1" /></svg>{/key}{/if}
   </div>
 
   {#if rows.length}
@@ -342,6 +386,15 @@
   .picks strong { font-size: 0.95rem; }
   .strip { height: 20px; margin: 8px 0 7px; border-radius: 2px; overflow: hidden; transition: transform var(--dur) var(--ease); }
   .strip.blank { border: 1px dotted var(--unknown); }
+
+  .picks button.lit { background: color-mix(in srgb, var(--accent) 13%, var(--raised)); }
+  .board { position: relative; }
+  .wire { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+  .wire path { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 1; filter: drop-shadow(0 0 5px color-mix(in srgb, var(--accent) 70%, transparent)); animation: run calc(var(--dur) * 2.4) var(--ease); }
+  @keyframes run { from { stroke-dashoffset: 1; } }
+  .keys { margin: 0; }
+  kbd { font: 0.75rem var(--font-mono); padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); }
+  @media (hover: none) { .keys { display: none; } }
 
   .facts { list-style: none; margin: var(--sp-4) 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-5); font-size: var(--fs-sm); color: var(--muted); }
   .facts .warn { color: var(--warn); font-weight: 600; }

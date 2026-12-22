@@ -50,7 +50,7 @@
     <div role="option" tabindex="-1" id={id(FILES)} class="files" aria-selected={finder.active === FILES} onclick={() => open(FILES)}>Search your files for <strong>{finder.typed.trim()}</strong></div>
   {/if}
 </div>
-<label class="single"><input type="checkbox" checked={singleKeys.on} onchange={(e) => singleKeys.set(e.currentTarget.checked)} /> <span>Single keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> open a group</span></label>
+<label class="single"><input type="checkbox" checked={singleKeys.on} onchange={(e) => singleKeys.set(e.currentTarget.checked)} /> <span>Single keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> open a group, <kbd>J</kbd> <kbd>K</kbd> move on Today</span></label>
 
 <style>
   /* The field stays in sight whatever is scrolled below it: the drawer, or the page when the drawer opens in line. */
