@@ -24,7 +24,7 @@
   import FolderInsight from '../../lib/ui/FolderInsight.svelte';
   import type { CopyItem } from '../../lib/stores/copy.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import type { Collection, CollectionSearchPage, Basis, EntryPage, EntryRow, NodeId, NodeDetail, Root, SearchHit, SearchPage } from '../../lib/contracts.gen';
+  import type { Collection, CollectionSearchPage, CoverageState, Basis, EntryPage, EntryRow, NodeId, NodeDetail, Root, SearchHit, SearchPage } from '../../lib/contracts.gen';
 
   interface Recovery { lost: string; saved: Crumb[]; focus: HTMLElement | null }
 
@@ -193,6 +193,16 @@
     return p && !p.truncated && typeof p.text === 'string' ? p.text : null;
   }
 
+  /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then; best effort. */
+  let emptiness = $state<{ gen: number; coverage: CoverageState } | null>(null);
+  const unread = $derived(emptiness && emptiness.gen === gen && emptiness.coverage !== 'complete' ? emptiness.coverage : null);
+  async function whyEmpty(node_id: NodeId, mine: number): Promise<void> {
+    try {
+      const { result } = await session.client!.call('node.inspect', { node_id }, { signal: abort?.signal });
+      if (mine === gen) emptiness = { gen, coverage: result.row.coverage };
+    } catch { /* the plain message claims nothing */ }
+  }
+
   /** Remember which granted root this trail starts in while its node ID is live: IDs change on an engine restart, the granted path does not (#198). Best effort. */
   async function bindRoot(crumb: Crumb): Promise<void> {
     try {
@@ -254,6 +264,7 @@
       next = page.next_cursor;
       budgetHit = page.budget_hit;
       if (!searching && here) seenIds.add(here.id);
+      if (!searching && here && !rows.length) void whyEmpty(here.id, mine);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
       if (hadFocus) {
@@ -716,7 +727,7 @@
             <td><button class="btn" type="button" data-inspect onkeydown={rowKeys} aria-label={`Inspect ${escapedName(r.name)}`} onclick={() => void inspect(r.node_id)}>Inspect</button></td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="muted">{searching && scopeBlocked ? 'No results are shown until you choose an available scope and search again.' : busy ? 'Loading' : error ? 'Nothing is shown because the last request failed.' : searching && budgetHit ? 'Nothing found yet: the engine stopped at its work budget before finding a match.' : searching && scope?.partial ? 'No matches in what is catalogued so far; coverage is partial, so this is not proof of absence.' : searching ? 'No matches.' : 'Nothing to show.'}</td></tr>
+          <tr><td colspan="8" class="muted">{searching && scopeBlocked ? 'No results are shown until you choose an available scope and search again.' : busy ? 'Loading' : error ? 'Nothing is shown because the last request failed.' : searching && budgetHit ? 'Nothing found yet: the engine stopped at its work budget before finding a match.' : searching && scope?.partial ? 'No matches in what is catalogued so far; coverage is partial, so this is not proof of absence.' : searching ? 'No matches.' : unread ? `Nothing is listed. The coverage of this folder is ${unread}, so it may not be empty.` : 'Nothing to show.'}</td></tr>
         {/each}
       </tbody>
     </table>
