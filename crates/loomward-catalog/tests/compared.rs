@@ -186,7 +186,11 @@ fn a_file_that_shares_its_size_only_with_one_nobody_may_read_is_not_alone() {
     hidden.flags = 1;
     f.scan(1, "v", vec![file("a", 1, 100), hidden], "partial");
     let sum = f.sum();
-    assert_eq!((sum.lone, sum.waiting), (tally(0, 0), tally(1, 100)));
+    // Nor is it waiting: there is nothing to read it against, however often a comparison runs.
+    assert_eq!(
+        (sum.lone, sum.waiting, sum.left_out),
+        (tally(0, 0), tally(0, 0), tally(2, 100))
+    );
     assert!(!sum.listed);
 }
 
@@ -417,7 +421,13 @@ fn a_folder_left_out_after_the_work_was_listed_is_not_read() {
     let run_id = run();
     list(run_id, root, vec![file("a", 1, 100)], vec![inner.clone()]);
     let dir = root + 1; // the next folder row; the path below says so too
-    list(run_id, dir, vec![file("b", 2, 100)], vec![]);
+    list(
+        run_id,
+        dir,
+        vec![file("b", 2, 100)],
+        vec![file("deep", 8, 0)],
+    );
+    list(run_id, dir + 1, vec![file("c", 3, 100)], vec![]);
     let end = |run_id| {
         w.call(WriteCommand::EndRun {
             run_id,
@@ -435,12 +445,15 @@ fn a_folder_left_out_after_the_work_was_listed_is_not_read() {
         names.sort();
         names
     };
-    assert_eq!(names(&mut reader), ["a", r"box\b"]);
+    assert_eq!(names(&mut reader), ["a", r"box\b", r"box\deep\c"]);
 
-    inner.flags = 1 << 3;
-    let run_id = run();
-    list(run_id, root, vec![file("a", 1, 100)], vec![inner]);
-    assert_eq!(names(&mut reader), ["a"]);
-    end(run_id);
-    assert_eq!(names(&mut reader), ["a"]);
+    // A private name hides nothing below it from the listing: only the look upwards leaves `deep` out.
+    for flags in [1, 1 << 3] {
+        inner.flags = flags;
+        let run_id = run();
+        list(run_id, root, vec![file("a", 1, 100)], vec![inner.clone()]);
+        assert_eq!(names(&mut reader), ["a"]);
+        end(run_id);
+        assert_eq!(names(&mut reader), ["a"]);
+    }
 }

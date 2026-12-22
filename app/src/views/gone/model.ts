@@ -165,7 +165,7 @@ export interface Comparing {
 export function comparing(s: CompareStatus, job: Job | null): Comparing {
   const notes: string[] = [], w = s.waiting.files, done = s.compared.files;
   if (s.refused.files) notes.push(`${files(s.refused.files)} could not be read: ${s.refusals.map((r) => `${formatCount(r.files)} ${REFUSED[r.reason] ?? 'for another reason'}`).join(', ')}.`);
-  if (s.left_out.files) notes.push(`${files(s.left_out.files)} ${is(s.left_out.files, 'is', 'are')} of a kind Loomward never reads.`);
+  if (s.left_out.files) notes.push(`${files(s.left_out.files)} ${is(s.left_out.files, 'is', 'are')} of a kind Loomward never reads, or ${is(s.left_out.files, 'shares its', 'share their')} size only with such files.`);
   if (!s.listed) notes.push('Some folders were not read to the end, or hold a link: there may be files nobody has counted.');
   const paused = job?.kind === 'compare' && (job.state === 'cancelled' || job.state === 'failed');
   const line = w ? `${files(w)} (${sizeText(s.waiting)}) ${is(w, 'shares its', 'share their')} size with another and ${is(w, 'was', 'were')} not compared yet.`

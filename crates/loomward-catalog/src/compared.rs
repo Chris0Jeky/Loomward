@@ -66,7 +66,7 @@ pub struct CompareSummary {
     pub refusals: BTreeMap<String, u64>,
     /// Shares its size and has not been compared, or changed since it was.
     pub waiting: Tally,
-    /// Loomward does not read these.
+    /// Loomward does not read these, or every other file of their size is one it does not read.
     pub left_out: Tally,
     pub empty_files: u64,
     /// Every folder of every root was listed. False: there may be files nobody has counted.
@@ -145,6 +145,13 @@ fn objects(rows: &[Row]) -> usize {
         .len()
 }
 
+/// Two different files of these can be read. Without that no comparison will ever settle one, so none is waiting.
+pub(crate) fn comparable(rows: &[Row]) -> bool {
+    let mut readable = rows.iter().filter(|r| r.readable).map(|r| &r.object);
+    let first = readable.next();
+    readable.any(|other| Some(other) != first)
+}
+
 impl Reader {
     /// Sizes with something left to compare among `roots`, largest first. A refused file is tried again.
     pub fn compare_work(&mut self, roots: &[i64]) -> Result<Vec<SizeGroup>> {
@@ -157,7 +164,7 @@ impl Reader {
                 let round = newest(rows);
                 let readable = || rows.iter().filter(|r| r.readable);
                 let settled = readable().all(|r| r.part.is_some() && r.round == round);
-                if !settled && readable().map(|r| &r.object).collect::<BTreeSet<_>>().len() >= 2 {
+                if !settled && comparable(rows) {
                     work.push(SizeGroup {
                         size,
                         rows: readable().map(|r| r.id).collect(),
@@ -251,13 +258,15 @@ impl Reader {
                 }
                 let round = newest(rows);
                 let alone = objects(rows) == 1;
+                let comparable = comparable(rows);
                 for row in rows {
                     if !row.readable {
                         sum.left_out.add(1, size);
                     } else if alone {
                         sum.lone.add(1, size);
                     } else if row.round.is_none() || row.round != round {
-                        sum.waiting.add(1, size);
+                        let left = if comparable { &mut sum.waiting } else { &mut sum.left_out };
+                        left.add(1, size);
                     } else if let Some(why) = &row.refusal {
                         sum.refused.add(1, size);
                         *sum.refusals.entry(why.clone()).or_default() += 1;
