@@ -63,6 +63,29 @@ def run_nav(browser: Browser, base: str, check) -> None:
     check(True, '1.4.13 navigation: a drawer opened by hover closes on leaving and on Escape')
     page.mouse.move(1100, 600)
 
+    # a drawer on its way out is already out of reach: it takes neither a click nor the focus (it used to for 220 ms)
+    system.click()
+    decisions.click()
+    check(page.evaluate("[...document.querySelectorAll('.drawer')].filter((d) => !d.inert).map((d) => d.id).join()") == 'drawer-decisions', 'navigation: only the open drawer can be reached')
+    row = nav.get_by_role('link', name='Duplicates', exact=True).bounding_box()
+    hit = page.evaluate('([x, y]) => document.elementFromPoint(x, y).closest(".drawer")?.id', [row['x'] + 20, row['y'] + 8])
+    check(hit == 'drawer-decisions', f'navigation: a click during the change of drawers lands in the new one ({hit})')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Tab')
+    check(not page.evaluate('!!document.activeElement.closest(".drawer")'), 'navigation: Tab right after Escape does not enter the closing drawer')
+    # a mouse coming to rest does not take the drawer from under the keyboard
+    decisions.focus()
+    page.keyboard.press('ArrowRight')
+    system.hover()
+    page.wait_for_timeout(400)
+    page.mouse.move(1100, 600)
+    page.wait_for_timeout(600)
+    expect(nav.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+    page.keyboard.press('Escape')
+    # the skip link is not under the navigation
+    page.locator('.skip').focus()
+    check(page.evaluate("(() => { const r = document.querySelector('.skip').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).className.includes('skip'); })()"), '2.4.11 the skip link is on top when it has the focus')
+
     # keyboard: arrows between groups, into the drawer and back; Escape returns to the button; Enter opens the view
     workspace.focus()
     page.keyboard.press('ArrowDown')

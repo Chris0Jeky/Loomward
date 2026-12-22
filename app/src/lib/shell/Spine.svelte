@@ -16,6 +16,8 @@
   $effect(() => { void route.name; drawer.close(); });
 
   const buttons = () => [...(nav?.querySelectorAll<HTMLElement>('.group-btn') ?? [])];
+  /** Someone is on a link: a passing mouse must not take the drawer away from under the focus. */
+  const inDrawer = () => !!document.activeElement?.closest('.drawer');
   const links = (id: string) => [...(nav?.querySelectorAll<HTMLElement>(`#drawer-${id} a`) ?? [])];
   function enter(id: GroupId): void {
     flushSync(() => drawer.show(id)); // hidden links take no focus; the next key must already land in the drawer
@@ -34,7 +36,7 @@
   }
   function back(): void {
     const id = drawer.open;
-    const inside = !!document.activeElement?.closest('.drawer');
+    const inside = inDrawer();
     drawer.close();
     if (inside) buttons().find((b) => b.dataset.group === id)?.focus();
   }
@@ -55,7 +57,7 @@
       <li>
         <button type="button" class="group-btn" data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
           aria-current={here === g.id ? 'true' : undefined}
-          onclick={() => drawer.press(g.id)} onpointerenter={(e) => drawer.rest(g.id, e.pointerType)}>
+          onclick={() => drawer.press(g.id)} onpointerenter={(e) => { if (!inDrawer()) drawer.rest(g.id, e.pointerType); }}>
           <svg viewBox="0 0 30 30" aria-hidden="true">
             {#if g.id === 'workspace'}<path d="M4 8h22M4 15h22M4 22h22" /><path class="soft" d="M9 5v6M21 5v6M15 12v6M9 19v6M21 19v6" />
             {:else if g.id === 'decisions'}<path d="M15 26V15M15 15C15 9 7 11 6 4M15 15c0-6 8-4 9-11" /><circle cx="15" cy="15" r="2.4" />
@@ -63,8 +65,9 @@
           </svg>
           {g.title}
         </button>
+        <!-- inert, not only hidden: a drawer that is still fading out must not take a click or the focus -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="drawer" id={`drawer-${g.id}`} class:open={drawer.open === g.id} onpointerenter={() => drawer.hold()}>
+        <div class="drawer" id={`drawer-${g.id}`} class:open={drawer.open === g.id} inert={drawer.open !== g.id} onpointerenter={() => drawer.hold()} onfocusin={() => drawer.keep()}>
           <p class="question">{g.question}</p>
           <ul aria-label={g.title}>
             {#each g.views as v (v.name)}

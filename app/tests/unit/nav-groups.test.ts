@@ -16,6 +16,14 @@ it('every view declares one of the navigation groups', () => {
   expect(declared.filter((v) => !known.includes(v.group)).map((v) => v.name)).toEqual([]);
 });
 
+// The placement is a product decision (docs/30, "Information architecture"), so moving a view is a deliberate edit here too.
+it('each view sits in its group', () => {
+  const names = (id: string) => declared.filter((v) => v.group === id).map((v) => v.name).sort().join(' ');
+  expect(names('workspace')).toBe('applications ask atlas collections desktop explorer today');
+  expect(names('decisions')).toBe('clutter copy duplicates reclaim review');
+  expect(names('system')).toBe('agent-access alerts backups companion health observatory tiers updates');
+});
+
 it('every view says what it is for, short enough for one line of the drawer', () => {
   expect(declared.filter((v) => !v.hint || v.hint.length > 44).map((v) => v.name)).toEqual([]);
 });

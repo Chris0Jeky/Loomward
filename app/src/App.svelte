@@ -115,7 +115,7 @@
 </div>
 
 <style>
-  .skip { position: absolute; left: -999px; top: 0; background: var(--accent); color: var(--accent-ink); padding: 8px 12px; z-index: 10; }
+  .skip { position: absolute; left: -999px; top: 0; background: var(--accent); color: var(--accent-ink); padding: 8px 12px; z-index: 30; } /* above the navigation */
   .skip:focus { left: 8px; top: 8px; }
 
   /* Room for the navigation: a column on the left, a bar at the bottom on a phone (lib/shell/Spine.svelte). */
