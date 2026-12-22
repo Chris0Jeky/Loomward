@@ -1,0 +1,30 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { expect, it } from 'vitest';
+import { groupOf, GROUPS, navOrder, type GroupId } from '../../src/lib/shell/groups';
+
+const root = new URL('../../src/views/', import.meta.url);
+const declared = readdirSync(root, { withFileTypes: true })
+  .filter((d) => d.isDirectory())
+  .map((d) => {
+    const meta = /export const meta = \{([^}]*)\}/.exec(readFileSync(new URL(`${d.name}/View.svelte`, root), 'utf8'))?.[1] ?? '';
+    return { name: d.name, group: /group: '([^']*)'/.exec(meta)?.[1], order: Number(/order: (\d+)/.exec(meta)?.[1] ?? 100) };
+  });
+
+it('every view declares one of the navigation groups', () => {
+  expect(declared.length).toBeGreaterThan(0);
+  const known: (string | undefined)[] = GROUPS.map((g) => g.id);
+  expect(declared.filter((v) => !known.includes(v.group)).map((v) => v.name)).toEqual([]);
+});
+
+it('no group is empty, and Today opens the app', () => {
+  for (const g of GROUPS) expect(declared.some((v) => v.group === g.id), g.id).toBe(true);
+  const sorted = declared.map((v) => ({ ...v, group: v.group as GroupId })).sort(navOrder);
+  expect(sorted[0]!.name).toBe('today');
+  expect([...new Set(sorted.map((v) => v.group))]).toEqual(GROUPS.map((g) => g.id));
+});
+
+it('a view without a known group stays reachable under System', () => {
+  expect(groupOf('decisions')).toBe('decisions');
+  expect(groupOf(undefined)).toBe('system');
+  expect(groupOf('nonsense')).toBe('system');
+});

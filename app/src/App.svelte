@@ -3,7 +3,7 @@
   import { session } from './lib/stores/session.svelte';
   import { route } from './lib/stores/route.svelte';
   import { theme, THEMES, type Theme } from './lib/stores/theme.svelte';
-  import { views } from './views';
+  import { navGroups, views } from './views';
   import { volumes } from './lib/stores/volumes.svelte';
   import type { VolumeList } from './lib/contracts.gen';
 
@@ -36,8 +36,10 @@
     lastRoute = name;
     if (!was || !name || was === name) return;
     void tick().then(() => {
+      // The new view starts at its top, whatever the last one was scrolled to; the focus itself must not scroll.
+      main?.scrollIntoView({ block: 'start' });
       const h = main?.querySelector('h1');
-      if (h) { h.tabIndex = -1; h.focus(); }
+      if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
     });
   });
   $effect(() => {
@@ -83,8 +85,13 @@
 
 <div class="frame">
   <nav class="rail" aria-label="Views">
-    {#each views as v (v.name)}
-      <a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined}>{v.title}</a>
+    {#each navGroups as g (g.id)}
+      <p class="group" id={`nav-${g.id}`}>{g.title}</p>
+      <ul aria-labelledby={`nav-${g.id}`}>
+        {#each g.views as v (v.name)}
+          <li><a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined}>{v.title}</a></li>
+        {/each}
+      </ul>
     {/each}
   </nav>
 
@@ -161,13 +168,16 @@
 
   .frame { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; padding: 20px var(--gutter); max-width: 1500px; margin: 0 auto; }
   .rail { display: flex; flex-direction: column; gap: 2px; position: sticky; top: calc(var(--masthead-h, 96px) + 16px); align-self: start; }
+  .rail .group { margin: 0; padding: 12px 12px 4px; font-size: 1rem; color: var(--text); }
+  .rail .group:first-child { padding-top: 0; }
+  .rail ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
   .rail a {
-    padding: 8px 12px; text-decoration: none; color: var(--muted); border-left: 2px solid transparent;
+    display: block; padding: 5px 12px; text-decoration: none; color: var(--muted); border-left: 2px solid transparent;
     transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
   }
   .rail a:hover { color: var(--text); }
   .rail a[aria-current='page'] { color: var(--text); border-left-color: var(--accent); background: var(--surface); }
-  main { min-width: 0; }
+  main { min-width: 0; scroll-margin-top: 4px; }
   /* the skip-link target takes focus: keyboard users get the focus ring (2.4.7); a pointer click gets none */
   main:focus:not(:focus-visible) { outline: none; }
   .unavailable h1 { color: var(--danger); }
@@ -194,7 +204,8 @@
   }
   @media (max-width: 760px) {
     .frame { grid-template-columns: 1fr; gap: 12px; }
-    .rail { flex-direction: row; flex-wrap: wrap; }
+    .rail ul { flex-direction: row; flex-wrap: wrap; }
+    .rail .group { padding-block: 6px 0; }
     .rail a { border-left: 0; border-bottom: 2px solid transparent; }
     .rail a[aria-current='page'] { border-bottom-color: var(--accent); }
     .brand { margin-right: 0; flex-basis: 100%; }

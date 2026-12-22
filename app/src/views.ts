@@ -1,9 +1,12 @@
 import type { Component } from 'svelte';
+import { groupOf, GROUPS, navOrder, type GroupId } from './lib/shell/groups';
 
 export interface ViewMeta {
   title: string;
-  /** Sort key in the navigation; lower first. */
+  /** Sort key inside its navigation group; lower first. */
   order: number;
+  /** The navigation group (lib/shell/groups.ts). Every view declares one. */
+  group: GroupId;
 }
 interface ViewModule {
   default: Component;
@@ -11,7 +14,7 @@ interface ViewModule {
 }
 
 // The shell never imports a view by name: every `views/<name>/View.svelte` is discovered here, and
-// `<name>` is its route (`#/<name>`). A view may export `meta` from `<script module>`.
+// `<name>` is its route (`#/<name>`). A view exports `meta` from `<script module>`.
 const modules = import.meta.glob<ViewModule>('./views/*/View.svelte', { eager: true });
 
 export interface View extends ViewMeta {
@@ -27,6 +30,9 @@ export const views: View[] = Object.entries(modules)
       component: m.default,
       title: m.meta?.title ?? name.charAt(0).toUpperCase() + name.slice(1),
       order: m.meta?.order ?? 100,
+      group: groupOf(m.meta?.group),
     };
   })
-  .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+  .sort(navOrder);
+
+export const navGroups = GROUPS.map((g) => ({ ...g, views: views.filter((v) => v.group === g.id) }));

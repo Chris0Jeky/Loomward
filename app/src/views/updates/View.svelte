@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Updates', order: 90 };
+  export const meta = { title: 'Updates', order: 90, group: 'system' };
 </script>
 
 <script lang="ts">
