@@ -166,6 +166,14 @@ def run_overview(new_page, check) -> None:
         check((stage > 0) == (motion == 'no-preference'), f'overview ({motion}): a way back that cuts the way in short still moves the page ({stage})')
         expect(wall).to_have_count(0)
         page.wait_for_timeout(700)
+        # Escape right after M on a link of a drawer takes the opening back, not only the drawer
+        page.keyboard.press('2')
+        page.keyboard.press('m')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(700)
+        if wall.count():  # without motion the dialog was already there, and Escape closed it
+            check(False, f'overview ({motion}): Escape right after M on a drawer link is lost')
+        expect(page.get_by_role('navigation', name='Views').get_by_role('link')).to_have_count(0)
         # from a link of a drawer, which closes behind the dialog, Escape goes to the drawer's button
         page.keyboard.press('2')
         page.keyboard.press('m')

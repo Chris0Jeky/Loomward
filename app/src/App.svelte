@@ -32,6 +32,7 @@
   // redirect do not steal focus.
   let main = $state<HTMLElement>();
   let overview = $state<Overview>();
+  let spine = $state<Spine>();
   let mastheadHeight = $state(74); // a view that starts under the status line leaves this much room for it, however it wraps
   let lastRoute = route.name;
   $effect(() => {
@@ -60,12 +61,12 @@
 
 <a class="skip" href="#main" onclick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
 
-<Spine onstay={land} />
-<Overview bind:this={overview} page={() => main} onstay={land} />
+<Spine bind:this={spine} onstay={land} />
+<Overview bind:this={overview} page={() => main} onstay={land} onopen={() => spine?.fold()} />
 
 <div class="page" class:bleed={session.state === 'connected' && current?.bleed} style:--masthead={`${mastheadHeight}px`}>
 <header class="masthead" bind:offsetHeight={mastheadHeight}>
-  <button type="button" class="wordmark" aria-haspopup="dialog" aria-label="Loomward, all views" title="All views (M)" onclick={() => overview?.open()}>Loomward <i aria-hidden="true"></i></button>
+  <button type="button" class="wordmark" aria-haspopup="dialog" aria-label="Loomward, all views" title="All views (M)" disabled={session.state !== 'connected'} onclick={() => overview?.open()}>Loomward <i aria-hidden="true"></i></button>
 
   <!-- role=status on the wrapper, not the list: it would replace the list semantics -->
   <div role="status" aria-label="Session status">
@@ -131,6 +132,8 @@
   .wordmark { display: inline-flex; align-items: center; gap: 10px; padding: 2px 0; color: var(--text); background: none; border: 0; cursor: pointer; margin-right: auto; font-family: var(--head-font); font-size: 1.35rem; font-weight: var(--head-weight); letter-spacing: var(--head-tracking); }
 
   /* nine small tiles: the way to all views */
+  .wordmark:disabled { cursor: default; }
+  .wordmark:disabled i { visibility: hidden; }
   .wordmark i { width: 15px; height: 15px; background: conic-gradient(from 90deg at 3px 3px, transparent 75%, currentColor 0) -3px -3px / 6px 6px; opacity: 0.65; transition: opacity var(--dur) var(--ease), transform var(--dur) var(--ease); }
   .wordmark:hover i { opacity: 1; color: var(--accent); transform: scale(1.12); }
 

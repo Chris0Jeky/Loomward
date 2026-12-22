@@ -11,8 +11,7 @@ import re
 from pathlib import Path
 
 from playwright.sync_api import Browser, Page, expect
-from test_app_nav import open_view, run_nav
-from test_app_today import run_thread, run_today
+from test_app_nav import open_view
 from test_app_views import TOKEN, FakeEngine, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -136,7 +135,9 @@ def covered_controls(page: Page) -> list[str]:
           window.scrollTo(0, window.scrollY + (edge === 'top' ? before.top - 20 : before.bottom - window.innerHeight + 4));
           el.focus();
           const r = el.getBoundingClientRect();
-          if (r.top < -0.5 || (r.bottom > window.innerHeight + 0.5 && r.height < window.innerHeight)) out.push(`${el.tagName} ${(el.textContent || '').trim().slice(0, 30)} off screen from the ${edge}`);
+          // a control that fits the window must be wholly in it; a drawing taller than the window must at least reach into it
+          const fits = r.height < window.innerHeight;
+          if (fits ? r.top < -0.5 || r.bottom > window.innerHeight + 0.5 : r.bottom <= 0 || r.top >= window.innerHeight) out.push(`${el.tagName} ${(el.textContent || '').trim().slice(0, 30)} off screen from the ${edge}`);
           for (const p of pinned) {
             if (p.contains(el)) continue;
             const m = p.getBoundingClientRect();
@@ -264,10 +265,6 @@ def run_a11y(browser: Browser, base: str, check) -> None:
         covered = covered_controls(page)
         check(not covered, f'2.4.11 no focused control is under pinned chrome at {w}x{h}: {covered[:3]}')
         page.context.close()
-
-    run_nav(browser, base, check)
-    run_today(browser, base, check)
-    run_thread(browser, base, check)
 
     # --- unique names, row headers, dangling references (2.4.6, 4.1.2, 1.3.1) ---------------------------------------
     page = new_page()
