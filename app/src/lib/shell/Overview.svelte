@@ -1,0 +1,127 @@
+<script lang="ts">
+  import { flushSync, tick } from 'svelte';
+  import { route } from '../stores/route.svelte';
+  import { singleKeys } from '../stores/keys.svelte';
+  import { navGroups } from '../../views';
+  import { nearest } from './nearest';
+
+  // `page` is the view on show: it shrinks into its tile, and the chosen tile grows into it. `onstay`: no route change will move the focus.
+  let { page, onstay }: { page: () => HTMLElement | undefined; onstay: () => void } = $props();
+  let dialog = $state<HTMLDialogElement>();
+  const tile = (name: string) => dialog?.querySelector<HTMLElement>(`[data-view="${CSS.escape(name)}"]`) ?? null;
+
+  /** `from` turns into `to` while `change` happens. Without motion, or without the browser's help, the change just happens. */
+  async function morph(from: HTMLElement | null | undefined, to: () => HTMLElement | null | undefined, change: () => void | Promise<void>): Promise<void> {
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) { await change(); return; }
+    from?.style.setProperty('view-transition-name', 'stage');
+    let end: HTMLElement | null | undefined;
+    const run = document.startViewTransition(async () => {
+      from?.style.removeProperty('view-transition-name');
+      await change();
+      end = to();
+      end?.style.setProperty('view-transition-name', 'stage');
+    });
+    // A second key press cuts the first movement short; that rejects `ready`, and is not an error.
+    run.ready.catch(() => {});
+    await run.finished.catch(() => {});
+    end?.style.removeProperty('view-transition-name');
+  }
+
+  export function open(): void {
+    if (!dialog || dialog.open) return;
+    void morph(page(), () => tile(route.name), () => {
+      dialog!.showModal();
+      (tile(route.name) ?? dialog!.querySelector<HTMLElement>('a'))?.focus();
+    });
+  }
+  function close(): void {
+    void morph(tile(route.name), page, () => dialog?.close()); // the browser gives the focus back to where it was
+  }
+  function choose(name: string): void {
+    void morph(tile(name), page, async () => {
+      dialog?.close();
+      if (name === route.name) { onstay(); return; }
+      const turned = new Promise((done) => window.addEventListener('hashchange', done, { once: true }));
+      location.hash = `#/${name}`;
+      await turned;
+      flushSync();
+      await tick();
+    });
+  }
+  function shortcut(e: KeyboardEvent): void {
+    if (singleKeys.of(e) === 'm') { e.preventDefault(); open(); }
+  }
+  function keys(e: KeyboardEvent): void {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (singleKeys.on && !e.repeat && e.key.toLowerCase() === 'm') { e.preventDefault(); close(); return; }
+    const all = [...dialog!.querySelectorAll<HTMLElement>('a')];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const to = nearest(e.key, at, all.map((a) => a.getBoundingClientRect()));
+    if (to !== null) { e.preventDefault(); all[to]!.focus(); }
+  }
+</script>
+
+<svelte:window onkeydown={shortcut} />
+
+<!-- Escape is the dialog's own; it only waits for the way back. -->
+<dialog bind:this={dialog} aria-labelledby="all-views" onkeydown={keys} oncancel={(e) => { e.preventDefault(); close(); }}>
+  <header>
+    <h2 id="all-views">All views</h2>
+    <button type="button" class="btn" onclick={close}>Back</button>
+  </header>
+  {#each navGroups as g (g.id)}
+    <section aria-labelledby={`all-${g.id}`}>
+      <h3 id={`all-${g.id}`}>{g.title} <span>{g.question}</span></h3>
+      <ul class={g.id}>
+        {#each g.views as v (v.name)}
+          <li>
+            <a href={`#/${v.name}`} data-view={v.name} aria-current={route.name === v.name ? 'page' : undefined} aria-describedby={`all-hint-${v.name}`}
+              onclick={(e) => { if (e.ctrlKey || e.metaKey || e.shiftKey) return; e.preventDefault(); choose(v.name); }}>{v.title}</a>
+            <span id={`all-hint-${v.name}`}>{v.hint}</span>
+          </li>
+        {/each}
+      </ul>
+    </section>
+  {/each}
+</dialog>
+
+<style>
+  dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 22px clamp(16px, 4vw, 56px) 32px; border: 0; color: var(--text); background: var(--bg); overflow-y: auto; }
+  dialog::backdrop { background: var(--bg); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  h2 { margin: 0; font-size: clamp(1.8rem, 1.4rem + 1.6vw, 2.8rem); }
+  h3 { margin: 22px 0 10px; font-size: 1.3rem; }
+  h3 span { margin-left: 8px; font: 0.95rem var(--font-ui); letter-spacing: 0; color: var(--muted); }
+  ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: 8px; }
+  .system { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(148px, 22%)), 1fr)); }
+
+  /* One undyed cloth in three weaves, one for each group: colour is kept for what the engine knows. */
+  li {
+    --t: color-mix(in srgb, var(--undyed) 24%, transparent); --u: color-mix(in srgb, var(--undyed) 11%, transparent);
+    position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 112px; padding: 12px 14px; border-radius: 6px; overflow: hidden; isolation: isolate;
+    background: var(--cloth-ink); border: 1px solid var(--line); transition: transform calc(var(--dur) * 1.5) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  }
+  li::before { content: ''; position: absolute; inset: 0; z-index: -1; -webkit-mask: linear-gradient(200deg, #000, rgb(0 0 0 / 0.5) 40%, transparent 74%); mask: linear-gradient(200deg, #000, rgb(0 0 0 / 0.5) 40%, transparent 74%); }
+  .workspace li::before { background: conic-gradient(var(--t) 25%, var(--u) 0 50%, var(--t) 0 75%, var(--u) 0) 0 0 / 10px 10px; }
+  .decisions li::before { background: repeating-linear-gradient(135deg, var(--t) 0 4px, var(--u) 4px 8px); }
+  .system li::before { background: repeating-linear-gradient(90deg, var(--t) 0 4px, var(--u) 4px 8px); }
+  li:hover, li:focus-within { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 14px 38px color-mix(in srgb, var(--accent) 14%, transparent); }
+  li:active { transform: scale(0.97); }
+  a { font: var(--head-weight) 1.25rem/1.2 var(--head-font); color: var(--text); text-decoration: none; }
+  a::after { content: ''; position: absolute; inset: 0; border-radius: 6px; } /* the whole tile is the target */
+  a:focus-visible { outline: none; }
+  a:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -3px; }
+  li:has([aria-current='page']) { border-color: var(--accent); }
+  li:has([aria-current='page'])::after { content: ''; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); }
+  li span { font-size: var(--fs-sm); color: var(--muted); }
+
+  @media (max-width: 760px) {
+    ul, .system { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); }
+    li { min-height: 96px; }
+    h3 span { display: block; margin: 2px 0 0; }
+  }
+  @media (forced-colors: active) { li:has([aria-current='page']) { outline: 2px solid Highlight; } }
+
+  :global(::view-transition-group(stage)) { animation-duration: 0.5s; animation-timing-function: var(--ease); }
+  :global(::view-transition-old(root)), :global(::view-transition-new(root)) { animation-duration: 0.28s; }
+</style>
