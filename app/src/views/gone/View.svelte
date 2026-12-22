@@ -4,23 +4,24 @@
 
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import type { GoneLost, GoneReport, NodeId, Root } from '../../lib/contracts.gen';
+  import type { GoneLost, GoneReport, NodeId, Root, TreeSlice } from '../../lib/contracts.gen';
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { Compare } from '../../lib/stores/compare.svelte';
   import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
+  import { volumes } from '../../lib/stores/volumes.svelte';
   import { LoomwardError } from '../../lib/transport/client';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import { addBytes, comparing, MOST_CHOSEN, pieces, progress, verdict, type Pieces, type Tile } from './model';
+  import { addBytes, comparing, driveNotes, drives, MOST_CHOSEN, pieces, progress, verdict, type Pieces, type Tile } from './model';
   import Stage from './Stage.svelte';
 
   const FIRST = 8; // of the lost folders; the rest on request
   const compare = new Compare();
   let roots = $state<Root[] | null>(null);
-  let rootId = $state('');
+  let scope = $state(''); // the granted folder in the picture, or a drive with all of them
   let plan = $state.raw<Pieces | null>(null);
   let out = $state.raw<NodeId[]>([]);
   let report = $state.raw<GoneReport | null>(null);
@@ -34,16 +35,23 @@
   let stop: AbortController | undefined;
 
   const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
-  const root = $derived(usable.find((r) => r.root_id === rootId) ?? null);
-  const all = $derived(!!plan && out.includes(plan.root.id));
+  const disks = $derived(drives(volumes.items, usable));
+  const disk = $derived(disks.find((d) => d.id === scope) ?? null);
+  const inScope = $derived(disk ? disk.roots : usable.filter((r) => r.root_id === scope));
+  const all = $derived(!!plan && plan.whole.every((t) => out.includes(t.id)));
   const chosen = $derived(new Set(out));
   const pick = $derived(plan ? [...plan.tiles, ...plan.small] : []);
-  const one = $derived(out.length === 1 ? (all ? plan?.root.name : pick.find((t) => t.id === out[0])?.name) ?? null : null);
-  const said = $derived(report ? verdict(report) : null);
+  const one = $derived(all && disk ? disk.name : out.length === 1 ? (all ? plan!.whole[0]!.name : pick.find((t) => t.id === out[0])?.name) ?? null : null);
+  const what = $derived(all && disk ? 'what was read on ' : ''); // never the drive itself: only granted folders were read
+  const said = $derived.by(() => {
+    if (!report || !plan) return null;
+    const v = verdict(report);
+    return all && disk ? { ...v, notes: [...v.notes.slice(0, 1), ...driveNotes(disk, plan, report), ...v.notes.slice(1)] } : v;
+  });
   const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
   const run = $derived(compare.job?.compare_progress ?? null);
   const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
-  const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.` : '');
+  const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${what}${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.` : '');
 
   async function loadRoots(): Promise<void> {
     const c = session.client, mine = ++rootsTicket;
@@ -52,18 +60,22 @@
       const { result } = await c.call('roots.list', {});
       if (mine !== rootsTicket) return;
       roots = result.roots;
-      if (!root) rootId = (usable.find((r) => r.totals) ?? usable[0])?.root_id ?? '';
+      if (!inScope.length) scope = (usable.find((r) => r.totals) ?? usable[0])?.root_id ?? '';
       void compare.sync();
       await loadPlan();
     } catch (e) { const text = session.handle(e); if (mine === rootsTicket) problem = text; }
   }
   async function loadPlan(): Promise<void> {
-    const c = session.client, id = rootId, mine = ++planTicket;
-    if (!c || !id) { plan = null; choose([]); return; }
+    const c = session.client, ids = inScope.map((r) => r.root_id), mine = ++planTicket;
+    if (!c || !ids.length) { plan = null; choose([]); return; }
     try {
-      const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: id }, depth: 4, max_nodes: 4000, min_share: 0, basis: 'logical', include_files: false }, { deadlineMs: 15_000 });
-      if (mine !== planTicket) return;
-      const next = pieces(result), here = new Set(next ? [next.root, ...next.tiles, ...next.small].map((t) => t.id) : []);
+      const slices: TreeSlice[] = [];
+      for (const root_id of ids) {
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / ids.length)), min_share: 0, basis: 'logical', include_files: false }, { deadlineMs: 15_000 });
+        if (mine !== planTicket) return;
+        slices.push(result);
+      }
+      const next = pieces(slices), here = new Set(next ? [...next.whole, ...next.tiles, ...next.small].map((t) => t.id) : []);
       plan = next;
       problem = '';
       choose(out.filter((x) => here.has(x)));
@@ -104,7 +116,7 @@
     else if (chosen.has(t.id)) choose(out.filter((x) => x !== t.id));
     else if (out.length < MOST_CHOSEN) choose([...out, t.id]);
   }
-  function other(id: string): void { rootId = id; plan = null; choose([]); void loadPlan(); }
+  function other(id: string): void { scope = id; plan = null; choose([]); void loadPlan(); }
   function note(l: GoneLost): void {
     const next = new Map(notes);
     if (!next.delete(l.node_id)) next.set(l.node_id, l);
@@ -123,7 +135,7 @@
   });
 </script>
 
-{#snippet named()}{#if one}<VisibleName name={one} />{:else}these {formatCount(out.length)} folders{/if}{/snippet}
+{#snippet named()}{#if one}{what}<VisibleName name={one} />{:else}these {formatCount(out.length)} folders{/if}{/snippet}
 
 <div class="gone">
   <div class="say">
@@ -146,7 +158,7 @@
       {:else if asking}<p class="muted">Looking at its files again.</p>
       {:else if !out.length}<p class="muted">Press a folder in the picture. Nothing on your disk moves.</p>{/if}
       <div class="row">
-        <button class="btn primary" type="button" disabled={!plan || all} onclick={() => choose([plan!.root.id])}>Lose all of it</button>
+        <button class="btn primary" type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
         <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
         {#if panel?.start && !compare.active && report?.reasons.some((r) => r.reason === 'waiting')}<button class="btn" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start === 'Go on' ? 'Go on comparing' : 'Compare its files'}</button>{/if}
       </div>
@@ -156,7 +168,7 @@
   {#if usable.length}
     <div class="picture">
       {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} />
-      {:else if root?.scan.state === 'never_scanned'}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
+      {:else if inScope.length && inScope.every((r) => r.scan.state === 'never_scanned')}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
       {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still lose all of it.</p>
       {:else if !problem}<p class="empty" role="status">Reading the folders.</p>{/if}
     </div>
@@ -165,15 +177,18 @@
       {#if plan?.tiles.length}
         <p class="key" aria-hidden="true"><span><i></i>your files</span><span><i class="lost"></i>only here</span><span><i class="again"></i>a copy of one of those</span><span><i class="safe"></i>an equal one stays</span><span><i class="unknown"></i>not known</span></p>
       {/if}
-      {#if usable.length > 1}
-        <div class="lw-field"><label class="lbl" for="gone-root">Folder in the picture</label>
-          <select id="gone-root" value={rootId} onchange={(e) => other(e.currentTarget.value)}>{#each usable as r (r.root_id)}<option value={r.root_id}>{escapedName(r.display_path.text)}</option>{/each}</select></div>
+      {#if usable.length + disks.length > 1}
+        <div class="lw-field"><label class="lbl" for="gone-scope">In the picture</label>
+          <select id="gone-scope" value={scope} onchange={(e) => other(e.currentTarget.value)}>
+            <optgroup label="One folder">{#each usable as r (r.root_id)}<option value={r.root_id}>{escapedName(r.display_path.text)}</option>{/each}</optgroup>
+            {#if disks.length}<optgroup label="All that was read on a drive">{#each disks as d (d.id)}<option value={d.id}>{escapedName(d.name.replace(/^the /, 'The '))}, {d.roots.length === 1 ? '1 folder' : `${d.roots.length} folders`}</option>{/each}</optgroup>{/if}
+          </select></div>
       {/if}
       {#if plan && (plan.small.length || plan.loose)}
         <details><summary>{plan.small.length ? 'Smaller folders, and files beside them' : 'Files beside these folders'}</summary>
           {#if plan.small.length}<div class="row">{#each plan.small as t (t.id)}<button class="btn" type="button" aria-pressed={all || chosen.has(t.id)} onclick={() => press(t)}><VisibleName name={t.name} /></button>{/each}</div>{/if}
           {#if plan.more}<p class="muted">{formatCount(plan.more)} more folders are not listed here.</p>{/if}
-          {#if plan.loose}<p class="muted">{formatCount(plan.loose)} {plan.loose === 1 ? 'file is' : 'files are'} in none of the folders shown. “Lose all of it” counts {plan.loose === 1 ? 'it' : 'them'} too.</p>{/if}
+          {#if plan.loose}<p class="muted">{formatCount(plan.loose)} {plan.loose === 1 ? 'file is' : 'files are'} in none of the folders shown. “{disk ? 'Lose the whole drive' : 'Lose all of it'}” counts {plan.loose === 1 ? 'it' : 'them'} too.</p>{/if}
         </details>
       {/if}
 
@@ -253,6 +268,7 @@
   .list strong { font-weight: 600; overflow-wrap: anywhere; }
   .list span { grid-column: 1; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
   .list .btn { grid-area: 1 / 2 / 3 / 3; }
+  .lw-field, select { min-width: 0; max-width: 100%; }
   summary { min-height: 24px; cursor: pointer; }
   .foot { font-size: 0.85rem; }
   @media (max-width: 900px) {
