@@ -40,6 +40,10 @@ it('a drawer the mouse opened stays once something inside has the focus', () => 
   d.rest('a', 'mouse'); vi.advanceTimersByTime(100);
   d.keep(); d.leave('mouse'); vi.advanceTimersByTime(1000);
   expect(d.open).toBe('a');
+  d.close();
+  d.rest('a', 'mouse'); vi.advanceTimersByTime(100);
+  d.leave('mouse'); d.keep(); vi.advanceTimersByTime(1000); // the mouse had already left
+  expect(d.open).toBe('a');
 });
 
 it('touch and pen never open by resting', () => {
