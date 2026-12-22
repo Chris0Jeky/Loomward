@@ -221,7 +221,44 @@ def run_sway(new_page, check) -> None:
         check((turned not in ('none', '0deg')) == swings, f'sway ({motion}): the group icon is at {turned}')
         page.wait_for_timeout(1300)
         check(page.evaluate("getComputedStyle(document.querySelector('.group-btn:hover svg')).rotate") in ('none', '0deg'), f'sway ({motion}): it rests again while the mouse stays')
+        # the keyboard touches them too, and so are the tiles of all views
+        sways = "(el) => el.getAnimations({ subtree: true }).some((a) => a.animationName === 'sway')"
+        nav = page.get_by_role('navigation', name='Views')
+        page.mouse.move(700, 790)
+        nav.get_by_role('button', name='Workspace', exact=True).focus()
+        page.keyboard.press('Tab')
+        check(nav.get_by_role('button', name='Decisions', exact=True).evaluate(sways) == swings, f'sway ({motion}): the icon swings when the keyboard reaches it')
+        page.keyboard.press('m')
+        wall = page.get_by_role('dialog', name='All views')
+        backups = wall.get_by_role('link', name='Backups', exact=True)
+        expect(backups).to_be_visible()
+        page.wait_for_timeout(700)
+        tiers = wall.get_by_role('listitem').filter(has=page.get_by_role('link', name='Tiers', exact=True))
+        tiers.hover()
+        check(tiers.evaluate(sways) == swings, f'sway ({motion}): a tile swings under the mouse')
         page.context.close()
+    # a tile that swings is still where the arrow keys expect it
+    page = new_page(2560, 1000)
+    page.keyboard.press('m')
+    wall = page.get_by_role('dialog', name='All views')
+    expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+    page.wait_for_timeout(700)
+    up = []
+    for _ in range(2):
+        wall.get_by_role('link', name='Backups', exact=True).focus()
+        page.keyboard.press('ArrowUp')
+        up.append(page.evaluate('document.activeElement.textContent.trim()'))
+        page.evaluate("document.activeElement.closest('li').previousElementSibling.style.rotate = '1deg'")  # its lower corner now reaches further down
+    check(up[0] == up[1] != 'Backups', f'sway: Up goes to the same tile while its neighbour swings ({up})')
+    # a press at the very edge still counts when it is let go, for the button gives way without shrinking
+    back = wall.get_by_role('button', name='Back', exact=True)
+    back.hover(position={'x': 1, 'y': back.bounding_box()['height'] / 2})  # waits until the button stands still and is on top
+    page.mouse.down()
+    expect(back).not_to_have_css('box-shadow', 'none')
+    page.mouse.up()
+    expect(wall).to_have_count(0)
+    check(True, 'press: let go at the edge, the button still acts')
+    page.context.close()
 
 
 def run_nav(browser: Browser, base: str, check) -> None:
