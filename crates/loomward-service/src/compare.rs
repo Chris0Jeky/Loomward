@@ -29,6 +29,9 @@ const WRITE_FILES: usize = 20_000;
 const PIECE: usize = if cfg!(test) { 3 } else { WRITE_FILES };
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
+/// Nothing of its size could be read beside it.
+const OTHERS_NOT_READ: &str = "others_not_read";
+
 /// One size group on its way to being settled.
 struct Task {
     size: u64,
@@ -57,7 +60,7 @@ impl Task {
                 CompareFound::Part(part) => Found::Part(*part),
                 // Read before, against files that cannot be read now.
                 CompareFound::Alone if self.files[i].settled.is_some() => Found::Part(0),
-                CompareFound::Alone => Found::Refused("others_not_read".into()),
+                CompareFound::Alone => Found::Refused(OTHERS_NOT_READ.into()),
                 CompareFound::Refused(why) => Found::Refused((*why).into()),
             };
             if let Some(set) = self.files[i].settled {
@@ -75,7 +78,10 @@ impl Task {
         let whole = self.found.iter().all(Option::is_some);
         if !whole {
             for found in &mut self.found {
-                found.take_if(|found| matches!(found, Found::Part(_)));
+                found.take_if(|found| match found {
+                    Found::Part(_) => true,
+                    Found::Refused(why) => why == OTHERS_NOT_READ,
+                });
             }
         }
         whole
@@ -444,6 +450,14 @@ mod tests {
                 Found::Refused("io".into())
             ]
         );
+    }
+
+    #[test]
+    fn a_file_left_alone_by_a_refused_stand_in_is_read_beside_the_rest_of_its_set() {
+        let known = Some((1, 0));
+        let mut task = Task::new(4, vec![file(known), file(known), file(None)]);
+        assert!(!task.take(&[0, 2], &[Refused("sharing_violation"), Alone]));
+        assert_eq!(task.to_read(), [1, 2]);
     }
 
     #[test]
