@@ -215,19 +215,18 @@ def run_sway(new_page, check) -> None:
     """What hangs by a thread swings once when it is touched, and not at all with reduced motion."""
     for motion, swings in (('no-preference', True), ('reduce', False)):
         page = new_page(1280, 800, reduced_motion=motion)
-        page.get_by_role('navigation', name='Views').get_by_role('button', name='System', exact=True).hover()
-        page.wait_for_timeout(120)
-        turned = page.evaluate("getComputedStyle(document.querySelector('.group-btn:hover svg')).rotate")
-        check((turned not in ('none', '0deg')) == swings, f'sway ({motion}): the group icon is at {turned}')
-        page.wait_for_timeout(1300)
-        check(page.evaluate("getComputedStyle(document.querySelector('.group-btn:hover svg')).rotate") in ('none', '0deg'), f'sway ({motion}): it rests again while the mouse stays')
-        # the keyboard touches them too, and so are the tiles of all views
         sways = "(el) => el.getAnimations({ subtree: true }).some((a) => a.animationName === 'sway')"
         nav = page.get_by_role('navigation', name='Views')
+        icon = nav.get_by_role('button', name='System', exact=True)
+        icon.hover()
+        check(icon.evaluate(sways) == swings, f'sway ({motion}): the icon swings under the mouse')
+        page.wait_for_timeout(1400)
+        check(not icon.evaluate(sways), f'sway ({motion}): it rests again while the mouse stays')
+        # the keyboard touches them too, and so are the tiles of all views
         page.mouse.move(700, 790)
         nav.get_by_role('button', name='Workspace', exact=True).focus()
         page.keyboard.press('Tab')
-        check(nav.get_by_role('button', name='Decisions', exact=True).evaluate(sways) == swings, f'sway ({motion}): the icon swings when the keyboard reaches it')
+        check(nav.get_by_role('button', name='Decisions', exact=True).evaluate(sways) == swings, f'sway ({motion}): the icon swings when the keyboard reaches it: {swings}')
         page.keyboard.press('m')
         wall = page.get_by_role('dialog', name='All views')
         backups = wall.get_by_role('link', name='Backups', exact=True)
@@ -235,7 +234,17 @@ def run_sway(new_page, check) -> None:
         page.wait_for_timeout(700)
         tiers = wall.get_by_role('listitem').filter(has=page.get_by_role('link', name='Tiers', exact=True))
         tiers.hover()
-        check(tiers.evaluate(sways) == swings, f'sway ({motion}): a tile swings under the mouse')
+        check(tiers.evaluate(sways) == swings, f'sway ({motion}): a tile swings under the mouse: {swings}')
+        # held, it stops where it is: the point under the mouse stays the tile's until it is let go
+        page.mouse.down()
+        held = tiers.evaluate('(el) => getComputedStyle(el).rotate')
+        page.wait_for_timeout(200)
+        check(tiers.evaluate('(el) => getComputedStyle(el).rotate') == held, f'press ({motion}): a held tile keeps still ({held})')
+        page.mouse.move(2, 2)
+        page.mouse.up()
+        backups.focus()
+        page.keyboard.press('ArrowLeft')
+        check(page.evaluate("(() => { const el = document.activeElement.closest('li'); return el.getAnimations().some((a) => a.animationName === 'sway'); })()") == swings, f'sway ({motion}): a tile swings when the keyboard reaches it: {swings}')
         page.context.close()
     # a tile that swings is still where the arrow keys expect it
     page = new_page(2560, 1000)
@@ -253,8 +262,11 @@ def run_sway(new_page, check) -> None:
     # a press at the very edge still counts when it is let go, for the button gives way without shrinking
     back = wall.get_by_role('button', name='Back', exact=True)
     back.hover(position={'x': 1, 'y': back.bounding_box()['height'] / 2})  # waits until the button stands still and is on top
+    stands = back.bounding_box()
     page.mouse.down()
     expect(back).not_to_have_css('box-shadow', 'none')
+    page.wait_for_timeout(300)
+    check(back.bounding_box() == stands, 'press: the held button is as large as before')
     page.mouse.up()
     expect(wall).to_have_count(0)
     check(True, 'press: let go at the edge, the button still acts')

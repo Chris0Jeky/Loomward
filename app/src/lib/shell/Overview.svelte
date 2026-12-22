@@ -141,7 +141,8 @@
   li:hover, li:focus-within { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 14px 38px color-mix(in srgb, var(--accent) 14%, transparent); }
   li { --sway: 0.9deg; transform-origin: 50% 0; }
   li:hover, li:has(a:focus-visible) { animation: sway calc(var(--dur) * 5) var(--ease); }
-  li:active { animation: none; box-shadow: inset 0 3px 16px rgb(0 0 0 / 0.45); } /* pressed in, not smaller: a press at the edge still lands */
+  /* Pressed in and held where it is, not smaller: a press at the edge still lands. `ul` outweighs the :has() above. */
+  ul li:active { animation-play-state: paused; box-shadow: inset 0 3px 16px rgb(0 0 0 / 0.45); }
   a { font: var(--head-weight) 1.25rem/1.2 var(--head-font); color: var(--text); text-decoration: none; }
   a::after { content: ''; position: absolute; inset: 0; border-radius: 6px; } /* the whole tile is the target */
   a:focus-visible { outline: none; }
