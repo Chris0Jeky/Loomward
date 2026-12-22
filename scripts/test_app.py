@@ -1148,7 +1148,7 @@ def main() -> None:
     ap.add_argument('--browser', default=None, help='path to a Chromium executable')
     ap.add_argument('--screenshots', type=Path)
     ap.add_argument('--view-shots', type=Path, help='directory for view screenshots and results from both view lanes (evidence/v3/app-views); omitted = none')
-    ap.add_argument('--a11y', action='store_true', help='run only the WCAG 2.2 AA leg (scripts/test_app_a11y.py, lane L18)')
+    ap.add_argument('--a11y', action='store_true', help='run the WCAG 2.2 AA leg alone (scripts/test_app_a11y.py, lane L18)')
     ap.add_argument('--live-serve', action='store_true', help='run the http leg against the real loomward-serve binary')
     a = ap.parse_args()
     if a.live_serve:
@@ -1544,10 +1544,11 @@ def main() -> None:
         run_ask(page, base)
         run_clutter(page, base)
         run_agent_access(page, base, a.view_shots)
-        # The shell and Today have their own browser contexts. They run here, not in --a11y, because CI runs only this leg.
+        # These have their own browser contexts. The accessibility leg is here too, because CI runs only this one; --a11y runs it alone.
         run_nav(browser, base, check)
         run_today(browser, base, check)
         run_thread(browser, base, check)
+        run_a11y(browser, base, check)
 
         # --- hygiene -------------------------------------------------------------------------------
         check(hosts <= {'127.0.0.1'}, f'every request stayed on loopback: {sorted(hosts)}')

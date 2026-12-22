@@ -73,6 +73,7 @@
   mark { color: var(--accent); background: none; font-weight: 600; }
   .files { margin-top: 12px; overflow-wrap: anywhere; }
   .single { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 18px 12px 0; font-size: var(--fs-sm); color: var(--muted); }
+  .single input { width: 24px; height: 24px; margin: 0; }
   .single label { margin: 0; min-height: 24px; line-height: 24px; }
   .single p { flex-basis: 100%; margin: 0; }
   kbd { font: 0.75rem var(--font-mono); padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); }
