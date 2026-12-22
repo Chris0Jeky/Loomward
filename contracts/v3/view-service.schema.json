@@ -911,16 +911,29 @@
         "names": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "minLength": 1, "maxLength": 260 }, "$comment": "The largest of them." }
       }
     },
+    "GoneKept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "path", "files", "bytes"],
+      "properties": {
+        "node_id": { "$ref": "#/$defs/NodeId" },
+        "path": { "$ref": "#/$defs/DisplayPath", "$comment": "From the granted folder down." },
+        "files": { "$ref": "#/$defs/Count", "$comment": "Chosen files that have an equal one here. Each is counted at one place, though it may have more." },
+        "bytes": { "$ref": "#/$defs/ByteCount" }
+      }
+    },
     "GoneReport": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["verdict", "folders", "reasons", "lost", "lost_folders", "looked_at"],
+      "required": ["verdict", "folders", "reasons", "lost", "lost_folders", "kept", "kept_folders", "looked_at"],
       "properties": {
         "verdict": { "$ref": "#/$defs/GoneVerdict" },
         "folders": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/GoneFolder" } },
         "reasons": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/GoneReason" } },
         "lost": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/GoneLost" }, "$comment": "Folders holding files found nowhere else, largest first." },
         "lost_folders": { "$ref": "#/$defs/Count", "$comment": "How many such folders there are; more than lost lists when it is cut short." },
+        "kept": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/GoneKept" }, "$comment": "Where the equal files are, most first." },
+        "kept_folders": { "$ref": "#/$defs/Count" },
         "looked_at": { "$ref": "#/$defs/Timestamp" }
       }
     },

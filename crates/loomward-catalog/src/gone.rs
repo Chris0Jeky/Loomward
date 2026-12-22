@@ -150,6 +150,10 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
         .collect()
 }
 
+fn spelled(conn: &rusqlite::Connection, dir: i64) -> Result<Vec<String>> {
+    let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
+    Ok(path.ancestors.into_iter().map(|p| p.name).collect())
+}
 /// Outer folders first, so that one inside another adds nothing of its own.
 fn outer_first(conn: &rusqlite::Connection, chosen: &[i64]) -> Result<Vec<usize>> {
     let mut order = Vec::with_capacity(chosen.len());
@@ -244,20 +248,24 @@ impl Reader {
             let mut lost: Vec<_> = lost.into_iter().collect();
             lost.sort_unstable_by_key(|(dir, (lost, _))| (std::cmp::Reverse(lost.bytes), *dir));
             for (dir, (lost, rows)) in lost.into_iter().take(most) {
-                let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
                 let names = rows
                     .into_iter()
                     .map(|row| name.query_row([row], |r| r.get(0)))
                     .collect::<rusqlite::Result<_>>()?;
                 gone.lost.push(LostIn {
                     dir,
-                    path: path.ancestors.into_iter().map(|p| p.name).collect(),
+                    path: spelled(conn, dir)?,
                     lost,
                     names,
                 });
             }
             Ok(gone)
         })
+    }
+
+    /// Folder names of each of these folder rows, the granted folder first.
+    pub fn folder_paths(&mut self, dirs: &[i64]) -> Result<Vec<Vec<String>>> {
+        self.read(|conn| dirs.iter().map(|&dir| spelled(conn, dir)).collect())
     }
 
     /// What the catalogue has in each folder at or below these, to be held against the disk: parents before what is

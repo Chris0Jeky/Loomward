@@ -19,6 +19,7 @@ const ROWS: usize = 5_000;
 /// Left of the deadline for putting the answer together.
 const CLOSING: Duration = Duration::from_secs(2);
 const LOST: usize = 200;
+const KEPT: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Seen {
@@ -123,12 +124,14 @@ struct Settled {
 }
 
 /// Settles every claim: the file itself and at least one of its vouchers must still be what was compared.
-/// `look` answers for file rows; vouchers are tried one after another.
+/// `look` answers for file rows; vouchers are tried one after another. Also answers which equal file vouched,
+/// with its size, once for every file it vouched for.
 fn settle(
     claims: &[Claim],
     folders: usize,
     mut look: impl FnMut(&[i64]) -> Result<HashMap<i64, Seen>, ErrorBody>,
-) -> Result<Vec<Settled>, ErrorBody> {
+) -> Result<(Vec<Settled>, Vec<Vouched>), ErrorBody> {
+    let mut kept = Vec::new();
     let mut settled = vec![Settled::default(); folders];
     let mut seen: HashMap<i64, Seen> = HashMap::new();
     let mut open: Vec<(&Claim, usize)> = claims.iter().map(|claim| (claim, 0)).collect();
@@ -149,6 +152,7 @@ fn settle(
             let theirs = voucher(claim, *next).map(at);
             let tally = match (mine, theirs) {
                 (Seen::Same, Some(Seen::Same)) if *next < claim.copies.len() => {
+                    kept.push((claim.copies[*next], claim.size));
                     &mut folder.elsewhere
                 }
                 (Seen::Same, Some(Seen::Same)) => &mut folder.other_name,
@@ -164,8 +168,13 @@ fn settle(
             false
         });
     }
-    Ok(settled)
+    Ok((settled, kept))
 }
+/// (an equal file, its size)
+type Vouched = (i64, u64);
+/// (folder row, what its files vouch for, its names)
+type Kept = (i64, Tally, Vec<String>);
+
 /// The equal files first; another name of the file itself last.
 fn voucher(claim: &Claim, next: usize) -> Option<i64> {
     match next.checked_sub(claim.copies.len()) {
@@ -222,7 +231,8 @@ impl Inner {
         };
         let listed = reader.listed_below(&dirs).map_err(crate::catalog_error)?;
         let (_, whole) = look.at(&HashMap::new(), &listed);
-        let settled = settle(&gone.claims, dirs.len(), |rows| {
+        let mut dir_of: HashMap<i64, i64> = HashMap::new();
+        let (settled, vouched) = settle(&gone.claims, dirs.len(), |rows| {
             let mut found = HashMap::new();
             for rows in rows.chunks(ROWS) {
                 if Instant::now() >= until {
@@ -230,16 +240,37 @@ impl Inner {
                     continue;
                 }
                 let files = reader.compare_files(rows).map_err(crate::catalog_error)?;
-                let files = files.into_iter().map(|file| (file.row, file)).collect();
+                let files = files
+                    .into_iter()
+                    .map(|file| (file.row, file))
+                    .collect::<HashMap<_, _>>();
+                dir_of.extend(files.iter().map(|(row, file)| (*row, file.dir)));
                 found.extend(look.at(&files, &[]).0);
             }
             Ok(found)
         })?;
+        let mut kept: HashMap<i64, Tally> = HashMap::new();
+        for (row, size) in vouched {
+            let tally = kept.entry(dir_of[&row]).or_default();
+            tally.files += 1;
+            tally.bytes = tally.bytes.saturating_add(size);
+        }
+        let kept_folders = kept.len();
+        let mut kept: Vec<(i64, Tally)> = kept.into_iter().collect();
+        kept.sort_unstable_by_key(|(dir, tally)| (std::cmp::Reverse(tally.files), *dir));
+        kept.truncate(KEPT);
+        let at: Vec<i64> = kept.iter().map(|(dir, _)| *dir).collect();
+        let paths = reader.folder_paths(&at).map_err(crate::catalog_error)?;
+        let kept: Vec<Kept> = kept
+            .into_iter()
+            .zip(paths)
+            .map(|((dir, tally), path)| (dir, tally, path))
+            .collect();
         let mut unchanged = vec![0; dirs.len()];
         for folder in &listed {
             unchanged[folder.folder] += u64::from(whole.get(&folder.dir) == Some(&true));
         }
-        let report = report(request, gone, &settled, &unchanged)
+        let report = report(request, gone, &settled, &unchanged, (&kept, kept_folders))
             .map_err(|_| fail(ErrorCode::InternalError, "unreadable answer"))?;
         self.sealed(report, revs)
     }
@@ -250,11 +281,22 @@ fn report(
     gone: Gone,
     settled: &[Settled],
     unchanged: &[u64],
+    (kept, kept_folders): (&[Kept], usize),
 ) -> Result<serde_json::Value, serde_json::Error> {
     let wire = |t: Tally| json!({"files": t.files, "bytes": t.bytes.to_string()});
     let sum = |a: Tally, b: Tally| Tally {
         files: a.files + b.files,
         bytes: a.bytes.saturating_add(b.bytes),
+    };
+    let place = |dir: i64, path: &[String]| {
+        let path = path.join("\\");
+        let text = Text::<1024>::truncated(&path);
+        json!({"node_id": format!("nd_dir_{dir}"), "path": {"text": text, "truncated": path.chars().count() > 1024}})
+    };
+    let at = |mut place: serde_json::Value, t: Tally| {
+        place["files"] = json!(t.files);
+        place["bytes"] = json!(t.bytes.to_string());
+        place
     };
     let mut reasons: Vec<(&str, Tally)> = Vec::new();
     let mut folders = Vec::with_capacity(gone.folders.len());
@@ -296,16 +338,13 @@ fn report(
             .map(|(reason, t)| json!({"reason": reason, "files": t.files, "bytes": t.bytes.to_string()}))
             .collect::<Vec<_>>(),
         "lost": gone.lost.iter().map(|l| {
-            let path = l.path.join("\\");
-            json!({
-                "node_id": format!("nd_dir_{}", l.dir),
-                "path": {"text": Text::<1024>::truncated(&path), "truncated": path.chars().count() > 1024},
-                "files": l.lost.files,
-                "bytes": l.lost.bytes.to_string(),
-                "names": l.names.iter().map(|n| BoundedStr::<1, 260>::truncated(n)).collect::<Vec<_>>(),
-            })
+            let mut lost = at(place(l.dir, &l.path), l.lost);
+            lost["names"] = l.names.iter().map(|n| json!(BoundedStr::<1, 260>::truncated(n))).collect();
+            lost
         }).collect::<Vec<_>>(),
         "lost_folders": gone.lost_folders,
+        "kept": kept.iter().map(|(dir, tally, path)| at(place(*dir, path), *tally)).collect::<Vec<_>>(),
+        "kept_folders": kept_folders,
         "looked_at": now(),
     }))
 }
@@ -331,7 +370,7 @@ mod tests {
                 .filter_map(|r| Some((*r, *seen.get(r)?)))
                 .collect())
         };
-        let done = &settle(claims, 1, look).unwrap()[0];
+        let done = &settle(claims, 1, look).unwrap().0[0];
         [
             done.elsewhere,
             done.other_name,

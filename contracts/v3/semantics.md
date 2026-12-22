@@ -1423,7 +1423,8 @@ a loss. Each chosen folder is listed again on the disk. `not_listed` counts fold
 `other_name` or `not_known`, and no chosen folder is unlisted or changed. Everything else is `not_known`. "Only here"
 means in none of the folders Loomward has read: a copy on a disk or in a cloud it was never shown is not seen. Only
 default data streams were compared. `lost` names the folders with `only_here` files, largest first, at most 200;
-`lost_folders` is how many there are. The answer is synchronous and describes the moment in `looked_at`.
+`lost_folders` is how many there are. `kept` names the folders
+whose files vouched for the `elsewhere` files, at most 50 of `kept_folders`. The answer is synchronous and describes the moment in `looked_at`.
 
 ## Coverage check (#1106)
 

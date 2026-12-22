@@ -103,6 +103,15 @@ mod native {
         assert_eq!(short(&answer), ("nothing_lost", [2, 0, 0, 0, 0]));
         assert_eq!((why(&answer), &answer["lost"]), (vec![], &json!([])));
         assert_eq!(answer["folders"][0]["folders"], 2);
+        assert_eq!(
+            (&answer["kept"][0]["files"], &answer["kept_folders"]),
+            (&json!(2), &json!(1))
+        );
+        assert_eq!(answer["kept"][0]["node_id"], node(&p, &p.b, "backup"));
+        assert!(answer["kept"][0]["path"]["text"]
+            .as_str()
+            .unwrap()
+            .ends_with("\\backup"));
         // Without the backup as well, both are gone, each once.
         let answer = ask(&p, &[(&p.a, "pics"), (&p.b, "backup")]);
         assert_eq!(short(&answer), ("some_lost", [0, 0, 2, 2, 0]));

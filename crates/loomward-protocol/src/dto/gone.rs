@@ -81,6 +81,17 @@ pub struct GoneLost {
     pub names: BoundedVec<BoundedStr<1, 260>, 1, 3>,
 }
 
+/// A folder outside the chosen ones whose files vouch for theirs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoneKept {
+    pub node_id: NodeId,
+    pub path: DisplayPath,
+    /// Chosen files that have an equal one here. Each is counted at one place, though it may have more.
+    pub files: Count,
+    pub bytes: Bytes,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GoneReport {
@@ -92,5 +103,8 @@ pub struct GoneReport {
     pub lost: BoundedVec<GoneLost, 0, 200>,
     /// How many folders hold such files; more than `lost` lists when it is cut short.
     pub lost_folders: Count,
+    /// Where the equal files are, most first.
+    pub kept: BoundedVec<GoneKept, 0, 50>,
+    pub kept_folders: Count,
     pub looked_at: Timestamp,
 }

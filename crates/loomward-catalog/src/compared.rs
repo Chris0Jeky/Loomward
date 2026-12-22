@@ -21,6 +21,7 @@ pub struct SizeGroup {
 #[derive(Debug, Clone)]
 pub struct CompareFile {
     pub row: i64,
+    pub dir: i64,
     pub root: i64,
     pub candidate: DuplicateCandidate,
     /// (round, part) of a comparison that still describes this file.
@@ -191,6 +192,7 @@ impl Reader {
                             r.get::<_, String>(2)?,
                             CompareFile {
                                 row: r.get(12)?,
+                                dir: r.get(1)?,
                                 root: r.get(0)?,
                                 candidate: DuplicateCandidate {
                                     relative: String::new(),

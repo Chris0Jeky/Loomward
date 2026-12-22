@@ -54,5 +54,17 @@
     }
   ],
   "lost_folders": 1,
+  "kept": [
+    {
+      "node_id": "nd_T2xkTGFwdG9w",
+      "path": {
+        "text": "My stuff\\Old laptop\\Pictures\\2019",
+        "truncated": false
+      },
+      "files": 360,
+      "bytes": "1006632960"
+    }
+  ],
+  "kept_folders": 1,
   "looked_at": "2026-12-22T17:40:00.000Z"
 }

@@ -788,6 +788,15 @@ export interface GoneLost {
   names: string[];
 }
 
+export interface GoneKept {
+  node_id: NodeId;
+  /** From the granted folder down. */
+  path: DisplayPath;
+  /** Chosen files that have an equal one here. Each is counted at one place, though it may have more. */
+  files: Count;
+  bytes: ByteCount;
+}
+
 export interface GoneReport {
   verdict: GoneVerdict;
   folders: GoneFolder[];
@@ -796,6 +805,9 @@ export interface GoneReport {
   lost: GoneLost[];
   /** How many such folders there are; more than lost lists when it is cut short. */
   lost_folders: Count;
+  /** Where the equal files are, most first. */
+  kept: GoneKept[];
+  kept_folders: Count;
   looked_at: Timestamp;
 }
 

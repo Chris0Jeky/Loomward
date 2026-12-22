@@ -270,6 +270,7 @@ pub fn roundtrip(def: &str, v: &Value) -> Option<Result<Value, String>> {
         "GoneReason" => rt::<GoneReason>(v),
         "GoneFolder" => rt::<GoneFolder>(v),
         "GoneLost" => rt::<GoneLost>(v),
+        "GoneKept" => rt::<GoneKept>(v),
         "GoneReport" => rt::<GoneReport>(v),
         "CoverageOutcome" => rt::<CoverageOutcome>(v),
         "CoverageStop" => rt::<CoverageStop>(v),
