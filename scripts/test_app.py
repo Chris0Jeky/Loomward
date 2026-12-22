@@ -1513,11 +1513,13 @@ def main() -> None:
         expect(again).to_be_focused()
         check(True, 'the way back keeps the focus while the page tries by itself')
         engine.down = False
-        page.keyboard.press('Enter')
+        # Only the button opens a stream without a resume id; the page's own attempts always carry one.
+        with page.expect_request(lambda r: r.url.endswith('/api/v3/events') and 'last-event-id' not in r.headers):
+            page.keyboard.press('Enter')
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
         # The browser logs every attempt the stopped engine refused. Those lines, and only those, are expected.
-        other = [e for e in errors[before_outage:] if not ('503' in e and '/api/v3/' in e)]
+        other = [e for e in errors[before_outage:] if not re.match(r'console: Failed to load resource: .* 503 .*/api/v3/', e)]
         check(not other, f'the outage logs nothing but refused attempts: {other[:3]}')
         del errors[before_outage:]
         print('PASS drop to unavailable and recover')
