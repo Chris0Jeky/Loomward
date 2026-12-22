@@ -337,6 +337,9 @@ fn validate(c: &WriteCommand) -> Result<usize> {
             }
             Ok(1024)
         }
+        WriteCommand::Compared { groups, .. } => {
+            Ok(1024 + groups.iter().map(Vec::len).sum::<usize>() * 256)
+        }
         _ => Ok(1024),
     }
 }
@@ -2019,6 +2022,10 @@ fn apply(
             }
             // Extension IDs are cached across batches; a deleted vocabulary row must not be reused.
             ctx.extensions.clear();
+            Ok(WriteReply::Done)
+        }
+        WriteCommand::Compared { groups, at_ns } => {
+            crate::compared::record(conn, groups, *at_ns)?;
             Ok(WriteReply::Done)
         }
         WriteCommand::Repair { root_id } => {

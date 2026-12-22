@@ -276,6 +276,11 @@ pub enum WriteCommand {
         state: String,
         finished_at_ns: i64,
     },
+    /// What comparing whole same-size groups settled (`compared.rs`): one round per group.
+    Compared {
+        groups: Vec<Vec<crate::ComparedFile>>,
+        at_ns: i64,
+    },
     Barrier,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
