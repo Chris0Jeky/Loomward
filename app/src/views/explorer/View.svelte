@@ -705,7 +705,7 @@
             <td>{r.kind}</td>
             <td class="r num">{entryBytes(r, r.logical_bytes)}</td>
             <td class="r num">{#if r.allocated_bytes === null}<span class="unknown">unknown</span>{:else}{entryBytes(r, r.allocated_bytes)}{/if}</td>
-            <td class="r num">{r.kind === 'file' ? '–' : uncounted(r) && !r.files ? 'not counted' : formatCount(r.files)}</td>
+            <td class="r num">{r.kind === 'file' ? '–' : uncounted(r) && r.files === 0 ? 'not counted' : formatCount(r.files)}</td>
             <td class="nowrap">{formatTime(r.modified_at)}</td>
             <td>
               {#if found.get(r.node_id)}<span class="tag">{found.get(r.node_id)?.match_kind}</span>{/if}
