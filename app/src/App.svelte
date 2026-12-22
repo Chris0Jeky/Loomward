@@ -30,6 +30,7 @@
   // the new content (the title change alone announces nothing). The first load and the default-route
   // redirect do not steal focus.
   let main = $state<HTMLElement>();
+  let mastheadHeight = $state(74); // a view that starts under the status line leaves this much room for it, however it wraps
   let lastRoute = route.name;
   $effect(() => {
     const name = route.name;
@@ -45,7 +46,10 @@
     const top = main.getBoundingClientRect().top + window.scrollY;
     window.scrollTo(0, top > window.innerHeight / 2 ? top : 0);
     const h = main.querySelector('h1');
-    if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+    if (!h) return;
+    h.tabIndex = -1;
+    h.focus({ preventScroll: true });
+    if (h.getBoundingClientRect().bottom > window.innerHeight) h.scrollIntoView(); // large text in a short window pushes it below
   }
   $effect(() => {
     document.title = `${current?.title ?? 'Loomward'} · Loomward`;
@@ -56,8 +60,8 @@
 
 <Spine onstay={land} />
 
-<div class="page">
-<header class="masthead">
+<div class="page" class:bleed={session.state === 'connected' && current?.bleed} style:--masthead={`${mastheadHeight}px`}>
+<header class="masthead" bind:offsetHeight={mastheadHeight}>
   <span class="wordmark">Loomward</span>
 
   <!-- role=status on the wrapper, not the list: it would replace the list semantics -->
@@ -141,6 +145,8 @@
 
   .themes { display: flex; gap: 4px; }
   .themes .btn { padding: 4px 12px; font-size: 0.82rem; border-radius: 999px; }
+  .bleed .masthead { position: absolute; z-index: 2; left: var(--spine); right: 0; max-width: none; }
+  .bleed main { max-width: none; padding-top: 0; }
   main { min-width: 0; max-width: 1560px; padding: 22px var(--gutter) 40px; }
   /* the skip-link target takes focus: keyboard users get the focus ring (2.4.7); a pointer click gets none */
   main:focus:not(:focus-visible) { outline: none; }
@@ -161,6 +167,7 @@
 
   @media (max-width: 760px) {
     .page { margin-left: 0; padding-bottom: var(--bar); }
+    .bleed .masthead { left: 0; }
     :global(html) { scroll-padding-bottom: calc(var(--bar) + 12px); }
     .masthead { padding-top: 12px; }
     .themes { margin-left: auto; }
@@ -168,6 +175,7 @@
   }
   @media (max-width: 760px) and (max-height: 500px) {
     .page { padding-bottom: 0; }
+    .page.bleed .masthead { position: static; }
     :global(html) { scroll-padding-bottom: 0; }
   }
 </style>

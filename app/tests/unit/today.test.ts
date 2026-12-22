@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import type { AlertItem, AlertReport, ChangesNewSince, Job, ReclaimPlan, Root, Volume } from '../../src/lib/contracts.gen';
-import { ageText, healthReading, jobNeed, largestGroup, linkName, missingSources, moreViews, needsEmptyText, nearlyFull, needsYou, newSinceLines, reclaimTargets, rootNeed, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
+import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
 
 const NOW = Date.parse('2026-10-30T12:00:00Z');
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -440,5 +440,63 @@ describe('new since the last scan', () => {
     await expect(c.call('changes.new_since', { root_id: roots[0]!.root_id, limit: 3 } as never)).rejects.toMatchObject({ code: 'invalid_request' });
     await expect(c.call('changes.new_since', { root_id: roots[0]!.root_id, baseline_run: null, limit: 51 })).rejects.toMatchObject({ code: 'invalid_request' });
     await expect(c.call('changes.new_since', { root_id: 'rt_nope', baseline_run: null, limit: 3 })).rejects.toMatchObject({ code: 'not_found' });
+  });
+});
+
+describe('the disk on show', () => {
+  const free = (id: string, gib: bigint, over: Partial<Volume> = {}) => volume({ volume_id: id, free_bytes: String(gib * GiB), ...over });
+
+  it('never rounds a disk to full or to empty', () => {
+    expect(percentFull(0.914)).toBe('91%');
+    expect(percentFull(0.9999)).toBe('99%');
+    expect(percentFull(1)).toBe('100%');
+    expect(percentFull(0.0004)).toBe('under 1%');
+    expect(percentFull(0)).toBe('0%');
+    // from the bytes themselves: 64 MiB on 1 TiB, one byte free, and the two real ends
+    const of = (cap: bigint, left: bigint) => percentFull(usedFraction({ capacity_bytes: String(cap), free_bytes: String(left) })!);
+    expect([of(1024n * GiB, 1024n * GiB - (GiB >> 4n)), of(GiB, 1n), of(GiB, 0n), of(GiB, GiB)]).toEqual(['under 1%', '99%', '100%', '0%']);
+  });
+
+  it('says what is known, and says so when it is not', () => {
+    expect(statement({ online: true, used: 0.6 })).toBe(' is 60% full');
+    expect(statement({ online: true, used: null })).toBe(' did not say how full it is');
+    expect(statement({ online: false, used: null })).toBe(' is offline');
+  });
+
+  it('opens on the disk below its low-space limit, then on the fullest one', async () => {
+    const alerts = (await client().call('alerts.list', {})).result;
+    const limits = { ...alerts, settings: { ...alerts.settings, low_space_free_percent: 10, low_space_free_bytes: String(50n * GiB) } };
+    const fuller = free('vo_small', 5n, { capacity_bytes: String(1000n * GiB) }); // 99.5% full, 5 GiB free
+    const low = free('vo_low', 40n);
+    const roomy = free('vo_roomy', 90n);
+    expect(leadVolume([roomy, low], limits)).toBe('vo_low');
+    expect(leadVolume([low, fuller], limits)).toBe('vo_small'); // both are low: the fuller one
+    // 20% full but below the limit goes before 80% full and fine
+    const bigFine = free('vo_fine', 200n, { capacity_bytes: String(1000n * GiB) });
+    const smallLow = free('vo_tight', 40n, { capacity_bytes: String(50n * GiB) });
+    expect(leadVolume([bigFine, smallLow], limits)).toBe('vo_tight');
+    expect(leadVolume([bigFine, smallLow], null)).toBe('vo_fine'); // without the limits only the fill level counts
+  });
+
+  it('does not open on an offline or unread disk while another one is known, and has none without disks', () => {
+    const offline = free('vo_off', 1n, { online: false });
+    const unread = free('vo_unread', 1n, { free_bytes: null });
+    expect(leadVolume([offline, unread, free('vo_ok', 90n)], null)).toBe('vo_ok');
+    expect(leadVolume([offline, unread], null)).toBe('vo_off');
+    expect(leadVolume([], null)).toBeNull();
+  });
+
+  it('leads to at most two pages, and never says there is no granted folder when the folders were not read', () => {
+    const line = (href: string | null) => ({ volumeId: 'vo_a', name: 'A:', text: '', notes: [], href, linkText: '', unknown: false });
+    const texts = (...a: Parameters<typeof nextSteps>) => nextSteps(...a).map((s) => s.text);
+    const plan = {} as ReclaimPlan;
+    expect(nextSteps('vo_a', [root()], new Map([['vo_a', plan]]), [line('#/explorer?node=n1')])).toEqual([
+      { href: '#/reclaim?volume=vo_a', text: 'See what could go' }, { href: '#/explorer?node=n1', text: 'See what is new' },
+    ]);
+    expect(texts('vo_a', [root()], new Map(), [line(null)])).toEqual(['Open Tiers']);
+    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Open Tiers']); // a plan that could not be read leads nowhere
+    expect(texts('vo_a', [], new Map(), [])).toEqual(['Grant a folder']);
+    expect(texts('vo_a', null, new Map(), [])).toEqual(['Open Tiers']); // folders not read: it does not claim there are none
+    expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', plan]]), [line('#/x')])).toEqual(['Open Tiers']);
   });
 });

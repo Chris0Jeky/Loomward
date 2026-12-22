@@ -43,7 +43,16 @@ export function usedFraction(v: Pick<Volume, 'capacity_bytes' | 'free_bytes'>): 
   const cap = parseBytes(v.capacity_bytes);
   const free = parseBytes(v.free_bytes);
   if (cap === null || free === null || cap === 0n || free > cap) return null;
-  return Number(((cap - free) * 10000n) / cap) / 10000;
+  const used = Number(((cap - free) * 10000n) / cap) / 10000;
+  return used || (free < cap ? 0.0001 : 0); // a disk with something on it is never empty
+}
+
+/** "91%" of a disk. Neither end is reached by rounding: only a disk with no free byte reads 100%, only an empty one 0%. */
+export function percentFull(used: number): string {
+  const p = Math.round(used * 100);
+  if (p === 100 && used < 1) return '99%';
+  if (p === 0 && used > 0) return 'under 1%';
+  return `${p}%`;
 }
 
 export interface VolumeRow {
@@ -138,6 +147,31 @@ export function nearlyFull(v: Volume, s: AlertSettings): boolean {
 /** The volumes Today asks reclaim.plan about: nearly full, with an active granted folder (without one the plan is refused). */
 export function reclaimTargets(volumes: Volume[], roots: Root[], alerts: AlertReport): string[] {
   return volumes.filter((v) => nearlyFull(v, alerts.settings) && activeRoots(roots).some((r) => r.volume_id === v.volume_id)).map((v) => v.volume_id);
+}
+
+/** The volume Today opens on: one below its low-space limit first, then the fullest whose fill level is known, then the first listed. */
+export function leadVolume(volumes: Volume[], alerts: AlertReport | null): string | null {
+  const level = (v: Volume): number => {
+    const used = v.online ? usedFraction(v) : null;
+    return used === null ? -1 : used + (alerts && nearlyFull(v, alerts.settings) ? 1 : 0);
+  };
+  return volumes.reduce<Volume | null>((best, v) => (!best || level(v) > level(best) ? v : best), null)?.volume_id ?? null;
+}
+
+/** What the large line says after the volume's name. */
+export function statement(row: Pick<VolumeRow, 'online' | 'used'>): string {
+  if (!row.online) return ' is offline';
+  return row.used === null ? ' did not say how full it is' : ` is ${percentFull(row.used)} full`;
+}
+
+/** Where the open volume leads: at most two, the most useful first. Every one is a page that only reads. */
+export function nextSteps(id: string, roots: Root[] | null, plans: Sources['reclaim'], news: NewSinceLine[]): { href: string; text: string }[] {
+  const out: { href: string; text: string }[] = [];
+  if (plans.get(id)) out.push({ href: `#/reclaim?volume=${encodeURIComponent(id)}`, text: 'See what could go' });
+  const grew = news.find((n) => n.volumeId === id)?.href;
+  if (grew) out.push({ href: grew, text: 'See what is new' });
+  if (!out.length && roots && !activeRoots(roots).some((r) => r.volume_id === id)) out.push({ href: '#/health', text: 'Grant a folder' });
+  return out.length ? out : [{ href: '#/tiers', text: 'Open Tiers' }];
 }
 
 export type Section = 'alerts' | 'roots' | 'jobs' | 'reclaim';
