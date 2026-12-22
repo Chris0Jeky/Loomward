@@ -117,6 +117,66 @@ def run_find(new_page, check) -> None:
         page.context.close()
 
 
+def run_overview(new_page, check) -> None:
+    """All views at once: M or the wordmark, arrows between the tiles, and the way back."""
+    for motion in ('no-preference', 'reduce'):
+        page = new_page(1280, 800, reduced_motion=motion)
+        page.evaluate("""() => { window.moves = 0; const start = document.startViewTransition.bind(document); document.startViewTransition = (f) => { window.moves++; return start(f); }; }""")
+        wall = page.get_by_role('dialog', name='All views')
+        start = page.get_by_role('link', name='Files over 4 GiB', exact=True)
+        start.focus()
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link')).to_have_count(20)
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_have_attribute('aria-current', 'page')
+        page.keyboard.press('Escape')
+        expect(wall).to_have_count(0)
+        expect(start).to_be_focused()
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowDown')
+        expect(wall.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
+        expect(wall).to_have_count(0)
+        page.wait_for_timeout(700)
+        check(page.evaluate("document.querySelectorAll('[style*=view-transition-name]').length") == 0, f'overview ({motion}): nothing is left marked for a movement')
+        moves = page.evaluate('window.moves')
+        check(moves == (4 if motion == 'no-preference' else 0), f'overview ({motion}): {moves} movements for four steps')
+        # the view already on show, by mouse; and M again is the way back
+        page.get_by_role('button', name='Loomward, all views').click()
+        wall.get_by_role('link', name='Duplicates', exact=True).click()
+        expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
+        page.keyboard.press('m')
+        expect(wall).to_have_count(1)
+        page.keyboard.press('m')
+        expect(wall).to_have_count(0)
+        # two presses in a row, faster than the movement
+        page.keyboard.press('m')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(900)
+        check(wall.count() == 0, f'overview ({motion}): Escape right after M is not lost')
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link', name='Duplicates', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Enter')
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('heading', name='Developer clutter', level=1)).to_be_focused()
+        expect(wall).to_have_count(0)
+        page.context.close()
+    for width, height, kw in ((390, 844, {'has_touch': True, 'is_mobile': True}), (320, 256, {})):
+        page = new_page(width, height, **kw)
+        page.get_by_role('button', name='Loomward, all views').click()
+        wall = page.get_by_role('dialog', name='All views')
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        check(wall.evaluate('(d) => d.scrollWidth <= d.clientWidth'), f'1.4.10 all views reflow at {width}px')
+        last = wall.get_by_role('link', name='Updates', exact=True)
+        last.tap() if kw else last.click()
+        expect(page.get_by_role('heading', name='Updates', level=1)).to_be_focused()
+        page.context.close()
+
+
 def run_nav(browser: Browser, base: str, check) -> None:
     """Spine and drawer: mouse, keyboard, touch, phone, high zoom."""
     errors: list[str] = []
@@ -293,4 +353,5 @@ def run_nav(browser: Browser, base: str, check) -> None:
     check(page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).transitionProperty") == 'none' and page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).opacity") == '1', 'reduced motion: the drawer does not slide or fade')
     page.context.close()
     run_find(new_page, check)
+    run_overview(new_page, check)
     check(not errors, f'navigation: no page errors {errors[:2]}')

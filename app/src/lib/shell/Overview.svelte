@@ -27,18 +27,31 @@
     end?.style.removeProperty('view-transition-name');
   }
 
+  // The browser takes its picture of the page before a change happens. What is pressed in that moment counts:
+  // Escape takes an opening back, and a second Enter does not choose twice.
+  let opening = false;
+  let leaving = false;
+
   export function open(): void {
-    if (!dialog || dialog.open) return;
+    if (!dialog || dialog.open || opening) return;
+    opening = true;
     void morph(page(), () => tile(route.name), () => {
+      if (!opening) return;
+      opening = false;
       dialog!.showModal();
       (tile(route.name) ?? dialog!.querySelector<HTMLElement>('a'))?.focus();
     });
   }
   function close(): void {
-    void morph(tile(route.name), page, () => dialog?.close()); // the browser gives the focus back to where it was
+    if (leaving) return;
+    leaving = true;
+    void morph(tile(route.name), page, () => { leaving = false; dialog?.close(); }); // the browser gives the focus back to where it was
   }
   function choose(name: string): void {
+    if (leaving) return;
+    leaving = true;
     void morph(tile(name), page, async () => {
+      leaving = false;
       dialog?.close();
       if (name === route.name) { onstay(); return; }
       const turned = new Promise((done) => window.addEventListener('hashchange', done, { once: true }));
@@ -49,7 +62,8 @@
     });
   }
   function shortcut(e: KeyboardEvent): void {
-    if (singleKeys.of(e) === 'm') { e.preventDefault(); open(); }
+    const m = singleKeys.of(e) === 'm';
+    if (opening && (m || e.key === 'Escape')) { e.preventDefault(); opening = false; } else if (m) { e.preventDefault(); open(); }
   }
   function keys(e: KeyboardEvent): void {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -97,7 +111,7 @@
 
   /* One undyed cloth in three weaves, one for each group: colour is kept for what the engine knows. */
   li {
-    --t: color-mix(in srgb, var(--undyed) 24%, transparent); --u: color-mix(in srgb, var(--undyed) 11%, transparent);
+    --t: color-mix(in srgb, var(--undyed) 36%, transparent); --u: color-mix(in srgb, var(--undyed) 14%, transparent);
     position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 112px; padding: 12px 14px; border-radius: 6px; overflow: hidden; isolation: isolate;
     background: var(--cloth-ink); border: 1px solid var(--line); transition: transform calc(var(--dur) * 1.5) var(--ease), border-color var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
   }
