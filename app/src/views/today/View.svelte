@@ -16,7 +16,7 @@
   import { findHref, PRESETS } from '../../lib/search/find';
   import { leadVolume, linkName, missingSources, moreViews, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
-  const JOBS_LIMIT = 100;
+  const JOBS_LIMIT = 50; // the most jobs.list answers
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
   const REFRESH_MS = 250;
 

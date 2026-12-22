@@ -12,6 +12,14 @@ import { LoomwardError } from '../../lib/transport/client';
  */
 export interface Crumb { id: string; name: string; root?: string }
 
+/** Depth 2 passes the volume level a real catalogue puts between the atlas and its roots; 256 holds the 64 volumes and 64 roots the engine allows. */
+export const STARTS_SLICE = { depth: 2, max_nodes: 256, min_share: 0, basis: 'logical', include_files: false } as const;
+
+/** The folders Explorer can open first: the granted roots, never a volume (`tree.children` lists folders only). */
+export function startsOf(nodes: { node_id: string; name: string; kind: string }[]): Crumb[] {
+  return nodes.filter((n) => n.kind === 'root').map((n) => ({ id: n.node_id, name: n.name }));
+}
+
 type FolderPage = { items: { node_id: string; name: string; kind: 'dir' | 'file' }[]; next_cursor: string | null };
 
 /**

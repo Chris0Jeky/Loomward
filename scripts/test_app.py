@@ -704,6 +704,14 @@ def live_personal_scan(browser, exe: Path) -> None:
         check(snapshot() == before, 'personal: the scan changed no file (contents and modification times are identical)')
         r = live_call(page, token, 'scan.start', {'root_id': 'rt_nope', 'mode': 'full'})
         check(not r['ok'] and r['error']['code'] == 'not_found', f"personal: scan.start for an unknown root is not_found: {r.get('error')}")
+        # A real catalogue puts a volume above the root: Explorer must open the folder, and Today must read every source.
+        page.evaluate("location.hash = '#/explorer'")
+        for child in ('a', 'b'):
+            expect(page.locator('main table').get_by_role('button', name=child, exact=True)).to_be_visible()
+        check('needs a directory node' not in page.locator('main').inner_text(), 'personal: Explorer lists the granted folder first')
+        page.evaluate("location.hash = '#/today'")
+        expect(page.locator('main')).to_contain_text('Last scan')
+        check('Not read' not in page.locator('main').inner_text(), 'personal: Today reads every source it asks for')
         # Personal duplicate reads are open (q-10): the view says what it reads, and the granted folder's pair is confirmed.
         page.evaluate("location.hash = '#/duplicates'")
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_visible()
