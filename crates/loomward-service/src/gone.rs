@@ -226,6 +226,9 @@ impl Inner {
     ) -> Result<Out, ErrorBody> {
         let revs = self.revisions()?;
         let mut reader = self.read_reader(work)?;
+        // What was compared, what is looked for and what is listed are of one moment: a scan or a comparison that
+        // writes meanwhile must not vouch with facts newer than the claims. A change on the disk is seen by the look.
+        reader.hold().map_err(crate::catalog_error)?;
         let mut dirs = Vec::new();
         for id in request.node_ids.iter() {
             let NodeKey::Dir(dir) = self.node(id, &mut reader)? else {

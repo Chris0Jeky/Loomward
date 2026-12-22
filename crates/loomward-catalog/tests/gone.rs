@@ -329,3 +329,40 @@ fn an_ended_grant_vouches_for_nothing_and_cannot_be_chosen() {
     let ended = f.catalog.reader().unwrap().gone(&[f.dir(b)], 10);
     assert!(matches!(ended, Err(Error::NotFound)));
 }
+
+#[test]
+fn a_held_reader_answers_from_one_moment() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("a", 1, 100)], "complete");
+    let (_, b) = f.scan(2, "v", vec![file("b", 2, 100)], "complete");
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(0))]);
+    let mut reader = f.catalog.reader().unwrap();
+    reader.hold().unwrap();
+    let claim = reader.gone(&[f.dir(a)], 10).unwrap().claims.remove(0);
+    // The copy is written to, read again by a scan, and a new file appears beside the original.
+    let mut changed = file("b", 2, 100);
+    (changed.modified_ft, changed.changed_ft) = (Some(20), Some(30));
+    f.scan(2, "v", vec![changed], "complete");
+    f.scan(
+        1,
+        "v",
+        vec![file("a", 1, 100), file("new", 3, 7)],
+        "complete",
+    );
+    // What the claim is checked against is what was compared, not what is there since.
+    let vouches = &reader.compare_files(&claim.copies).unwrap()[0];
+    assert_eq!(
+        (vouches.candidate.modified, vouches.candidate.changed),
+        (Some(2), Some(3))
+    );
+    let listed = reader.listed_below(&[f.dir(a)]).unwrap();
+    assert!(
+        !listed[0].names.contains_key("new"),
+        "a file no tally holds is not known"
+    );
+    assert_eq!(
+        places(&f.gone(&[a]), 0),
+        [1, 0, 1, 0],
+        "a later question sees it"
+    );
+}
