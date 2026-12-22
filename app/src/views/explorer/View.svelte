@@ -371,7 +371,11 @@
     searching = false;
     scopedSearchOpen = false;
     query = '';
-    void show();
+    // The row that was pressed goes away with its listing: the place to go on from is the folder that opened.
+    const from = document.activeElement;
+    const shown = show();
+    const mine = gen;
+    void shown.then(() => restoreLocationFocus(from instanceof HTMLElement && from.matches('button.crumb') ? from : null, mine));
   }
 
   /** True when this request completed and its view is still the newest one. */
@@ -404,6 +408,7 @@
         total = null;
         next = null;
         if (recovery) {
+          notice = '';
           gone = { lost: recovery.lost, now: null };
           await restoreLocationFocus(recovery.focus, mine);
         }
@@ -678,7 +683,7 @@
   {#if error}
     <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={reload}>Try again</button></p>
   {/if}
-  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{:else}{notice}{/if}</p>
+  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{/if}{notice ? (gone ? ` ${notice}` : notice) : ''}</p>
 
   <div class="bar" role="group" aria-label="Selected rows">
     <CopyTo items={selected} />

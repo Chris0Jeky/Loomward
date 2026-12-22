@@ -773,7 +773,11 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     expect(left_out).to_contain_text('excluded')
     ok(left_out.locator('td.num').all_inner_texts() == ['not counted'] * 3, f"an excluded folder's sizes and file count read not counted, never 0: {left_out.locator('td.num').all_inner_texts()}")
     # opened, it lists nothing, and that does not show it to be empty either; a folder that was fully read says no more than that
-    left_out.get_by_role('button', name='left-out', exact=True).click()
+    left_out.get_by_role('button', name='left-out', exact=True).focus()
+    page.keyboard.press('Enter')
+    here = page.locator('button.crumb[aria-current="location"]')
+    expect(here).to_have_text('left-out')
+    expect(here).to_be_focused()
     expect(page.locator('#explorer-notice')).to_have_text('The coverage of this folder is excluded, so it may not be empty.')  # the region that is read out
     expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
     ok(engine.left_out_asked == ['7'], f'the coverage is asked for once, of the generation that was listed: {engine.left_out_asked}')
