@@ -2,7 +2,7 @@
   // The text equivalent of the canvas: the open node's children as a list, every one reachable by
   // keyboard (open or inspect), with the same honest notes (denied, unmeasured, unknown allocation,
   // not in this slice). Names go through VisibleName, so hidden characters show as badges.
-  import { formatBytes, parseBytes } from '../../lib/format/bytes';
+  import { entryBytes, formatBytes, parseBytes } from '../../lib/format/bytes';
   import { formatCount } from '../../lib/format/time';
   import { escapedName } from '../../lib/format/names';
   import { deniedBelow, deniedBelowText, isDenied, kindLabel, sizeUnknown, threadNotes } from './shared.svelte';
@@ -20,7 +20,7 @@
   function sizeText(n: SliceNode, allocated: boolean): string {
     if (sizeUnknown(n, allocated)) return 'unknown';
     if (allocated && n.size_unknown_files > 0) return `at least ${formatBytes(n.size_bytes)}`;
-    return formatBytes(n.size_bytes);
+    return entryBytes(n, n.size_bytes);
   }
 
   const rows = $derived.by(() => {

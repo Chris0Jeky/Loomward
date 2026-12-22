@@ -74,6 +74,7 @@ class FakeEngine:
 
     def __init__(self) -> None:
         self.fail_children = False
+        self.left_out = False  # the first listed entry is an excluded folder, which carries 0 for "nothing counted"
         self.stale_once = False
         self.nested = False  # tree.children lists one sub-folder (nd_dir_N+1, down to nd_dir_3) beside a file
         self.node_prefix = ''  # a rebuild reissues IDs without changing folder names
@@ -279,7 +280,10 @@ class FakeEngine:
                 self.stale_once = False
                 return ('stale_generation', 'fake engine: the folder changed under the cursor')
             end = min(start + p['limit'], 120)
-            return {'anchor': p['node_id'], 'generation': '7', 'items': [row(f'item-{i:03d}.txt', i) for i in range(start, end)], 'next_cursor': f'c_{end}' if end < 120 else None, 'total': 120, 'budget_hit': False}
+            items = [row(f'item-{i:03d}.txt', i) for i in range(start, end)]
+            if self.left_out and start == 0:
+                items[0].update({'kind': 'dir', 'name': 'left-out', 'extension': None, 'ext_family': None, 'logical_bytes': '0', 'allocated_bytes': '0', 'files': 0, 'dirs': 0, 'coverage': 'excluded'})
+            return {'anchor': p['node_id'], 'generation': '7', 'items': items, 'next_cursor': f'c_{end}' if end < 120 else None, 'total': 120, 'budget_hit': False}
         if cmd == 'tiers.model':
             tier = {'tier': 1, 'basis': 'device_hint', 'declared_tier': None, 'hint_tier': 1, 'note': 'hint'}
             return {'volumes': self.tier_volumes if self.tier_volumes is not None else [{'volume_id': 'vo_x', 'display_name': 'X:', 'tier': tier, 'online': True, 'writable': True, 'capacity_bytes': '1000000000000', 'free_bytes': '90000000000', 'reserve_bytes': '1', 'free_fraction': 0.09, 'pressure': 'pressure', 'source_eligible': True}],
@@ -752,6 +756,16 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     expect(page.get_by_text('item-000.txt')).to_be_visible()
     expect(page.get_by_role('alert').filter(has_text='refresh failed')).to_have_count(0)
     print('PASS the next successful refresh brings the rows back and clears the error')
+
+    # an excluded folder was not counted, which is not the same as empty (invariant 4)
+    engine.left_out = True
+    engine.invalidate()
+    left_out = rows(page).filter(has_text='left-out')
+    expect(left_out).to_contain_text('excluded')
+    ok(left_out.locator('td.num').all_inner_texts() == ['not counted'] * 3, f"an excluded folder's sizes and file count read not counted, never 0: {left_out.locator('td.num').all_inner_texts()}")
+    engine.left_out = False
+    engine.invalidate()
+    expect(left_out).to_have_count(0)
 
 
 def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:

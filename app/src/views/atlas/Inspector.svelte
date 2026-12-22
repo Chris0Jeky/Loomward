@@ -1,7 +1,7 @@
 <script lang="ts">
   // Evidence for one node: sizes, counts and the three threads, with every unknown named.
   // Copy opens a separate preview; selecting a region never grants an effect.
-  import { formatBytes } from '../../lib/format/bytes';
+  import { entryBytes, uncounted } from '../../lib/format/bytes';
   import { formatCount, formatTime } from '../../lib/format/time';
   import type { Basis, MeaningThread } from '../../lib/contracts.gen';
   import type { NodeInfo, Palette } from '../../../viz/types.js';
@@ -45,6 +45,8 @@
   const allocated = $derived(src ? src.allocated_bytes ?? (basis === 'allocated' ? src.size_bytes : null) : null);
   // The engine never established totals for this node: no count to call a lower bound.
   const untotalled = $derived(!!src && (src.files === null || src.dirs === null));
+  // Left out by rule: its zeros mean that nothing was counted.
+  const excluded = $derived(!!src && uncounted(src) && !src.files && !src.dirs);
   const denied = $derived(src?.coverage === 'denied' || src?.threads.permission.state === 'denied');
   const unknowns = $derived.by(() => {
     const out: string[] = [];
@@ -54,6 +56,7 @@
     if (src?.kind === 'other') out.push(`${formatCount(src.folded_count)} items folded by the engine into one node.`);
     if (denied) out.push('Access denied: contents, file count and size below here are unknown, not zero.');
     else if (src && untotalled) out.push(`Coverage is ${human(src.coverage)} and nothing was counted here: size and contents are unknown, not zero.`);
+    else if (excluded) out.push('Excluded: nothing here was counted. That does not mean it is empty.');
     else if (src && src.coverage !== 'complete') out.push(`Coverage is ${human(src.coverage)}: counts are at least these.`);
     if (z.denied) out.push(`${z.denied} folder${z.denied > 1 ? 's' : ''} below here denied access: no area, no count.`);
     if (z.unmeasured) out.push(`${z.unmeasured} item${z.unmeasured > 1 ? 's' : ''} below here unmeasured.`);
@@ -83,10 +86,10 @@
       {#if ['file', 'dir', 'root'].includes(src.kind) && status === 'Selected'}<CopyTo items={[{ node_id: src.node_id, name: src.name }]} />{/if}
       <dl class="facts">
         <div><dt>Kind</dt><dd>{src.kind}{#if src.ext_family} · {src.ext_family}{/if}</dd></div>
-        <div><dt>Logical</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: src.logical_bytes }, false)}<span class="unknown">unknown</span>{:else}{formatBytes(src.logical_bytes)}{/if}</dd></div>
-        <div><dt>Allocated</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: allocated ?? '' }, true)}<span class="unknown">unknown</span>{:else}{src.size_unknown_files > 0 ? 'at least ' : ''}{formatBytes(allocated)}{/if}</dd></div>
+        <div><dt>Logical</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: src.logical_bytes }, false)}<span class="unknown">unknown</span>{:else}{entryBytes(src, src.logical_bytes)}{/if}</dd></div>
+        <div><dt>Allocated</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: allocated ?? '' }, true)}<span class="unknown">unknown</span>{:else}{src.size_unknown_files > 0 ? 'at least ' : ''}{entryBytes(src, allocated)}{/if}</dd></div>
         {#if src.kind !== 'file'}
-          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">access denied: unknown</span>{:else if untotalled}<span class="unknown">unknown</span>{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
+          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">access denied: unknown</span>{:else if untotalled}<span class="unknown">unknown</span>{:else if excluded}not counted{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
         {/if}
         <div><dt>Modified</dt><dd>{formatTime(src.modified_at)}</dd></div>
       </dl>
