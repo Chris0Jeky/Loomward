@@ -729,7 +729,7 @@ export interface CompareStatus {
   refused: CompareTally;
   /** Shares its size and was not compared yet, or changed since it was. */
   waiting: CompareTally;
-  /** Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity. */
+  /** Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity. Or every other file of its size is one of these. */
   left_out: CompareTally;
   empty_files: Count;
   refusals: CompareRefusal[];
