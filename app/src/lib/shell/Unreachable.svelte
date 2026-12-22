@@ -27,7 +27,7 @@
     <ol>
       <li>Is the engine running? Open the address it printed when it started. It ends in <code>#token=</code> and a key. The key lets a browser in, so keep it to yourself. Every start prints a new one.</li>
       <li>
-        If it is not running, start it from the Loomward folder and leave that window open. This starts a practice session, with none of your folders in it:
+        If it is not running, start it from the Loomward folder and leave that window open. It serves the built app, so run <code>npm --prefix app run build</code> once before. This starts a practice session, with none of your folders in it:
         <span class="cmd"><code>{START}</code> <button type="button" class="btn" onclick={copy}>Copy command</button></span>
         <span class="muted" role="status">{copied}</span>
       </li>

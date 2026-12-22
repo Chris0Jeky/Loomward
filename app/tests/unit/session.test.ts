@@ -72,6 +72,21 @@ describe('session stream state', () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 
+  it('opens a new event stream when asked to try again, never resting on one that may be down', async () => {
+    const stop = vi.fn();
+    const fresh = vi.fn();
+    const subscribe = vi.fn(() => fresh);
+    internals.client = { call: () => Promise.resolve({ result: { dataset_class: 'synthetic' } }) };
+    internals.transport = { subscribe };
+    internals.stopStream = stop;
+    session.state = 'unavailable';
+    session.retry();
+    expect(stop).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(subscribe).toHaveBeenCalledTimes(1));
+    expect(session.state).toBe('connected');
+    expect(internals.stopStream).toBe(fresh);
+  });
+
   it('keeps the terminal failure when the in-flight hello then rejects', async () => {
     let fail!: (e: unknown) => void;
     internals.client = { call: () => new Promise((_, rej) => (fail = rej)) };

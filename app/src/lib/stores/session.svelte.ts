@@ -60,7 +60,12 @@ class Session {
   }
   /** Try now instead of at the next planned moment. A failure plans the next one as usual. */
   retry(): void {
-    if (this.state === 'unavailable') void this.connect();
+    if (this.state !== 'unavailable' || !this.client || this.streamFailed) return;
+    // As on a first load: the call first, then a new event stream. The old stream may be waiting for its next attempt,
+    // and answered calls alone would then read as connected while nothing live arrives.
+    this.stopStream?.();
+    this.stopStream = null;
+    void this.connect();
   }
 
   async start(): Promise<void> {

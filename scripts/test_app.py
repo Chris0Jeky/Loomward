@@ -1499,6 +1499,7 @@ def main() -> None:
         # All views stand over the page; when the engine goes away they leave, so the message is seen, and cannot come back over it.
         page.keyboard.press('m')
         expect(page.get_by_role('dialog', name='All views')).to_be_visible()
+        before_outage = len(errors)
         engine.down = True
         expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset unknown')
@@ -1514,7 +1515,11 @@ def main() -> None:
         engine.down = False
         page.keyboard.press('Enter')
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
-        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
+        # The browser logs every attempt the stopped engine refused. Those lines, and only those, are expected.
+        other = [e for e in errors[before_outage:] if not ('503' in e and '/api/v3/' in e)]
+        check(not other, f'the outage logs nothing but refused attempts: {other[:3]}')
+        del errors[before_outage:]
         print('PASS drop to unavailable and recover')
         # the reconnect resumes with the full frame id `<epoch>.<seq>`; a bare seq makes the real service answer epoch_changed
         check_resume(page)

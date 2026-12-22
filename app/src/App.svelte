@@ -43,6 +43,13 @@
     if (!was || !name || was === name) return;
     void tick().then(land);
   });
+  // The engine is back: whoever was on the way back to it (Unreachable.svelte) lands on the view, not on a button that is gone.
+  let wasConnected = session.state === 'connected';
+  $effect.pre(() => {
+    const connected = session.state === 'connected';
+    if (connected && !wasConnected && main?.contains(document.activeElement)) void tick().then(land);
+    wasConnected = connected;
+  });
   // The new view starts at its top, whatever the last one was scrolled to. Where the chrome above it would fill the
   // screen (high zoom), its own top is the start. The focus itself must not scroll.
   function land(): void {
