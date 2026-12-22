@@ -1,36 +1,47 @@
 <script lang="ts">
-  import { flushSync } from 'svelte';
+  import { flushSync, tick } from 'svelte';
   import { route } from '../stores/route.svelte';
   import { session } from '../stores/session.svelte';
-  import { navGroups } from '../../views';
+  import { singleKeys } from '../stores/keys.svelte';
+  import { navGroups, views } from '../../views';
   import { Drawer, step } from './drawer.svelte';
+  import { Finder } from './finder.svelte';
+  import FindViews from './FindViews.svelte';
   import type { GroupId } from './groups';
 
   // `onstay`: the chosen link is the view already on show, so no route change will move the focus.
   let { onstay }: { onstay: () => void } = $props();
 
-  const drawer = new Drawer<GroupId>();
+  // Beside the three groups' drawers there is one that shows every view at once and finds one by typing.
+  type Panel = GroupId | 'find';
+  const drawer = new Drawer<Panel>();
+  const finder = new Finder(views);
+  let before: HTMLElement | null = null; // where Ctrl K was pressed: Escape goes back there
   let nav = $state<HTMLElement>();
   const here = $derived(navGroups.find((g) => g.views.some((v) => v.name === route.name))?.id);
 
   $effect(() => { void route.name; drawer.close(); });
+  $effect(() => { if (drawer.open !== 'find') finder.clear(); });
 
   const buttons = () => [...(nav?.querySelectorAll<HTMLElement>('.group-btn') ?? [])];
   /** Someone is on a link: a passing mouse must not take the drawer away from under the focus. */
   const inDrawer = () => !!document.activeElement?.closest('.drawer');
   const links = (id: string) => [...(nav?.querySelectorAll<HTMLElement>(`#drawer-${id} a`) ?? [])];
-  function enter(id: GroupId): void {
+  function enter(id: Panel): void {
+    if (id !== 'find') before = null; // only Escape from the finder goes back to where Ctrl K was pressed
     flushSync(() => drawer.show(id)); // hidden links take no focus; the next key must already land in the drawer
+    if (id === 'find') { nav?.querySelector<HTMLInputElement>('#find-q')?.select(); return; }
     const all = links(id);
     (all.find((a) => a.hasAttribute('aria-current')) ?? all[0])?.focus();
   }
   function keys(e: KeyboardEvent): void {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const at = document.activeElement as HTMLElement;
+    if (at.closest('#drawer-find')) return; // the field has its own keys
     const list = drawer.open && at.closest('.drawer') ? links(drawer.open) : buttons();
     const next = step(e.key, list.indexOf(at), list.length);
     if (next !== null) { e.preventDefault(); list[next]!.focus(); return; }
-    const own = at.dataset.group as GroupId | undefined;
+    const own = at.dataset.group as Panel | undefined;
     if (e.key === 'ArrowRight' && own) { e.preventDefault(); enter(own); }
     if (e.key === 'ArrowLeft' && !own && drawer.open) { e.preventDefault(); back(); }
   }
@@ -38,11 +49,40 @@
     const id = drawer.open;
     const inside = inDrawer();
     drawer.close();
-    if (inside) buttons().find((b) => b.dataset.group === id)?.focus();
+    const from = id === 'find' && before?.isConnected ? before : null;
+    before = null;
+    if (!inside) return;
+    const group = navGroups.find((g) => from?.closest(`#drawer-${g.id}`))?.id;
+    if (group) flushSync(() => drawer.show(group)); // Ctrl K was pressed on a link of this drawer
+    (from ?? buttons().find((b) => b.dataset.group === id))?.focus();
+  }
+  function press(id: Panel): void {
+    before = null;
+    drawer.press(id);
+    if (id === 'find' && drawer.open === 'find') enter('find');
+  }
+  /** What was found. A view already on show, or a new search inside Explorer, changes no route, so the focus is moved here. */
+  function go(href: string): void {
+    const same = href.slice(2).split('?')[0] === route.name;
+    drawer.close();
+    location.hash = href;
+    if (same) void tick().then(onstay);
+  }
+  function shortcuts(e: KeyboardEvent): void {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      e.preventDefault();
+      const at = document.activeElement;
+      if (!at?.closest('#drawer-find')) before = at instanceof HTMLElement && at !== document.body ? at : null;
+      enter('find');
+      return;
+    }
+    const group = navGroups[['1', '2', '3'].indexOf(singleKeys.of(e) ?? '')];
+    if (group) { e.preventDefault(); enter(group.id); }
   }
 </script>
 
-<svelte:window
+<svelte:window onkeydown={shortcuts}
   onkeydowncapture={(e) => { if (e.key === 'Escape' && drawer.open) { e.stopPropagation(); back(); } }}
   onpointerdown={(e) => { if (drawer.open && !nav?.contains(e.target as Node)) drawer.close(); }} />
 
@@ -55,9 +95,9 @@
   <ul class="groups">
     {#each navGroups as g (g.id)}
       <li>
-        <button type="button" class="group-btn" data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
+        <button type="button" class="group-btn" class:lit={g.views.some((v) => finder.hits.has(v.name))} data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
           aria-current={here === g.id ? 'true' : undefined}
-          onclick={() => drawer.press(g.id)} onpointerenter={(e) => { if (!inDrawer()) drawer.rest(g.id, e.pointerType); }}>
+          onclick={() => press(g.id)} onpointerenter={(e) => { if (!inDrawer()) drawer.rest(g.id, e.pointerType); }}>
           <svg viewBox="0 0 30 30" aria-hidden="true">
             {#if g.id === 'workspace'}<path d="M4 8h22M4 15h22M4 22h22" /><path class="soft" d="M9 5v6M21 5v6M15 12v6M9 19v6M21 19v6" />
             {:else if g.id === 'decisions'}<path d="M15 26V15M15 15C15 9 7 11 6 4M15 15c0-6 8-4 9-11" /><circle cx="15" cy="15" r="2.4" />
@@ -73,7 +113,7 @@
             {#each g.views as v (v.name)}
               <li>
                 <a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined} aria-describedby={`hint-${v.name}`}
-                  onclick={() => { if (route.name === v.name) { drawer.close(); onstay(); } }}>{v.title}</a>
+                  onclick={() => { if (route.name === v.name) { drawer.close(); void tick().then(onstay); } }}>{v.title}</a>
                 <span id={`hint-${v.name}`}>{v.hint}</span>
               </li>
             {/each}
@@ -81,6 +121,15 @@
         </div>
       </li>
     {/each}
+    <li>
+      <button type="button" class="group-btn" data-group="find" aria-expanded={drawer.open === 'find'} aria-controls="drawer-find" aria-keyshortcuts="Control+K" title="Ctrl K"
+        onclick={() => press('find')} onpointerenter={(e) => { if (!inDrawer()) drawer.rest('find', e.pointerType); }}>
+        <svg viewBox="0 0 30 30" aria-hidden="true"><circle class="ring" cx="13" cy="13" r="8" /><path d="M19 19l7 7" /></svg>
+        Find
+      </button>
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <div class="drawer" id="drawer-find" class:open={drawer.open === 'find'} inert={drawer.open !== 'find'} onpointerenter={() => drawer.hold()} onfocusin={() => drawer.keep()}><FindViews {finder} ongo={go} /></div>
+    </li>
   </ul>
   <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>{session.datasetClass ?? 'unknown'} data</span> <span class="safe">Changes nothing</span></p>
 </nav>
@@ -103,10 +152,12 @@
   .group-btn:focus-visible { outline-offset: -3px; }
   svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; transition: transform calc(var(--dur) * 2) var(--ease); }
   svg circle { fill: currentColor; }
+  svg .ring { fill: none; }
   .soft { opacity: 0.45; }
   .thick { stroke-width: 3; }
-  .group-btn:hover, .group-btn[aria-expanded='true'], .group-btn[aria-current] { color: var(--text); }
+  .group-btn:hover, .group-btn[aria-expanded='true'], .group-btn[aria-current], .group-btn.lit { color: var(--text); }
   .group-btn:hover svg, .group-btn[aria-expanded='true'] svg { transform: scale(1.14); }
+  .group-btn.lit svg { color: var(--accent); filter: drop-shadow(0 0 9px color-mix(in srgb, var(--accent) 60%, transparent)); }
   .group-btn:active svg { transform: scale(0.94); }
   .group-btn[aria-current]::before {
     content: ''; position: absolute; inset: 14px auto 14px 0; width: 3px; border-radius: 0 3px 3px 0;
@@ -142,20 +193,20 @@
     .rail { inset: auto 0 0; width: auto; padding: 0 6px env(safe-area-inset-bottom); }
     .rail::before { border-right: 0; border-top: 1px solid var(--edge); }
     .mark, .foot { display: none; }
-    .groups { grid-template-columns: repeat(3, 1fr); gap: 0; }
+    .groups { grid-template-columns: repeat(4, 1fr); gap: 0; }
     .group-btn { padding: 10px 4px 9px; gap: 3px; }
     svg { width: 24px; height: 24px; }
     .group-btn[aria-current]::before { inset: 0 30% auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
-    .drawer { inset: auto 0 0; width: auto; max-height: calc(100vh - 48px); padding: 22px 10px calc(var(--bar) + 12px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--edge); border-radius: 18px 18px 0 0; transform: translateY(24px); }
+    .drawer { inset: auto 0 0; width: auto; max-height: calc(100vh - 48px); padding: 22px 10px calc(var(--bar) + 12px + env(safe-area-inset-bottom)); scroll-padding-bottom: calc(var(--bar) + 12px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--edge); border-radius: 18px 18px 0 0; transform: translateY(24px); }
   }
   /* A phone's width with little height (400% zoom): nothing is pinned; the bar sits in the page and its drawer opens in line. */
   @media (max-width: 760px) and (max-height: 500px) {
     .rail { position: relative; }
     .groups { align-items: start; }
-    .drawer { position: relative; z-index: 3; inset: auto; display: none; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; border-radius: 0; box-shadow: none; }
+    .drawer { position: relative; z-index: 3; inset: auto; display: none; overflow: visible; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; scroll-padding-bottom: 0; border-radius: 0; box-shadow: none; }
     .drawer.open { display: block; }
     .groups, .groups > li { display: contents; }
-    .rail { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .rail { display: grid; grid-template-columns: repeat(4, 1fr); }
     .group-btn { order: 0; }
     .drawer { order: 1; }
   }
