@@ -1473,7 +1473,7 @@ def main() -> None:
         page.keyboard.press('Enter')
         expect(page.get_by_text('Copied.', exact=True)).to_be_visible()
         clip = page.evaluate('navigator.clipboard.readText()')
-        check(clip == 'cargo run -p loomward-http --bin loomward-serve -- --state-dir .loomward/dev-state --dataset synthetic --static app/dist', f'the copied command starts a practice session: {clip}')
+        check(clip == 'cargo run -p loomward-http --bin loomward-serve -- --state-dir .loomward/dev-state --dataset synthetic --static app/dist', 'the copied command starts a practice session, and holds no key')  # the text itself stays out of the log: it could be what somebody copied before
         check(page.get_by_role('button', name='Try again now').count() == 0, 'a page with no session address offers no retry that could not work')
         expect(page.get_by_role('link', name='Open the app with invented data')).to_have_attribute('href', '?transport=mock#/today')
         shot('unavailable.png')
