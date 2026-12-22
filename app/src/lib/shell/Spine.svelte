@@ -119,7 +119,7 @@
     <li>
       <button type="button" class="group-btn" data-group="find" aria-expanded={drawer.open === 'find'} aria-controls="drawer-find" aria-keyshortcuts="Control+K" title="Ctrl K"
         onclick={() => press('find')} onpointerenter={(e) => { if (!inDrawer()) drawer.rest('find', e.pointerType); }}>
-        <svg viewBox="0 0 30 30" aria-hidden="true"><circle class="ring" cx="13" cy="13" r="8" /><path d="M19 19l7 7M9 13h8" /></svg>
+        <svg viewBox="0 0 30 30" aria-hidden="true"><circle class="ring" cx="13" cy="13" r="8" /><path d="M19 19l7 7" /></svg>
         Find
       </button>
       <!-- svelte-ignore a11y_no_static_element_interactions -->

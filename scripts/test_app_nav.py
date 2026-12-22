@@ -34,7 +34,7 @@ def run_find(new_page, check) -> None:
     expect(nav.get_by_role('option')).to_have_count(20)
     page.keyboard.type('re')
     check(chosen() == 'Reclaim', f'find: the best match is chosen ({chosen()})')
-    check(lit() == 'workspace decisions system', f'find: the groups that hold a match light up ({lit()})')
+    check(lit() == 'workspace decisions', f'find: only the groups that hold a match light up ({lit()})')
     page.keyboard.type('c')
     expect(said).to_contain_text('Enter opens Reclaim.')
     check(page.locator('#find-reclaim mark').text_content() == 'Rec', 'find: the letters that match are lit')
