@@ -1477,10 +1477,16 @@ def main() -> None:
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
         print('PASS a reload of the tab keeps the session without the fragment')
 
+        # All views stand over the page; when the engine goes away they leave, so the message is seen, and cannot come back over it.
+        page.keyboard.press('m')
+        expect(page.get_by_role('dialog', name='All views')).to_be_visible()
         engine.down = True
         expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset unknown')
         check(page.locator('main h1', has_text='Today').count() == 0, 'the view is gone while the engine is down')
+        page.keyboard.press('m')
+        page.wait_for_timeout(300)
+        check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
         engine.down = False
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()

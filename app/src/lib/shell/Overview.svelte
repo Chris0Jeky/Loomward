@@ -7,7 +7,8 @@
   import { nearest } from './nearest';
 
   // `page` is the view on show: it shrinks into its tile, and the chosen tile grows into it. `onstay`: no route change will move the focus.
-  let { page, onstay }: { page: () => HTMLElement | undefined; onstay: () => void } = $props();
+  // `onopen`: a navigation drawer folds away first and gives its focus to something that stays.
+  let { page, onstay, onopen }: { page: () => HTMLElement | undefined; onstay: () => void; onopen: () => void } = $props();
   let dialog = $state<HTMLDialogElement>();
   const tile = (name: string) => dialog?.querySelector<HTMLElement>(`[data-view="${CSS.escape(name)}"]`) ?? null;
 
@@ -42,11 +43,9 @@
   let leaving = false;
 
   export function open(): void {
-    if (!dialog || dialog.open || opening) return;
+    if (!dialog || dialog.open || opening || session.state !== 'connected') return; // it would cover the message
     opening = true;
-    // A navigation drawer closes behind the dialog, so the way back from one of its links is its group's button.
-    const drawer = document.activeElement?.closest('.drawer');
-    if (drawer) document.querySelector<HTMLElement>(`[aria-controls="${drawer.id}"]`)?.focus();
+    onopen();
     void morph(page(), () => tile(route.name), () => {
       if (!opening) return;
       opening = false;

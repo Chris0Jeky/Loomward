@@ -56,6 +56,8 @@
     if (group) flushSync(() => drawer.show(group)); // Ctrl K was pressed on a link of this drawer
     (from ?? buttons().find((b) => b.dataset.group === id))?.focus();
   }
+  /** Close whatever is open, with the focus on something that stays. */
+  export function fold(): void { while (drawer.open) back(); }
   function press(id: Panel): void {
     before = null;
     drawer.press(id);
