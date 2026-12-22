@@ -220,7 +220,8 @@ fn settle(
             }
         }
     }
-    let read: Vec<usize> = first.into_values().collect();
+    let mut read: Vec<usize> = first.into_values().collect();
+    read.sort_unstable(); // the answer never depends on the numbers files have on the disk
     if let Some(Some(size)) = size {
         done.classes = same_size::partition(&read, size, lanes, meter, &mut done.skipped)?;
     }
