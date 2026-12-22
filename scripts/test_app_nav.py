@@ -4,6 +4,11 @@ import re
 from playwright.sync_api import Browser, Page, expect
 
 
+def restyle(page: Page, css: str) -> None:
+    """Add a rule to the page. A <style> tag would be refused by the served build's style-src 'self'."""
+    page.evaluate('(css) => { const s = new CSSStyleSheet(); s.replaceSync(css); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }', css)
+
+
 def open_view(page: Page, title: str) -> None:
     """Open a view the way a person does: its group's button (unless that drawer is open), then its link."""
     link = page.locator('nav[aria-label="Views"] .drawer a').filter(has_text=re.compile(f'^{re.escape(title)}$'))
@@ -105,7 +110,7 @@ def run_find(new_page, check) -> None:
     for width, height in ((320, 256), (1280, 400)):
         page = new_page(width, height)
         page.keyboard.press('Control+k')
-        page.add_style_tag(content='.said { font-size: 1.3rem !important }')  # a status line that wraps leaves less room
+        restyle(page, '.said { font-size: 1.3rem !important }')  # a status line that wraps leaves less room
         for text, key in (('', 'ArrowUp'), ('zzz', ''), ('up', ''), ('e', 'ArrowDown'), ('e', 'ArrowUp')):
             page.locator('#find-q').fill(text)
             if key:
@@ -114,6 +119,95 @@ def run_find(new_page, check) -> None:
             seen = page.evaluate('''() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(), f = r('#drawer-find .ask'), o = r('[role="option"][aria-selected="true"]');
                 return !!o && f.top >= 0 && f.bottom <= innerHeight && o.top >= f.bottom - 1 && o.bottom <= innerHeight + 1; }''')
             check(seen, f'2.4.11 find at {width}x{height}: the field and the chosen row are both on screen ({text or key})')
+        page.context.close()
+
+
+def run_overview(new_page, check) -> None:
+    """All views at once: M or the wordmark, arrows between the tiles, and the way back."""
+    for motion in ('no-preference', 'reduce'):
+        page = new_page(1280, 800, reduced_motion=motion)
+        page.evaluate("""() => { window.moves = 0; const start = document.startViewTransition.bind(document); document.startViewTransition = (f) => { window.moves++; return start(f); }; }""")
+        wall = page.get_by_role('dialog', name='All views')
+        start = page.get_by_role('link', name='Files over 4 GiB', exact=True)
+        start.focus()
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link')).to_have_count(20)
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_have_attribute('aria-current', 'page')
+        page.keyboard.press('Escape')
+        expect(wall).to_have_count(0)
+        expect(start).to_be_focused()
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowDown')
+        expect(wall.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
+        expect(wall).to_have_count(0)
+        page.wait_for_timeout(700)
+        check(page.evaluate("document.querySelectorAll('[style*=view-transition-name]').length") == 0, f'overview ({motion}): nothing is left marked for a movement')
+        moves = page.evaluate('window.moves')
+        check(moves == (4 if motion == 'no-preference' else 0), f'overview ({motion}): {moves} movements for four steps')
+        # the view already on show, by mouse; and M again is the way back
+        page.get_by_role('button', name='Loomward, all views').click()
+        wall.get_by_role('link', name='Duplicates', exact=True).click()
+        expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
+        page.keyboard.press('m')
+        expect(wall).to_have_count(1)
+        page.keyboard.press('m')
+        expect(wall).to_have_count(0)
+        # two presses in a row, faster than the movement
+        page.keyboard.press('m')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(900)
+        check(wall.count() == 0, f'overview ({motion}): Escape right after M is not lost')
+        # Escape while the page still shrinks: the way back is a movement of its own, from the tile
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link', name='Duplicates', exact=True)).to_be_focused()
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(120)
+        stage = page.evaluate("document.getAnimations().filter((a) => a.effect.pseudoElement === '::view-transition-group(stage)').length")
+        check((stage > 0) == (motion == 'no-preference'), f'overview ({motion}): a way back that cuts the way in short still moves the page ({stage})')
+        expect(wall).to_have_count(0)
+        page.wait_for_timeout(700)
+        # Escape right after M on a link of a drawer takes the opening back, not only the drawer
+        page.keyboard.press('2')
+        page.keyboard.press('m')
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(700)
+        if wall.count():  # without motion the dialog was already there, and Escape closed it
+            check(False, f'overview ({motion}): Escape right after M on a drawer link is lost')
+        expect(page.get_by_role('navigation', name='Views').get_by_role('link')).to_have_count(0)
+        # from a link of a drawer, which closes behind the dialog, Escape goes to the drawer's button
+        page.keyboard.press('2')
+        page.keyboard.press('m')
+        expect(wall).to_have_count(1)
+        page.wait_for_timeout(700)
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('navigation', name='Views').get_by_role('button', name='Decisions', exact=True)).to_be_focused()
+        page.wait_for_timeout(700)
+        page.keyboard.press('m')
+        expect(wall.get_by_role('link', name='Duplicates', exact=True)).to_be_focused()
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Enter')
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('heading', name='Developer clutter', level=1)).to_be_focused()
+        expect(wall).to_have_count(0)
+        page.context.close()
+    for width, height, kw in ((390, 844, {'has_touch': True, 'is_mobile': True}), (320, 256, {})):
+        page = new_page(width, height, **kw)
+        page.get_by_role('button', name='Loomward, all views').click()
+        wall = page.get_by_role('dialog', name='All views')
+        expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
+        check(wall.evaluate('(d) => d.scrollWidth <= d.clientWidth'), f'1.4.10 all views reflow at {width}px')
+        page.keyboard.press('End')
+        last = wall.get_by_role('link', name='Updates', exact=True)
+        expect(last).to_be_focused()
+        page.wait_for_timeout(300)
+        check(last.evaluate('(a) => { const r = a.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }'), f'2.4.7 the last tile is on screen when it has the focus at {width}px')
+        last.tap() if kw else last.click()
+        expect(page.get_by_role('heading', name='Updates', level=1)).to_be_focused()
         page.context.close()
 
 
@@ -293,4 +387,5 @@ def run_nav(browser: Browser, base: str, check) -> None:
     check(page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).transitionProperty") == 'none' and page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).opacity") == '1', 'reduced motion: the drawer does not slide or fade')
     page.context.close()
     run_find(new_page, check)
+    run_overview(new_page, check)
     check(not errors, f'navigation: no page errors {errors[:2]}')

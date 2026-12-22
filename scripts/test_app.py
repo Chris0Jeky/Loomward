@@ -40,7 +40,8 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Page, expect, sync_playwright
 
 from test_app_collections import run_collections, run_live_collections
-from test_app_nav import current_view, open_view
+from test_app_nav import current_view, open_view, run_nav
+from test_app_today import run_thread, run_today
 from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 from test_app_a11y import run_a11y
 import test_app_views
@@ -1477,10 +1478,16 @@ def main() -> None:
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
         print('PASS a reload of the tab keeps the session without the fragment')
 
+        # All views stand over the page; when the engine goes away they leave, so the message is seen, and cannot come back over it.
+        page.keyboard.press('m')
+        expect(page.get_by_role('dialog', name='All views')).to_be_visible()
         engine.down = True
         expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset unknown')
         check(page.locator('main h1', has_text='Today').count() == 0, 'the view is gone while the engine is down')
+        page.keyboard.press('m')
+        page.wait_for_timeout(300)
+        check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
         engine.down = False
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
@@ -1498,6 +1505,10 @@ def main() -> None:
         run_ask(page, base)
         run_clutter(page, base)
         run_agent_access(page, base, a.view_shots)
+        # The shell and Today have their own browser contexts. They run here, not in --a11y, because CI runs only this leg.
+        run_nav(browser, base, check)
+        run_today(browser, base, check)
+        run_thread(browser, base, check)
 
         # --- hygiene -------------------------------------------------------------------------------
         check(hosts <= {'127.0.0.1'}, f'every request stayed on loopback: {sorted(hosts)}')
