@@ -41,6 +41,7 @@ from playwright.sync_api import Page, expect, sync_playwright
 
 from test_app_collections import run_collections, run_live_collections
 from test_app_nav import current_view, open_view, run_nav
+from test_app_gone import run_gone
 from test_app_today import run_thread, run_today
 from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 from test_app_a11y import run_a11y
@@ -1556,6 +1557,7 @@ def main() -> None:
         run_nav(browser, base, check)
         run_today(browser, base, check)
         run_thread(browser, base, check)
+        run_gone(browser, base, check)
         run_a11y(browser, base, check)
 
         # --- hygiene -------------------------------------------------------------------------------
