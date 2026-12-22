@@ -50,7 +50,11 @@
     <div role="option" tabindex="-1" id={id(FILES)} class="files" aria-selected={finder.active === FILES} onclick={() => open(FILES)}>Search your files for <strong>{finder.typed.trim()}</strong></div>
   {/if}
 </div>
-<label class="single"><input type="checkbox" checked={singleKeys.on} onchange={(e) => singleKeys.set(e.currentTarget.checked)} /> <span>Single keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> open a group, <kbd>J</kbd> <kbd>K</kbd> move on Today, <kbd>M</kbd> shows all views</span></label>
+<div class="single">
+  <input id="single-keys" type="checkbox" aria-describedby="single-keys-are" checked={singleKeys.on} onchange={(e) => singleKeys.set(e.currentTarget.checked)} />
+  <label for="single-keys">Single keys</label>
+  <p id="single-keys-are"><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> open a group, <kbd>J</kbd> <kbd>K</kbd> move on Today, <kbd>M</kbd> shows all views</p>
+</div>
 
 <style>
   /* The field stays in sight whatever is scrolled below it: the drawer, or the page when the drawer opens in line. */
@@ -68,7 +72,9 @@
   [role='option'][aria-selected='true'] { background: color-mix(in srgb, var(--accent) 24%, transparent); box-shadow: inset 3px 0 var(--accent), 0 0 26px color-mix(in srgb, var(--accent) 22%, transparent); }
   mark { color: var(--accent); background: none; font-weight: 600; }
   .files { margin-top: 12px; overflow-wrap: anywhere; }
-  .single { display: flex; align-items: center; gap: 8px; min-height: 24px; margin: 18px 12px 0; }
+  .single { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin: 18px 12px 0; font-size: var(--fs-sm); color: var(--muted); }
+  .single label { margin: 0; min-height: 24px; line-height: 24px; }
+  .single p { flex-basis: 100%; margin: 0; }
   kbd { font: 0.75rem var(--font-mono); padding: 0 4px; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--muted); }
   @media (hover: none) { .group kbd { display: none; } }
   @media (forced-colors: active) { [role='option'][aria-selected='true'] { outline: 2px solid Highlight; outline-offset: -2px; } }
