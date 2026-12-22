@@ -150,3 +150,56 @@ def run_today(browser: Browser, base: str, check) -> None:
     check(page.evaluate("(() => { const r = document.activeElement.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()"), '2.4.7 with large text in a short window the headline that takes the focus is on screen')
     page.context.close()
     check(not errors, f'today: no page errors {errors[:2]}')
+
+
+def run_thread(browser: Browser, base: str, check) -> None:
+    """J and K through what needs you, and the thread from the item in hand to its disk."""
+    page = browser.new_context(viewport={'width': 1280, 'height': 800}).new_page()
+    page.set_default_timeout(8000)
+    page.goto(f'{base}/?transport=mock#/today')
+    needs = page.locator('.needs li')
+    expect(page.locator('.needs [data-need^="reclaim-"]')).to_have_count(1)
+    links = page.locator('.needs a')
+    ends = '''() => { const p = document.querySelector('.wire path'); if (!p) return null;
+        const b = p.ownerSVGElement.getBoundingClientRect(), at = (l) => { const q = p.getPointAtLength(l); return [q.x + b.left, q.y + b.top]; };
+        const line = document.activeElement.closest('li').getBoundingClientRect(), disk = document.querySelector('.picks .lit').getBoundingClientRect(), [sx, sy] = at(0), [ex, ey] = at(p.getTotalLength());
+        const first = document.querySelector('.needs').getBoundingClientRect().left; let crosses = false;
+        for (let l = 0; l < p.getTotalLength(); l += 6) { const [x, y] = at(l); if (x > first && y > disk.bottom + 9) crosses = true; }
+        return { start: sx < line.left && sy > line.top && sy < line.bottom, end: ex > disk.left && ex < disk.right && Math.abs(ey - disk.bottom) < 2, crosses, disk: document.querySelector('.picks .lit strong').textContent.trim() }; }'''
+    page.keyboard.press('j')
+    expect(links.first).to_be_focused()
+    page.keyboard.press('k')
+    expect(links.last).to_be_focused()
+    page.wait_for_timeout(700)
+    got = page.evaluate(ends)
+    check(got == {'start': True, 'end': True, 'crosses': False, 'disk': 'C:'}, f'today: K goes to the last item, and a thread runs from it to its disk without crossing words ({got})')
+    page.keyboard.press('j')
+    expect(links.first).to_be_focused()
+    check(page.locator('.wire').count() == 0, 'today: an item whose disk is not listed has no thread')
+    page.keyboard.press('j')
+    expect(page.locator('.picks .lit')).to_have_count(1)
+    expect(needs.nth(1).locator('.sr-only')).to_contain_text(re.compile(r'On \S'))
+    page.get_by_role('heading', name='Today', level=1).click()
+    links.nth(1).evaluate('(a) => a.blur()')
+    expect(page.locator('.wire')).to_have_count(0)
+    needs.nth(1).hover()
+    expect(page.locator('.wire')).to_have_count(1)
+    check(True, 'today: the thread follows a hand on the item as well, and goes with it')
+    page.context.close()
+
+    page = browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce').new_page()
+    page.goto(f'{base}/?transport=mock#/today')
+    expect(page.locator('.needs [data-need^="reclaim-"]')).to_have_count(1)
+    page.keyboard.press('k')
+    page.wait_for_timeout(100)
+    got = page.evaluate(ends)
+    check(got == {'start': True, 'end': True, 'crosses': False, 'disk': 'C:'}, f'today: on a phone the thread climbs the margin too ({got})')
+    check(page.evaluate("getComputedStyle(document.querySelector('.wire path')).animationDuration") == '0s', 'reduced motion: the thread is there at once')
+    page.keyboard.press('Control+k')
+    page.get_by_role('checkbox', name='Single keys').uncheck()
+    page.keyboard.press('Escape')
+    page.get_by_role('heading', name='Today', level=1).click()
+    page.evaluate('document.activeElement.blur()')
+    page.keyboard.press('j')
+    check(page.evaluate("document.activeElement.closest('.needs')") is None and page.locator('.keys').count() == 0, '2.1.4 J and K are off with the other plain keys')
+    page.context.close()

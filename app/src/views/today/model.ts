@@ -181,6 +181,8 @@ export interface Need {
   section: Section;
   /** A file or volume name from the machine: always rendered through VisibleName. */
   name: string | null;
+  /** The volume it is about, or null when that is not known. */
+  volume: string | null;
   text: string;
   view: string;
   linkText: string;
@@ -203,7 +205,7 @@ export function moreViews(items: Need[], shown: number): string[] {
 
 export function rootNeed(r: Root): Need | null {
   if (r.grant_state === 'identity_changed') {
-    return { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, text: 'now looks like a different folder, so its grant no longer applies. Grant it again to use it.', view: 'health', linkText: 'Open Grants & health' };
+    return { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, volume: r.volume_id, text: 'now looks like a different folder, so its grant no longer applies. Grant it again to use it.', view: 'health', linkText: 'Open Grants & health' };
   }
   if (r.grant_state !== 'active') return null;
   const why: Partial<Record<Root['scan']['state'], string>> = {
@@ -216,7 +218,7 @@ export function rootNeed(r: Root): Need | null {
   const incompleteCoverage = r.scan.state === 'complete' && r.scan.coverage !== 'complete'
     ? `finished, but its coverage is ${r.scan.coverage}, so its numbers may be incomplete.` : undefined;
   const text = why[r.scan.state] ?? incompleteCoverage;
-  return text ? { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, text, view: 'health', linkText: 'Rescan in Grants & health' } : null;
+  return text ? { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, volume: r.volume_id, text, view: 'health', linkText: 'Rescan in Grants & health' } : null;
 }
 
 const JOB_WORDS: Record<JobKind, { what: string; view: string; link: string }> = {
@@ -236,7 +238,7 @@ export function jobNeed(j: Job, roots: Root[] | null, now: number): Need | null 
   const root = j.root_id ? roots?.find((r) => r.root_id === j.root_id) : undefined;
   const since = j.started_at ? `, started ${ageText(j.started_at, now)}` : '';
   const what = root ? w.what.toLowerCase() : w.what; // a named folder comes first: "<folder> scan is running"
-  return { key: `job-${j.job_id}`, section: 'jobs', name: root ? root.display_path.text : null, text: `${what} ${STATE_WORDS[j.state]}${since}.`, view: w.view, linkText: w.link };
+  return { key: `job-${j.job_id}`, section: 'jobs', name: root ? root.display_path.text : null, volume: root?.volume_id ?? null, text: `${what} ${STATE_WORDS[j.state]}${since}.`, view: w.view, linkText: w.link };
 }
 
 const GROUP_WORDS: Record<GroupKind, string> = {
@@ -278,7 +280,7 @@ export function needsYou(src: Sources, now: number): { section: Section; items: 
   const items: Need[] = [];
   for (const [n, i] of (src.alerts?.items ?? []).entries()) {
     if (i.status === 'alert') {
-      items.push({ key: `alert-${n}`, section: 'alerts', name: i.label, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      items.push({ key: `alert-${n}`, section: 'alerts', name: i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);
@@ -288,9 +290,9 @@ export function needsYou(src: Sources, now: number): { section: Section; items: 
   for (const [id, plan] of src.reclaim) {
     const g = plan ? largestGroup(plan) : null;
     const vol = src.volumes?.find((v) => v.volume_id === id);
-    if (g) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, text: `largest group is ${g.name.toLowerCase()}, ${g.text}`, view: 'reclaim', linkText: 'Open Reclaim' });
+    if (g) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: `largest group is ${g.name.toLowerCase()}, ${g.text}`, view: 'reclaim', linkText: 'Open Reclaim' });
     // An incomplete plan with no candidates is not a clean volume: keep its uncertainty visible.
-    else if (plan && (plan.partial || plan.budget_hit || plan.truncated)) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, text: 'reclaim plan is incomplete and found no candidates yet; that is not a clean result.', view: 'reclaim', linkText: 'Open Reclaim' });
+    else if (plan && (plan.partial || plan.budget_hit || plan.truncated)) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: 'reclaim plan is incomplete and found no candidates yet; that is not a clean result.', view: 'reclaim', linkText: 'Open Reclaim' });
   }
   const order: Section[] = ['alerts', 'roots', 'jobs', 'reclaim'];
   return order.map((section) => ({ section, items: items.filter((i) => i.section === section) })).filter((s) => s.items.length);
