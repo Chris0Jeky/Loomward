@@ -106,6 +106,7 @@ impl Fixture {
             .writer()
             .call(WriteCommand::Compared {
                 groups: vec![group],
+                round: None,
                 at_ns: 9,
             })
             .unwrap();
@@ -259,12 +260,43 @@ fn files_settled_in_different_rounds_were_never_compared_with_each_other() {
 }
 
 #[test]
+fn a_group_written_in_pieces_is_one_round_and_a_missing_piece_is_waiting() {
+    let f = Fixture::new();
+    let files = (1..=3).map(|n| file(&format!("f{n}"), n, 100)).collect();
+    let (_, a) = f.scan(1, "v", files, "complete");
+    let piece = |id: u8, round| {
+        let file = ComparedFile {
+            root: a,
+            file_id: vec![id; 16],
+            size: 100,
+            modified: 2,
+            changed: 3,
+            found: Found::Part(0),
+        };
+        f.catalog.writer().call(WriteCommand::Compared {
+            groups: vec![vec![file]],
+            round,
+            at_ns: 9,
+        })
+    };
+    let WriteReply::Round(round) = piece(1, None).unwrap() else {
+        panic!("no round")
+    };
+    assert_eq!(piece(2, Some(round)).unwrap(), WriteReply::Round(round));
+    let sum = f.sum();
+    assert_eq!((sum.compared, sum.waiting), (tally(2, 100), tally(1, 100)));
+    piece(3, Some(round)).unwrap();
+    assert_eq!(f.sum().compared, tally(3, 100));
+    assert!(f.work(&[a]).is_empty());
+}
+
+#[test]
 fn a_file_that_could_not_be_read_is_said_so_and_tried_again() {
     let f = Fixture::new();
     let (_, a) = f.scan(
         1,
         "v",
-        vec![file("a", 1, 100), file("b", 2, 100)],
+        vec![file("a", 1, 100), file("b", 2, 100), file("c", 3, 100)],
         "complete",
     );
     f.settle(
@@ -272,12 +304,13 @@ fn a_file_that_could_not_be_read_is_said_so_and_tried_again() {
         &[
             (a, 1, Found::Part(0)),
             (a, 2, Found::Refused("sharing_violation".into())),
+            (a, 3, Found::Part(1)),
         ],
     );
     let sum = f.sum();
-    assert_eq!((sum.compared, sum.refused), (tally(1, 100), tally(1, 100)));
+    assert_eq!((sum.compared, sum.refused), (tally(2, 100), tally(1, 100)));
     assert_eq!(sum.refusals, [("sharing_violation".to_owned(), 1)].into());
-    assert_eq!(f.work(&[a]), vec![(100, 2)]);
+    assert_eq!(f.work(&[a]), vec![(100, 3)]);
 }
 
 #[test]

@@ -257,20 +257,34 @@ impl Reader {
     }
 }
 
-/// Writer side: one round per group. A root that is no longer granted keeps nothing.
-pub(crate) fn record(conn: &Connection, groups: &[Vec<ComparedFile>], at_ns: i64) -> Result<()> {
+/// Writer side: a new round for each group, or the rest of the group that `round` was given to. A root that is no
+/// longer granted keeps nothing. Answers the last round.
+pub(crate) fn record(
+    conn: &Connection,
+    groups: &[Vec<ComparedFile>],
+    mut round: Option<i64>,
+    at_ns: i64,
+) -> Result<Option<i64>> {
+    if round.is_some() && groups.len() != 1 {
+        return Err(Error::Invalid("a round belongs to one group"));
+    }
+    let given = round;
     let mut insert = conn.prepare_cached(
         "INSERT OR REPLACE INTO compared(root_id,file_id,size,modified_ft,changed_ft,round,part,refusal,at_ns)
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 WHERE EXISTS(SELECT 1 FROM root r JOIN st.root_grant g ON g.id=r.grant_id
             WHERE r.id=?1 AND g.state='active')",
     )?;
     for group in groups {
-        let round: i64 = conn.query_row(
+        let this = match given {
+            Some(round) => round,
+            None => conn.query_row(
             "INSERT INTO meta(key,value) VALUES('compare_round','1')
             ON CONFLICT(key) DO UPDATE SET value=CAST(CAST(value AS INTEGER)+1 AS TEXT) RETURNING CAST(value AS INTEGER)",
             [],
             |r| r.get(0),
-        )?;
+        )?,
+        };
+        round = Some(this);
         for file in group {
             let (part, refusal) = match &file.found {
                 Found::Part(part) => (Some(*part), None),
@@ -283,12 +297,12 @@ pub(crate) fn record(conn: &Connection, groups: &[Vec<ComparedFile>], at_ns: i64
                 size,
                 file.modified,
                 file.changed,
-                round,
+                this,
                 part,
                 refusal,
                 at_ns
             ])?;
         }
     }
-    Ok(())
+    Ok(round)
 }

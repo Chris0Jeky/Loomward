@@ -1389,7 +1389,8 @@ different comparisons of one size are never set against each other. Revoked fold
 forgetting a folder deletes what was kept about it.
 
 `compare.status {}` counts every catalogued file of the folders granted now in exactly one place: `lone` (no other
-file has its size), `compared`, `refused` (with `refusals` naming each reason), `waiting`, `left_out` (never read)
+file has its size), `compared`, `refused` (with `refusals` naming each reason; `others_not_read` is a file that could
+be opened when no other of its size could, so nothing was read against it), `waiting`, `left_out` (never read)
 or `empty_files`. `listed` is false when some folder was not fully listed, a junction included: there may be files
 nobody has counted. The counts say how much was compared. They are not a verdict on any folder and never permission
 to delete.

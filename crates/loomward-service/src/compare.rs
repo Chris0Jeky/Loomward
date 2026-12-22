@@ -2,7 +2,7 @@
 //! in one background job. Each finished group is written down, so stopping the job is pausing it: the next start
 //! goes on with what is left. Reads only; nothing here moves, copies or deletes.
 use crate::{fail, sql_error, ts_ns, Inner, Out};
-use loomward_catalog::{CompareFile, ComparedFile, Found, Tally, WriteCommand};
+use loomward_catalog::{CompareFile, ComparedFile, Found, Tally, WriteCommand, WriteReply};
 use loomward_engine::{
     compare::CompareFound,
     jobs::{JobContext, JobRunner, JobSpec},
@@ -23,6 +23,10 @@ const TASKS: usize = 200;
 const TASK_BYTES: u64 = 64 << 20;
 /// A pause or a crash loses at most this much finished work, plus the group being read.
 const WRITE_EVERY: Duration = Duration::from_secs(2);
+/// Files written at once: the writer takes 32 MiB a command, about 131,000 files.
+const WRITE_FILES: usize = 20_000;
+/// A larger group is written in pieces of one round. Tests make every group large.
+const PIECE: usize = if cfg!(test) { 3 } else { WRITE_FILES };
 const REPORT_EVERY: Duration = Duration::from_millis(500);
 
 /// One size group on its way to being settled.
@@ -51,6 +55,9 @@ impl Task {
         for (&i, found) in read.iter().zip(answer) {
             let found = match found {
                 CompareFound::Part(part) => Found::Part(*part),
+                // Read before, against files that cannot be read now.
+                CompareFound::Alone if self.files[i].settled.is_some() => Found::Part(0),
+                CompareFound::Alone => Found::Refused("others_not_read".into()),
                 CompareFound::Refused(why) => Found::Refused((*why).into()),
             };
             if let Some(set) = self.files[i].settled {
@@ -95,7 +102,7 @@ impl Task {
 impl Inner {
     /// Every granted folder that can be read now. One that is away or was replaced is left for another time; its
     /// files stay counted as waiting.
-    fn compare_roots(&self) -> Result<Vec<(i64, GrantedRoot)>, ErrorBody> {
+    pub(crate) fn compare_roots(&self) -> Result<Vec<(i64, GrantedRoot)>, ErrorBody> {
         let rows = crate::db::roots(&self.db(), None).map_err(sql_error)?;
         let mut refused = None;
         let mut roots = Vec::new();
@@ -121,7 +128,7 @@ impl Inner {
     pub(crate) fn compare_start(&self) -> Result<Out, ErrorBody> {
         let roots = self.compare_roots()?;
         let weak = self.weak.clone();
-        let runner: JobRunner = Arc::new(move |ctx, _| run(&weak, &roots, &ctx));
+        let runner: JobRunner = Arc::new(move |ctx, _| run(&weak, &roots, &ctx, || ()));
         let job = self
             .engine
             .job_submit_runner(JobSpec::new(JobKind::Compare, None), runner)?;
@@ -178,11 +185,31 @@ impl Run<'_> {
         let at_ns = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as i64);
-        self.inner
-            .catalog
-            .writer()
-            .call(WriteCommand::Compared { groups, at_ns })
-            .map_err(|_| internal("the catalogue did not take the result"))?;
+        let send = |groups, round| {
+            self.inner
+                .catalog
+                .writer()
+                .call(WriteCommand::Compared {
+                    groups,
+                    round,
+                    at_ns,
+                })
+                .map_err(|_| internal("the catalogue did not take the result"))
+        };
+        let (large, small): (Vec<_>, Vec<_>) =
+            groups.into_iter().partition(|group| group.len() > PIECE);
+        send(small, None)?;
+        for mut group in large {
+            // Until the last piece is in, the files it names count as waiting.
+            let mut round = None;
+            while !group.is_empty() {
+                let rest = group.split_off(group.len().min(PIECE));
+                let WriteReply::Round(given) = send(vec![group], round)? else {
+                    return Err(internal("the catalogue gave no round"));
+                };
+                (group, round) = (rest, Some(given));
+            }
+        }
         Ok(())
     }
     /// `reading`: files and bytes of the group in hand, not settled yet.
@@ -241,7 +268,8 @@ impl Run<'_> {
                 self.bytes.0 += task.size * task.files.len() as u64;
                 self.settled.push(task.record());
             }
-            if paused || self.written.elapsed() >= WRITE_EVERY {
+            let held: usize = self.settled.iter().map(Vec::len).sum();
+            if paused || held >= WRITE_FILES || self.written.elapsed() >= WRITE_EVERY {
                 self.write()?;
             }
             self.report(0, false);
@@ -254,10 +282,12 @@ impl Run<'_> {
     }
 }
 
-fn run(
+/// `settled` hears every batch as it is settled; only tests listen.
+pub(crate) fn run(
     weak: &Weak<Inner>,
     roots: &[(i64, GrantedRoot)],
     ctx: &JobContext,
+    settled: impl Fn(),
 ) -> EngineResult<CoverageState> {
     let inner = weak.upgrade().ok_or_else(|| internal("closing"))?;
     let mut reader = inner
@@ -314,6 +344,7 @@ fn run(
             if tasks.len() >= TASKS || held >= TASK_BYTES {
                 held = 0;
                 result = run.settle(roots, std::mem::take(&mut tasks));
+                settled();
                 if !matches!(result, Ok(true)) {
                     break;
                 }
@@ -365,7 +396,24 @@ mod tests {
             settled,
         }
     }
-    use CompareFound::{Part, Refused};
+    use CompareFound::{Alone, Part, Refused};
+
+    #[test]
+    fn a_file_nothing_was_read_against_is_not_compared_unless_it_was_before() {
+        let mut task = Task::new(4, vec![file(None), file(None)]);
+        assert!(task.take(&[0, 1], &[Alone, Refused("sharing_violation")]));
+        assert_eq!(
+            task.found[0],
+            Some(Found::Refused("others_not_read".into()))
+        );
+        let known = Some((1, 0));
+        let mut task = Task::new(4, vec![file(known), file(known), file(None)]);
+        assert!(task.take(&[0, 2], &[Alone, Refused("sharing_violation")]));
+        assert_eq!(
+            task.found[..2],
+            [Some(Found::Part(0)), Some(Found::Part(0))]
+        );
+    }
 
     #[test]
     fn one_file_stands_for_each_set_that_is_known_to_be_equal() {

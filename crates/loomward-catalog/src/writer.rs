@@ -2024,10 +2024,16 @@ fn apply(
             ctx.extensions.clear();
             Ok(WriteReply::Done)
         }
-        WriteCommand::Compared { groups, at_ns } => {
-            crate::compared::record(conn, groups, *at_ns)?;
-            Ok(WriteReply::Done)
-        }
+        WriteCommand::Compared {
+            groups,
+            round,
+            at_ns,
+        } => Ok(
+            match crate::compared::record(conn, groups, *round, *at_ns)? {
+                Some(round) => WriteReply::Round(round),
+                None => WriteReply::Done,
+            },
+        ),
         WriteCommand::Repair { root_id } => {
             match rollup(conn, *root_id, false) {
                 Ok(()) => {

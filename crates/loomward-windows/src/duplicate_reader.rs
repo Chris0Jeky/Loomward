@@ -143,8 +143,8 @@ pub struct Placed {
 /// What reading one same-size group settled. Every input index is in exactly one of the three.
 #[derive(Debug, Default)]
 pub struct SameSize {
-    /// Members of a class have equal bytes; two classes differ. A class of one was read against the rest
-    /// and equals none of them.
+    /// Members of a class have equal bytes; two classes differ. The only member of the only class had nothing
+    /// beside it and was not read.
     pub classes: Vec<Vec<usize>>,
     /// (a further name, the index read for it): one file with several names. Never a second copy.
     pub names: Vec<(usize, usize)>,
@@ -186,7 +186,7 @@ pub fn compare_same_size(
         Err(Reason::Unsupported)
     }
 }
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn settle(
     files: &[Placed],
     lanes: &mut impl same_size::Lanes,

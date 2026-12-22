@@ -166,39 +166,55 @@ mod native {
     fn a_paused_comparison_keeps_what_it_finished_and_the_next_one_does_only_the_rest() {
         let Some(p) = pair(|a, b| {
             for n in 0..400usize {
-                put(a, &format!("f{n}"), &vec![1; 40_000 + n]);
-                put(b, &format!("g{n}"), &vec![1; 40_000 + n]);
+                put(a, &format!("f{n}"), &vec![1; 4_000 + n]);
+                put(b, &format!("g{n}"), &vec![1; 4_000 + n]);
             }
         }) else {
             return;
         };
         let all = status(&p).0[2];
-        let running = start(&p);
-        let busy = call(&p.svc, "compare.start", json!({}));
-        let until = Instant::now() + Duration::from_secs(20);
-        loop {
-            let job = p.svc.inner.engine.job_status(&running.job_id).unwrap();
-            if job.compare_progress.is_some_and(|c| c.files_done.get() > 0)
-                || job.finished_at.is_some()
-            {
-                break;
-            }
-            assert!(Instant::now() < until);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let _ = call(&p.svc, "jobs.cancel", json!({"job_id": running.job_id}));
-        let paused = finished(&p.svc, &running.job_id);
-        if paused.state == JobState::Cancelled {
-            assert_eq!(err(busy).code, ErrorCode::Busy);
-        }
+        // The job stops at its first settled batch until the test lets it go on.
+        let (at, reached) = std::sync::mpsc::sync_channel::<()>(0);
+        let (go, wait) = std::sync::mpsc::sync_channel::<()>(0);
+        let (weak, roots) = (
+            p.svc.inner.weak.clone(),
+            p.svc.inner.compare_roots().unwrap(),
+        );
+        let gate = std::sync::Mutex::new(Some((at, wait)));
+        let runner: loomward_engine::jobs::JobRunner = std::sync::Arc::new(move |ctx, _| {
+            crate::compare::run(&weak, &roots, &ctx, || {
+                if let Some((at, wait)) = gate.lock().unwrap().take() {
+                    at.send(()).unwrap();
+                    wait.recv().unwrap();
+                }
+            })
+        });
+        let spec = loomward_engine::jobs::JobSpec::new(JobKind::Compare, None);
+        let running = p.svc.inner.engine.job_submit_runner(spec, runner).unwrap();
+        reached.recv().unwrap();
+        let busy = err(call(&p.svc, "compare.start", json!({})));
+        assert_eq!(busy.code, ErrorCode::Busy);
+        assert_eq!(busy.detail.unwrap()["job_id"], json!(running.job_id));
+        let _ = ok(
+            "jobs.cancel",
+            call(&p.svc, "jobs.cancel", json!({"job_id": running.job_id})),
+        );
+        go.send(()).unwrap();
+        assert_eq!(finished(&p.svc, &running.job_id).state, JobState::Cancelled);
+
         let ([compared, refused, waiting, _], _) = status(&p);
+        assert!(
+            compared > 0 && waiting > 0,
+            "{compared} compared, {waiting} waiting"
+        );
         assert_eq!((compared + waiting, refused), (all, 0));
-        assert!(compared > 0, "finished groups are kept");
-        if waiting > 0 {
-            let job = compare(&p);
-            assert_eq!(job.coverage, Some(CoverageState::Complete));
-            assert_eq!(job.compare_progress.unwrap().files_total.get(), waiting);
-        }
+        let job = compare(&p);
+        assert_eq!(job.coverage, Some(CoverageState::Complete));
+        assert_eq!(
+            job.compare_progress.unwrap().files_total.get(),
+            waiting,
+            "only the rest"
+        );
         assert_eq!(status(&p).0[..3], [all, 0, 0]);
     }
 

@@ -20,6 +20,8 @@ const METADATA: Duration = Duration::from_secs(60);
 pub enum CompareFound {
     /// Equal numbers within a group: equal bytes. Different numbers: different bytes.
     Part(u32),
+    /// The only one of its group that could be read, so nothing was read against it.
+    Alone,
     /// Not read, or changed while it was: it says nothing.
     Refused(&'static str),
 }
@@ -110,9 +112,16 @@ fn compare(
         time: UNTIL_PAUSED,
     };
     let settled = duplicate_reader::compare_same_size(roots, &files, budget, cancels, on_read)?;
+    // One file with nothing beside it is opened and never read. Only the caller knows whether an earlier
+    // comparison speaks for it.
+    let alone = settled.classes.iter().map(Vec::len).sum::<usize>() == 1;
     for (part, class) in settled.classes.iter().enumerate() {
         for &file in class {
-            found[indices[file]] = CompareFound::Part(part as u32);
+            found[indices[file]] = if alone {
+                CompareFound::Alone
+            } else {
+                CompareFound::Part(part as u32)
+            };
         }
     }
     for skip in &settled.skipped {
@@ -219,6 +228,7 @@ mod tests {
             (1, candidate(two, "a")),
             (0, candidate(one, "b again")),
         ];
+        std::thread::sleep(Duration::from_millis(50)); // file times move in ticks
         std::fs::write(one.join("c"), "same").unwrap(); // the same bytes, but written after the scan
         let found = f
             .engine
@@ -235,6 +245,42 @@ mod tests {
                 Part(1)
             ]]
         );
+    }
+
+    #[test]
+    fn a_file_whose_every_companion_is_refused_was_read_against_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let Some(f) = fixture() else { return };
+        let one = &f.paths[0];
+        for name in ["a", "locked"] {
+            std::fs::write(one.join(name), "same").unwrap();
+        }
+        std::fs::hard_link(one.join("a"), one.join("a again")).unwrap();
+        let group = ["a", "locked", "a again"].map(|name| (0, candidate(one, name)));
+        let _held = std::fs::OpenOptions::new()
+            .write(true)
+            .share_mode(0)
+            .open(one.join("locked"))
+            .unwrap();
+        let mut read = 0;
+        let found = f
+            .engine
+            .compare_same_size(&f.roots, &[group.to_vec()], &Default::default(), |_, n| {
+                read = n
+            })
+            .unwrap();
+        assert!(
+            matches!(
+                found[0][..],
+                [
+                    CompareFound::Alone,
+                    CompareFound::Refused(_),
+                    CompareFound::Alone
+                ]
+            ),
+            "{found:?}"
+        );
+        assert_eq!(read, 0);
     }
 
     #[test]

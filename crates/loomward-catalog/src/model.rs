@@ -276,9 +276,11 @@ pub enum WriteCommand {
         state: String,
         finished_at_ns: i64,
     },
-    /// What comparing whole same-size groups settled (`compared.rs`): one round per group.
+    /// What comparing whole same-size groups settled (`compared.rs`): one round per group. A group too large
+    /// for one command goes on under the `round` its first command answered.
     Compared {
         groups: Vec<Vec<crate::ComparedFile>>,
+        round: Option<i64>,
         at_ns: i64,
     },
     Barrier,
@@ -295,6 +297,8 @@ pub enum WriteReply {
         revision: i64,
     },
     Reference(i64),
+    /// The round of the last group of `Compared`.
+    Round(i64),
     Done,
 }
 
