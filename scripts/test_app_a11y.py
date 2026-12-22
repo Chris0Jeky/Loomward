@@ -12,6 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import Browser, Page, expect
 from test_app_nav import open_view, run_nav
+from test_app_today import run_today
 from test_app_views import TOKEN, FakeEngine, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -265,6 +266,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
         page.context.close()
 
     run_nav(browser, base, check)
+    run_today(browser, base, check)
 
     # --- unique names, row headers, dangling references (2.4.6, 4.1.2, 1.3.1) ---------------------------------------
     page = new_page()
