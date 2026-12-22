@@ -26,6 +26,13 @@
   const buttons = () => [...(nav?.querySelectorAll<HTMLElement>('.group-btn') ?? [])];
   /** Someone is on a link: a passing mouse must not take the drawer away from under the focus. */
   const inDrawer = () => !!document.activeElement?.closest('.drawer');
+  let came: Panel | null = null; // the button the mouse came to and has not yet moved on
+  /** The mouse was moved onto a button. A button that came under a still mouse (the window was resized) opens nothing over the page. */
+  function rest(id: Panel, e: PointerEvent): void {
+    if (came !== id || !(e.movementX || e.movementY)) return;
+    came = null;
+    if (!inDrawer()) drawer.rest(id, e.pointerType);
+  }
   const links = (id: string) => [...(nav?.querySelectorAll<HTMLElement>(`#drawer-${id} a`) ?? [])];
   function enter(id: Panel): void {
     if (id !== 'find') before = null; // only Escape from the finder goes back to where Ctrl K was pressed
@@ -99,7 +106,7 @@
       <li>
         <button type="button" class="group-btn" class:lit={g.views.some((v) => finder.hits.has(v.name))} data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
           aria-current={here === g.id ? 'true' : undefined}
-          onclick={() => press(g.id)} onpointerenter={(e) => { if (!inDrawer()) drawer.rest(g.id, e.pointerType); }}>
+          onclick={() => press(g.id)} onpointerenter={() => { came = g.id; drawer.hold(); }} onpointermove={(e) => rest(g.id, e)}>
           <svg viewBox="0 0 30 30" aria-hidden="true">
             {#if g.id === 'workspace'}<path d="M4 8h22M4 15h22M4 22h22" /><path class="soft" d="M9 5v6M21 5v6M15 12v6M9 19v6M21 19v6" />
             {:else if g.id === 'decisions'}<path d="M15 26V15M15 15C15 9 7 11 6 4M15 15c0-6 8-4 9-11" /><circle cx="15" cy="15" r="2.4" />
@@ -125,7 +132,7 @@
     {/each}
     <li>
       <button type="button" class="group-btn" data-group="find" aria-expanded={drawer.open === 'find'} aria-controls="drawer-find" aria-keyshortcuts="Control+K" title="Ctrl K"
-        onclick={() => press('find')} onpointerenter={(e) => { if (!inDrawer()) drawer.rest('find', e.pointerType); }}>
+        onclick={() => press('find')} onpointerenter={() => { came = 'find'; drawer.hold(); }} onpointermove={(e) => rest('find', e)}>
         <svg viewBox="0 0 30 30" aria-hidden="true"><circle class="ring" cx="13" cy="13" r="8" /><path d="M19 19l7 7" /></svg>
         Find
       </button>
