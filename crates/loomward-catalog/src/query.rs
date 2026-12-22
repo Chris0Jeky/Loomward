@@ -28,6 +28,8 @@ pub struct Reader {
     breakdowns: HashMap<(i64, String, Basis, usize, String), Breakdown>,
     pub(crate) deadline: Option<std::time::Instant>,
     expected_generation: Option<(NodeKey, u64)>,
+    /// One snapshot serves every read (`hold`).
+    held: bool,
     /// Shared with the `Catalog` that opened this reader; a bare `Reader::open` has none.
     pub(crate) space_cache: Option<crate::duplicates::SpaceCache>,
 }
@@ -458,6 +460,7 @@ impl Reader {
             breakdowns: HashMap::new(),
             deadline: None,
             expected_generation: None,
+            held: false,
             space_cache: None,
         })
     }
@@ -474,6 +477,21 @@ impl Reader {
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// Every later read sees the catalogue of this moment, however much is written meanwhile: for an answer put
+    /// together from several reads. It ends with the reader, and keeps the log from being cut until then.
+    pub fn hold(&mut self) -> Result<()> {
+        self.repair_committed()?;
+        self.conn.execute_batch("BEGIN")?;
+        self.held = true;
+        // The snapshot is taken by the first read, of both databases.
+        self.conn.query_row(
+            "SELECT (SELECT count(*) FROM main.root),(SELECT count(*) FROM st.meta)",
+            [],
+            |_| Ok(()),
+        )?;
+        Ok(())
     }
 
     /// Require this generation inside subsequent root-anchored reads' SQLite snapshots.
@@ -498,7 +516,9 @@ impl Reader {
     }
 
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        self.repair_committed()?;
+        if !self.held {
+            self.repair_committed()?;
+        }
         self.read_observations(f)
     }
     /// Metadata discovery must not enqueue aggregate repairs.
@@ -506,6 +526,10 @@ impl Reader {
         &mut self,
         f: impl FnOnce(&Connection) -> Result<T>,
     ) -> Result<T> {
+        if self.held {
+            check_generation(&self.conn, self.expected_generation)?;
+            return f(&self.conn);
+        }
         let tx = self.conn.transaction()?;
         check_generation(&tx, self.expected_generation)?;
         let result = f(&tx)?;
