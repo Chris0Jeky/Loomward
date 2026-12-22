@@ -1,6 +1,7 @@
-import type { CompareStatus, CompareTally, GoneReport, GoneUnknown, Job, NodeId, SliceNode, TreeSlice } from '../../lib/contracts.gen';
+import type { CompareStatus, CompareTally, GoneReport, GoneUnknown, Job, NodeId, NullableBytes, Root, SliceNode, TreeSlice, Volume } from '../../lib/contracts.gen';
 import { bytesToNumber, formatBytes, parseBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
+import { driveName } from '../today/model';
 import { squarify } from '../../../viz/layout.js';
 
 /** What gone.answer takes at once. */
@@ -17,7 +18,8 @@ export interface Tile {
   bytes: string | null;
 }
 export interface Pieces {
-  root: Tile;
+  /** The granted folder, or every one read on a drive: out together, all of it is out. */
+  whole: Tile[];
   tiles: Tile[];
   /** Folders too small, or too many, to draw: they are pressed in a list. */
   small: Tile[];
@@ -29,10 +31,18 @@ export interface Pieces {
   tileOf: Map<NodeId, NodeId>;
 }
 
-/** Cuts a granted folder into pieces to pull out: its folders, the largest of them opened until there are enough to choose from. */
-export function pieces(slice: TreeSlice): Pieces | null {
-  const nodes = slice.nodes, root = nodes[0];
-  if (!root) return null;
+/**
+ * Cuts a granted folder into pieces to pull out: its folders, the largest of them opened until there are enough to choose from.
+ * Several granted folders are cut together, starting from the folders themselves.
+ */
+export function pieces(slices: TreeSlice[]): Pieces | null {
+  const nodes: SliceNode[] = [], roots: number[] = [];
+  for (const { nodes: part } of slices) {
+    const at = nodes.length;
+    if (part.length) roots.push(at);
+    for (const n of part) nodes.push(n.parent === null ? n : { ...n, parent: n.parent + at });
+  }
+  if (!roots.length) return null;
   const kids = nodes.map(() => [] as number[]);
   nodes.forEach((n, i) => { if (n.kind === 'dir' && n.parent !== null) kids[n.parent]?.push(i); });
   const size = (i: number) => bytesToNumber(nodes[i]!.logical_bytes) ?? 0;
@@ -44,7 +54,7 @@ export function pieces(slice: TreeSlice): Pieces | null {
     const below = inside.reduce((n, k) => n + (files(k) ?? 0), 0);
     return own - below <= own * 0.1 && size(i) - inside.reduce((n, k) => n + size(k), 0) <= size(i) * 0.1;
   };
-  let open = [...kids[0]!];
+  let open = roots.length > 1 ? [...roots] : [...kids[roots[0]!]!];
   const shut = new Set<number>();
   while (open.length < WANTED) {
     const at = open.filter((i) => !shut.has(i) && opens(i)).sort((a, b) => size(b) - size(a))[0];
@@ -55,19 +65,20 @@ export function pieces(slice: TreeSlice): Pieces | null {
   open.sort((a, b) => size(b) - size(a) || a - b);
   const within = (n: SliceNode) => {
     const path: string[] = [];
-    for (let p = n.parent; p; p = nodes[p]!.parent) path.unshift(nodes[p]!.name);
+    for (let p = n.parent; p !== null && (roots.length > 1 || p !== roots[0]); p = nodes[p]!.parent) path.unshift(nodes[p]!.name);
     return path.join(' / ');
   };
   const tile = (i: number): Tile => ({ id: nodes[i]!.node_id, name: nodes[i]!.name, within: within(nodes[i]!), files: files(i), bytes: nodes[i]!.logical_bytes });
-  const shown = open.slice(0, DRAWN + LISTED), counted = shown.map(files);
+  const shown = open.slice(0, DRAWN + LISTED), sum = (list: number[]) => list.reduce<number | null>((n, i) => (n === null || files(i) === null ? null : n + files(i)!), 0);
+  const total = sum(roots), counted = sum(shown);
   const tileOf = new Map<NodeId, NodeId>(), drawn = new Set(open.slice(0, DRAWN));
   nodes.forEach((n, i) => { // parents come before their children
     const up = n.parent === null ? undefined : tileOf.get(nodes[n.parent]!.node_id);
     if (drawn.has(i)) tileOf.set(n.node_id, n.node_id); else if (up) tileOf.set(n.node_id, up);
   });
   return {
-    root: tile(0), tiles: open.slice(0, DRAWN).map(tile), small: open.slice(DRAWN, DRAWN + LISTED).map(tile), more: open.length - shown.length, tileOf,
-    loose: root.files === null || counted.includes(null) ? null : root.files - counted.reduce<number>((n, f) => n + f!, 0),
+    whole: roots.map(tile), tiles: open.slice(0, DRAWN).map(tile), small: open.slice(DRAWN, DRAWN + LISTED).map(tile), more: open.length - shown.length, tileOf,
+    loose: total === null || counted === null ? null : total - counted,
   };
 }
 
@@ -173,3 +184,25 @@ export function progress(job: Job | null): number | null {
 }
 
 export const addBytes = (of: { bytes: string }[]): string => of.reduce((a, x) => a + (parseBytes(x.bytes) ?? 0n), 0n).toString();
+
+export interface Drive { id: string; name: string; roots: Root[]; used: NullableBytes }
+/** Every drive with an active granted folder that has been read; its name as it stands inside a sentence. */
+export function drives(volumes: Volume[] | null, roots: Root[]): Drive[] {
+  return (volumes ?? []).flatMap((v) => {
+    const own = roots.filter((r) => r.grant_state === 'active' && r.volume_id === v.volume_id);
+    const all = parseBytes(v.capacity_bytes), free = parseBytes(v.free_bytes);
+    const used = v.online && all !== null && free !== null && all >= free ? (all - free).toString() : null;
+    return own.length ? [{ id: v.volume_id, name: driveName(v.display_name, v.volume_id, roots).replace(/^The drive with /, 'the drive with '), roots: own, used }] : [];
+  });
+}
+/** What an answer about a drive leaves out. Said every time: only granted folders were read. */
+export function driveNotes(d: Drive, plan: Pieces, r: GoneReport): string[] {
+  // A folder granted inside another is counted in the outer one.
+  const under = (r: Root) => d.roots.some((o) => o !== r && !o.display_path.truncated && r.display_path.text.toLowerCase().startsWith(`${o.display_path.text.replace(/\\+$/, '').toLowerCase()}\\`));
+  const sizes = plan.whole.filter((_, i) => d.roots[i] && !under(d.roots[i]!)).map((t) => t.bytes);
+  const known = !sizes.includes(null), read = formatBytes(addBytes(sizes.flatMap((bytes) => (bytes === null ? [] : [{ bytes }]))));
+  return [
+    `Loomward has read ${folders(plan.whole.length)} on it, holding ${known ? read : `at least ${read}`}. ${d.used === null ? 'How much else is on the drive is not known' : `${formatBytes(d.used)} are used on the drive`}; what was not read is not in this answer.`,
+    ...(r.folders.some((f) => f.elsewhere.files) ? ['Another drive letter can be a part of the same disk. A copy there would go with it.'] : []),
+  ];
+}

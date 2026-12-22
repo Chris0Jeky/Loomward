@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompareStatus, GoneFolder, GoneReport, SliceNode, TreeSlice } from '../../src/lib/contracts.gen';
+import type { CompareStatus, GoneFolder, GoneReport, Root, SliceNode, TreeSlice, Volume } from '../../src/lib/contracts.gen';
 import { Compare } from '../../src/lib/stores/compare.svelte';
 import { session } from '../../src/lib/stores/session.svelte';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
-import { boxes, comparing, fates, pieces, progress, verdict } from '../../src/views/gone/model';
+import { boxes, comparing, driveNotes, drives, fates, pieces, progress, verdict } from '../../src/views/gone/model';
 
 const t = (files: number, bytes = files * 10) => ({ files, bytes: String(bytes) });
 const folder = (patch: Partial<GoneFolder> = {}): GoneFolder => ({
@@ -64,7 +64,7 @@ describe('the comparison in words', () => {
 describe('the pieces', () => {
   const node = (i: number, parent: number | null, files: number | null, bytes: number, patch: Partial<SliceNode> = {}) =>
     ({ node_id: `nd_dir_${i}`, parent, kind: parent === null ? 'root' : 'dir', name: `f${i}`, depth: 0, files, logical_bytes: files === null ? null : String(bytes), coverage: 'complete', ...patch }) as SliceNode;
-  const slice = (nodes: SliceNode[]) => ({ nodes }) as TreeSlice;
+  const slice = (nodes: SliceNode[]) => [{ nodes } as TreeSlice];
   it('opens a folder that only holds folders, and keeps one with files of its own whole', () => {
     const p = pieces(slice([node(0, null, 100, 1000), node(1, 0, 60, 600), node(2, 0, 38, 380), node(3, 1, 30, 300), node(4, 1, 30, 300), node(5, 2, 5, 50), node(6, 2, 5, 50)]))!;
     expect(p.tiles.map((x) => [x.name, x.within])).toEqual([['f2', ''], ['f3', 'f1'], ['f4', 'f1']]);
@@ -75,6 +75,29 @@ describe('the pieces', () => {
   it('draws 24, lists 40 and counts the rest', () => {
     const p = pieces(slice([node(0, null, 300, 3000), ...Array.from({ length: 100 }, (_, i) => node(i + 1, 0, 3, 30))]))!;
     expect([p.tiles.length, p.small.length, p.more, p.loose]).toEqual([24, 40, 36, 108]);
+  });
+  it('several granted folders are cut together, and none of their names is lost', () => {
+    const p = pieces([...slice([node(0, null, 100, 1000), node(1, 0, 60, 600), node(2, 0, 40, 400)]), ...slice([node(10, null, 9, 90), node(11, 0, 4, 40)])])!;
+    expect(p.whole.map((x) => x.name)).toEqual(['f0', 'f10']);
+    expect(p.tiles.map((x) => [x.name, x.within])).toEqual([['f1', 'f0'], ['f2', 'f0'], ['f10', '']]);
+    expect(p.loose).toBe(0);
+    expect(p.tileOf.get('nd_dir_11')).toBe('nd_dir_10');
+  });
+  it('an answer about a drive says what was not read', () => {
+    const roots = [{ root_id: 'rt_1', volume_id: 'vo_1', grant_state: 'active', display_path: { text: 'D:\\My stuff', truncated: false } }, { root_id: 'rt_2', volume_id: 'vo_1', grant_state: 'revoked', display_path: { text: 'D:\\Old', truncated: false } }] as Root[];
+    const volume = { volume_id: 'vo_1', display_name: 'My stuff', online: true, capacity_bytes: '4000', free_bytes: '1000' } as Volume;
+    const [d] = drives([volume, { ...volume, volume_id: 'vo_2' }], roots);
+    expect([d!.name, d!.roots.length, d!.used]).toEqual(['the drive with My stuff', 1, '3000']);
+    const p = pieces(slice([node(0, null, 10, 1024)]))!;
+    expect(driveNotes(d!, p, report('nothing_lost', [folder({ elsewhere: t(10) })]))).toEqual([
+      'Loomward has read 1 folder on it, holding 1.00 KiB. 2.93 KiB are used on the drive; what was not read is not in this answer.',
+      'Another drive letter can be a part of the same disk. A copy there would go with it.',
+    ]);
+    const inner = { ...roots[0]!, root_id: 'rt_3', display_path: { text: 'd:\\my stuff\\Photos', truncated: false } };
+    const both = pieces([...slice([node(0, null, 10, 1024)]), ...slice([node(3, null, 5, 512)])])!;
+    expect(driveNotes({ ...d!, roots: [roots[0]!, inner] }, both, report('some_lost', [folder()]))[0]).toContain('has read 2 folders on it, holding 1.00 KiB.');
+    const [away] = drives([{ ...volume, online: false }], roots);
+    expect(driveNotes(away!, p, report('some_lost', [folder({ only_here: t(10) })]))).toEqual([expect.stringContaining('How much else is on the drive is not known')]);
   });
   it('an uncounted folder leaves the loose files unknown, not zero', () => {
     expect(pieces(slice([node(0, null, 10, 100), node(1, 0, null, 0), node(2, 0, 4, 40)]))!.loose).toBeNull();
@@ -104,7 +127,7 @@ describe('on the mock', () => {
   afterEach(() => { session.client = null; vi.useRealTimers(); });
   const plan = async () => {
     const root = (await client.call('roots.list', {})).result.roots[0]!;
-    return pieces((await client.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: 4000, min_share: 0, basis: 'logical', include_files: false })).result)!;
+    return pieces([(await client.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: 4000, min_share: 0, basis: 'logical', include_files: false })).result])!;
   };
   const ask = async (...ids: string[]) => (await client.call('gone.answer', { node_ids: ids })).result;
   it('a comparison can be paused, goes on, and only then something is called safe', async () => {
@@ -160,7 +183,7 @@ describe('on the mock', () => {
     expect(compare.status).not.toBeNull();
   });
   it('a folder inside another chosen one adds nothing', async () => {
-    const p = await plan(), whole = await ask(p.root.id), both = await ask(p.root.id, p.tiles[0]!.id);
+    const p = await plan(), whole = await ask(p.whole[0]!.id), both = await ask(p.whole[0]!.id, p.tiles[0]!.id);
     expect(both.folders[0]).toEqual(whole.folders[0]);
     expect(both.folders[1]!.only_here.files + both.folders[1]!.not_known.files).toBe(0);
   });

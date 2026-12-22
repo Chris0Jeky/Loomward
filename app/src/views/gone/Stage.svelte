@@ -8,7 +8,7 @@
   import { boxes, fates, type Box, type Pieces, type Tile } from './model';
   import { Threads, type Dyes } from './threads';
 
-  /** `all`: the granted folder itself is out, and every tile with it. `report` is the answer for `answered`. */
+  /** `all`: everything read is out, and every tile with it. `report` is the answer for `answered`. */
   let { plan, out, all, report, answered, press }: {
     plan: Pieces; out: ReadonlySet<NodeId>; all: boolean; report: GoneReport | null; answered: readonly NodeId[]; press: (t: Tile) => void;
   } = $props();
@@ -29,7 +29,7 @@
   const keeps = $derived(new Set(havens.map((h) => h.patch)));
   const patches = $derived(plan.tiles.map((t, i) => {
     const at = answered.indexOf(t.id);
-    const own = !report ? null : answered.includes(plan.root.id) ? report.folders : at < 0 ? null : [report.folders[at]!];
+    const own = !report ? null : plan.whole.every((x) => answered.includes(x.id)) ? report.folders : at < 0 ? null : [report.folders[at]!];
     return { box: places[i] ?? { x: 0, y: 0, w: 0, h: 0 }, out: gone(t), fates: own && ((n: number) => fates(own, n)) };
   }));
   const falls = $derived(!!report?.folders.some((f) => f.only_here.files > 0));

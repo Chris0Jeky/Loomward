@@ -88,6 +88,15 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(notes).to_be_visible()
     notes.get_by_role('button', name=re.compile('^Take off')).click()
     expect(notes).to_have_count(0)
+
+    # a whole drive: every folder read on it, and what was not read is said each time
+    choice = page.get_by_label('In the picture')
+    drive = choice.locator('optgroup[label="All that was read on a drive"] option').first
+    choice.select_option(value=drive.get_attribute('value'))
+    page.get_by_role('button', name='Lose the whole drive').click()
+    expect(page.locator('.say h2')).to_contain_text('Without what was read on ')
+    expect(page.locator('.say .notes')).to_contain_text('what was not read is not in this answer')
+    expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
     page.context.close()
 
     # with motion the threads travel and then everything rests
