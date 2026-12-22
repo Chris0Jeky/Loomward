@@ -248,7 +248,7 @@
           {/if}
         {/each}
       {/if}
-      {#if unevaluatedNote}<p><a href="#/alerts">{unevaluatedNote}</a></p>{/if}
+      {#if unevaluatedNote}<p class="also"><a href="#/alerts">{unevaluatedNote}</a></p>{/if}
       {#if jobsCut}<p class="muted small">Only the {JOBS_LIMIT} most recent jobs were read.</p>{/if}
     </section>
 
@@ -331,7 +331,7 @@
 
   .picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); margin: 0 calc(-1 * var(--gutter)); border-block: 1px solid var(--line); background: var(--surface); }
   .picks button {
-    position: relative; min-width: 0; display: flex; flex-direction: column; padding: 14px 16px 16px; text-align: left; font: inherit; font-size: var(--fs-sm); color: var(--text);
+    position: relative; min-width: 0; display: grid; grid-row: span 4; grid-template-rows: subgrid; align-content: start; padding: 14px 16px 16px; text-align: left; font: inherit; font-size: var(--fs-sm); color: var(--text);
     background: none; border: 0; box-shadow: 1px 0 var(--line), 0 1px var(--line); cursor: pointer; transition: background var(--dur) var(--ease);
   }
   .picks button:hover { background: var(--raised); }
@@ -354,6 +354,7 @@
   .needs, .news { list-style: none; margin: 0; padding: 0; }
   .needs li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-1) var(--sp-5); align-items: baseline; padding: 13px 0; border-top: 1px solid var(--line); }
   .needs li:last-child { border-bottom: 1px solid var(--line); }
+  .also { margin: var(--sp-4) 0 0; }
   .aside { display: grid; gap: 40px; align-content: start; }
   .news li { display: grid; justify-items: start; gap: 2px; margin-bottom: var(--sp-4); }
   .news strong { font: var(--head-weight) 1.4rem/1.2 var(--head-font); }
