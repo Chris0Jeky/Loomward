@@ -9606,6 +9606,8 @@ mod crash_sweep_tests;
 mod duplicates_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
+#[path = "gone_tests.rs"]
+mod gone_tests;
 #[path = "learning_tests.rs"]
 mod learning_tests;
 #[path = "worktrees_tests.rs"]

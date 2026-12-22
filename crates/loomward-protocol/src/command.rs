@@ -91,6 +91,7 @@ commands! {
     CoverageResult = "coverage.result", JobRefRequest, CoverageReport, [Tauri, Http], 2, [];
     CompareStart = "compare.start", EmptyRequest, JobResult, [Tauri, Http], 2, [JobState];
     CompareStatus = "compare.status", EmptyRequest, CompareStatus, [Tauri, Http], 2, [];
+    GoneAnswer = "gone.answer", GoneRequest, GoneReport, [Tauri, Http], 2, [];
     ScanCancel = "scan.cancel", JobRefRequest, JobResult, [Tauri, Http], 2, [JobState];
     JobsGet = "jobs.get", JobRefRequest, JobResult, [Tauri, Http], 2, [];
     JobsList = "jobs.list", JobListRequest, JobList, [Tauri, Http], 2, [];

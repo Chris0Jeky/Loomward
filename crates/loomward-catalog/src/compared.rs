@@ -20,6 +20,7 @@ pub struct SizeGroup {
 }
 #[derive(Debug, Clone)]
 pub struct CompareFile {
+    pub row: i64,
     pub root: i64,
     pub candidate: DuplicateCandidate,
     /// (round, part) of a comparison that still describes this file.
@@ -171,7 +172,7 @@ impl Reader {
         self.read(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT d.root_id, f.dir_id, f.name, f.logical, f.file_id, f.created_ft, f.modified_ft, f.changed_ft,
-                    f.attrs, g.volume_key, c.round, c.part
+                    f.attrs, g.volume_key, c.round, c.part, f.id
                 FROM json_each(?1) j JOIN file f ON f.id=j.value JOIN dir d ON d.id=f.dir_id
                 JOIN visible_dir v ON v.id=d.id JOIN root_grant g ON g.id=d.root_id
                 LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
@@ -189,6 +190,7 @@ impl Reader {
                             r.get::<_, i64>(1)?,
                             r.get::<_, String>(2)?,
                             CompareFile {
+                                row: r.get(12)?,
                                 root: r.get(0)?,
                                 candidate: DuplicateCandidate {
                                     relative: String::new(),

@@ -51,6 +51,8 @@ pub struct Claim {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LostIn {
     pub dir: i64,
+    /// Folder names, the granted folder first.
+    pub path: Vec<String>,
     pub lost: Tally,
     /// Names of its largest such files.
     pub names: Vec<String>,
@@ -60,12 +62,15 @@ pub struct Gone {
     /// In the order asked. A folder inside another chosen one holds nothing of its own.
     pub folders: Vec<GoneFolder>,
     pub claims: Vec<Claim>,
-    /// Largest first.
+    /// Largest first, as many as were asked for.
     pub lost: Vec<LostIn>,
+    pub lost_folders: u64,
 }
 /// Every entry the catalogue has for one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
+    /// Index of the chosen folder it counts for, as in `Gone`.
+    pub folder: usize,
     pub root: i64,
     pub dir: i64,
     /// Folder names below the root.
@@ -145,9 +150,20 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
         .collect()
 }
 
+/// Outer folders first, so that one inside another adds nothing of its own.
+fn outer_first(conn: &rusqlite::Connection, chosen: &[i64]) -> Result<Vec<usize>> {
+    let mut order = Vec::with_capacity(chosen.len());
+    for (index, &dir) in chosen.iter().enumerate() {
+        let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
+        order.push((path.ancestors.len(), index));
+    }
+    order.sort_unstable();
+    Ok(order.into_iter().map(|(_, index)| index).collect())
+}
+
 impl Reader {
-    /// What losing these folders (catalogue folder rows) would lose.
-    pub fn gone(&mut self, chosen: &[i64]) -> Result<Gone> {
+    /// What losing these folders (catalogue folder rows) would lose, naming the `most` folders that lose most.
+    pub fn gone(&mut self, chosen: &[i64], most: usize) -> Result<Gone> {
         self.read(|conn| {
             let mut gone = Gone::default();
             let mut whose: HashMap<i64, usize> = HashMap::new();
@@ -158,14 +174,8 @@ impl Reader {
                 SELECT d.id, d.listing_state='excluded' AND d.reparse_tag IN {LINK_TAGS},
                     d.listing_state!='complete' OR d.own_errors>0 FROM below b JOIN dir d ON d.id=b.id"
             ))?;
-            // Outer folders first, so that one inside another adds nothing.
-            let mut order = Vec::with_capacity(chosen.len());
-            for (index, &dir) in chosen.iter().enumerate() {
-                order.push((crate::query::node_path(conn, NodeKey::Dir(dir))?.ancestors.len(), index));
-                gone.folders.push(GoneFolder::default());
-            }
-            order.sort_unstable();
-            for (_, index) in order {
+            gone.folders.resize_with(chosen.len(), GoneFolder::default);
+            for index in outer_first(conn, chosen)? {
                 let mut found = below.query([chosen[index]])?;
                 while let Some(r) = found.next()? {
                     let dir: i64 = r.get(0)?;
@@ -230,15 +240,22 @@ impl Reader {
                 }
             })?;
             let mut name = conn.prepare_cached("SELECT name FROM file WHERE id=?1")?;
-            for (dir, (lost, rows)) in lost {
+            gone.lost_folders = lost.len() as u64;
+            let mut lost: Vec<_> = lost.into_iter().collect();
+            lost.sort_unstable_by_key(|(dir, (lost, _))| (std::cmp::Reverse(lost.bytes), *dir));
+            for (dir, (lost, rows)) in lost.into_iter().take(most) {
+                let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
                 let names = rows
                     .into_iter()
                     .map(|row| name.query_row([row], |r| r.get(0)))
                     .collect::<rusqlite::Result<_>>()?;
-                gone.lost.push(LostIn { dir, lost, names });
+                gone.lost.push(LostIn {
+                    dir,
+                    path: path.ancestors.into_iter().map(|p| p.name).collect(),
+                    lost,
+                    names,
+                });
             }
-            gone.lost
-                .sort_unstable_by_key(|l| (std::cmp::Reverse(l.lost.bytes), l.dir));
             Ok(gone)
         })
     }
@@ -253,7 +270,8 @@ impl Reader {
                     SELECT id, ?2 FROM visible_dir WHERE id=?1
                     UNION ALL SELECT d.id, b.path||'/'||d.name FROM below b JOIN dir d ON d.parent_id=b.id
                         WHERE d.listing_state!='absent_pending')
-                SELECT d.id, d.root_id, b.path FROM below b JOIN dir d ON d.id=b.id WHERE d.listing_state='complete'",
+                SELECT d.id, d.root_id, b.path FROM below b JOIN dir d ON d.id=b.id
+                WHERE d.listing_state='complete' AND d.own_errors=0",
             )?;
             let mut names = conn.prepare_cached(
                 "SELECT name FROM file WHERE dir_id=?1
@@ -261,7 +279,8 @@ impl Reader {
             )?;
             let mut listed = Vec::new();
             let mut seen = HashSet::new();
-            for &dir in chosen {
+            for folder in outer_first(conn, chosen)? {
+                let dir = chosen[folder];
                 let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
                 if path.truncated {
                     continue;
@@ -274,6 +293,7 @@ impl Reader {
                         continue;
                     }
                     listed.push(Listed {
+                        folder,
                         root: r.get(1)?,
                         dir,
                         path: path.split('/').skip(1).map(str::to_owned).collect(),

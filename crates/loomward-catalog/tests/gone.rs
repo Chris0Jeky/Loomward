@@ -109,7 +109,7 @@ impl Fixture {
     /// What losing these roots loses, one line for each.
     fn gone(&self, roots: &[i64]) -> Gone {
         let dirs: Vec<i64> = roots.iter().map(|&root| self.dir(root)).collect();
-        self.catalog.reader().unwrap().gone(&dirs).unwrap()
+        self.catalog.reader().unwrap().gone(&dirs, 10).unwrap()
     }
 }
 fn tally(files: u64, size: u64) -> Tally {
@@ -322,6 +322,6 @@ fn an_ended_grant_vouches_for_nothing_and_cannot_be_chosen() {
         })
         .unwrap();
     assert_eq!(places(&f.gone(&[a]), 0), [1, 0, 0, 0]);
-    let ended = f.catalog.reader().unwrap().gone(&[f.dir(b)]);
+    let ended = f.catalog.reader().unwrap().gone(&[f.dir(b)], 10);
     assert!(matches!(ended, Err(Error::NotFound)));
 }
