@@ -43,13 +43,17 @@ describe('reclaim display model', () => {
 
   it('compares exact byte targets and keeps unknown, expired and zero separate', () => {
     const result: ReclaimSelection = { members: ['nd_a'], status: 'recorded', observed_at: '2026-10-29T00:00:00Z', reclaimable_bytes: '9007199254740993', reason: null };
-    expect(selectionComparison(result, '9007199254740992')).toContain('1 bytes above');
-    expect(selectionComparison(result, '9007199254740994')).toContain('1 bytes short');
+    expect(selectionComparison(result, '9007199254740992')).toContain('1 B above');
+    expect(selectionComparison(result, '9007199254740994')).toContain('1 B short');
     expect(selectionComparison({ ...result, reclaimable_bytes: '0' }, '0')).toContain('covers');
     expect(selectionComparison({ ...result, reclaimable_bytes: null }, '0')).toBe('Target coverage is unknown.');
     expect(selectionComparison({ ...result, status: 'expired' }, '0')).toBe('Target coverage is unknown.');
-    for (const invalid of ['', '-1', '1.5', '1e3', '01', '18446744073709551616']) expect(targetBytes(invalid)).toBeNull();
+    for (const invalid of ['', '-1', '1.5', '1e3', '01', '18446744073709551616', 'GB', '10 G', '10 pounds', '1.2345 GB', '99999999999 TB']) expect(targetBytes(invalid)).toBeNull();
     expect(targetBytes('18446744073709551615')).toBe(18446744073709551615n);
+    for (const [text, bytes] of [['10 GB', 10n * 1024n ** 3n], ['10gib', 10n * 1024n ** 3n], [' 1.5 TB ', 1536n * 1024n ** 3n], ['500 mb', 500n * 1024n ** 2n], ['7 B', 7n]] as const) expect(targetBytes(text)).toBe(bytes);
+    expect(selectionComparison(null, '')).toBe('Say how much space you want, for example 10 GB.');
+    expect(selectionComparison(null, 'ten')).toContain('Write it like 500 MB');
+    expect(selectionComparison({ ...result, reclaimable_bytes: String(3n * 1024n ** 3n) }, '10 GB')).toBe('The recorded estimate is 7.00 GiB short of the target.');
     expect(observationAge(result.observed_at!, Date.parse('2026-10-29T00:02:00Z'))).toBe('2 minutes ago');
   });
   it('words a stored verdict age in the largest whole unit, so an old figure reads as old', () => {
@@ -142,7 +146,7 @@ describe('reclaim view', () => {
     expect(source).toContain('Owner step: {candidate.owner_step}</p>');
     expect(source.match(/<input\b/g)).toHaveLength(2);
     expect(source).toContain('type="checkbox"');
-    expect(source).toContain('inputmode="numeric"');
+    expect(source).toContain('placeholder="10 GB"');
     expect(source).not.toMatch(/<form\b|{@html|clipboard|exec\(|invoke\(/);
     // #1069: the one link is plain hash navigation to Explorer (no handler, target or download), and only for a candidate with a node.
     const links = source.match(/<a\b[^>]*>/g) ?? [];

@@ -43,19 +43,26 @@ export function candidateAccessibleName(name: string | null, group: string, prov
 export const OBSERVE_EXPLAINER =
   'Observing reads only metadata (link counts) of the folders you granted to record an allocation estimate. It can take minutes and changes nothing. The estimate does not guarantee physical space recovery.';
 
+const UNITS = ['b', 'k', 'm', 'g', 't'];
+
+/** "10 GB", "1.5tb" or a bare number of bytes. Units are binary, as in Explorer's size filter: GB means GiB. */
 export function targetBytes(text: string): bigint | null {
-  const bytes = parseBytes(text);
+  const sized = /^(\d{1,15})(?:\.(\d{1,3}))?\s*(b|[kmgt]i?b)$/i.exec(text.trim());
+  const bytes = sized
+    ? (BigInt(sized[1]! + (sized[2] ?? '').padEnd(3, '0')) * 1024n ** BigInt(UNITS.indexOf(sized[3]![0]!.toLowerCase()))) / 1000n
+    : parseBytes(text.trim());
   return bytes !== null && bytes <= 18446744073709551615n ? bytes : null;
 }
 
 export function selectionComparison(result: ReclaimSelection | null, target: string): string {
   const need = targetBytes(target);
-  if (need === null) return 'Enter a whole number of bytes from 0 to 18446744073709551615.';
+  if (!target.trim()) return 'Say how much space you want, for example 10 GB.';
+  if (need === null) return 'That is not a size Loomward can read. Write it like 500 MB, 10 GB or 1.5 TB.';
   const bytes = result?.status === 'recorded' ? parseBytes(result.reclaimable_bytes) : null;
   if (bytes === null) return 'Target coverage is unknown.';
   return bytes >= need
-    ? `The recorded estimate covers the target, with ${(bytes - need).toString()} bytes above it.`
-    : `The recorded estimate is ${(need - bytes).toString()} bytes short of the target.`;
+    ? `The recorded estimate covers the target, with ${formatBytes(String(bytes - need))} above it.`
+    : `The recorded estimate is ${formatBytes(String(need - bytes))} short of the target.`;
 }
 
 /** Plain words for a refused or failed observe request. The service's own text is the fallback. */
