@@ -67,6 +67,9 @@ describe('nameDrives', () => {
     expect(names('n'.repeat(64), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual([`The drive with ${long}`]);
     expect(names('n'.repeat(63), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual(['n'.repeat(63)]);
   });
+  it('does not guess a folder name from a path that was itself cut', () => {
+    expect(names('C:\\made up\\My stuff', [root({ display_path: { text: 'C:\\made up\\My stuff', truncated: true } })])).toEqual(['C:\\made up\\My stuff']);
+  });
   it('tells two drives apart by the path when both hold a folder of that name', () => {
     const other = root({ root_id: 'rt_2', volume_id: 'vo_b', display_path: { text: 'D:\\My stuff', truncated: false } });
     expect(names('My stuff', [mine, other])).toEqual(['The drive with C:\\made up\\My stuff']);

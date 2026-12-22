@@ -153,7 +153,7 @@
 
   // The disk on show: the one that was picked while it is still listed, else the one that needs attention most.
   let picked = $state<string | null>(null);
-  let said = $state(''); // spoken once per pick; the text itself refreshes with the clock, which must not be read out again
+  let said = $state({ name: '', text: '' }); // spoken once per pick; the text itself refreshes with the clock, which must not be read out again
   const open = $derived(rows.find((v) => v.id === picked) ?? rows.find((v) => v.id === leadVolume(volumes.items ?? [], alerts)) ?? null);
   const volume = $derived(volumes.items?.find((v) => v.volume_id === open?.id));
   const isLow = (id: string | undefined) => !!alerts && !!volumes.items?.some((v) => v.volume_id === id && nearlyFull(v, alerts!.settings));
@@ -197,7 +197,7 @@
   function pick(id: string): void {
     picked = id;
     const v = rows.find((x) => x.id === id);
-    if (v) said = `${escapedName(v.name)}${statement(v)}. ${v.space}.`;
+    if (v) said = { name: v.name, text: `${escapedName(v.name)}${statement(v)}. ${v.space}.` };
   }
 </script>
 
@@ -217,7 +217,7 @@
     {/if}
   </div>
 </section>
-<p class="sr-only" role="status" aria-label="Chosen volume">{said}</p>
+<p class="sr-only" role="status" aria-label="Chosen volume">{rows.some((v) => v.name === said.name) ? said.text : ''}</p>
 
 {#if !settled}
   <p class="empty" role="status">Reading volumes, granted folders and alerts.</p>
