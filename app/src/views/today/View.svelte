@@ -14,7 +14,7 @@
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
-  import { leadVolume, linkName, missingSources, moreViews, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Need, type Sources } from './model';
+  import { leadVolume, linkName, missingSources, moreViews, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
   const JOBS_LIMIT = 100;
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
@@ -162,19 +162,23 @@
 
   // What needs you: J and K move through it, and a thread runs from the one in hand to its disk.
   let board = $state<HTMLElement>();
-  let hand = $state<{ key: string; volume: string } | null>(null);
+  let over = $state<string | null>(null); // under the mouse
+  let held = $state<string | null>(null); // with the focus: it stays when the mouse goes by
+  const hand = $derived.by(() => {
+    const need = needs.flatMap((s) => s.items).find((n) => n.key === (over ?? held));
+    return need && nameOf(need.volume) !== null ? { key: need.key, volume: need.volume! } : null;
+  });
   let thread = $state('');
   const nameOf = (id: string | null) => rows.find((v) => v.id === id)?.name ?? null;
-  function take(n: Need | null): void { hand = n && nameOf(n.volume) !== null ? { key: n.key, volume: n.volume! } : null; }
   function lay(): void {
     const line = hand && board?.querySelector(`[data-need="${CSS.escape(hand.key)}"]`);
     const disk = hand && board?.querySelector(`[data-volume="${CSS.escape(hand.volume)}"]`);
     if (!line || !disk) { thread = ''; return; }
     const o = board!.getBoundingClientRect(), a = line.getBoundingClientRect(), b = disk.getBoundingClientRect(), edge = disk.parentElement!.getBoundingClientRect(); // the disks reach the page's edge, the lines do not
-    thread = threadPath({ from: { x: a.left - o.left - 6, y: a.top - o.top + 24 }, to: { x: b.left - o.left + b.width / 2, y: b.bottom - o.top }, margin: (a.left + edge.left) / 2 - o.left, gap: 8 });
+    thread = threadPath({ from: { x: a.left - o.left - 6, y: a.top - o.top + 24 }, to: { x: b.left - o.left + b.width / 2, y: b.bottom - o.top }, margin: (a.left + edge.left) / 2 - o.left, gap: b.bottom < edge.bottom - 2 ? 0 : 8 }); // between two rows of disks it lies on the line that parts them
   }
   $effect(() => {
-    void hand; void needs; void rows;
+    void hand; void rows;
     if (!board) return;
     lay();
     const seen = new ResizeObserver(lay);
@@ -271,11 +275,11 @@
         {#each needs as s (s.section)}
           <h3>{SECTION_TITLES[s.section]}</h3>
           <ul class="needs">
-            {#each s.items.slice(0, SHOWN) as n (n.key)}
+            {#each s.items.slice(0, SHOWN) as n, i (n.key)}
               {@const disk = nameOf(n.volume)}
-              <li data-need={n.key} onpointerenter={() => take(n)} onpointerleave={() => take(null)} onfocusin={() => take(n)} onfocusout={() => take(null)}>
-                <span>{#if n.name}<strong><VisibleName name={n.name} /></strong>{/if} {n.text}{#if disk !== null && disk !== n.name}<span class="sr-only"> On <VisibleName name={disk} />.</span>{/if}</span>
-                <a href={`#/${n.view}`}>{n.linkText}</a>
+              <li data-need={n.key} onpointerenter={() => { over = n.key; }} onpointerleave={() => { over = null; }} onfocusin={() => { held = n.key; }} onfocusout={() => { held = null; }}>
+                <span id={`need-${s.section}-${i}`}>{#if n.name}<strong><VisibleName name={n.name} /></strong>{/if} {n.text}{#if disk !== null && disk !== n.name}<span class="sr-only"> On <VisibleName name={disk} />.</span>{/if}</span>
+                <a href={`#/${n.view}`} aria-describedby={`need-${s.section}-${i}`}>{n.linkText}</a>
               </li>
             {/each}
           </ul>
