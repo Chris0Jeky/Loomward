@@ -63,10 +63,11 @@ def run_nav(browser: Browser, base: str, check) -> None:
     check(True, '1.4.13 navigation: a drawer opened by hover closes on leaving and on Escape')
     page.mouse.move(1100, 600)
 
-    # a drawer on its way out is already out of reach: it takes neither a click nor the focus (it used to for 220 ms)
+    # a drawer that closes is gone at once: it is not seen, clicked or focused for a moment longer (it used to be, for 220 ms)
     system.click()
     decisions.click()
     check(page.evaluate("[...document.querySelectorAll('.drawer')].filter((d) => !d.inert).map((d) => d.id).join()") == 'drawer-decisions', 'navigation: only the open drawer can be reached')
+    check(page.evaluate("[...document.querySelectorAll('.drawer')].filter((d) => getComputedStyle(d).visibility === 'visible').map((d) => d.id).join()") == 'drawer-decisions', 'navigation: only the open drawer is seen, so a click cannot land under a fading one')
     row = nav.get_by_role('link', name='Duplicates', exact=True).bounding_box()
     hit = page.evaluate('([x, y]) => document.elementFromPoint(x, y).closest(".drawer")?.id', [row['x'] + 20, row['y'] + 8])
     check(hit == 'drawer-decisions', f'navigation: a click during the change of drawers lands in the new one ({hit})')
@@ -81,6 +82,15 @@ def run_nav(browser: Browser, base: str, check) -> None:
     page.mouse.move(1100, 600)
     page.wait_for_timeout(600)
     expect(nav.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+    page.keyboard.press('Escape')
+    # and one the mouse opened stays when the focus goes in, even if the mouse has already left
+    page.mouse.move(1100, 600)
+    system.hover()
+    expect(nav.get_by_role('link')).to_have_count(8)
+    page.mouse.move(1100, 600)
+    nav.get_by_role('link', name='Alerts', exact=True).focus()
+    page.wait_for_timeout(600)
+    expect(nav.get_by_role('link', name='Alerts', exact=True)).to_be_focused()
     page.keyboard.press('Escape')
     # the skip link is not under the navigation
     page.locator('.skip').focus()

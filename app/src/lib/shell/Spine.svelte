@@ -65,7 +65,7 @@
           </svg>
           {g.title}
         </button>
-        <!-- inert, not only hidden: a drawer that is still fading out must not take a click or the focus -->
+        <!-- inert as well as hidden: a closed drawer takes no click and no focus, whatever its style says -->
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="drawer" id={`drawer-${g.id}`} class:open={drawer.open === g.id} inert={drawer.open !== g.id} onpointerenter={() => drawer.hold()} onfocusin={() => drawer.keep()}>
           <p class="question">{g.question}</p>
@@ -122,9 +122,9 @@
     position: fixed; z-index: 1; inset: 0 auto 0 var(--spine); width: min(348px, calc(100vw - var(--spine))); padding: 32px 20px; overflow-y: auto;
     background: var(--glass); backdrop-filter: blur(26px) saturate(1.5); border-right: 1px solid var(--edge); box-shadow: 40px 0 90px rgb(0 0 0 / 0.55);
     transform: translateX(-24px); opacity: 0; visibility: hidden;
-    transition: transform calc(var(--dur) * 2) var(--ease), opacity var(--dur), visibility 0s var(--dur);
   }
-  .drawer.open { transform: none; opacity: 1; visibility: visible; transition-delay: 0s; }
+  /* Only the way in moves. A drawer that closes is gone at once, so what is seen is always what a click reaches. */
+  .drawer.open { transform: none; opacity: 1; visibility: visible; transition: transform calc(var(--dur) * 2) var(--ease), opacity var(--dur); }
   .question { margin: 0 12px 20px; font: var(--head-weight) 1.5rem/1.2 var(--head-font); text-wrap: balance; }
   .drawer li { position: relative; display: grid; padding: 9px 12px; border-radius: 8px; transition: background var(--dur) var(--ease); }
   .drawer li + li { margin-top: 2px; }
