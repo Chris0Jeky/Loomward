@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Backups', order: 65 };
+  export const meta = { title: 'Backups', order: 65, group: 'system' };
 </script>
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';

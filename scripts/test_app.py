@@ -1209,6 +1209,16 @@ def main() -> None:
         nav = page.get_by_role('navigation', name='Views')
         check(nav.get_by_role('link').count() >= 2, 'views are discovered into the navigation')
         expect(nav.get_by_role('link', name='Today')).to_have_attribute('aria-current', 'page')
+        for group, view in (('Workspace', 'Today'), ('Decisions', 'Reclaim'), ('System', 'Grants & health')):
+            expect(nav.get_by_role('list', name=group, exact=True).get_by_role('link', name=view, exact=True)).to_have_count(1)
+        # A new view starts at its top even when the last one was scrolled down (docs/30).
+        page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+        check(page.evaluate('window.scrollY') > 200, 'Today is long enough to scroll')
+        nav.get_by_role('link', name='Tiers', exact=True).click()
+        expect(page.get_by_role('heading', name='Tiers', level=1)).to_be_focused()
+        check(page.evaluate('window.scrollY') < 8, 'a route change starts the new view at its top')
+        nav.get_by_role('link', name='Today', exact=True).click()
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         # Today links the find bar's cleanup searches: one opens Explorer with the query run (#1068 ?q=).
         page.get_by_role('list', name='Cleanup searches').get_by_role('link', name='Files over 4 GiB', exact=True).click()
         expect(page.get_by_placeholder('Search names')).to_have_value('size:>4gb kind:file')
