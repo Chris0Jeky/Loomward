@@ -1473,7 +1473,7 @@ def main() -> None:
         page.keyboard.press('Enter')
         expect(page.get_by_text('Copied.', exact=True)).to_be_visible()
         clip = page.evaluate('navigator.clipboard.readText()')
-        check(clip.startswith('cargo run -p loomward-http --bin loomward-serve') and 'token' not in clip, 'the copied command starts the engine and holds no key')
+        check(clip == 'cargo run -p loomward-http --bin loomward-serve -- --state-dir .loomward/dev-state --dataset synthetic --static app/dist', f'the copied command starts a practice session: {clip}')
         check(page.get_by_role('button', name='Try again now').count() == 0, 'a page with no session address offers no retry that could not work')
         expect(page.get_by_role('link', name='Open the app with invented data')).to_have_attribute('href', '?transport=mock#/today')
         shot('unavailable.png')
@@ -1507,6 +1507,14 @@ def main() -> None:
         page.keyboard.press('m')
         page.wait_for_timeout(300)
         check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
+        engine.down = False  # the page comes back by itself
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        # the same again, with the button
+        with page.expect_response(lambda r: r.url.endswith('/api/v3/events') and r.status == 200):
+            page.reload()
+        engine.down = True
+        expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
         again = page.get_by_role('button', name='Try again now', exact=True)
         again.focus()
         page.wait_for_timeout(2500)  # its own attempts come and go meanwhile
