@@ -31,6 +31,7 @@
   let every = $state(false);
   /** What the owner wants to keep a copy of. A note on this page: nothing is copied. */
   let notes = $state.raw(new Map<NodeId, GoneLost>());
+  let planKey = ''; // the scope and folders `plan` was made for
   let rootsTicket = 0, planTicket = 0;
   let stop: AbortController | undefined;
 
@@ -38,6 +39,7 @@
   const disks = $derived(drives(volumes.items, usable));
   const disk = $derived(disks.find((d) => d.id === scope) ?? null);
   const inScope = $derived(disk ? disk.roots : usable.filter((r) => r.root_id === scope));
+  const scopeKey = $derived([scope, ...inScope.map((r) => r.root_id)].join('\n'));
   const all = $derived(!!plan && plan.whole.every((t) => out.includes(t.id)));
   const chosen = $derived(new Set(out));
   const pick = $derived(plan ? [...plan.tiles, ...plan.small] : []);
@@ -51,7 +53,7 @@
   const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
   const run = $derived(compare.job?.compare_progress ?? null);
   const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
-  const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${what}${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.` : '');
+  const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${what}${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.${all && disk ? ' What was not read on the drive is not in this answer.' : ''}` : '');
 
   async function loadRoots(): Promise<void> {
     const c = session.client, mine = ++rootsTicket;
@@ -60,13 +62,19 @@
       const { result } = await c.call('roots.list', {});
       if (mine !== rootsTicket) return;
       roots = result.roots;
-      if (!inScope.length) scope = (usable.find((r) => r.totals) ?? usable[0])?.root_id ?? '';
       void compare.sync();
+      settle();
       await loadPlan();
     } catch (e) { const text = session.handle(e); if (mine === rootsTicket) problem = text; }
   }
+  /** A scope that ended gives way to a folder; a plan for other folders than the scope has now is no plan. */
+  function settle(): void {
+    if (!inScope.length) scope = (usable.find((r) => r.totals) ?? usable[0])?.root_id ?? '';
+    if (planKey !== scopeKey) { plan = null; choose([]); }
+  }
   async function loadPlan(): Promise<void> {
     const c = session.client, ids = inScope.map((r) => r.root_id), mine = ++planTicket;
+    planKey = scopeKey;
     if (!c || !ids.length) { plan = null; choose([]); return; }
     try {
       const slices: TreeSlice[] = [];
@@ -116,7 +124,6 @@
     else if (chosen.has(t.id)) choose(out.filter((x) => x !== t.id));
     else if (out.length < MOST_CHOSEN) choose([...out, t.id]);
   }
-  function other(id: string): void { scope = id; plan = null; choose([]); void loadPlan(); }
   function note(l: GoneLost): void {
     const next = new Map(notes);
     if (!next.delete(l.node_id)) next.set(l.node_id, l);
@@ -126,6 +133,8 @@
   onMount(() => () => { stop?.abort(); stop = undefined; rootsTicket++; planTicket++; });
   $effect(() => { void session.connectionEpoch; untrack(() => { stop?.abort(); stop = undefined; asking = false; report = null; answered = []; }); });
   $effect(() => { void session.connectionEpoch; void scans.settled; untrack(() => void loadRoots()); });
+  // The scope was changed by hand, or a drive gained or lost a folder, or is gone itself.
+  $effect(() => { void scopeKey; untrack(() => { if (roots && planKey !== scopeKey) { settle(); void loadPlan(); } }); });
   $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
   $effect(() => { if (compare.settled) untrack(() => void ask()); });
   $effect(() => {
@@ -179,11 +188,12 @@
       {/if}
       {#if usable.length + disks.length > 1}
         <div class="lw-field"><label class="lbl" for="gone-scope">In the picture</label>
-          <select id="gone-scope" value={scope} onchange={(e) => other(e.currentTarget.value)}>
+          <select id="gone-scope" value={scope} onchange={(e) => { scope = e.currentTarget.value; }}>
             <optgroup label="One folder">{#each usable as r (r.root_id)}<option value={r.root_id}>{escapedName(r.display_path.text)}</option>{/each}</optgroup>
             {#if disks.length}<optgroup label="All that was read on a drive">{#each disks as d (d.id)}<option value={d.id}>{escapedName(d.name.replace(/^the /, 'The '))}, {d.roots.length === 1 ? '1 folder' : `${d.roots.length} folders`}</option>{/each}</optgroup>{/if}
           </select></div>
       {/if}
+      {#if plan && plan.whole.length > MOST_CHOSEN}<p class="muted">{formatCount(plan.whole.length)} folders were read on this drive, and one answer takes {MOST_CHOSEN} at most, so it cannot be asked about as a whole.</p>{/if}
       {#if plan && (plan.small.length || plan.loose)}
         <details><summary>{plan.small.length ? 'Smaller folders, and files beside them' : 'Files beside these folders'}</summary>
           {#if plan.small.length}<div class="row">{#each plan.small as t (t.id)}<button class="btn" type="button" aria-pressed={all || chosen.has(t.id)} onclick={() => press(t)}><VisibleName name={t.name} /></button>{/each}</div>{/if}

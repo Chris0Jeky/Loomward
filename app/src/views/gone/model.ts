@@ -197,7 +197,10 @@ export function drives(volumes: Volume[] | null, roots: Root[]): Drive[] {
 }
 /** What an answer about a drive leaves out. Said every time: only granted folders were read. */
 export function driveNotes(d: Drive, plan: Pieces, r: GoneReport): string[] {
-  const known = plan.whole.every((t) => t.bytes !== null), read = formatBytes(addBytes(plan.whole.flatMap((t) => (t.bytes === null ? [] : [{ bytes: t.bytes }]))));
+  // A folder granted inside another is counted in the outer one.
+  const under = (r: Root) => d.roots.some((o) => o !== r && !o.display_path.truncated && r.display_path.text.toLowerCase().startsWith(`${o.display_path.text.replace(/\\+$/, '').toLowerCase()}\\`));
+  const sizes = plan.whole.filter((_, i) => d.roots[i] && !under(d.roots[i]!)).map((t) => t.bytes);
+  const known = !sizes.includes(null), read = formatBytes(addBytes(sizes.flatMap((bytes) => (bytes === null ? [] : [{ bytes }]))));
   return [
     `Loomward has read ${folders(plan.whole.length)} on it, holding ${known ? read : `at least ${read}`}. ${d.used === null ? 'How much else is on the drive is not known' : `${formatBytes(d.used)} are used on the drive`}; what was not read is not in this answer.`,
     ...(r.folders.some((f) => f.elsewhere.files) ? ['Another drive letter can be a part of the same disk. A copy there would go with it.'] : []),

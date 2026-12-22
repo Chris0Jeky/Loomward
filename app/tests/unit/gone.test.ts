@@ -93,6 +93,9 @@ describe('the pieces', () => {
       'Loomward has read 1 folder on it, holding 1.00 KiB. 2.93 KiB are used on the drive; what was not read is not in this answer.',
       'Another drive letter can be a part of the same disk. A copy there would go with it.',
     ]);
+    const inner = { ...roots[0]!, root_id: 'rt_3', display_path: { text: 'd:\\my stuff\\Photos', truncated: false } };
+    const both = pieces([...slice([node(0, null, 10, 1024)]), ...slice([node(3, null, 5, 512)])])!;
+    expect(driveNotes({ ...d!, roots: [roots[0]!, inner] }, both, report('some_lost', [folder()]))[0]).toContain('has read 2 folders on it, holding 1.00 KiB.');
     const [away] = drives([{ ...volume, online: false }], roots);
     expect(driveNotes(away!, p, report('some_lost', [folder({ only_here: t(10) })]))).toEqual([expect.stringContaining('How much else is on the drive is not known')]);
   });
