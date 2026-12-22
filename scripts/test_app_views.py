@@ -75,6 +75,7 @@ class FakeEngine:
     def __init__(self) -> None:
         self.fail_children = False
         self.left_out_coverage = 'excluded'
+        self.left_out_asked: list = []
         self.left_out = False  # the first listed entry is an excluded folder, which carries 0 for "nothing counted"
         self.stale_once = False
         self.nested = False  # tree.children lists one sub-folder (nd_dir_N+1, down to nd_dir_3) beside a file
@@ -258,7 +259,8 @@ class FakeEngine:
             time.sleep(delay)
             return {'anchor_node_id': 'nd_atlas', 'basis': 'logical', 'root_generations': [], 'complete': True, 'live': False, 'ordering': 'exact', 'truncated': False,
                     'nodes': [{'node_id': 'nd_atlas', 'parent': None, 'name': 'Atlas'}, {'node_id': 'nd_' + self.node_prefix + root.replace(' ', '_'), 'parent': 0, 'name': root}]}
-        if cmd == 'node.inspect' and self.left_out:
+        if cmd == 'node.inspect' and self.left_out and p['node_id'] == 'nd_item-000.txt':
+            self.left_out_asked.append(req.get('expected_generation'))
             result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
             result['row'].update({'node_id': p['node_id'], 'coverage': self.left_out_coverage})
             return result
@@ -772,10 +774,14 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     ok(left_out.locator('td.num').all_inner_texts() == ['not counted'] * 3, f"an excluded folder's sizes and file count read not counted, never 0: {left_out.locator('td.num').all_inner_texts()}")
     # opened, it lists nothing, and that does not show it to be empty either; a folder that was fully read says no more than that
     left_out.get_by_role('button', name='left-out', exact=True).click()
-    expect(page.locator('main table tbody')).to_have_text('Nothing is listed. The coverage of this folder is excluded, so it may not be empty.')
+    expect(page.locator('#explorer-notice')).to_have_text('The coverage of this folder is excluded, so it may not be empty.')  # the region that is read out
+    expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
+    ok(engine.left_out_asked == ['7'], f'the coverage is asked for once, of the generation that was listed: {engine.left_out_asked}')
     engine.left_out_coverage = 'complete'
     engine.invalidate()
-    expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
+    wait_until(page, lambda: len(engine.left_out_asked) == 2)
+    page.wait_for_timeout(300)
+    expect(page.locator('#explorer-notice')).to_have_text('')
     print('PASS an opened folder that was not fully read says so instead of looking empty')
     page.get_by_role('button', name='Fake Root', exact=True).click()
     engine.left_out = False
