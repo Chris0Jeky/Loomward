@@ -113,7 +113,7 @@ export class FellLine {
   /** Motion was turned off while something moved: everything is at its end at once. */
   #calm = (): void => {
     if (!this.#reduced.matches) return;
-    this.#plucked.clear(); this.#light = null; this.#at = this.#cloth?.used ?? 0;
+    this.#plucked.clear(); this.#light = null; this.#lastY = null; this.#at = this.#cloth?.used ?? 0;
     this.#wake();
   };
 
