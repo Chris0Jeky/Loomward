@@ -106,13 +106,23 @@ export class FellLine {
   #frame = 0;
   #reduced = matchMedia('(prefers-reduced-motion: reduce)');
 
-  constructor(private readonly canvas: HTMLCanvasElement) { this.#g = canvas.getContext('2d')!; }
+  constructor(private readonly canvas: HTMLCanvasElement) {
+    this.#g = canvas.getContext('2d')!;
+    this.#reduced.addEventListener('change', this.#calm);
+  }
+  /** Motion was turned off while something moved: everything is at its end at once. */
+  #calm = (): void => {
+    if (!this.#reduced.matches) return;
+    this.#plucked.clear(); this.#light = null; this.#at = this.#cloth?.used ?? 0;
+    this.#wake();
+  };
 
   set(c: Cloth): void {
     const same = JSON.stringify(this.#cloth?.threads) === JSON.stringify(c.threads);
     this.#cloth = c;
     if (!same) this.#paint();
-    if (this.#reduced.matches) this.#at = c.used ?? 0;
+    // An unknown level is never on the way from the last one: the old disk's cloth is gone at once (invariant 4).
+    if (c.used === null || this.#reduced.matches) this.#at = c.used ?? 0;
     this.#wake();
   }
   resize(): void {
@@ -134,7 +144,7 @@ export class FellLine {
     this.#wake();
   }
   leave(): void { this.#light = null; this.#lastY = null; this.#wake(); }
-  destroy(): void { cancelAnimationFrame(this.#frame); }
+  destroy(): void { cancelAnimationFrame(this.#frame); this.#reduced.removeEventListener('change', this.#calm); }
 
   #paint(): void {
     if (!this.#cloth || !this.#w) return;
