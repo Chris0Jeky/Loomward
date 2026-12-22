@@ -266,6 +266,11 @@
       if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
+      else if (locationFocus) {
+        // The row that was pressed goes away with its listing: the place to go on from is the folder that opened.
+        await tick();
+        if (!locationFocus.isConnected) await restoreLocationFocus(locationFocus, mine);
+      }
       if (hadFocus) {
         await tick();
         // only if the reader is still there: on the button, or on the body because the button just went away
@@ -371,11 +376,7 @@
     searching = false;
     scopedSearchOpen = false;
     query = '';
-    // The row that was pressed goes away with its listing: the place to go on from is the folder that opened.
-    const from = document.activeElement;
-    const shown = show();
-    const mine = gen;
-    void shown.then(() => restoreLocationFocus(from instanceof HTMLElement && from.matches('button.crumb') ? from : null, mine));
+    void show();
   }
 
   /** True when this request completed and its view is still the newest one. */

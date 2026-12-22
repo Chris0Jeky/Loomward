@@ -264,7 +264,7 @@ class FakeEngine:
             result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
             result['row'].update({'node_id': p['node_id'], 'coverage': self.left_out_coverage})
             return result
-        if cmd == 'tree.children' and self.left_out and p['node_id'] == 'nd_item-000.txt':
+        if cmd == 'tree.children' and self.left_out and p['node_id'] == 'nd_item-000.txt' and not self.children_gate:
             return {'anchor': p['node_id'], 'generation': '7', 'items': [], 'next_cursor': None, 'total': 0, 'budget_hit': False}
         if cmd == 'tree.children':
             if p['node_id'] in self.gone:
@@ -277,6 +277,8 @@ class FakeEngine:
                 arrived.set()
                 if not release.wait(9):
                     return ('deadline_exceeded', 'synthetic children gate expired')
+                if self.left_out:
+                    return {'anchor': p['node_id'], 'generation': '7', 'items': [], 'next_cursor': None, 'total': 0, 'budget_hit': False}
             if self.nested:
                 prefix = f'nd_{self.node_prefix}dir_'
                 depth = int(p['node_id'].removeprefix(prefix)) if p['node_id'].startswith(prefix) else 0
@@ -773,17 +775,29 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     expect(left_out).to_contain_text('excluded')
     ok(left_out.locator('td.num').all_inner_texts() == ['not counted'] * 3, f"an excluded folder's sizes and file count read not counted, never 0: {left_out.locator('td.num').all_inner_texts()}")
     # opened, it lists nothing, and that does not show it to be empty either; a folder that was fully read says no more than that
-    left_out.get_by_role('button', name='left-out', exact=True).focus()
+    row_button = left_out.get_by_role('button', name='left-out', exact=True)
+    row_button.focus()
+    engine.invalidate()
+    page.wait_for_timeout(500)
+    expect(row_button).to_be_focused()  # a refresh of the same list leaves the focus alone
+    # a refresh that arrives while the folder opens must not lose the keyboard's place either
+    arrived, release = threading.Event(), threading.Event()
+    engine.children_gate = ('nd_item-000.txt', arrived, release)
     page.keyboard.press('Enter')
+    wait_until(page, arrived.is_set)
+    engine.invalidate()
+    page.wait_for_timeout(300)
+    release.set()
     here = page.locator('button.crumb[aria-current="location"]')
     expect(here).to_have_text('left-out')
     expect(here).to_be_focused()
     expect(page.locator('#explorer-notice')).to_have_text('The coverage of this folder is excluded, so it may not be empty.')  # the region that is read out
     expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
     ok(engine.left_out_asked == ['7'], f'the coverage is asked for once, of the generation that was listed: {engine.left_out_asked}')
+    engine.left_out_asked.clear()
     engine.left_out_coverage = 'complete'
     engine.invalidate()
-    wait_until(page, lambda: len(engine.left_out_asked) == 2)
+    wait_until(page, lambda: len(engine.left_out_asked) == 1)
     page.wait_for_timeout(300)
     expect(page.locator('#explorer-notice')).to_have_text('')
     print('PASS an opened folder that was not fully read says so instead of looking empty')
