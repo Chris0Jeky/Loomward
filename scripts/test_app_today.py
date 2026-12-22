@@ -3,6 +3,8 @@ import re
 
 from playwright.sync_api import Browser, Page, expect
 
+from test_app_nav import restyle
+
 # Where the woven part ends, 0..1 of the width: the fell line is the one column of a single colour from top to bottom.
 FELL = """() => {
   const c = document.querySelector('canvas.large'), g = c.getContext('2d'), all = g.getImageData(0, 0, c.width, c.height).data;
@@ -136,13 +138,13 @@ def run_today(browser: Browser, base: str, check) -> None:
     # text at twice its size wraps the status line; the headline makes room for it
     for width in (320, 1280):
         page = new_page(width, 720)
-        page.add_style_tag(content='html { font-size: 200% !important }')
+        restyle(page, 'html { font-size: 200% !important }')
         page.wait_for_timeout(200)
         gap = page.evaluate("document.querySelector('main h1').getBoundingClientRect().top - document.querySelector('.masthead').getBoundingClientRect().bottom")
         check(gap >= 0, f'1.4.4 at 200% text the headline is clear of the status line at {width}px ({gap:.0f}px)')
         page.context.close()
     page = new_page(900, 420)
-    page.add_style_tag(content='html { font-size: 200% !important }')
+    restyle(page, 'html { font-size: 200% !important }')
     page.evaluate("location.hash = '#/tiers'")
     expect(page.get_by_role('heading', name='Tiers', level=1)).to_be_focused()
     page.evaluate("location.hash = '#/today'")
