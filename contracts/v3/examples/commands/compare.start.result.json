@@ -1,0 +1,22 @@
+{
+  "job": {
+    "job_id": "jb_0012",
+    "seq": 3,
+    "rev": 2,
+    "kind": "compare",
+    "state": "running",
+    "root_id": null,
+    "created_at": "2026-10-30T09:12:00Z",
+    "started_at": "2026-10-30T09:12:00Z",
+    "finished_at": null,
+    "progress": null,
+    "coverage": null,
+    "error": null,
+    "compare_progress": {
+      "files_done": 120,
+      "files_total": 840,
+      "bytes_done": "5368709120",
+      "bytes_total": "9663676416"
+    }
+  }
+}

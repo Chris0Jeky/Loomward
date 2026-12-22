@@ -1424,7 +1424,7 @@ mod native {
             &[(temp.path(), &id)],
             &files,
             Budget::test(),
-            &[cancel.clone()],
+            std::slice::from_ref(&cancel),
             |_| cancel.store(true, Ordering::Release),
         );
         assert_eq!(stopped.unwrap_err(), Reason::Cancelled);

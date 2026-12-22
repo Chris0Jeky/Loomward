@@ -485,6 +485,8 @@ impl Inner {
             DuplicatesCancel => self.duplicates_cancel(req.decode_payload()?),
             CoverageStart => self.coverage_start(req),
             CoverageResult => self.coverage_result(req.decode_payload()?),
+            CompareStart => self.compare_start(),
+            CompareStatus => self.compare_status(work),
             ScanStart => self.scan_start(req.decode_payload()?, work),
             ScanCancel => engine(
                 self.engine

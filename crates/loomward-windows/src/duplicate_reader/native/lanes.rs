@@ -1,15 +1,18 @@
 use super::*;
 use crate::duplicate_reader::{same_size::Lanes, Placed};
 
+/// A reader nobody watches.
+type Quiet = Reader<fn(Event, usize)>;
+
 /// The files of one group, each read through its own granted root. Roots open for this group only: a pinned
 /// root refuses to be renamed, and a comparison may run for hours.
 pub(in crate::duplicate_reader) struct Group<'a, F> {
-    pub readers: Vec<Result<Reader<fn(Event, usize)>, Reason>>,
+    pub readers: Vec<Result<Quiet, Reason>>,
     pub entries: &'a [Placed],
     pub on_read: F,
 }
 impl<F: FnMut(u64)> Group<'_, F> {
-    fn at(&mut self, index: usize) -> Result<(&mut Reader<fn(Event, usize)>, &Entry), Reason> {
+    fn at(&mut self, index: usize) -> Result<(&mut Quiet, &Entry), Reason> {
         let placed = &self.entries[index];
         match self.readers.get_mut(placed.root) {
             Some(Ok(reader)) => Ok((reader, &placed.entry)),
