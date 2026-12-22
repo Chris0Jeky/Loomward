@@ -193,21 +193,21 @@ fn a_client_principal_reaches_neither_command() {
 }
 
 #[cfg(windows)]
-mod native {
+pub(super) mod native {
     use super::*;
     use std::path::PathBuf;
 
-    struct Pair {
+    pub(in crate::tests) struct Pair {
         _tmp: tempfile::TempDir,
-        svc: Service,
-        a: String,
-        b: String,
-        a_path: PathBuf,
-        b_path: PathBuf,
+        pub svc: Service,
+        pub a: String,
+        pub b: String,
+        pub a_path: PathBuf,
+        pub b_path: PathBuf,
     }
 
     /// Two scanned synthetic lab folders, filled by `fill` before the service opens them.
-    fn pair(fill: impl FnOnce(&Path, &Path)) -> Option<Pair> {
+    pub(in crate::tests) fn pair(fill: impl FnOnce(&Path, &Path)) -> Option<Pair> {
         if !native_identity_available() {
             // The shared helper asserts native PermissionDenied and emits the CI-enforced
             // elevated marker. Name this particular unexecuted fixture as well.
@@ -283,7 +283,7 @@ mod native {
         })
     }
 
-    fn finished(svc: &Service, id: &JobId) -> Job {
+    pub(in crate::tests) fn finished(svc: &Service, id: &JobId) -> Job {
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             let (result, _) = ok("jobs.get", call(svc, "jobs.get", json!({"job_id":id})));
@@ -326,7 +326,7 @@ mod native {
         )
     }
 
-    fn put(dir: &Path, name: &str, bytes: &[u8]) {
+    pub(in crate::tests) fn put(dir: &Path, name: &str, bytes: &[u8]) {
         let path = dir.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes).unwrap();

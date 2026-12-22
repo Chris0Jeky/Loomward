@@ -638,7 +638,7 @@ export interface DuplicateReport {
 }
 
 /** placement.simulate is synchronous and bounded, never a job (semantics.md section 2). */
-export type JobKind = "scan" | "refit" | "teacher" | "duplicates" | "reclaim" | "coverage";
+export type JobKind = "scan" | "refit" | "teacher" | "duplicates" | "reclaim" | "coverage" | "compare";
 
 export type JobState = "queued" | "running" | "cancel_requested" | "cancelled" | "failed" | "completed";
 
@@ -697,6 +697,45 @@ export interface Job {
   reclaim?: ReclaimObserveProgress;
   /** Present only on Coverage jobs once a read pass starts; older services omit it. */
   coverage_progress?: CoverageProgress;
+  /** Present only on Compare jobs, from their start; a paused job keeps the last figure. */
+  compare_progress?: CompareProgress;
+}
+
+/** Files sharing a size that this run settled, out of those it found unsettled. bytes are file sizes, not bytes read: files that differ early are settled without being read to the end. */
+export interface CompareProgress {
+  files_done: Count;
+  files_total: Count;
+  bytes_done: ByteCount;
+  bytes_total: ByteCount;
+}
+
+export interface CompareTally {
+  files: Count;
+  bytes: ByteCount;
+}
+
+export interface CompareRefusal {
+  reason: string;
+  files: Count;
+}
+
+/** Every catalogued file of the folders granted now, in exactly one of the five tallies or empty_files. */
+export interface CompareStatus {
+  /** No other catalogued file has this size. */
+  lone: CompareTally;
+  /** Read against the other files of its size, and unchanged in the catalogue since. */
+  compared: CompareTally;
+  /** Shares its size and could not be read; refusals says why. */
+  refused: CompareTally;
+  /** Shares its size and was not compared yet, or changed since it was. */
+  waiting: CompareTally;
+  /** Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity. */
+  left_out: CompareTally;
+  empty_files: Count;
+  refusals: CompareRefusal[];
+  /** False when some folder was not fully listed: there may be files nobody has counted. */
+  listed: boolean;
+  compared_at: NullableTimestamp;
 }
 
 export interface JobRefRequest {
@@ -2963,6 +3002,8 @@ export interface CommandMap {
   "duplicates.cancel": { request: JobRefRequest; result: JobResult };
   "coverage.start": { request: CoverageStartRequest; result: JobResult };
   "coverage.result": { request: JobRefRequest; result: CoverageReport };
+  "compare.start": { request: EmptyRequest; result: JobResult };
+  "compare.status": { request: EmptyRequest; result: CompareStatus };
   "scan.cancel": { request: JobRefRequest; result: JobResult };
   "jobs.get": { request: JobRefRequest; result: JobResult };
   "jobs.list": { request: JobListRequest; result: JobList };
@@ -3068,6 +3109,8 @@ export const COMMANDS = {
   "duplicates.cancel": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "coverage.start": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "coverage.result": { adapters: ["tauri", "http"], wave: 2, events: [] },
+  "compare.start": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
+  "compare.status": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "scan.cancel": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "jobs.get": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "jobs.list": { adapters: ["tauri", "http"], wave: 2, events: [] },

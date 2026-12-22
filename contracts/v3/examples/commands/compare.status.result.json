@@ -1,0 +1,31 @@
+{
+  "lone": {
+    "files": 5210,
+    "bytes": "3221225472"
+  },
+  "compared": {
+    "files": 2580,
+    "bytes": "10737418240"
+  },
+  "refused": {
+    "files": 2,
+    "bytes": "1048576"
+  },
+  "waiting": {
+    "files": 398,
+    "bytes": "1073741824"
+  },
+  "left_out": {
+    "files": 0,
+    "bytes": "0"
+  },
+  "empty_files": 1,
+  "refusals": [
+    {
+      "reason": "sharing_violation",
+      "files": 2
+    }
+  ],
+  "listed": true,
+  "compared_at": "2026-10-30T09:12:00.000Z"
+}

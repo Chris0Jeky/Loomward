@@ -405,7 +405,7 @@ fn duplicate_report_bounds_reader_groups_and_links_and_carries_path_refusals() {
     assert_eq!(wire.stop.unwrap().as_str(), "path_depth");
 }
 
-fn matches_scan(c: &DuplicateCandidate, o: &identity::ObservedIdentity) -> bool {
+pub(crate) fn matches_scan(c: &DuplicateCandidate, o: &identity::ObservedIdentity) -> bool {
     c.file_id.as_deref() == Some(&o.object.file_id[..])
         && c.volume_key == format!("vsn_{}", o.object.volume_serial)
         && c.logical.to_string() == o.size

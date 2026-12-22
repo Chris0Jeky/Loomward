@@ -14,6 +14,8 @@ use std::path::Path;
 mod cloud;
 mod crashpoint;
 pub use cloud::{cloud_state, CloudBytes, CloudState, CloudSummary};
+mod compared;
+pub use compared::{CompareFile, CompareSummary, ComparedFile, Found, SizeGroup, Tally};
 mod developer_clutter;
 mod projects;
 pub use projects::{ProjectCandidate, ProjectPage};

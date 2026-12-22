@@ -78,6 +78,7 @@ re-send as stated.
 | `teacher.run` | Yes, and disclosure may already have happened | `grant_id`: returns the existing job, never a second request | `teacher.results`, `jobs.list` | MUST NOT create a new preview or grant to retry |
 | `scan.start` | Yes | One active scan per root: a second start is `busy` with `detail.job_id` | `jobs.list` for the root | Re-send is safe |
 | `scan.cancel` | Yes | Idempotent | `jobs.get` | Re-send is safe |
+| `compare.start` | Yes | One comparison at a time: a second start is `busy` with `detail.job_id` | `jobs.get`, `compare.status` | Re-send is safe: it goes on with what is left |
 | `learning.refit` | Yes | One refit at a time: `busy` with `detail.job_id` | `jobs.list` | Re-send is safe |
 | `jobs.cancel` | Yes | Re-cancelling a terminal job returns its unchanged state | `jobs.get` | Re-send is safe |
 
@@ -1361,6 +1362,38 @@ every status but `not_checked`. `capacity_changed` is `true` when the two compar
 unreadable in either sample. The change is the volume's whole change between the two samples and is never attributed
 to a cleanup. `reclaim.plan` returns the
 stored check as its optional `relief` block, absent until a before sample exists.
+
+## Comparing files of one size
+
+`compare.start {}` reads, in one background job, the catalogued files of every granted folder that share their
+size with another, and settles for each size which of them are byte for byte equal. It answers a `JobResult`
+(`compare` job, `job.root_id` null) and is owner-only on Tauri and HTTP, like `compare.status`: client principals
+are refused, and neither command is in any client allowlist. Folders are admitted as for a duplicates inspection;
+one that is away or was replaced is left for another time, and with none left the start is refused with the first
+folder's reason. One comparison runs at a time: a start while one is live is `busy` with `detail.job_id`.
+
+Files are read side by side and compared as bytes; a digest only sorts a group too large to hold open at once, and
+its members are still compared. Several names of one file are one file, never copies of each other. Loomward opens
+files for reading only, and never opens private names, links, cloud placeholders or files without a lasting
+identity. Nothing on the disk is written, moved or deleted.
+
+`jobs.cancel` pauses: finished groups are kept, and the next start goes on with what is left. While it runs,
+`job.compare_progress` counts the files and bytes this run settled out of those it found unsettled. Bytes are file
+sizes, not bytes read. The job completes with coverage `complete` only when every folder was fully listed and no
+file is waiting or refused; otherwise `partial`.
+
+What a comparison settled is kept per file with its size and both file times. It counts only while the catalogue
+still holds the same three, so a file a later scan finds changed is waiting again. A file changed since the last
+scan is not known to have changed: a reader that needs the answer now must look at the file first. Results from
+different comparisons of one size are never set against each other. Revoked folders are not counted, and purging or
+forgetting a folder deletes what was kept about it.
+
+`compare.status {}` counts every catalogued file of the folders granted now in exactly one place: `lone` (no other
+file has its size), `compared`, `refused` (with `refusals` naming each reason; `others_not_read` is a file that could
+be opened when no other of its size could, so nothing was read against it), `waiting`, `left_out` (never read)
+or `empty_files`. `listed` is false when some folder was not fully listed, a junction included: there may be files
+nobody has counted. The counts say how much was compared. They are not a verdict on any folder and never permission
+to delete.
 
 ## Coverage check (#1106)
 

@@ -502,7 +502,7 @@ fn tree_comparison_requires_both_durable_grants_and_final_cancellation_gate() {
     );
 }
 
-pub(super) fn duplicate_grant_store(
+pub(crate) fn duplicate_grant_store(
     state: &std::path::Path,
     root: &GrantedRoot,
 ) -> rusqlite::Connection {

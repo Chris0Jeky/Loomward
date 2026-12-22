@@ -14,6 +14,8 @@ pub enum JobKind {
     Reclaim,
     /// `coverage.start` (#1106): the read-only A-in-B content check; its report is `coverage.result`.
     Coverage,
+    /// `compare.start`: same-size files of every granted folder, byte by byte. Cancelling it pauses it.
+    Compare,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -167,6 +169,13 @@ pub struct Job {
         skip_serializing_if = "Option::is_none"
     )]
     pub coverage_progress: Option<CoverageProgress>,
+    /// Present only on Compare jobs, from their start.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::optional_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub compare_progress: Option<CompareProgress>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,7 +198,7 @@ pub struct JobListRequest {
         deserialize_with = "crate::types::optional_present",
         skip_serializing_if = "Option::is_none"
     )]
-    pub kinds: Option<UniqueVec<JobKind, 0, 6>>,
+    pub kinds: Option<UniqueVec<JobKind, 0, 7>>,
     pub limit: Int<1, 50>,
 }
 

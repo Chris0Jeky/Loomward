@@ -122,6 +122,26 @@ impl JobContext {
         }
         Ok(())
     }
+    /// Publish how far a Compare job is; a pause freezes the last figure.
+    pub fn set_compare_progress(
+        &self,
+        progress: loomward_protocol::CompareProgress,
+    ) -> EngineResult<()> {
+        if let Some(registry) = self.registry.upgrade() {
+            if let Some(r) = registry.records.lock().unwrap().get_mut(&self.job_id) {
+                if r.job.kind != JobKind::Compare
+                    || r.terminal.is_some()
+                    || r.job.compare_progress == Some(progress)
+                {
+                    return Ok(());
+                }
+                revise(&mut r.job)?;
+                r.job.compare_progress = Some(progress);
+                emit(&self.events, &r.job);
+            }
+        }
+        Ok(())
+    }
     /// Whether the caller requested cancellation.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Acquire)
@@ -190,8 +210,8 @@ pub(crate) struct Registry {
     last_scan: Mutex<HashMap<RootId, JobId>>,
 }
 impl Registry {
-    /// One live scan or duplicates job per root and one live refit, reclaim observation or
-    /// coverage check overall: `busy` with `detail.job_id`.
+    /// One live scan or duplicates job per root and one live refit, reclaim observation,
+    /// coverage check or comparison overall: `busy` with `detail.job_id`.
     fn conflict(records: &HashMap<JobId, Record>, spec: &JobSpec) -> EngineResult<()> {
         if !matches!(
             spec.kind,
@@ -200,6 +220,7 @@ impl Registry {
                 | JobKind::Refit
                 | JobKind::Reclaim
                 | JobKind::Coverage
+                | JobKind::Compare
         ) {
             return Ok(());
         }
@@ -207,7 +228,7 @@ impl Registry {
             r.job.kind == spec.kind
                 && (matches!(
                     spec.kind,
-                    JobKind::Refit | JobKind::Reclaim | JobKind::Coverage
+                    JobKind::Refit | JobKind::Reclaim | JobKind::Coverage | JobKind::Compare
                 ) || r.job.root_id == spec.root_id)
                 && r.terminal.is_none()
         }) else {
@@ -219,6 +240,7 @@ impl Registry {
                 JobKind::Refit => "refit already running",
                 JobKind::Reclaim => "reclaim observation already running",
                 JobKind::Coverage => "coverage check already running",
+                JobKind::Compare => "files are already being compared",
                 _ => "root already scanning",
             }
             .into(),
@@ -340,6 +362,7 @@ impl Registry {
             duplicates: None,
             reclaim: None,
             coverage_progress: None,
+            compare_progress: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
         {

@@ -209,6 +209,7 @@ fn only_the_listed_commands_change_state() {
         DuplicatesInspect,
         DuplicatesCancel,
         CoverageStart,
+        CompareStart,
         ReclaimObserve,
         ReclaimSample,
         FeedbackRecord,

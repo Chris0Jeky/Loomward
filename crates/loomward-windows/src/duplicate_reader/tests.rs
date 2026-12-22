@@ -66,6 +66,9 @@ fn content_reader_is_feature_gated_and_engine_only() {
     assert!(source.contains(
         "#[cfg(any(feature = \"content-read\", test))]\n#[doc(hidden)]\npub fn inspect("
     ));
+    assert!(source.contains(
+        "#[cfg(any(feature = \"content-read\", test))]\n#[doc(hidden)]\npub fn compare_same_size("
+    ));
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -1337,6 +1340,94 @@ mod native {
             .iter()
             .any(|s| s.reason == Reason::ChangedDuringRead));
         fs::remove_dir(temp.path().join("nested")).unwrap();
+    }
+    fn same_size(roots: &[&Path], files: &[(usize, Entry)]) -> SameSize {
+        let ids: Vec<_> = roots.iter().map(|root| root_id(root)).collect();
+        let roots: Vec<_> = roots.iter().copied().zip(&ids).collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(root, entry)| Placed {
+                root: *root,
+                entry: entry.clone(),
+            })
+            .collect();
+        compare_same_size(&roots, &files, Budget::test(), &[], |_| {}).unwrap()
+    }
+    #[test]
+    fn native_same_size_compares_across_roots_and_one_file_with_two_names_is_not_two() {
+        let (Some(one), Some(two)) = (fixture(), fixture()) else {
+            return;
+        };
+        let (one, two) = (one.path(), two.path());
+        fs::write(one.join("a"), b"same").unwrap();
+        fs::write(one.join("other"), b"else").unwrap();
+        fs::write(two.join("copy"), b"same").unwrap();
+        fs::hard_link(one.join("a"), two.join("second name")).unwrap();
+        let r = same_size(
+            &[one, two],
+            &[
+                (0, entry(one, "a")),
+                (0, entry(one, "other")),
+                (1, entry(two, "copy")),
+                (1, entry(two, "second name")),
+            ],
+        );
+        assert_eq!(r.classes, vec![vec![0, 2], vec![1]]);
+        assert_eq!(r.names, vec![(3, 0)]);
+        assert!(r.skipped.is_empty());
+        assert_eq!(r.bytes_read, 12, "each file once");
+    }
+    #[test]
+    fn native_same_size_settles_nothing_about_a_changed_file_or_one_behind_a_junction() {
+        let Some(temp) = fixture() else { return };
+        let root = temp.path();
+        for n in ["a", "b", "changed"] {
+            fs::write(root.join(n), b"same").unwrap();
+        }
+        fs::create_dir_all(root.join("real")).unwrap();
+        fs::write(root.join("real/c"), b"same").unwrap();
+        crate::fixtures::junction(&root.join("link"), &root.join("real")).unwrap();
+        let changed = entry(root, "changed");
+        // Windows stamps files by a coarse clock: written in the same tick, the time would not move.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::write(root.join("changed"), b"diff").unwrap();
+        let behind = Entry {
+            relative: "link/c".into(),
+            expected: entry(root, "real/c").expected,
+        };
+        let r = same_size(
+            &[root],
+            &[
+                (0, entry(root, "a")),
+                (0, entry(root, "b")),
+                (0, changed),
+                (0, behind),
+            ],
+        );
+        assert_eq!(r.classes, vec![vec![0, 1]]);
+        let skipped: std::collections::BTreeSet<_> = r.skipped.iter().map(|s| s.entry).collect();
+        assert_eq!(skipped, [2, 3].into());
+    }
+    #[test]
+    fn native_same_size_cancelled_settles_nothing() {
+        let Some(temp) = fixture() else { return };
+        for n in ["a", "b"] {
+            fs::write(temp.path().join(n), b"same").unwrap();
+        }
+        let id = root_id(temp.path());
+        let files = ["a", "b"].map(|n| Placed {
+            root: 0,
+            entry: entry(temp.path(), n),
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stopped = compare_same_size(
+            &[(temp.path(), &id)],
+            &files,
+            Budget::test(),
+            std::slice::from_ref(&cancel),
+            |_| cancel.store(true, Ordering::Release),
+        );
+        assert_eq!(stopped.unwrap_err(), Reason::Cancelled);
     }
     #[test]
     fn native_replacement_and_traversal_are_rejected() {

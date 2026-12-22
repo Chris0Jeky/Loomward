@@ -18,6 +18,7 @@ use windows_sys::Win32::{
     System::{Threading::*, IO::*},
 };
 
+pub(super) mod lanes;
 pub(super) mod tree;
 
 const BLOCK: usize = 64 * 1024;
@@ -38,7 +39,7 @@ pub(super) struct Reader<F> {
     hook: F,
     sector: Option<usize>,
 }
-struct Opened {
+pub(super) struct Opened {
     file: File,
     pins: Vec<File>,
 }
