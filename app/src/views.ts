@@ -9,6 +9,8 @@ export interface ViewMeta {
   group: GroupId;
   /** What the view is for, in a few words: the second line of its entry in the drawer. */
   hint: string;
+  /** The view draws to the edges of the page and starts under the status line, instead of below it. */
+  bleed: boolean;
 }
 interface ViewModule {
   default: Component;
@@ -34,6 +36,7 @@ export const views: View[] = Object.entries(modules)
       order: m.meta?.order ?? 100,
       group: groupOf(m.meta?.group),
       hint: m.meta?.hint ?? '',
+      bleed: m.meta?.bleed ?? false,
     };
   })
   .sort(navOrder);
