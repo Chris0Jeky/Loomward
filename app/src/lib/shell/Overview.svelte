@@ -4,13 +4,20 @@
   import { session } from '../stores/session.svelte';
   import { singleKeys } from '../stores/keys.svelte';
   import { navGroups } from '../../views';
-  import { nearest } from './nearest';
+  import { nearest, type Box } from './nearest';
 
   // `page` is the view on show: it shrinks into its tile, and the chosen tile grows into it. `onstay`: no route change will move the focus.
   // `onopen`: a navigation drawer folds away first and gives its focus to something that stays.
   let { page, onstay, onopen }: { page: () => HTMLElement | undefined; onstay: () => void; onopen: () => void } = $props();
   let dialog = $state<HTMLDialogElement>();
   const tile = (name: string) => dialog?.querySelector<HTMLElement>(`[data-view="${CSS.escape(name)}"]`) ?? null;
+
+  /** Where a tile stands in the layout. Its drawn box moves while the tile lifts or swings. */
+  function place(el: HTMLElement): Box {
+    let left = 0, top = 0;
+    for (let at: HTMLElement | null = el; at && at !== dialog; at = at.offsetParent as HTMLElement | null) { left += at.offsetLeft; top += at.offsetTop; }
+    return { left, top, right: left + el.offsetWidth, bottom: top + el.offsetHeight };
+  }
 
   // One element at a time carries the name the browser pairs the two pictures by.
   let marked: HTMLElement | null = null;
@@ -82,7 +89,7 @@
     if (singleKeys.on && !e.repeat && e.key.toLowerCase() === 'm') { e.preventDefault(); close(); return; }
     const all = [...dialog!.querySelectorAll<HTMLElement>('a')];
     const at = all.indexOf(document.activeElement as HTMLElement);
-    const to = nearest(e.key, at, all.map((a) => a.getBoundingClientRect()));
+    const to = nearest(e.key, at, all.map((a) => place(a.closest('li')!)));
     if (to !== null) { e.preventDefault(); all[to]!.focus(); }
   }
 </script>
@@ -132,7 +139,10 @@
   .decisions li::before { background: repeating-linear-gradient(135deg, var(--t) 0 4px, var(--u) 4px 8px); }
   .system li::before { background: repeating-linear-gradient(90deg, var(--t) 0 4px, var(--u) 4px 8px); }
   li:hover, li:focus-within { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 14px 38px color-mix(in srgb, var(--accent) 14%, transparent); }
-  li:active { transform: scale(0.97); }
+  li { --sway: 0.9deg; transform-origin: 50% 0; }
+  li:hover, li:has(a:focus-visible) { animation: sway calc(var(--dur) * 5) var(--ease); }
+  /* Pressed in and held where it is, not smaller: a press at the edge still lands. `ul` outweighs the :has() above. */
+  ul li:active { animation-play-state: paused; box-shadow: inset 0 3px 16px rgb(0 0 0 / 0.45); }
   a { font: var(--head-weight) 1.25rem/1.2 var(--head-font); color: var(--text); text-decoration: none; }
   a::after { content: ''; position: absolute; inset: 0; border-radius: 6px; } /* the whole tile is the target */
   a:focus-visible { outline: none; }
