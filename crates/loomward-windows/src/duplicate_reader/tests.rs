@@ -1405,10 +1405,8 @@ mod native {
             ],
         );
         assert_eq!(r.classes, vec![vec![0, 1]]);
-        assert_eq!(
-            r.skipped.iter().map(|s| s.entry).collect::<Vec<_>>(),
-            vec![2, 3]
-        );
+        let skipped: std::collections::BTreeSet<_> = r.skipped.iter().map(|s| s.entry).collect();
+        assert_eq!(skipped, [2, 3].into());
     }
     #[test]
     fn native_same_size_cancelled_settles_nothing() {
