@@ -4,6 +4,11 @@ import re
 from playwright.sync_api import Browser, Page, expect
 
 
+def restyle(page: Page, css: str) -> None:
+    """Add a rule to the page. A <style> tag would be refused by the served build's style-src 'self'."""
+    page.evaluate('(css) => { const s = new CSSStyleSheet(); s.replaceSync(css); document.adoptedStyleSheets = [...document.adoptedStyleSheets, s]; }', css)
+
+
 def open_view(page: Page, title: str) -> None:
     """Open a view the way a person does: its group's button (unless that drawer is open), then its link."""
     link = page.locator('nav[aria-label="Views"] .drawer a').filter(has_text=re.compile(f'^{re.escape(title)}$'))
@@ -105,7 +110,7 @@ def run_find(new_page, check) -> None:
     for width, height in ((320, 256), (1280, 400)):
         page = new_page(width, height)
         page.keyboard.press('Control+k')
-        page.add_style_tag(content='.said { font-size: 1.3rem !important }')  # a status line that wraps leaves less room
+        restyle(page, '.said { font-size: 1.3rem !important }')  # a status line that wraps leaves less room
         for text, key in (('', 'ArrowUp'), ('zzz', ''), ('up', ''), ('e', 'ArrowDown'), ('e', 'ArrowUp')):
             page.locator('#find-q').fill(text)
             if key:
