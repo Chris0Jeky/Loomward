@@ -20,6 +20,8 @@ pub struct SizeGroup {
 }
 #[derive(Debug, Clone)]
 pub struct CompareFile {
+    pub row: i64,
+    pub dir: i64,
     pub root: i64,
     pub candidate: DuplicateCandidate,
     /// (round, part) of a comparison that still describes this file.
@@ -47,7 +49,7 @@ pub struct Tally {
     pub bytes: u64,
 }
 impl Tally {
-    fn add(&mut self, files: usize, size: u64) {
+    pub(crate) fn add(&mut self, files: usize, size: u64) {
         self.files += files as u64;
         self.bytes = self.bytes.saturating_add(size.saturating_mul(files as u64));
     }
@@ -72,18 +74,21 @@ pub struct CompareSummary {
     pub last_at_ns: Option<i64>,
 }
 
-struct Row {
-    id: i64,
-    size: u64,
-    readable: bool,
-    object: (String, Option<Vec<u8>>),
-    round: Option<i64>,
-    part: Option<i64>,
-    refusal: Option<String>,
+pub(crate) struct Row {
+    pub id: i64,
+    pub dir: i64,
+    pub size: u64,
+    pub readable: bool,
+    /// A symbolic link or another redirection, never the file itself.
+    pub link: bool,
+    pub object: (String, Option<Vec<u8>>),
+    pub round: Option<i64>,
+    pub part: Option<i64>,
+    pub refusal: Option<String>,
 }
 
 /// Walk every visible file once, largest first, one size at a time.
-fn by_size(
+pub(crate) fn by_size(
     conn: &Connection,
     roots: Option<&[i64]>,
     mut group: impl FnMut(u64, &[Row]),
@@ -96,7 +101,8 @@ fn by_size(
         SELECT f.id, f.logical,
             f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
                 AND f.changed_ft IS NOT NULL AND f.dir_id NOT IN (SELECT id FROM shielded),
-            g.volume_key, f.file_id, c.round, c.part, c.refusal
+            g.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
+            f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
         FROM file f JOIN visible_dir v ON v.id=f.dir_id JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
         LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
             AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
@@ -114,6 +120,8 @@ fn by_size(
             round: r.get(5)?,
             part: r.get(6)?,
             refusal: r.get(7)?,
+            dir: r.get(8)?,
+            link: r.get(9)?,
         };
         if held.first().is_some_and(|first| first.size != row.size) {
             group(held[0].size, &held);
@@ -127,7 +135,7 @@ fn by_size(
     Ok(())
 }
 /// The round that speaks for a size: its newest.
-fn newest(rows: &[Row]) -> Option<i64> {
+pub(crate) fn newest(rows: &[Row]) -> Option<i64> {
     rows.iter().filter_map(|r| r.round).max()
 }
 fn objects(rows: &[Row]) -> usize {
@@ -165,7 +173,7 @@ impl Reader {
         self.read(|conn| {
             let mut stmt = conn.prepare_cached(
                 "SELECT d.root_id, f.dir_id, f.name, f.logical, f.file_id, f.created_ft, f.modified_ft, f.changed_ft,
-                    f.attrs, g.volume_key, c.round, c.part
+                    f.attrs, g.volume_key, c.round, c.part, f.id
                 FROM json_each(?1) j JOIN file f ON f.id=j.value JOIN dir d ON d.id=f.dir_id
                 JOIN visible_dir v ON v.id=d.id JOIN root_grant g ON g.id=d.root_id
                 LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
@@ -183,6 +191,8 @@ impl Reader {
                             r.get::<_, i64>(1)?,
                             r.get::<_, String>(2)?,
                             CompareFile {
+                                row: r.get(12)?,
+                                dir: r.get(1)?,
                                 root: r.get(0)?,
                                 candidate: DuplicateCandidate {
                                     relative: String::new(),

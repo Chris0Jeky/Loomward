@@ -1,0 +1,70 @@
+{
+  "verdict": "some_lost",
+  "folders": [
+    {
+      "node_id": "nd_Q2FtZXJhMjAxOQ",
+      "elsewhere": {
+        "files": 360,
+        "bytes": "1006632960"
+      },
+      "other_name": {
+        "files": 0,
+        "bytes": "0"
+      },
+      "only_here": {
+        "files": 58,
+        "bytes": "162529280"
+      },
+      "again": {
+        "files": 0,
+        "bytes": "0"
+      },
+      "not_known": {
+        "files": 2,
+        "bytes": "5592405"
+      },
+      "empty_files": 0,
+      "links": 1,
+      "folders": 3,
+      "not_listed": 0,
+      "changed_folders": 0
+    }
+  ],
+  "reasons": [
+    {
+      "reason": "waiting",
+      "files": 2,
+      "bytes": "5592405"
+    }
+  ],
+  "lost": [
+    {
+      "node_id": "nd_Q2FtZXJhMjAxOQ",
+      "path": {
+        "text": "My stuff\\Photos\\Camera 2019",
+        "truncated": false
+      },
+      "files": 58,
+      "bytes": "162529280",
+      "names": [
+        "IMG_4360.JPG",
+        "IMG_4361.JPG",
+        "IMG_4362.JPG"
+      ]
+    }
+  ],
+  "lost_folders": 1,
+  "kept": [
+    {
+      "node_id": "nd_T2xkTGFwdG9w",
+      "path": {
+        "text": "My stuff\\Old laptop\\Pictures\\2019",
+        "truncated": false
+      },
+      "files": 360,
+      "bytes": "1006632960"
+    }
+  ],
+  "kept_folders": 1,
+  "looked_at": "2026-12-22T17:40:00.000Z"
+}

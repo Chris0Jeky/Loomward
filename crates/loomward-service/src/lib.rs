@@ -36,6 +36,7 @@ mod diagnostics;
 mod duplicates;
 mod feedback_history;
 mod freshness;
+mod gone;
 mod handlers;
 #[cfg(feature = "test-support")]
 pub mod hostile;
@@ -621,6 +622,8 @@ fn default_deadline(c: Command) -> u64 {
         Command::SearchQuery => 3_000,
         // One pass over every catalogued file.
         Command::CompareStatus => 15_000,
+        // The same pass, then every file that has a copy is looked at again.
+        Command::GoneAnswer => 60_000,
         Command::PlacementSimulate | Command::AskSummary => 10_000,
         // Live git under a time budget (worktrees.rs); the app asks for a minute.
         Command::WorktreesReport => 30_000,

@@ -388,6 +388,8 @@ mod tests {
 
     fn file(settled: Option<(i64, i64)>) -> CompareFile {
         CompareFile {
+            row: 1,
+            dir: 1,
             root: 1,
             candidate: loomward_catalog::DuplicateCandidate {
                 relative: "f".into(),

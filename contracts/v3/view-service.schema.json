@@ -866,6 +866,77 @@
       },
       "$comment": "Every catalogued file of the folders granted now, in exactly one of the five tallies or empty_files."
     },
+    "GoneRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_ids"],
+      "properties": { "node_ids": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/NodeId" }, "$comment": "Folders. One inside another adds nothing." } }
+    },
+    "GoneVerdict": { "enum": ["some_lost", "nothing_lost", "not_known"], "$comment": "nothing_lost: every file has an equal one outside, read against it byte by byte, and both were still there just now." },
+    "GoneUnknown": { "enum": ["waiting", "refused", "left_out", "changed", "not_looked"], "$comment": "waiting, refused and left_out are about the file itself or one of its size outside; changed: it, or every equal file outside, is no longer what was compared; not_looked: no time to look again." },
+    "GoneReason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason", "files", "bytes"],
+      "properties": { "reason": { "$ref": "#/$defs/GoneUnknown" }, "files": { "$ref": "#/$defs/Count" }, "bytes": { "$ref": "#/$defs/ByteCount" } }
+    },
+    "GoneFolder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "elsewhere", "other_name", "only_here", "again", "not_known", "empty_files", "links", "folders", "not_listed", "changed_folders"],
+      "properties": {
+        "node_id": { "$ref": "#/$defs/NodeId" },
+        "elsewhere": { "$ref": "#/$defs/CompareTally", "$comment": "An equal file stays outside: compared byte by byte, both looked at again for this answer." },
+        "other_name": { "$ref": "#/$defs/CompareTally", "$comment": "Only another name of the same file stays outside. It survives the folder, not the disk." },
+        "only_here": { "$ref": "#/$defs/CompareTally", "$comment": "In none of the other folders Loomward has read. Equal files are counted once." },
+        "again": { "$ref": "#/$defs/CompareTally", "$comment": "Equal to one counted in only_here, here or in another chosen folder." },
+        "not_known": { "$ref": "#/$defs/CompareTally", "$comment": "reasons says why, over all chosen folders." },
+        "empty_files": { "$ref": "#/$defs/Count" },
+        "links": { "$ref": "#/$defs/Count", "$comment": "Junctions and symbolic links: they go, what they point at stays." },
+        "folders": { "$ref": "#/$defs/Count" },
+        "not_listed": { "$ref": "#/$defs/Count", "$comment": "Folders the last scan did not list to the end." },
+        "changed_folders": { "$ref": "#/$defs/Count", "$comment": "Folders that hold something the last scan did not see, or could not be looked at again." }
+      },
+      "$comment": "Every catalogued file of the folder, in exactly one of the five tallies or empty_files. A folder inside another chosen one counts nothing of its own."
+    },
+    "GoneLost": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "path", "files", "bytes", "names"],
+      "properties": {
+        "node_id": { "$ref": "#/$defs/NodeId" },
+        "path": { "$ref": "#/$defs/DisplayPath", "$comment": "From the granted folder down." },
+        "files": { "$ref": "#/$defs/Count" },
+        "bytes": { "$ref": "#/$defs/ByteCount" },
+        "names": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "string", "minLength": 1, "maxLength": 260 }, "$comment": "The largest of them." }
+      }
+    },
+    "GoneKept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "path", "files", "bytes"],
+      "properties": {
+        "node_id": { "$ref": "#/$defs/NodeId" },
+        "path": { "$ref": "#/$defs/DisplayPath", "$comment": "From the granted folder down." },
+        "files": { "$ref": "#/$defs/Count", "$comment": "Chosen files that have an equal one here. Each is counted at one place, though it may have more." },
+        "bytes": { "$ref": "#/$defs/ByteCount" }
+      }
+    },
+    "GoneReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["verdict", "folders", "reasons", "lost", "lost_folders", "kept", "kept_folders", "looked_at"],
+      "properties": {
+        "verdict": { "$ref": "#/$defs/GoneVerdict" },
+        "folders": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/GoneFolder" } },
+        "reasons": { "type": "array", "maxItems": 5, "items": { "$ref": "#/$defs/GoneReason" } },
+        "lost": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/GoneLost" }, "$comment": "Folders holding files found nowhere else, largest first." },
+        "lost_folders": { "$ref": "#/$defs/Count", "$comment": "How many such folders there are; more than lost lists when it is cut short." },
+        "kept": { "type": "array", "maxItems": 50, "items": { "$ref": "#/$defs/GoneKept" }, "$comment": "Where the equal files are, most first." },
+        "kept_folders": { "$ref": "#/$defs/Count" },
+        "looked_at": { "$ref": "#/$defs/Timestamp" }
+      }
+    },
     "JobRefRequest": {
       "type": "object",
       "additionalProperties": false,

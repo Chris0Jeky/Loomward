@@ -3,6 +3,7 @@
 use crate::{duplicates::matches_scan, scan::GrantedRoot, Engine, EngineError, EngineResult};
 use loomward_catalog::DuplicateCandidate;
 use loomward_windows::duplicate_reader::{self, Budget, Entry, Placed, Reason};
+pub use loomward_windows::look::{Kind, LookAt, Looked};
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -62,6 +63,37 @@ impl Engine {
         self.finish_tree_reads(&reads)?;
         Ok(done)
     }
+
+    /// Looks at folders of one granted root as they are on the disk now (`look::look_again`): names and file
+    /// metadata, no content, until `until`. `each` answers whether to go on.
+    pub fn look_again(
+        &self,
+        root: &GrantedRoot,
+        folders: &[LookAt],
+        until: std::time::Instant,
+        mut each: impl FnMut(usize, Option<Looked>) -> bool,
+    ) -> EngineResult<()> {
+        let revoked = self.duplicate_read_admission_worker(root)?;
+        loomward_windows::look::look_again(
+            root.path(),
+            root.expected.as_ref().unwrap(),
+            folders,
+            until,
+            |index, looked| !revoked.load(Ordering::Acquire) && each(index, looked),
+        )
+        .map_err(|_| EngineError::PermissionDenied {
+            message: "the folder could not be opened".into(),
+        })?;
+        self.finish_tree_reads(&[(root, revoked)])
+    }
+}
+
+/// Whether a file is still exactly what the scan saw.
+pub fn still_the_same(
+    seen: &DuplicateCandidate,
+    now: &loomward_windows::identity::ObservedIdentity,
+) -> bool {
+    matches_scan(seen, now)
 }
 
 fn compare(
