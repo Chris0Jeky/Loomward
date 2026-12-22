@@ -1088,6 +1088,7 @@ def run_live_serve(browser_path: str | None) -> None:
             check("script-src 'self'" in headers.get('content-security-policy', '') and headers.get('x-content-type-options') == 'nosniff', 'static page carries the CSP and nosniff headers')
             expect(page.get_by_role('heading', name='Unavailable', level=1)).to_be_visible()
             expect(page.get_by_role('status', name='Session status')).to_contain_text('No transport')
+            check(page.get_by_role('link', name='Open the app with invented data').count() == 0, 'the production app does not offer invented data it cannot show')
             print('PASS the production app refuses mock mode under the server CSP')
 
             page.evaluate('sessionStorage.clear()')
@@ -1458,6 +1459,23 @@ def main() -> None:
         expect(status).to_contain_text('Simulation')
         expect(status).to_contain_text('Unavailable')
         check(page.locator('main table').count() == 0 and 'Synthetic' not in page.locator('main').inner_text(), 'no data and no demo data without an engine')
+        # A way back that the keyboard reaches: the steps, the command to copy, and invented data only when asked for (#1247).
+        page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+        copy = page.get_by_role('button', name='Copy command', exact=True)
+        reached = False
+        page.locator('main').focus()
+        for _ in range(6):
+            page.keyboard.press('Tab')
+            if copy.evaluate('(b) => b === document.activeElement'):
+                reached = True
+                break
+        check(reached, 'without an engine the setup command is a few Tabs away')
+        page.keyboard.press('Enter')
+        expect(page.get_by_text('Copied.', exact=True)).to_be_visible()
+        clip = page.evaluate('navigator.clipboard.readText()')
+        check(clip == 'cargo run -p loomward-http --bin loomward-serve -- --state-dir .loomward/dev-state --dataset synthetic --static app/dist', 'the copied command starts a practice session, and holds no key')  # the text itself stays out of the log: it could be what somebody copied before
+        check(page.get_by_role('button', name='Try again now').count() == 0, 'a page with no session address offers no retry that could not work')
+        expect(page.get_by_role('link', name='Open the app with invented data')).to_have_attribute('href', '?transport=mock#/today')
         shot('unavailable.png')
 
         # --- http mode against the fake engine ---------------------------------------------------
@@ -1481,6 +1499,7 @@ def main() -> None:
         # All views stand over the page; when the engine goes away they leave, so the message is seen, and cannot come back over it.
         page.keyboard.press('m')
         expect(page.get_by_role('dialog', name='All views')).to_be_visible()
+        before_outage = len(errors)
         engine.down = True
         expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset unknown')
@@ -1488,9 +1507,29 @@ def main() -> None:
         page.keyboard.press('m')
         page.wait_for_timeout(300)
         check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
-        engine.down = False
+        engine.down = False  # the page comes back by itself
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        # the same again, with the button
+        with page.expect_response(lambda r: r.url.endswith('/api/v3/events') and r.status == 200):
+            page.reload()
+        engine.down = True
+        expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
+        again = page.get_by_role('button', name='Try again now', exact=True)
+        again.focus()
+        page.wait_for_timeout(2500)  # its own attempts come and go meanwhile
+        expect(again).to_be_focused()
+        check(True, 'the way back keeps the focus while the page tries by itself')
+        engine.down = False
+        # Only the button opens a stream without a resume id; the page's own attempts always carry one.
+        with page.expect_request(lambda r: r.url.endswith('/api/v3/events') and 'last-event-id' not in r.headers):
+            page.keyboard.press('Enter')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
+        # The browser logs every attempt the stopped engine refused. Those lines, and only those, are expected.
+        other = [e for e in errors[before_outage:] if not re.match(r'console: Failed to load resource: .* 503 .*/api/v3/', e)]
+        check(not other, f'the outage logs nothing but refused attempts: {other[:3]}')
+        del errors[before_outage:]
         print('PASS drop to unavailable and recover')
         # the reconnect resumes with the full frame id `<epoch>.<seq>`; a bare seq makes the real service answer epoch_changed
         check_resume(page)
