@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import type { AlertItem, AlertReport, ChangesNewSince, Job, ReclaimPlan, Root, Volume } from '../../src/lib/contracts.gen';
-import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
+import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, nameDrives, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
 
 const NOW = Date.parse('2026-10-30T12:00:00Z');
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -47,6 +47,38 @@ describe('ageText', () => {
     expect(ageText(iso(5), NOW)).toBe('5 min ago');
     expect(ageText(iso(180), NOW)).toBe('3 h ago');
     expect(ageText(iso(60 * 24 * 5), NOW)).toBe('5 d ago');
+  });
+});
+
+describe('nameDrives', () => {
+  const mine = root({ display_path: { text: 'C:\\made up\\My stuff', truncated: false } });
+  const names = (name: string, roots: Root[] | null) => nameDrives([volume({ display_name: name })], roots).map((v) => v.display_name);
+  it('never calls the drive by the name of the folder granted on it', () => {
+    expect(names('My stuff', [mine])).toEqual(['The drive with My stuff']);
+    expect(names('C:\\made up\\My stuff', [mine])).toEqual(['The drive with My stuff']); // after a catalogue rebuild the name is the whole path
+  });
+  it('keeps every other name: a letter, a folder of another drive, or no roots read', () => {
+    expect(names('C:', [mine])).toEqual(['C:']);
+    expect(names('My stuff', [{ ...mine, volume_id: 'vo_b' }])).toEqual(['My stuff']);
+    expect(names('My stuff', null)).toEqual(['My stuff']);
+  });
+  it('knows a name the engine cut at 64 characters', () => {
+    const long = 'n'.repeat(70);
+    expect(names('n'.repeat(64), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual([`The drive with ${long}`]);
+    expect(names('n'.repeat(63), [root({ display_path: { text: `C:\\${long}`, truncated: false } })])).toEqual(['n'.repeat(63)]);
+  });
+  it('does not guess a folder name from a path that was itself cut', () => {
+    expect(names('C:\\made up\\My stuff', [root({ display_path: { text: 'C:\\made up\\My stuff', truncated: true } })])).toEqual(['C:\\made up\\My stuff']);
+  });
+  it('tells two drives apart by the path when both hold a folder of that name', () => {
+    const other = root({ root_id: 'rt_2', volume_id: 'vo_b', display_path: { text: 'D:\\My stuff', truncated: false } });
+    expect(names('My stuff', [mine, other])).toEqual(['The drive with C:\\made up\\My stuff']);
+  });
+  it('renames a drive alert from its own label, never from the cached drive list, and leaves a folder alert alone', () => {
+    const item = (over: Partial<AlertItem>) => ({ kind: 'low_space', status: 'alert', label: 'My stuff', volume_id: 'vo_a', root_id: null, measured_bytes: '1', threshold_bytes: '2', capacity_bytes: '3', coverage: 'complete', ...over }) as AlertItem;
+    const alerts = { settings: {}, items: [item({}), item({ label: 'opaque-key' }), item({ kind: 'fast_growth', label: 'My stuff', root_id: 'rt_1' })] } as unknown as AlertReport;
+    const src: Sources = { volumes: [volume({ display_name: 'a forgotten folder' })], roots: [mine], alerts, jobs: null, reclaim: new Map() };
+    expect(needsYou(src, NOW)[0]!.items.map((n) => n.name)).toEqual(['The drive with My stuff', 'opaque-key', 'My stuff']);
   });
 });
 

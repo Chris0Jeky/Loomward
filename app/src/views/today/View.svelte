@@ -14,7 +14,7 @@
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
-  import { leadVolume, linkName, missingSources, moreViews, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
+  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
   const JOBS_LIMIT = 50; // the most jobs.list answers
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
@@ -138,13 +138,14 @@
 
   const problems = $derived([...loadProblems, ...reclaimProblems, ...newSinceProblems]);
   const settled = $derived(loaded && (volumes.items !== null || volumes.error !== ''));
-  const src = $derived<Sources>({ volumes: volumes.items, roots, alerts, jobs, reclaim });
-  const rows = $derived(volumes.items ? volumeRows(volumes.items, roots, now) : []);
+  const drives = $derived(volumes.items && nameDrives(volumes.items, roots));
+  const src = $derived<Sources>({ volumes: drives, roots, alerts, jobs, reclaim });
+  const rows = $derived(drives ? volumeRows(drives, roots, now) : []);
   const needs = $derived(needsYou(src, now));
   const unevaluated = $derived(unevaluatedAlerts(alerts));
   const unevaluatedNote = $derived(unevaluatedLine(unevaluated));
   const missing = $derived(settled ? missingSources(src, failedReclaim, failedNewSince) : []);
-  const newSinceRows = $derived(volumes.items && roots && newSinceRead ? newSinceLines(volumes.items, roots, newSince) : []);
+  const newSinceRows = $derived(drives && roots && newSinceRead ? newSinceLines(drives, roots, newSince) : []);
   const nothingRead = $derived(settled && !volumes.items && !roots && !alerts && !jobs);
   const noGrant = $derived(roots !== null && !roots.some((r) => r.grant_state === 'active'));
   const unplaced = $derived(volumes.items && roots ? unplacedRoots(volumes.items, roots) : 0);
@@ -152,7 +153,7 @@
 
   // The disk on show: the one that was picked while it is still listed, else the one that needs attention most.
   let picked = $state<string | null>(null);
-  let said = $state(''); // spoken once per pick; the text itself refreshes with the clock, which must not be read out again
+  let said = $state({ name: '', text: '' }); // spoken once per pick; the text itself refreshes with the clock, which must not be read out again
   const open = $derived(rows.find((v) => v.id === picked) ?? rows.find((v) => v.id === leadVolume(volumes.items ?? [], alerts)) ?? null);
   const volume = $derived(volumes.items?.find((v) => v.volume_id === open?.id));
   const isLow = (id: string | undefined) => !!alerts && !!volumes.items?.some((v) => v.volume_id === id && nearlyFull(v, alerts!.settings));
@@ -196,7 +197,7 @@
   function pick(id: string): void {
     picked = id;
     const v = rows.find((x) => x.id === id);
-    if (v) said = `${escapedName(v.name)}${statement(v)}. ${v.space}.`;
+    if (v) said = { name: v.name, text: `${escapedName(v.name)}${statement(v)}. ${v.space}.` };
   }
 </script>
 
@@ -211,12 +212,12 @@
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
       <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}</p>
     {:else}
-      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>
+      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? (noGrant ? 'Choose a folder to begin' : 'No volume was observed') : 'Your disks could not be read'}</h2>
       {#if settled && volumes.error}<p>{volumes.error}</p>{/if}
     {/if}
   </div>
 </section>
-<p class="sr-only" role="status" aria-label="Chosen volume">{said}</p>
+<p class="sr-only" role="status" aria-label="Chosen volume">{rows.some((v) => v.name === said.name) ? said.text : ''}</p>
 
 {#if !settled}
   <p class="empty" role="status">Reading volumes, granted folders and alerts.</p>
