@@ -120,6 +120,8 @@ class FakeEngine:
         self.grant_mode = 'granted'  # deadline lands before the reply; deadline_late is delivered explicitly by the test
         self.grant_delay = 0.0
         self.grant_calls: list[dict] = []
+        self.scan_calls: list[dict] = []  # scan.start payloads
+        self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
 
     @property
@@ -197,7 +199,12 @@ class FakeEngine:
         if cmd == 'grants.list':
             return {'grants': []}
         if cmd == 'jobs.list':
-            return {'jobs': []}
+            return {'jobs': self.jobs}
+        if cmd == 'scan.start':
+            self.scan_calls.append(p)
+            job = json.loads((ROOT / 'contracts/v3/examples/commands/scan.start.result.json').read_text())['job']
+            self.jobs.append({**job, 'job_id': f'jb_picked_{len(self.jobs) + 1}', 'root_id': p['root_id']})
+            return {'job': self.jobs[-1]}
         if cmd == 'health.get':
             return json.loads((ROOT / 'contracts/v3/examples/commands/health.get.result.json').read_text())
         if cmd == 'roots.request_grant':
@@ -2269,7 +2276,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     page.set_viewport_size({'width': 1360, 'height': 900})
 
     def fresh() -> None:
-        engine.roots, engine.grant_calls = [], []
+        engine.roots, engine.grant_calls, engine.scan_calls, engine.jobs = [], [], [], []
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.reload()
         page.evaluate("location.hash = '#/health'")
@@ -2304,8 +2311,11 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(table).to_contain_text('Picked Folder')
     expect(add).not_to_have_attribute('aria-disabled', 'true')
     expect(add).to_be_focused()
+    # choosing the folder is the request to read it: one full metadata scan starts, and the page says what it reads
+    expect(status).to_contain_text('Reading its names, sizes and dates now.')
+    ok(engine.scan_calls == [{'root_id': 'rt_picked_1', 'mode': 'full'}], f'one scan starts by itself for the added folder: {engine.scan_calls}')
     card = cards.filter(has_text='Picked Folder')
-    expect(card.get_by_role('button', name=re.compile('^Scan ')).first).to_be_visible()
+    expect(card.get_by_role('button', name=re.compile('^Cancel scan of '))).to_be_visible()
     expect(card).to_contain_text('just added')
     ok(error.inner_text() == '', 'a granted folder shows no error')
     page.evaluate("location.hash = '#/explorer'")
@@ -2333,6 +2343,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(status).to_have_text('No folder was added.')
     expect(add).to_be_focused()
     ok('Picked' not in table.inner_text() and error.inner_text() == '', 'cancelling adds nothing and raises no error')
+    ok(engine.scan_calls == [], 'and nothing is read')
 
     # refused (the unverified-identity refusal): the reason as plain text
     engine.grant_mode = 'refused'
@@ -2365,6 +2376,20 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(table).to_contain_text('Picked After The Deadline', timeout=5000)
     expect(status).to_contain_text('Added E:\\Picked After The Deadline')  # the late grant is worded as added, not left at the deadline text
     ok(len(engine.grant_calls) == 1, 'a grant that lands after the deadline shows up from roots.changed without a second request')
+
+    # Today, the first screen: it asks for the folder itself, and reading starts from there too
+    engine.grant_mode, engine.grant_delay = 'granted', 0.3
+    fresh()
+    page.evaluate("location.hash = '#/today'")
+    expect(page.get_by_role('heading', name='Choose a folder to begin')).to_be_visible()
+    expect(page.locator('main')).to_contain_text('Loomward reads nothing until you choose a folder')
+    first = page.locator('main .say .add p.live')
+    box = add.bounding_box()
+    ok(box is not None and box['y'] + box['height'] <= 900, f'the button is on the first screen, without scrolling: {box}')
+    add.click()
+    expect(first).to_contain_text('Added E:\\Picked Folder. Reading its names, sizes and dates now.', timeout=5000)
+    ok(len(engine.scan_calls) == 1, 'reading starts once from Today')
+    expect(add).to_be_focused()
 
     # no picker: the button is gone and the page says where folders are added
     engine.grant_picker = False

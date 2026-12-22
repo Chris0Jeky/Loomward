@@ -189,7 +189,9 @@ export function nextSteps(id: string, roots: Root[] | null, plans: Sources['recl
   if (plans.get(id)) out.push({ href: `#/reclaim?volume=${encodeURIComponent(id)}`, text: 'See what could go' });
   const grew = news.find((n) => n.volumeId === id)?.href;
   if (grew) out.push({ href: grew, text: 'See what is new' });
-  if (!out.length && roots && !activeRoots(roots).some((r) => r.volume_id === id)) out.push({ href: '#/health', text: 'Grant a folder' });
+  const here = roots && activeRoots(roots).filter((r) => r.volume_id === id);
+  if (!out.length && here?.some((r) => r.scan.generation !== null)) out.push({ href: '#/explorer', text: 'Look inside' });
+  if (!out.length && here && !here.length) out.push({ href: '#/health', text: 'Grant a folder' });
   return out.length ? out : [{ href: '#/tiers', text: 'Open Tiers' }];
 }
 
