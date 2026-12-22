@@ -193,6 +193,12 @@
     return p && !p.truncated && typeof p.text === 'string' ? p.text : null;
   }
 
+  /** Called just before the rows change. The row in use may go away with its listing: the place to go on from is then the folder on show. */
+  function handOver(mine: number): void {
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && at.matches('button.crumb') && tableEl?.contains(at)) void tick().then(() => { if (!at.isConnected) void restoreLocationFocus(at, mine); });
+  }
+
   /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then, of the same generation; best effort. */
   async function whyEmpty(node_id: NodeId, mine: number, listing: Page): Promise<void> {
     try {
@@ -244,6 +250,7 @@
       if (!append) pageGen = page.generation;
       // The fallback's notice is true only once the ancestor has listed: a failed one shows just its error.
       if (recovery && here) gone = { lost: recovery.lost, now: here.name };
+      if (!append && !recovery) handOver(mine);
       rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
       if (page.collection) {
         collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
@@ -266,11 +273,6 @@
       if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
-      else if (locationFocus) {
-        // The row that was pressed goes away with its listing: the place to go on from is the folder that opened.
-        await tick();
-        if (!locationFocus.isConnected) await restoreLocationFocus(locationFocus, mine);
-      }
       if (hadFocus) {
         await tick();
         // only if the reader is still there: on the button, or on the body because the button just went away
@@ -308,6 +310,7 @@
       error = session.handle(e);
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
+        handOver(mine);
         rows = [];
         total = null;
         next = null;

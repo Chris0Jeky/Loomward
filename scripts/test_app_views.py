@@ -264,7 +264,7 @@ class FakeEngine:
             result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
             result['row'].update({'node_id': p['node_id'], 'coverage': self.left_out_coverage})
             return result
-        if cmd == 'tree.children' and self.left_out and p['node_id'] == 'nd_item-000.txt' and not self.children_gate:
+        if cmd == 'tree.children' and self.left_out and p['node_id'] == 'nd_item-000.txt' and not self.children_gate and not self.broken:
             return {'anchor': p['node_id'], 'generation': '7', 'items': [], 'next_cursor': None, 'total': 0, 'budget_hit': False}
         if cmd == 'tree.children':
             if p['node_id'] in self.gone:
@@ -785,8 +785,10 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     engine.children_gate = ('nd_item-000.txt', arrived, release)
     page.keyboard.press('Enter')
     wait_until(page, arrived.is_set)
+    again = threading.Event()
+    engine.children_gate = ('nd_item-000.txt', again, release)
     engine.invalidate()
-    page.wait_for_timeout(300)
+    wait_until(page, again.is_set)  # the refresh has asked anew, and the first answer no longer counts
     release.set()
     here = page.locator('button.crumb[aria-current="location"]')
     expect(here).to_have_text('left-out')
@@ -801,11 +803,30 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     page.wait_for_timeout(300)
     expect(page.locator('#explorer-notice')).to_have_text('')
     print('PASS an opened folder that was not fully read says so instead of looking empty')
-    page.get_by_role('button', name='Fake Root', exact=True).click()
-    engine.left_out = False
-    engine.invalidate()
+    # a folder that is gone when it is pressed: the error shows, and the keyboard goes on from the path above the list
+    page.locator('nav.crumbs button.crumb, button.crumb').filter(has_text='Fake Root').first.click()
     expect(rows(page)).to_have_count(50)
+    engine.broken['nd_item-000.txt'] = 'internal_error'
+    row_button.focus()
+    page.keyboard.press('Enter')
+    expect(page.get_by_role('alert').filter(has_text='ancestor failed')).to_be_visible()
+    expect(here).to_be_focused()
+    engine.broken.clear()
+    page.locator('button.crumb').filter(has_text='Fake Root').first.click()
+    expect(rows(page)).to_have_count(50)
+    # a reader who left the row while the list was refreshed is not called back when the row goes away
+    arrived, release = threading.Event(), threading.Event()
+    row_button.focus()
+    engine.left_out = False
+    engine.children_gate = ('nd_Fake_Root', arrived, release)
+    engine.invalidate()
+    wait_until(page, arrived.is_set)
+    page.evaluate('document.activeElement.blur()')
+    release.set()
     expect(left_out).to_have_count(0)
+    page.wait_for_timeout(200)
+    ok(page.evaluate('document.activeElement === document.body'), 'a refresh does not take the focus from a reader who left the row')
+    expect(rows(page)).to_have_count(50)
 
 
 def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
