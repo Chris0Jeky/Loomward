@@ -2,7 +2,7 @@
   import type { DuplicateReport } from '../../lib/contracts.gen';
   import { formatBytes, parseBytes } from '../../lib/format/bytes';
 
-  export const meta = { title: 'Duplicates', order: 35, group: 'decisions' };
+  export const meta = { title: 'Duplicates', order: 35, group: 'decisions', hint: 'Files with the same content' };
 
   export function sanitizeDuplicatesReport(report: DuplicateReport | undefined | null): {
     report: DuplicateReport | undefined;

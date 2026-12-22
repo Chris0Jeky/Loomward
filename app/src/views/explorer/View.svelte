@@ -1,6 +1,6 @@
 <script module lang="ts">
   import type { ExplorerContext } from './context';
-  export const meta = { title: 'Explorer', order: 30, group: 'workspace' };
+  export const meta = { title: 'Explorer', order: 30, group: 'workspace', hint: 'Browse and search the folders you granted' };
   let savedContext: ExplorerContext | null = null;
   // Remember only that a disconnected scoped search needs a new choice, never a session-sealed ID.
   let scopedSearchOpen = false;

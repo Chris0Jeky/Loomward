@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from playwright.sync_api import Browser, Page, expect
+from test_app_nav import open_view, run_nav
 from test_app_views import TOKEN, FakeEngine, wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,19 +124,34 @@ def tab_to(page: Page, selector: str, limit: int = 60) -> bool:
 
 
 def covered_controls(page: Page) -> list[str]:
-    """Focus each control after scrolling near the top; compare its box with the current masthead box."""
+    """Focus each control from near the top edge and again from under the bottom edge; compare its box with the pinned chrome."""
     return page.evaluate("""() => {
-      const masthead = document.querySelector('.masthead'), out = [];
-      for (const el of document.querySelectorAll('main button:not(:disabled), main input:not(:disabled), main select:not(:disabled), main a[href], main summary, main canvas[tabindex], .rail a')) {
-        const before = el.getBoundingClientRect(); if (!before.width || !before.height) continue;
-        window.scrollTo(0, window.scrollY + before.top - 20);
-        el.focus();
-        const r = el.getBoundingClientRect(), m = masthead.getBoundingClientRect();
-        if (r.left < m.right && r.right > m.left && r.top < m.bottom - 0.5 && r.bottom > Math.max(0, m.top))
-          out.push(`${el.tagName} ${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30)}`);
+      const pinned = [...document.querySelectorAll('.masthead, .rail')].filter((e) => ['fixed', 'sticky'].includes(getComputedStyle(e).position)), out = [];
+      const reach = 'main button:not(:disabled), main input:not(:disabled), main select:not(:disabled), main a[href], main summary, main canvas[tabindex], .masthead button, .rail .group-btn';
+      for (const el of document.querySelectorAll(reach)) {
+        for (const edge of ['top', 'bottom']) {
+          const before = el.getBoundingClientRect(); if (!before.width || !before.height) continue;
+          document.activeElement.blur();
+          window.scrollTo(0, window.scrollY + (edge === 'top' ? before.top - 20 : before.bottom - window.innerHeight + 4));
+          el.focus();
+          const r = el.getBoundingClientRect();
+          if (r.top < -0.5 || (r.bottom > window.innerHeight + 0.5 && r.height < window.innerHeight)) out.push(`${el.tagName} ${(el.textContent || '').trim().slice(0, 30)} off screen from the ${edge}`);
+          for (const p of pinned) {
+            if (p.contains(el)) continue;
+            const m = p.getBoundingClientRect();
+            if (r.left < m.right && r.right > m.left && r.top < m.bottom - 0.5 && r.bottom > m.top + 0.5 && r.height < window.innerHeight * 0.6)
+              out.push(`${el.tagName} ${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30)} from the ${edge}`);
+          }
+        }
       }
       return out;
     }""")
+
+
+def pinned_share(page: Page) -> float:
+    """The part of the viewport that chrome keeps for itself while the page scrolls."""
+    return page.evaluate("""() => [...document.querySelectorAll('.masthead, .rail')].filter((e) => ['fixed', 'sticky'].includes(getComputedStyle(e).position))
+      .reduce((n, e) => { const r = e.getBoundingClientRect(); return n + r.width * r.height; }, 0) / (innerWidth * innerHeight)""")
 
 
 def check_control_states(page: Page, base: str, check) -> None:
@@ -224,12 +240,10 @@ def run_a11y(browser: Browser, base: str, check) -> None:
         goto(page, base, 'tiers', 'Tiers')
         expect(page.get_by_role('button', name='Simulate', exact=True)).to_be_enabled()
         covered = covered_controls(page)
-        check(not covered, f'2.4.11 no focused control overlaps the masthead at {w}x{h}: {covered[:3]}')
-        m = page.evaluate("""() => { const el = document.querySelector('.masthead'), r = el.getBoundingClientRect(), p = getComputedStyle(el).position;
-            const rail = getComputedStyle(document.querySelector('.rail')).position; return { h: r.height, vh: innerHeight, p, rail }; }""")
-        pinned = m['h'] / m['vh'] if m['p'] in ('sticky', 'fixed') else 0.0
-        check(pinned < 0.30, f"1.4.10 masthead pins {pinned:.0%} of the viewport at {w}x{h} ({label}); position {m['p']}, height {m['h']:.0f}px")
-        check(m['rail'] not in ('sticky', 'fixed'), f"1.4.10 the rail does not pin at {w}x{h}")
+        check(not covered, f'2.4.11 no focused control is under pinned chrome at {w}x{h}: {covered[:3]}')
+        check(pinned_share(page) < 0.15, f'1.4.10 pinned chrome takes {pinned_share(page):.0%} of the viewport at {w}x{h} ({label})')
+        if w <= 760 and h <= 500:
+            check(pinned_share(page) == 0, f'1.4.10 nothing pins at {w}x{h}')
         for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('atlas', 'Atlas'), ('observatory', 'Observatory'), ('companion', 'Companion'), ('health', 'Grants & health')):
             goto(page, base, view, heading)
             expect(page.locator('main canvas, main table').first).to_be_visible()
@@ -237,28 +251,20 @@ def run_a11y(browser: Browser, base: str, check) -> None:
                 page.locator('details.as-text summary').click()
                 expect(page.locator('details.as-text button.inspect').first).to_be_visible()
             covered = covered_controls(page)
-            check(not covered, f'2.4.11 {view}: no focused control overlaps the masthead at {w}x{h}: {covered[:3]}')
+            check(not covered, f'2.4.11 {view}: no focused control is under pinned chrome at {w}x{h}: {covered[:3]}')
         page.context.close()
 
-    # 2.4.11: a focused control is never under the sticky masthead (scroll-padding and the rail offset follow its measured
-    # height). The masthead wraps to ~160 px between 761 and 999 px wide, which a fixed 112 px did not cover (#169).
-    for w, h in ((1280, 800), (900, 600), (800, 700)):
+    # 2.4.11 at ordinary sizes: the navigation is pinned (a column, or a bar on a phone) and never lies over a focused control.
+    for w, h in ((1280, 800), (900, 600), (800, 700), (390, 844)):
         page = new_page(w, h)
         goto(page, base, 'tiers', 'Tiers')
-        m = page.evaluate("() => ({ p: getComputedStyle(document.querySelector('.masthead')).position, h: document.querySelector('.masthead').getBoundingClientRect().height })")
-        check(m['p'] == 'sticky' and m['h'] / h < 0.30, f"the masthead stays sticky at {w}x{h} and takes {m['h'] / h:.0%} of it ({m['h']:.0f}px)")
-        hidden_under = page.evaluate("""() => {
-          const mh = document.querySelector('.masthead').getBoundingClientRect().bottom, out = [];
-          for (const el of document.querySelectorAll('main button:not(:disabled), main input, main select, main a[href], .rail a')) {
-            const r0 = el.getBoundingClientRect(); if (!r0.width || !r0.height) continue;
-            window.scrollTo(0, window.scrollY + r0.top - 20); // the control sits just below the top edge, under a sticky masthead
-            el.focus(); const r = el.getBoundingClientRect();
-            if (r.top < mh - 0.5 && r.bottom > 0) out.push(`${el.tagName} ${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30)} top ${r.top.toFixed(0)} < ${mh.toFixed(0)}`);
-          }
-          return out;
-        }""")
-        check(not hidden_under, f'2.4.11 no focused control sits under the sticky masthead at {w}x{h}: {hidden_under[:3]}')
+        expect(page.get_by_role('button', name='Simulate', exact=True)).to_be_enabled()
+        check(0 < pinned_share(page) < 0.15, f'the navigation stays pinned at {w}x{h} and takes {pinned_share(page):.0%} of it')
+        covered = covered_controls(page)
+        check(not covered, f'2.4.11 no focused control is under pinned chrome at {w}x{h}: {covered[:3]}')
         page.context.close()
+
+    run_nav(browser, base, check)
 
     # --- unique names, row headers, dangling references (2.4.6, 4.1.2, 1.3.1) ---------------------------------------
     page = new_page()
@@ -419,7 +425,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
     check(page.evaluate("document.activeElement.matches('input[type=search]')"), f'2.4.3 Load more does not take focus back from where the reader went ({active(page)})')
 
     # a route change lands on the new view's heading (nothing else announces it)
-    page.get_by_role('navigation', name='Views').get_by_role('link', name='Atlas').click()
+    open_view(page, 'Atlas')
     expect(page.get_by_role('heading', name='Atlas', level=1)).to_be_focused()
     check(True, '2.4.3 a route change moves focus to the new heading')
     page.context.close()
@@ -669,7 +675,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
     page = new_page(1280, 900, forced_colors='active')
     goto(page, base, 'atlas', 'Atlas')
     css = lambda sel, prop: page.evaluate("([s, p]) => getComputedStyle(document.querySelector(s))[p]", [sel, prop])
-    check(css(".rail a[aria-current='page']", 'backgroundColor') != css('.rail a:not([aria-current])', 'backgroundColor'), '1.4.1 forced colours: the current rail link has its own background')
+    check(css(".rail a[aria-current='page']", 'backgroundColor') != css('.rail .drawer a:not([aria-current])', 'backgroundColor'), '1.4.1 forced colours: the current rail link has its own background')
     check(css(".seg button[aria-checked='true']", 'backgroundColor') != css(".seg button[aria-checked='false']", 'backgroundColor'), '1.4.1 forced colours: the checked basis has its own background')
     check('underline' in css(".crumb[aria-current='location']", 'textDecorationLine'), '1.4.1 forced colours: the current crumb is underlined')
     goto(page, base, 'observatory', 'Observatory')

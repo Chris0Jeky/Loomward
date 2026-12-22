@@ -1,8 +1,8 @@
 /** The three navigation groups of docs/30 "Information architecture", in the order they are shown. */
 export const GROUPS = [
-  { id: 'workspace', title: 'Workspace' },
-  { id: 'decisions', title: 'Decisions' },
-  { id: 'system', title: 'System' },
+  { id: 'workspace', title: 'Workspace', question: 'What do I have, and where is it?' },
+  { id: 'decisions', title: 'Decisions', question: 'What could change, and what would it cost?' },
+  { id: 'system', title: 'System', question: 'Is everything healthy and allowed?' },
 ] as const;
 export type GroupId = (typeof GROUPS)[number]['id'];
 

@@ -3,7 +3,8 @@
   import { session } from './lib/stores/session.svelte';
   import { route } from './lib/stores/route.svelte';
   import { theme, THEMES, type Theme } from './lib/stores/theme.svelte';
-  import { navGroups, views } from './views';
+  import { views } from './views';
+  import Spine from './lib/shell/Spine.svelte';
   import { volumes } from './lib/stores/volumes.svelte';
   import type { VolumeList } from './lib/contracts.gen';
 
@@ -35,31 +36,29 @@
     const was = lastRoute;
     lastRoute = name;
     if (!was || !name || was === name) return;
-    void tick().then(() => {
-      // The new view starts at its top, whatever the last one was scrolled to; the focus itself must not scroll.
-      main?.scrollIntoView({ block: 'start' });
-      const h = main?.querySelector('h1');
-      if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
-    });
+    void tick().then(land);
   });
+  // The new view starts at its top, whatever the last one was scrolled to. Where the chrome above it would fill the
+  // screen (high zoom), its own top is the start. The focus itself must not scroll.
+  function land(): void {
+    if (!main) return;
+    const top = main.getBoundingClientRect().top + window.scrollY;
+    window.scrollTo(0, top > window.innerHeight / 2 ? top : 0);
+    const h = main.querySelector('h1');
+    if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); }
+  }
   $effect(() => {
     document.title = `${current?.title ?? 'Loomward'} · Loomward`;
-  });
-  // The masthead wraps between about 760 and 1000 px (up to ~160 px tall), so the room kept free for it
-  // (scroll-padding, the rail's sticky offset) is measured, not guessed. WCAG 2.4.11.
-  let mastheadH = $state(0);
-  $effect(() => {
-    if (mastheadH > 0) document.documentElement.style.setProperty('--masthead-h', `${mastheadH}px`);
   });
 </script>
 
 <a class="skip" href="#main" onclick={(e) => { e.preventDefault(); document.getElementById('main')?.focus(); }}>Skip to content</a>
 
-<header class="masthead" bind:offsetHeight={mastheadH}>
-  <div class="brand">
-    <span class="wordmark">Loomward</span>
-    <span class="tagline">{themeLabel[theme.current]}</span>
-  </div>
+<Spine onstay={land} />
+
+<div class="page">
+<header class="masthead">
+  <span class="wordmark">Loomward</span>
 
   <!-- role=status on the wrapper, not the list: it would replace the list semantics -->
   <div role="status" aria-label="Session status">
@@ -80,20 +79,7 @@
       <button class="btn" type="button" aria-pressed={theme.current === t} onclick={() => theme.set(t)}>{themeLabel[t]}</button>
     {/each}
   </div>
-  <div class="thread-rule" aria-hidden="true"></div>
 </header>
-
-<div class="frame">
-  <nav class="rail" aria-label="Views">
-    {#each navGroups as g (g.id)}
-      <p class="group" id={`nav-${g.id}`}>{g.title}</p>
-      <ul aria-labelledby={`nav-${g.id}`}>
-        {#each g.views as v (v.name)}
-          <li><a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined}>{v.title}</a></li>
-        {/each}
-      </ul>
-    {/each}
-  </nav>
 
   <main id="main" tabindex="-1" bind:this={main}>
     {#if session.state === 'connected'}
@@ -119,7 +105,6 @@
       </section>
     {/if}
   </main>
-</div>
 
 <footer class="legend" aria-label="Thread legend">
   <span class="legend-title">Threads never blend</span>
@@ -127,57 +112,36 @@
   <span class="thread residency"><i></i><em>Residency</em> · observed volume and tier</span>
   <span class="thread permission"><i></i><em>Selvedge</em> · permission, a stitched edge</span>
 </footer>
+</div>
 
 <style>
-  .skip { position: absolute; left: -999px; top: 0; background: var(--accent); color: var(--accent-ink); padding: 8px 12px; z-index: 10; }
+  .skip { position: absolute; left: -999px; top: 0; background: var(--accent); color: var(--accent-ink); padding: 8px 12px; z-index: 30; } /* above the navigation */
   .skip:focus { left: 8px; top: 8px; }
 
-  /* Sticky chrome only where the viewport can spare it: at 200% to 400% zoom (a narrow or short CSS viewport)
-     it would cover most of the page and every focused control (WCAG 1.4.10, 2.4.11). */
-  :global(html) { scroll-padding-top: calc(var(--masthead-h, 112px) + 16px); }
-  .masthead {
-    position: sticky; top: 0; z-index: 5;
-    display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px;
-    padding: 12px var(--gutter) 14px;
-    background: color-mix(in srgb, var(--bg) 92%, transparent);
-    backdrop-filter: blur(6px);
-    border-bottom: 1px solid var(--line);
-  }
-  .brand { display: flex; align-items: baseline; gap: 12px; margin-right: auto; }
-  .wordmark { font-family: var(--head-font); font-size: 1.55rem; font-weight: var(--head-weight); letter-spacing: var(--head-tracking); }
-  .tagline { color: var(--muted); font-size: 0.8rem; letter-spacing: 0.14em; text-transform: uppercase; }
+  /* Room for the navigation: a column on the left, a bar at the bottom on a phone (lib/shell/Spine.svelte). */
+  .page { margin-left: var(--spine); }
+  .masthead { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 16px var(--gutter) 0; max-width: 1560px; }
+  .wordmark { margin-right: auto; font-family: var(--head-font); font-size: 1.35rem; font-weight: var(--head-weight); letter-spacing: var(--head-tracking); }
 
-  .status { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
-  .chip {
-    font-size: 0.8rem; padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px;
-    background: var(--surface); white-space: nowrap;
+  /* One quiet line of facts. Each has a mark of its own shape: hollow is a limit, dotted is unknown, filled is a live state. */
+  .status {
+    display: flex; flex-wrap: wrap; gap: 2px 16px; list-style: none; margin: 0; padding: 6px 14px; font-size: 0.82rem;
+    background: var(--glass); border: 1px solid var(--edge); border-radius: 18px; backdrop-filter: blur(10px);
   }
-  .chip strong { font-family: var(--num-font); }
-  .dataset[data-class='synthetic'] { border-color: var(--residency); }
-  .dataset[data-class='personal'] { border-color: var(--warn); color: var(--warn); }
-  .dataset[data-class='unknown'] { border-style: dashed; color: var(--muted); }
-  .sim { border-color: var(--permission); }
-  .mode[data-mode='mock'] { border-color: var(--warn); color: var(--warn); }
-  .conn::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--muted); }
-  .conn[data-state='connected']::before { background: var(--ok); box-shadow: var(--glow); }
-  .conn[data-state='unavailable'] { border-color: var(--danger); color: var(--danger); }
-  .conn[data-state='unavailable']::before { background: var(--danger); }
+  .chip { color: var(--muted); }
+  .chip strong { font-family: var(--num-font); font-weight: 600; color: var(--text); }
+  .chip::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 7px; border: 1.5px solid var(--permission); border-radius: 50%; }
+  .dataset::before { border-color: var(--residency); }
+  .dataset[data-class='personal'], .dataset[data-class='personal'] strong, .mode[data-mode='mock'] { color: var(--warn); }
+  .dataset[data-class='personal']::before, .mode[data-mode='mock']::before { border-color: var(--warn); }
+  .dataset[data-class='unknown']::before { border-style: dotted; }
+  .conn[data-state='connected']::before { background: var(--ok); border-color: var(--ok); }
+  .conn[data-state='unavailable'] { color: var(--danger); }
+  .conn[data-state='unavailable']::before { background: var(--danger); border-color: var(--danger); border-radius: 0; }
 
   .themes { display: flex; gap: 4px; }
-  .thread-rule { flex-basis: 100%; height: 3px; border-radius: 2px; background: var(--chrome-line); opacity: 0.85; }
-
-  .frame { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 20px; padding: 20px var(--gutter); max-width: 1500px; margin: 0 auto; }
-  .rail { display: flex; flex-direction: column; gap: 2px; position: sticky; top: calc(var(--masthead-h, 96px) + 16px); align-self: start; }
-  .rail .group { margin: 0; padding: 12px 12px 4px; font-size: 1rem; color: var(--text); }
-  .rail .group:first-child { padding-top: 0; }
-  .rail ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
-  .rail a {
-    display: block; padding: 5px 12px; text-decoration: none; color: var(--muted); border-left: 2px solid transparent;
-    transition: color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-  }
-  .rail a:hover { color: var(--text); }
-  .rail a[aria-current='page'] { color: var(--text); border-left-color: var(--accent); background: var(--surface); }
-  main { min-width: 0; scroll-margin-top: 4px; }
+  .themes .btn { padding: 4px 12px; font-size: 0.82rem; border-radius: 999px; }
+  main { min-width: 0; max-width: 1560px; padding: 22px var(--gutter) 40px; }
   /* the skip-link target takes focus: keyboard users get the focus ring (2.4.7); a pointer click gets none */
   main:focus:not(:focus-visible) { outline: none; }
   .unavailable h1 { color: var(--danger); }
@@ -195,20 +159,15 @@
   .thread.residency i { background: repeating-linear-gradient(90deg, var(--residency) 0 3px, transparent 3px 5px); }
   .thread.permission i { border: 2px dashed var(--permission); }
 
-  @media (forced-colors: active) {
-    .rail a[aria-current='page'] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
-  }
-  @media (max-width: 760px), (max-height: 500px) {
-    :global(html) { scroll-padding-top: 0; }
-    .masthead, .rail { position: static; }
-  }
   @media (max-width: 760px) {
-    .frame { grid-template-columns: 1fr; gap: 12px; }
-    .rail ul { flex-direction: row; flex-wrap: wrap; }
-    .rail .group { padding-block: 6px 0; }
-    .rail a { border-left: 0; border-bottom: 2px solid transparent; }
-    .rail a[aria-current='page'] { border-bottom-color: var(--accent); }
-    .brand { margin-right: 0; flex-basis: 100%; }
-    .chip { white-space: normal; }
+    .page { margin-left: 0; padding-bottom: var(--bar); }
+    :global(html) { scroll-padding-bottom: calc(var(--bar) + 12px); }
+    .masthead { padding-top: 12px; }
+    .themes { margin-left: auto; }
+    .masthead > div[role='status'] { order: 1; flex-basis: 100%; }
+  }
+  @media (max-width: 760px) and (max-height: 500px) {
+    .page { padding-bottom: 0; }
+    :global(html) { scroll-padding-bottom: 0; }
   }
 </style>

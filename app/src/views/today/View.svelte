@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Today', order: 10, group: 'workspace' };
+  export const meta = { title: 'Today', order: 10, group: 'workspace', hint: 'How your disks are, and what needs you' };
 </script>
 
 <script lang="ts">

@@ -19,7 +19,9 @@
   --font-mono: 'Cascadia Mono', 'Cascadia Code', Consolas, 'Courier New', monospace;
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --dur: 220ms;
-  --gutter: 16px;
+  --gutter: clamp(16px, 3.4vw, 48px);
+  --spine: 94px; /* the navigation, on the left */
+  --bar: 68px; /* the same navigation on a phone, along the bottom */
   /* type and space steps the views share (a 4 px base; small text is never below 0.78rem) */
   --fs-xs: 0.78rem;
   --fs-sm: 0.85rem;
@@ -35,10 +37,10 @@
 /* Woven atlas: deep ink, warm linen, a dyer's palette, calm motion. */
 :root,
 :root[data-theme='woven-atlas'] {
-  --bg: #0e0f15;
+  --bg: #08090d;
   --bg-weave: #1a1712;
-  --surface: #13141b;
-  --raised: #191a22;
+  --surface: #0f1016;
+  --raised: #171820;
   --line: #2a2a31;
   --line-strong: #3b3a40;
   --control-line: #716c64; /* edge of a control or a meter: 3.2:1 or more against bg, surface and raised (WCAG 1.4.11) */
@@ -57,6 +59,10 @@
   --head-font: var(--font-display);
   --head-weight: 400;
   --head-tracking: 0;
+
+  --glass: rgb(20 21 30 / 0.84);
+  --glass-deep: linear-gradient(90deg, rgb(8 9 13 / 0.95), rgb(8 9 13 / 0.8));
+  --edge: rgb(255 240 210 / 0.13);
 
   --cloth-ink: #0a0b10;
   --cloth-frame: #15161d;
@@ -123,6 +129,10 @@
   --head-font: var(--font-ui-display);
   --head-weight: 600;
   --head-tracking: 0.01em;
+
+  --glass: rgb(10 18 26 / 0.84);
+  --glass-deep: linear-gradient(90deg, rgb(4 7 11 / 0.95), rgb(4 7 11 / 0.8));
+  --edge: rgb(190 230 255 / 0.14);
 
   --cloth-ink: #04070b;
   --cloth-frame: #0b1219;

@@ -7,13 +7,25 @@ const declared = readdirSync(root, { withFileTypes: true })
   .filter((d) => d.isDirectory())
   .map((d) => {
     const meta = /export const meta = \{([^}]*)\}/.exec(readFileSync(new URL(`${d.name}/View.svelte`, root), 'utf8'))?.[1] ?? '';
-    return { name: d.name, group: /group: '([^']*)'/.exec(meta)?.[1], order: Number(/order: (\d+)/.exec(meta)?.[1] ?? 100) };
+    return { name: d.name, group: /group: '([^']*)'/.exec(meta)?.[1], hint: /hint: '([^']+)'/.exec(meta)?.[1], order: Number(/order: (\d+)/.exec(meta)?.[1] ?? 100) };
   });
 
 it('every view declares one of the navigation groups', () => {
   expect(declared.length).toBeGreaterThan(0);
   const known: (string | undefined)[] = GROUPS.map((g) => g.id);
   expect(declared.filter((v) => !known.includes(v.group)).map((v) => v.name)).toEqual([]);
+});
+
+// The placement is a product decision (docs/30, "Information architecture"), so moving a view is a deliberate edit here too.
+it('each view sits in its group', () => {
+  const names = (id: string) => declared.filter((v) => v.group === id).map((v) => v.name).sort().join(' ');
+  expect(names('workspace')).toBe('applications ask atlas collections desktop explorer today');
+  expect(names('decisions')).toBe('clutter copy duplicates reclaim review');
+  expect(names('system')).toBe('agent-access alerts backups companion health observatory tiers updates');
+});
+
+it('every view says what it is for, short enough for one line of the drawer', () => {
+  expect(declared.filter((v) => !v.hint || v.hint.length > 44).map((v) => v.name)).toEqual([]);
 });
 
 it('no group is empty, and Today opens the app', () => {

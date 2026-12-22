@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Grants & health', order: 70, group: 'system' };
+  export const meta = { title: 'Grants & health', order: 70, group: 'system', hint: 'What Loomward may read, and its last scans' };
 </script>
 
 <script lang="ts">

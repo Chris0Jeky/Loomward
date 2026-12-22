@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Copy & verify', order: 35, group: 'decisions' };
+  export const meta = { title: 'Copy & verify', order: 35, group: 'decisions', hint: 'One new folder, verified; the source stays' };
 </script>
 
 <script lang="ts">

@@ -1,0 +1,168 @@
+"""The shell's navigation in the browser: one way for every leg to open a view, and the checks of the drawer itself."""
+import re
+
+from playwright.sync_api import Browser, Page, expect
+
+
+def open_view(page: Page, title: str) -> None:
+    """Open a view the way a person does: its group's button (unless that drawer is open), then its link."""
+    link = page.locator('nav[aria-label="Views"] .drawer a').filter(has_text=re.compile(f'^{re.escape(title)}$'))
+    drawer = link.locator('xpath=ancestor::div[contains(@class, "drawer")]').get_attribute('id')
+    button = page.locator(f'nav[aria-label="Views"] [aria-controls="{drawer}"]')
+    if button.get_attribute('aria-expanded') != 'true':
+        button.click()
+    link.click()
+
+
+def current_view(page: Page) -> str:
+    return page.locator('nav[aria-label="Views"] a[aria-current="page"]').text_content()
+
+
+def run_nav(browser: Browser, base: str, check) -> None:
+    """Spine and drawer: mouse, keyboard, touch, phone, high zoom."""
+    errors: list[str] = []
+
+    def new_page(width: int, height: int, **kw) -> Page:
+        p = browser.new_context(viewport={'width': width, 'height': height}, **kw).new_page()
+        p.set_default_timeout(8000)
+        p.on('pageerror', lambda e: errors.append(str(e)))
+        p.goto(f'{base}/?transport=mock#/today')
+        expect(p.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        return p
+
+    focused = lambda p: p.evaluate('document.activeElement.textContent.trim()')
+    page = new_page(1280, 800)
+    nav = page.get_by_role('navigation', name='Views')
+    workspace, decisions, system = (nav.get_by_role('button', name=n, exact=True) for n in ('Workspace', 'Decisions', 'System'))
+    expect(workspace).to_have_attribute('aria-current', 'true')
+    check(nav.get_by_role('link').count() == 0, 'navigation: with no drawer open its links are out of the tab order and the accessibility tree')
+
+    # a click opens, a second click closes, a click elsewhere closes
+    decisions.click()
+    expect(nav.get_by_role('list', name='Decisions', exact=True).get_by_role('link')).to_have_count(5)
+    expect(decisions).to_have_attribute('aria-expanded', 'true')
+    expect(nav.get_by_role('link', name='Reclaim', exact=True)).to_have_accessible_description('Space on one volume, by possible next step')
+    system.click()
+    expect(nav.get_by_role('link')).to_have_count(8)
+    system.click()
+    expect(nav.get_by_role('link')).to_have_count(0)
+    decisions.click()
+    page.mouse.click(1100, 600)
+    expect(nav.get_by_role('link')).to_have_count(0)
+    check(True, 'navigation: one drawer at a time; the same button, or a click outside, closes it')
+
+    # a mouse at rest opens it too, and leaving closes it; Escape closes it wherever the focus is (1.4.13)
+    system.hover()
+    expect(nav.get_by_role('link')).to_have_count(8)
+    page.mouse.move(1100, 600)
+    expect(nav.get_by_role('link')).to_have_count(0)
+    system.hover()
+    expect(nav.get_by_role('link')).to_have_count(8)
+    page.keyboard.press('Escape')
+    expect(nav.get_by_role('link')).to_have_count(0)
+    check(True, '1.4.13 navigation: a drawer opened by hover closes on leaving and on Escape')
+    page.mouse.move(1100, 600)
+
+    # a drawer that closes is gone at once: it is not seen, clicked or focused for a moment longer (it used to be, for 220 ms)
+    system.click()
+    decisions.click()
+    check(page.evaluate("[...document.querySelectorAll('.drawer')].filter((d) => !d.inert).map((d) => d.id).join()") == 'drawer-decisions', 'navigation: only the open drawer can be reached')
+    check(page.evaluate("[...document.querySelectorAll('.drawer')].filter((d) => getComputedStyle(d).visibility === 'visible').map((d) => d.id).join()") == 'drawer-decisions', 'navigation: only the open drawer is seen, so a click cannot land under a fading one')
+    row = nav.get_by_role('link', name='Duplicates', exact=True).bounding_box()
+    hit = page.evaluate('([x, y]) => document.elementFromPoint(x, y).closest(".drawer")?.id', [row['x'] + 20, row['y'] + 8])
+    check(hit == 'drawer-decisions', f'navigation: a click during the change of drawers lands in the new one ({hit})')
+    page.keyboard.press('Escape')
+    page.keyboard.press('Tab')
+    check(not page.evaluate('!!document.activeElement.closest(".drawer")'), 'navigation: Tab right after Escape does not enter the closing drawer')
+    # a mouse coming to rest does not take the drawer from under the keyboard
+    decisions.focus()
+    page.keyboard.press('ArrowRight')
+    system.hover()
+    page.wait_for_timeout(400)
+    page.mouse.move(1100, 600)
+    page.wait_for_timeout(600)
+    expect(nav.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+    page.keyboard.press('Escape')
+    # and one the mouse opened stays when the focus goes in, even if the mouse has already left
+    page.mouse.move(1100, 600)
+    system.hover()
+    expect(nav.get_by_role('link')).to_have_count(8)
+    page.mouse.move(1100, 600)
+    nav.get_by_role('link', name='Alerts', exact=True).focus()
+    page.wait_for_timeout(600)
+    expect(nav.get_by_role('link', name='Alerts', exact=True)).to_be_focused()
+    page.keyboard.press('Escape')
+    # the skip link is not under the navigation
+    page.locator('.skip').focus()
+    check(page.evaluate("(() => { const r = document.querySelector('.skip').getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2).className.includes('skip'); })()"), '2.4.11 the skip link is on top when it has the focus')
+
+    # keyboard: arrows between groups, into the drawer and back; Escape returns to the button; Enter opens the view
+    workspace.focus()
+    page.keyboard.press('ArrowDown')
+    expect(decisions).to_be_focused()
+    page.keyboard.press('ArrowRight')
+    expect(nav.get_by_role('link', name='Copy & verify', exact=True)).to_be_focused()
+    page.keyboard.press('ArrowUp')
+    expect(nav.get_by_role('link', name='Learning review', exact=True)).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(decisions).to_be_focused()
+    page.keyboard.press('Enter')
+    page.keyboard.press('Tab')
+    check(focused(page) == 'Copy & verify', f'2.4.3 navigation: Tab from an open group goes into its drawer ({focused(page)})')
+    page.keyboard.press('End')
+    page.keyboard.press('Tab')
+    expect(system).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(nav.get_by_role('link')).to_have_count(8)
+    page.keyboard.press('Shift+Tab')
+    page.keyboard.press('Shift+Tab')
+    page.keyboard.press('Shift+Tab')
+    expect(nav.get_by_role('link')).to_have_count(0)
+    check(not page.evaluate('document.activeElement.closest(".rail")'), f'2.4.11 navigation: the drawer closes when the focus leaves it ({focused(page)})')
+    decisions.focus()
+    page.keyboard.press('ArrowRight')
+    page.keyboard.press('End')
+    page.keyboard.press('Enter')
+    expect(page.get_by_role('heading', name='Learning review', level=1)).to_be_focused()
+    expect(nav.get_by_role('link')).to_have_count(0)
+    expect(decisions).to_have_attribute('aria-current', 'true')
+    check(True, '2.1.1 navigation: a view can be opened with the keyboard alone, and the drawer closes behind it')
+    # the view already on show: no route change, so the shell itself puts the focus back in the page
+    open_view(page, 'Learning review')
+    expect(page.get_by_role('heading', name='Learning review', level=1)).to_be_focused()
+    expect(nav.get_by_role('link')).to_have_count(0)
+    page.context.close()
+
+    # touch on a phone: the bar is at the bottom and leaves the page's last control reachable
+    page = new_page(390, 844, has_touch=True, is_mobile=True)
+    nav = page.get_by_role('navigation', name='Views')
+    nav.get_by_role('button', name='System', exact=True).tap()
+    box = nav.get_by_role('link', name='Updates', exact=True).bounding_box()
+    bar = nav.get_by_role('button', name='System', exact=True).bounding_box()
+    check(box['y'] + box['height'] <= bar['y'], f'navigation: on a phone the sheet ends above the bar ({box["y"] + box["height"]:.0f} <= {bar["y"]:.0f})')
+    nav.get_by_role('link', name='Updates', exact=True).tap()
+    expect(page.get_by_role('heading', name='Updates', level=1)).to_be_focused()
+    check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), '1.4.10 the shell does not scroll sideways on a phone')
+    page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+    gap = page.evaluate("document.querySelector('.rail').getBoundingClientRect().top - document.querySelector('footer').getBoundingClientRect().bottom")
+    check(gap >= -1, f'2.4.11 on a phone the end of the page clears the bar ({gap:.0f}px)')
+    page.context.close()
+
+    # 400% zoom: the bar is part of the page, and its drawer opens in line instead of over the content
+    page = new_page(320, 256)
+    nav = page.get_by_role('navigation', name='Views')
+    nav.get_by_role('button', name='Decisions', exact=True).click()
+    expect(nav.get_by_role('link', name='Reclaim', exact=True)).to_be_visible()
+    check(page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).position") == 'relative', '1.4.10 at 400% zoom the drawer opens in the page')
+    open_view(page, 'Reclaim')
+    expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_focused()
+    expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_in_viewport()
+    check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), '1.4.10 the shell reflows at 320 px')
+    page.context.close()
+
+    # reduced motion: the drawer is there at once
+    page = new_page(1280, 800, reduced_motion='reduce')
+    page.get_by_role('navigation', name='Views').get_by_role('button', name='System', exact=True).click()
+    check(page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).transitionProperty") == 'none' and page.evaluate("getComputedStyle(document.querySelector('.drawer.open')).opacity") == '1', 'reduced motion: the drawer does not slide or fade')
+    page.context.close()
+    check(not errors, f'navigation: no page errors {errors[:2]}')
