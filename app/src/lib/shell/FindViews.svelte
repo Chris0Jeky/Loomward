@@ -23,14 +23,16 @@
   }
 </script>
 
+<div class="ask">
 <label for="find-q">Go to a view, or find a file</label>
 <input id="find-q" type="text" role="combobox" autocomplete="off" spellcheck="false" maxlength="256" aria-expanded="true" aria-controls="find-list" aria-autocomplete="list"
   aria-activedescendant={finder.active === null ? undefined : id(finder.active)} value={finder.typed} oninput={(e) => finder.type(e.currentTarget.value)} onkeydown={keys} />
 <p class="said" role="status">{said}</p>
+</div>
 
-<!-- The field handles the keys for its options; a click is the same act for a mouse or a finger. -->
-<!-- svelte-ignore a11y_click_events_have_key_events -->
-<div id="find-list" role="listbox" aria-label="Views" class:asking={finder.asking} bind:this={list}>
+<!-- The field handles the keys for its options; a click is the same act for a mouse or a finger, and leaves the focus in the field. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_interactive_supports_focus -->
+<div id="find-list" role="listbox" aria-label="Views" bind:this={list} onmousedown={(e) => e.preventDefault()}>
   {#each navGroups as g, n (g.id)}
     <div role="group" aria-labelledby={`find-in-${g.id}`}>
       <p class="group" class:hit={g.views.some((v) => finder.hits.has(v.name))}><span id={`find-in-${g.id}`}>{g.title}</span>{#if singleKeys.on}<kbd aria-hidden="true">{n + 1}</kbd>{/if}</p>
@@ -50,6 +52,9 @@
 <label class="single"><input type="checkbox" checked={singleKeys.on} onchange={(e) => singleKeys.set(e.currentTarget.checked)} /> <span>Single keys: <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> open a group</span></label>
 
 <style>
+  /* The field stays in sight whatever is scrolled below it: the drawer, or the page when the drawer opens in line. */
+  .ask { position: sticky; top: 0; z-index: 1; margin: -8px -8px 0; padding: 8px 8px 1px; background: var(--raised); border-radius: 8px; }
+  [role='option'] { scroll-margin: 128px 0 8px; }
   label { display: block; margin: 0 12px 8px; font-size: var(--fs-sm); color: var(--muted); }
   input[type='text'] { box-sizing: border-box; width: 100%; padding: 10px 12px; font: inherit; font-size: 1.05rem; color: var(--text); background: color-mix(in srgb, var(--bg) 70%, transparent); border: 1px solid var(--control-line); border-radius: 8px; }
   .said { min-height: 1.5em; margin: 6px 12px 4px; font-size: var(--fs-sm); color: var(--muted); }

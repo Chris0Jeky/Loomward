@@ -50,7 +50,10 @@
     drawer.close();
     const from = before?.isConnected ? before : null;
     before = null;
-    if (inside) (from ?? buttons().find((b) => b.dataset.group === id))?.focus();
+    if (!inside) return;
+    const group = navGroups.find((g) => from?.closest(`#drawer-${g.id}`))?.id;
+    if (group) flushSync(() => drawer.show(group)); // Ctrl K was pressed on a link of this drawer
+    (from ?? buttons().find((b) => b.dataset.group === id))?.focus();
   }
   function press(id: Panel): void {
     before = null;
@@ -68,7 +71,8 @@
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
       if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
       e.preventDefault();
-      if (!inDrawer()) before = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+      const at = document.activeElement;
+      if (!at?.closest('#drawer-find')) before = at instanceof HTMLElement && at !== document.body ? at : null;
       enter('find');
       return;
     }
@@ -198,7 +202,7 @@
   @media (max-width: 760px) and (max-height: 500px) {
     .rail { position: relative; }
     .groups { align-items: start; }
-    .drawer { position: relative; z-index: 3; inset: auto; display: none; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; scroll-padding-bottom: 0; border-radius: 0; box-shadow: none; }
+    .drawer { position: relative; z-index: 3; inset: auto; display: none; overflow: visible; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; scroll-padding-bottom: 0; border-radius: 0; box-shadow: none; }
     .drawer.open { display: block; }
     .groups, .groups > li { display: contents; }
     .rail { display: grid; grid-template-columns: repeat(4, 1fr); }

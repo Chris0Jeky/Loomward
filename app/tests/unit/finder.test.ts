@@ -42,5 +42,6 @@ it('moves through the matches only, wraps, and starts again from the best when t
   expect(f.rows).toEqual(['reclaim', 'learning-review', FILES]);
   f.move(1); f.move(1); expect(f.active).toBe(FILES);
   f.move(1); expect(f.active).toBe('reclaim');
-  f.move(1); f.type('rec'); expect(f.active).toBe('reclaim');
+  f.move(1); expect(f.active).toBe('learning-review');
+  f.type('r'); expect(f.hits.has('learning-review')).toBe(true); expect(f.active).toBe('reclaim');
 });

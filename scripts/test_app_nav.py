@@ -60,6 +60,19 @@ def run_find(new_page, check) -> None:
     expect(page.get_by_placeholder('Search names')).to_have_value('holiday & plan')
     check(True, 'find: what no view answers becomes a search of the granted folders')
 
+    # Ctrl K on a link of a group's drawer: Escape goes back to that link; a click on a dimmed row leaves the field its focus
+    nav.get_by_role('button', name='Decisions', exact=True).focus()
+    page.keyboard.press('ArrowRight')
+    page.keyboard.press('End')
+    page.keyboard.press('Control+k')
+    page.keyboard.type('rec')
+    page.locator('#find-tiers').click(force=True)
+    expect(field).to_be_focused()
+    page.keyboard.press('Escape')
+    expect(nav.get_by_role('link', name='Learning review', exact=True)).to_be_focused()
+    check(True, 'find: Escape reopens the drawer Ctrl K was pressed in, on the same link')
+    page.keyboard.press('Escape')
+
     # 1 2 3 open a group; not while someone types, and not once they are turned off (2.1.4)
     page.get_by_placeholder('Search names').press('1')
     expect(nav.get_by_role('link')).to_have_count(0)
@@ -80,6 +93,18 @@ def run_find(new_page, check) -> None:
     page.keyboard.press('Control+k')
     expect(field).to_be_focused()
     page.context.close()
+
+    # 400% zoom and a short window: the field stays on screen while the arrows and the file search scroll the rows
+    for width, height in ((320, 256), (1280, 400)):
+        page = new_page(width, height)
+        page.keyboard.press('Control+k')
+        for act in (lambda: page.keyboard.press('ArrowUp'), lambda: page.keyboard.type('zzz'), lambda: page.keyboard.press('Control+a'), lambda: page.keyboard.type('up')):
+            act()
+            page.wait_for_timeout(150)
+            seen = page.evaluate('''() => { const r = (q) => document.querySelector(q)?.getBoundingClientRect(), f = r('#find-q'), o = r('[role="option"][aria-selected="true"]');
+                return f.top >= 0 && f.bottom <= innerHeight && (!o || (o.top >= f.bottom && o.bottom <= innerHeight + 1)); }''')
+            check(seen, f'2.4.11 find at {width}x{height}: the field and the chosen row are both on screen')
+        page.context.close()
 
 
 def run_nav(browser: Browser, base: str, check) -> None:
