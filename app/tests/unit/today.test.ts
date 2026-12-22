@@ -535,10 +535,11 @@ describe('the disk on show', () => {
     expect(nextSteps('vo_a', [root()], new Map([['vo_a', plan]]), [line('#/explorer?node=n1')])).toEqual([
       { href: '#/reclaim?volume=vo_a', text: 'See what could go' }, { href: '#/explorer?node=n1', text: 'See what is new' },
     ]);
-    expect(texts('vo_a', [root()], new Map(), [line(null)])).toEqual(['Open Tiers']);
-    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Open Tiers']); // a plan that could not be read leads nowhere
+    expect(texts('vo_a', [root()], new Map(), [line(null)])).toEqual(['Look inside']);
+    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Look inside']); // a plan that could not be read leads nowhere
     expect(texts('vo_a', [], new Map(), [])).toEqual(['Grant a folder']);
     expect(texts('vo_a', null, new Map(), [])).toEqual(['Open Tiers']); // folders not read: it does not claim there are none
-    expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', plan]]), [line('#/x')])).toEqual(['Open Tiers']);
+    expect(texts('vo_a', [root({ scan: { ...root().scan, generation: null } })], new Map(), [])).toEqual(['Open Tiers']); // nothing read yet: there is no inside to show
+    expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', plan]]), [line('#/x')])).toEqual(['Look inside']);
   });
 });

@@ -11,6 +11,7 @@
   import { scans } from '../../lib/stores/scan.svelte';
   import { forget } from '../../lib/stores/forget.svelte';
   import { session } from '../../lib/stores/session.svelte';
+  import AddFolder from '../../lib/ui/AddFolder.svelte';
   import { Say } from '../../lib/ui/say.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import VolumeStatus from '../../lib/ui/VolumeStatus.svelte';
@@ -21,7 +22,7 @@
   import type { ScanView } from '../../lib/scan/model';
   import type { Grant } from '../../lib/derived';
 
-  untrack(() => { picker.resume(); forget.resume(); });
+  untrack(() => forget.resume());
 
   /** A revocation (or forgetting) the owner has asked for and not yet confirmed. */
   type Pending = { kind: 'root'; id: string; label: string } | { kind: 'grant'; id: string; label: string } | { kind: 'forget'; id: string; label: string };
@@ -68,8 +69,7 @@
     loadError = [r, g, h, s].filter(result => result.status === 'rejected').map(result => session.handle(result.reason)).join(' ');
   }
 
-  onMount(() => () => { alive = false; ticket++; picker.dismiss(); forget.dismiss(); }); // requests in stores can finish offscreen
-  $effect(() => { const r = roots?.roots; if (r) untrack(() => picker.sync(r)); }); // only a new roots read speaks, never a change of the picker's own state
+  onMount(() => () => { alive = false; ticket++; forget.dismiss(); }); // requests in stores can finish offscreen
 
   // `scans.settled` moves when a scan ends: the roots are read again for their totals and coverage.
   // A stream generation change can leave Health mounted. Resume before loading, so a forget on
@@ -156,29 +156,6 @@
   }
 
   const rootActive = (r: Root) => r.grant_state === 'active';
-
-  let addBtn = $state<HTMLButtonElement>();
-  /** The native picker exists only where the service says so; elsewhere the page says where folders are added. */
-  const canPick = $derived(session.info?.features.grant_picker === true);
-  const pickNote = $derived(
-    !session.info || canPick ? ''
-    : session.info.adapter === 'http' ? 'Folders are added in the desktop app.'
-    : session.info.dataset_class === 'synthetic' ? 'A synthetic session scans registered lab folders only; it cannot add a folder.'
-    : 'This session has no folder picker.');
-
-  /**
-   * One native dialog at a time. The roots are read again afterwards. The button stays in the page (aria-disabled, never
-   * disabled) so it keeps focus while the dialog is open; if focus was lost meanwhile it comes back, but it is never
-   * pulled away from wherever the owner moved it.
-   */
-  async function addFolder() {
-    if (picker.phase === 'waiting' || !roots) return;
-    await picker.ask(roots.roots.map((r) => r.root_id));
-    await load();
-    await tick();
-    const a = document.activeElement;
-    if (!a || a === document.body || !a.isConnected) addBtn?.focus();
-  }
 
   /** Scan or Cancel: one button that keeps its place, so keyboard focus is never lost while a scan starts, runs and ends. */
   async function primary(r: Root, v: ScanView | null) {
@@ -281,12 +258,7 @@
 
 <section class="panel" aria-labelledby="h-roots">
   <h2 id="h-roots">Roots</h2>
-  {#if canPick}
-    <div class="add">
-      <button class="btn primary" type="button" bind:this={addBtn} aria-disabled={picker.phase === 'waiting' || !roots ? 'true' : undefined} onclick={() => void addFolder()}>Add a folder…</button>
-      <p class="live" class:has={!!picker.text} role="status">{picker.text}</p>
-    </div>
-  {:else if pickNote}<p class="note">{pickNote}</p>{/if}
+  <AddFolder roots={roots?.roots ?? null} reload={load} />
   {#if roots}
     <div class="tbl-wrap">
       <table class="tbl">
@@ -414,8 +386,6 @@
   .ok { color: var(--ok); }
   .live:focus-visible { outline-offset: 4px; }
   .small { font-size: 0.8rem; }
-  .add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-bottom: 12px; }
-  .add .live { margin: 0; flex: 1 1 18rem; }
   .head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
   .cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px 32px; }
   .list { margin: 0 0 8px; padding-left: 1.1em; }

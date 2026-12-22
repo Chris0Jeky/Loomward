@@ -1,6 +1,7 @@
 import type { Root, RootGrantResult } from '../contracts.gen';
 import { escapedName } from '../format/names';
 import { Client, LoomwardError } from '../transport/client';
+import { scans } from './scan.svelte';
 import { session } from './session.svelte';
 
 export type Phase = 'idle' | 'waiting' | 'granted' | 'cancelled' | 'deadline' | 'refused' | 'failed';
@@ -49,8 +50,10 @@ class GrantPicker {
     this.rootId = rootId;
   }
 
+  /** Choosing the folder is the request to read it, so the metadata scan starts with it; a refusal is kept by the scan store. */
   private added(root: Root): void {
-    this.set('granted', `Added ${escapedName(root.display_path.text)}. Nothing has been read yet: scan it from the list below.`, root.root_id);
+    this.set('granted', `Added ${escapedName(root.display_path.text)}.`, root.root_id);
+    void scans.start(root.root_id, 'full');
   }
 
   private pending: Pick | null = null;
@@ -67,7 +70,7 @@ class GrantPicker {
   private reconcile(roots: readonly Root[], pick: Pick): boolean {
     const fresh = roots.filter((r) => r.grant_state === 'active' && !pick.known.includes(r.root_id));
     if (fresh.length === 1) this.added(fresh[0]!);
-    else if (fresh.length > 1) this.set('idle', 'Folders changed. Check the list below.');
+    else if (fresh.length > 1) this.set('idle', 'Folders changed. Check the list of folders.');
     return fresh.length > 0;
   }
 
@@ -140,7 +143,7 @@ class GrantPicker {
         this.set('idle', '');
         return;
       }
-      if (!this.reconcile(result.roots, pick)) this.set('deadline', 'No folder was added yet. If the Windows dialog is still open, choose a folder there and it will appear below.');
+      if (!this.reconcile(result.roots, pick)) this.set('deadline', 'No folder was added yet. If the Windows dialog is still open, choose a folder there and it will appear here.');
     } catch (e) {
       if (!this.current(pick)) return;
       this.set('failed', e instanceof LoomwardError ? e.message : session.handle(e));
