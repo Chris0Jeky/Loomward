@@ -10,8 +10,9 @@ export const GROUP_HEADINGS: Record<GroupKind, string> = {
   informational: 'Informational',
 };
 
-/** Prefer the least known free space; an unknown observation never becomes zero. */
-export function defaultVolume(volumes: Volume[]): string {
+/** The volume a link asked for, if it is listed; else the least known free space. An unknown observation never becomes zero. */
+export function defaultVolume(volumes: Volume[], asked: string | null = null): string {
+  if (volumes.some((v) => v.volume_id === asked)) return asked!;
   let selected = volumes[0];
   for (const volume of volumes) {
     const free = parseBytes(volume.free_bytes);

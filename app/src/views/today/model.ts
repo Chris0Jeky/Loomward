@@ -43,7 +43,8 @@ export function usedFraction(v: Pick<Volume, 'capacity_bytes' | 'free_bytes'>): 
   const cap = parseBytes(v.capacity_bytes);
   const free = parseBytes(v.free_bytes);
   if (cap === null || free === null || cap === 0n || free > cap) return null;
-  return Number(((cap - free) * 10000n) / cap) / 10000;
+  const used = Number(((cap - free) * 10000n) / cap) / 10000;
+  return used || (free < cap ? 0.0001 : 0); // a disk with something on it is never empty
 }
 
 /** "91%" of a disk. Neither end is reached by rounding: only a disk with no free byte reads 100%, only an empty one 0%. */
@@ -166,7 +167,7 @@ export function statement(row: Pick<VolumeRow, 'online' | 'used'>): string {
 /** Where the open volume leads: at most two, the most useful first. Every one is a page that only reads. */
 export function nextSteps(id: string, roots: Root[] | null, plans: Sources['reclaim'], news: NewSinceLine[]): { href: string; text: string }[] {
   const out: { href: string; text: string }[] = [];
-  if (plans.has(id)) out.push({ href: '#/reclaim', text: 'See what could go' });
+  if (plans.get(id)) out.push({ href: `#/reclaim?volume=${encodeURIComponent(id)}`, text: 'See what could go' });
   const grew = news.find((n) => n.volumeId === id)?.href;
   if (grew) out.push({ href: grew, text: 'See what is new' });
   if (!out.length && roots && !activeRoots(roots).some((r) => r.volume_id === id)) out.push({ href: '#/health', text: 'Grant a folder' });

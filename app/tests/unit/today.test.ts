@@ -452,6 +452,9 @@ describe('the disk on show', () => {
     expect(percentFull(1)).toBe('100%');
     expect(percentFull(0.0004)).toBe('under 1%');
     expect(percentFull(0)).toBe('0%');
+    // from the bytes themselves: 64 MiB on 1 TiB, one byte free, and the two real ends
+    const of = (cap: bigint, left: bigint) => percentFull(usedFraction({ capacity_bytes: String(cap), free_bytes: String(left) })!);
+    expect([of(1024n * GiB, 1024n * GiB - (GiB >> 4n)), of(GiB, 1n), of(GiB, 0n), of(GiB, GiB)]).toEqual(['under 1%', '99%', '100%', '0%']);
   });
 
   it('says what is known, and says so when it is not', () => {
@@ -486,12 +489,14 @@ describe('the disk on show', () => {
   it('leads to at most two pages, and never says there is no granted folder when the folders were not read', () => {
     const line = (href: string | null) => ({ volumeId: 'vo_a', name: 'A:', text: '', notes: [], href, linkText: '', unknown: false });
     const texts = (...a: Parameters<typeof nextSteps>) => nextSteps(...a).map((s) => s.text);
-    expect(nextSteps('vo_a', [root()], new Map([['vo_a', null]]), [line('#/explorer?node=n1')])).toEqual([
-      { href: '#/reclaim', text: 'See what could go' }, { href: '#/explorer?node=n1', text: 'See what is new' },
+    const plan = {} as ReclaimPlan;
+    expect(nextSteps('vo_a', [root()], new Map([['vo_a', plan]]), [line('#/explorer?node=n1')])).toEqual([
+      { href: '#/reclaim?volume=vo_a', text: 'See what could go' }, { href: '#/explorer?node=n1', text: 'See what is new' },
     ]);
     expect(texts('vo_a', [root()], new Map(), [line(null)])).toEqual(['Open Tiers']);
+    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Open Tiers']); // a plan that could not be read leads nowhere
     expect(texts('vo_a', [], new Map(), [])).toEqual(['Grant a folder']);
     expect(texts('vo_a', null, new Map(), [])).toEqual(['Open Tiers']); // folders not read: it does not claim there are none
-    expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', null]]), [line('#/x')])).toEqual(['Open Tiers']);
+    expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', plan]]), [line('#/x')])).toEqual(['Open Tiers']);
   });
 });

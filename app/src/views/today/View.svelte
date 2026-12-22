@@ -312,7 +312,7 @@
 
 <style>
   /* The cloth runs from edge to edge; the words stand on it, and grow it when they need more room. */
-  .hero { position: relative; display: grid; align-items: end; min-height: min(66vh, 620px); margin: 0 calc(-1 * var(--gutter)); padding: 130px var(--gutter) 28px; background: var(--cloth-ink); overflow: hidden; }
+  .hero { position: relative; display: grid; align-items: end; min-height: min(66vh, 620px); margin: 0 calc(-1 * var(--gutter)); padding: calc(var(--masthead, 74px) + 56px) var(--gutter) 28px; background: var(--cloth-ink); overflow: hidden; }
   .cloth { position: absolute; inset: 0; }
   .cloth::after { content: ''; position: absolute; inset: 0; background: linear-gradient(0deg, var(--bg) 0, color-mix(in srgb, var(--bg) 82%, transparent) 28%, color-mix(in srgb, var(--bg) 10%, transparent) 66%, color-mix(in srgb, var(--bg) 50%, transparent) 100%); }
   .say { position: relative; min-width: 0; }
@@ -371,5 +371,5 @@
     .needs a { justify-self: start; }
   }
   @media (max-width: 760px) and (max-height: 500px) { .hero { min-height: 0; padding-top: 28px; } }
-  @media (forced-colors: active) { .picks button[aria-pressed='true'] { outline: 2px solid Highlight; outline-offset: -2px; } }
+  @media (forced-colors: active) { .picks button[aria-pressed='true']::before { height: 5px; background: Highlight; } }
 </style>

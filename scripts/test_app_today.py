@@ -7,7 +7,7 @@ from playwright.sync_api import Browser, Page, expect
 FELL = """() => {
   const c = document.querySelector('canvas.large'), g = c.getContext('2d'), all = g.getImageData(0, 0, c.width, c.height).data;
   for (let x = 0; x < c.width; x++) {
-    let same = true;
+    let same = all[4 * x] + all[4 * x + 1] + all[4 * x + 2] > 300; // bright: a dark gap between dashes is one colour too
     for (let y = 1; y < c.height && same; y++) for (let k = 0; k < 3; k++) same &&= all[4 * (y * c.width + x) + k] === all[4 * x + k];
     if (same) return x / c.width;
   }
@@ -70,6 +70,11 @@ def run_today(browser: Browser, base: str, check) -> None:
     page.mouse.move(box['x'] + box['width'] - 40, box['y'] + 240, steps=8)
     page.wait_for_timeout(120)
     check(page.evaluate(PICTURE) == before, 'reduced motion: the cloth does not answer a passing mouse')
+
+    # the first link opens Reclaim on the disk on show, not on the one Reclaim would choose itself
+    page.get_by_role('link', name='See what could go', exact=True).click()
+    expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_focused()
+    expect(page.locator('main select option:checked').first).to_have_text('C:')
     page.context.close()
 
     # with motion the line travels to the new level, bare threads swing when crossed, and then everything rests
@@ -78,6 +83,9 @@ def run_today(browser: Browser, base: str, check) -> None:
     rest = page.evaluate(PICTURE)
     page.wait_for_timeout(300)
     check(page.evaluate(PICTURE) == rest, 'today: the cloth is still when nothing happens')
+    page.evaluate('() => { const ask = requestAnimationFrame; window.asked = 0; window.requestAnimationFrame = (f) => { window.asked++; return ask(f); }; }')
+    page.wait_for_timeout(300)
+    check(page.evaluate('window.asked') == 0, 'today: and it asks for no frame while it is still')
     box = page.locator('canvas.large').bounding_box()
     x = box['x'] + box['width'] - 30
     page.mouse.move(x, box['y'] + 60)
@@ -90,6 +98,17 @@ def run_today(browser: Browser, base: str, check) -> None:
     rest = page.evaluate(PICTURE)
     page.wait_for_timeout(200)
     check(page.evaluate(PICTURE) == rest, 'today: plucked threads come to rest')
+    # a disk with no known level shows none, not even on the way from the last one
+    picks = page.get_by_role('group', name='Volumes', exact=True).get_by_role('button')
+    offline = picks.filter(has_text='synthetic-offline')
+    seen = offline.evaluate('''async (b) => { const fell = %s, out = []; b.click(); for (let i = 0; i < 12; i++) { await new Promise((r) => setTimeout(r, 30)); out.push(fell()); } return out; }''' % FELL)
+    check(set(seen) == {-1}, f'today: an offline disk never shows the last level, even with motion ({seen[:4]})')
+    # motion turned off half way: the line is at its end at once
+    picks.first.click()
+    page.wait_for_timeout(60)
+    page.emulate_media(reduced_motion='reduce')
+    page.wait_for_timeout(120)
+    check(abs(page.evaluate(FELL) - level(page)) < 0.02, 'reduced motion, turned on while the line moves: it is at its end at once')
     page.context.close()
 
     for width, height, kw in ((390, 844, {'has_touch': True, 'is_mobile': True}), (320, 256, {})):
@@ -99,5 +118,13 @@ def run_today(browser: Browser, base: str, check) -> None:
         pick.tap() if kw else pick.click()
         expect(page.locator('#today-say')).to_contain_text(name)
         check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'1.4.10 Today reflows at {width}px')
+        page.context.close()
+    # text at twice its size wraps the status line; the headline makes room for it
+    for width in (320, 1280):
+        page = new_page(width, 720)
+        page.add_style_tag(content='html { font-size: 200% !important }')
+        page.wait_for_timeout(200)
+        gap = page.evaluate("document.querySelector('main h1').getBoundingClientRect().top - document.querySelector('.masthead').getBoundingClientRect().bottom")
+        check(gap >= 0, f'1.4.4 at 200% text the headline is clear of the status line at {width}px ({gap:.0f}px)')
         page.context.close()
     check(not errors, f'today: no page errors {errors[:2]}')

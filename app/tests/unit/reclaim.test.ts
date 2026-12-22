@@ -74,6 +74,9 @@ describe('reclaim display model', () => {
     expect(defaultVolume([volume('unknown', null), volume('more', '9007199254740993'), volume('least', '9007199254740992')])).toBe('least');
     expect(defaultVolume([volume('unknown', null), volume('empty', '0')])).toBe('empty');
     expect(defaultVolume([volume('first', null), volume('second', null)])).toBe('first');
+    // a link may ask for one; an unlisted one falls back
+    expect(defaultVolume([volume('least', '1'), volume('asked', '9')], 'asked')).toBe('asked');
+    expect(defaultVolume([volume('more', '9'), volume('least', '1')], 'gone')).toBe('least');
     expect(defaultVolume([])).toBe('');
   });
 

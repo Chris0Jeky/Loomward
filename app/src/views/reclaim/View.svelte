@@ -7,6 +7,7 @@
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { ReclaimObserve } from '../../lib/stores/reclaim-observe.svelte';
+  import { route } from '../../lib/stores/route.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { COVERAGE_WORDS } from '../clutter/model';
@@ -80,7 +81,7 @@
         const { result } = await c.call('volumes.list', {});
         if (!current) return;
         volumes = result.volumes;
-        if (!volumes.some((v) => v.volume_id === selected)) { selected = defaultVolume(volumes); members = []; }
+        if (!volumes.some((v) => v.volume_id === selected)) { selected = defaultVolume(volumes, new URLSearchParams(route.search).get('volume')); members = []; }
         await untrack(() => read(selected));
       } catch (e) { if (current) { error = session.handle(e); loading = false; } }
     })();

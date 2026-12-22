@@ -30,6 +30,7 @@
   // the new content (the title change alone announces nothing). The first load and the default-route
   // redirect do not steal focus.
   let main = $state<HTMLElement>();
+  let mastheadHeight = $state(74); // a view that starts under the status line leaves this much room for it, however it wraps
   let lastRoute = route.name;
   $effect(() => {
     const name = route.name;
@@ -56,8 +57,8 @@
 
 <Spine onstay={land} />
 
-<div class="page" class:bleed={session.state === 'connected' && current?.bleed}>
-<header class="masthead">
+<div class="page" class:bleed={session.state === 'connected' && current?.bleed} style:--masthead={`${mastheadHeight}px`}>
+<header class="masthead" bind:offsetHeight={mastheadHeight}>
   <span class="wordmark">Loomward</span>
 
   <!-- role=status on the wrapper, not the list: it would replace the list semantics -->
