@@ -160,8 +160,8 @@
   <p>Choose up to 12 candidates on this volume. Observing them together checks shared hard links once across the selected set.</p>
   <div class="controls">
     <div class="lw-field">
-      <label class="lbl" for="reclaim-target">Space target (bytes)</label>
-      <input id="reclaim-target" type="text" inputmode="numeric" maxlength="20" bind:value={target}
+      <label class="lbl" for="reclaim-target">Space target</label>
+      <input id="reclaim-target" type="text" autocomplete="off" placeholder="10 GB" maxlength="24" bind:value={target}
         aria-invalid={target !== '' && targetBytes(target) === null} aria-describedby="selection-comparison" />
     </div>
     <button class="btn" disabled={!report || !members.length || loading || observe.pending || observe.active || targetBytes(target) === null}
