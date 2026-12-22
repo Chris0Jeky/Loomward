@@ -108,7 +108,7 @@
             {#each g.views as v (v.name)}
               <li>
                 <a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined} aria-describedby={`hint-${v.name}`}
-                  onclick={() => { if (route.name === v.name) { drawer.close(); onstay(); } }}>{v.title}</a>
+                  onclick={() => { if (route.name === v.name) { drawer.close(); void tick().then(onstay); } }}>{v.title}</a>
                 <span id={`hint-${v.name}`}>{v.hint}</span>
               </li>
             {/each}
@@ -192,13 +192,13 @@
     .group-btn { padding: 10px 4px 9px; gap: 3px; }
     svg { width: 24px; height: 24px; }
     .group-btn[aria-current]::before { inset: 0 30% auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
-    .drawer { inset: auto 0 0; width: auto; max-height: calc(100vh - 48px); padding: 22px 10px calc(var(--bar) + 12px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--edge); border-radius: 18px 18px 0 0; transform: translateY(24px); }
+    .drawer { inset: auto 0 0; width: auto; max-height: calc(100vh - 48px); padding: 22px 10px calc(var(--bar) + 12px + env(safe-area-inset-bottom)); scroll-padding-bottom: calc(var(--bar) + 12px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--edge); border-radius: 18px 18px 0 0; transform: translateY(24px); }
   }
   /* A phone's width with little height (400% zoom): nothing is pinned; the bar sits in the page and its drawer opens in line. */
   @media (max-width: 760px) and (max-height: 500px) {
     .rail { position: relative; }
     .groups { align-items: start; }
-    .drawer { position: relative; z-index: 3; inset: auto; display: none; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; border-radius: 0; box-shadow: none; }
+    .drawer { position: relative; z-index: 3; inset: auto; display: none; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; scroll-padding-bottom: 0; border-radius: 0; box-shadow: none; }
     .drawer.open { display: block; }
     .groups, .groups > li { display: contents; }
     .rail { display: grid; grid-template-columns: repeat(4, 1fr); }

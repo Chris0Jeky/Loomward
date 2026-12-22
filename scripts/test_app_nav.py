@@ -229,6 +229,27 @@ def run_nav(browser: Browser, base: str, check) -> None:
     expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_focused()
     expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_in_viewport()
     check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), '1.4.10 the shell reflows at 320 px')
+    # choosing the view already on show: the drawer closes first, so its heading ends up on screen
+    nav.get_by_role('button', name='Decisions', exact=True).click()
+    nav.get_by_role('link', name='Reclaim', exact=True).click()
+    expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_focused()
+    expect(page.get_by_role('heading', name='Reclaim', level=1)).to_be_in_viewport()
+    page.context.close()
+
+    # a short phone: every link a key reaches in a drawer is above the bar
+    page = new_page(390, 520)
+    nav = page.get_by_role('navigation', name='Views')
+    low = []
+    for name in ('Workspace', 'Decisions', 'System'):
+        nav.get_by_role('button', name=name, exact=True).focus()
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('Home')
+        page.wait_for_timeout(500)
+        for _ in range(nav.get_by_role('link').count()):
+            low.append(page.evaluate("document.querySelector('.group-btn').getBoundingClientRect().top - document.activeElement.getBoundingClientRect().bottom"))
+            page.keyboard.press('ArrowDown')
+        page.keyboard.press('Escape')
+    check(len(low) == 20 and min(low) >= 0, f'2.4.11 on a short phone no drawer link takes the focus under the bar ({len(low)} links, least {min(low):.0f}px above)')
     page.context.close()
 
     # reduced motion: the drawer is there at once
