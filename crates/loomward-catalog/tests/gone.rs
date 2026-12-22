@@ -220,6 +220,27 @@ fn another_name_of_the_same_file_is_not_a_copy_of_it() {
 }
 
 #[test]
+fn another_name_that_is_never_read_vouches_for_nothing_and_hides_no_other() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("a", 1, 100)], "complete");
+    let mut private = file("a private", 1, 100);
+    private.flags = 1;
+    f.scan(2, "v", vec![private.clone()], "complete");
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [0, 0, 1, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::LeftOut, tally(1, 100))].into()
+    );
+    let open = file("a too", 1, 100);
+    f.scan(2, "v", vec![private, open], "complete");
+    let name = f.gone(&[a]).claims[0].name.unwrap();
+    let mut reader = f.catalog.reader().unwrap();
+    let found = reader.compare_files(&[name]).unwrap();
+    assert_eq!(found[0].candidate.relative, "a too");
+}
+
+#[test]
 fn copies_that_all_go_are_one_loss_and_the_last_one_that_stays_vouches() {
     let f = Fixture::new();
     let roots: Vec<i64> = (1..=3)

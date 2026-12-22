@@ -56,7 +56,7 @@ describe('the comparison in words', () => {
   it('names what was refused, left out and never listed', () => {
     const said = comparing(status({ compared: t(1), refused: t(3), left_out: t(2), listed: false, refusals: [{ reason: 'access_denied', files: 2 }, { reason: 'something_new', files: 1 }] }), null).notes.join(' ');
     expect(said).toContain('3 files could not be read: 2 Windows did not allow it, 1 for another reason.');
-    expect(said).toContain('2 files are of a kind Loomward never reads.');
+    expect(said).toContain('2 files are of a kind Loomward never reads, or share their size only with such files.');
     expect(said).toContain('Some folders were not read to the end');
   });
 });

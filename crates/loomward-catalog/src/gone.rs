@@ -1,7 +1,7 @@
 //! "If it were gone": what the chosen folders hold that would still be somewhere else without them, as far as
 //! finished comparisons say (`compared.rs`). Only two files read against each other and found equal make one
 //! another's copy; whatever that does not settle is counted as not known, with the reason.
-use crate::compared::{by_size, newest, Row};
+use crate::compared::{by_size, comparable, newest, Row};
 use crate::{NodeKey, Reader, Result, Tally, EXCLUDED_FLAGS};
 use rusqlite::params;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -103,6 +103,7 @@ fn unsettled(row: &Row, round: Option<i64>) -> Option<NotKnown> {
 /// One size: where each file inside stands. `inside` holds the indexes of the chosen files.
 fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
     let round = newest(rows);
+    let comparable = comparable(rows);
     let chosen: HashSet<usize> = inside.iter().copied().collect();
     let outside: Vec<&Row> = (0..rows.len())
         .filter(|i| !chosen.contains(i) && !rows[*i].link)
@@ -115,7 +116,8 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
         if let (None, Some(part)) = (unsettled(row, round), row.part) {
             copies.entry(part).or_default().push(row);
         }
-        if row.object.1.is_some() {
+        // A name that is never read cannot be looked up on the disk, so it vouches for nothing.
+        if row.readable && row.object.1.is_some() {
             names.entry(&row.object).or_insert(row.id);
         }
     }
@@ -144,7 +146,8 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
             // Nothing outside has its size, or everything outside was read against it and differs.
             if !outside.is_empty() {
                 if let Some(why) = mine.into_iter().chain(open).min() {
-                    return Stands::NotKnown(why);
+                    let never = why == NotKnown::Waiting && !comparable;
+                    return Stands::NotKnown(if never { NotKnown::LeftOut } else { why });
                 }
             }
             let known = !objects.insert(&row.object);

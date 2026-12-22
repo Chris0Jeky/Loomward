@@ -41,6 +41,7 @@ pub struct CompareStatus {
     /// Shares its size and was not compared yet, or changed since it was.
     pub waiting: CompareTally,
     /// Loomward does not read these: private names, links, cloud placeholders, files without a lasting identity.
+    /// Or every other file of its size is one of these.
     pub left_out: CompareTally,
     pub empty_files: Count,
     pub refusals: BoundedVec<CompareRefusal, 0, 32>,

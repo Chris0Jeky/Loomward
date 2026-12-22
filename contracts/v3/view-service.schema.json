@@ -858,7 +858,7 @@
         "compared": { "$ref": "#/$defs/CompareTally", "$comment": "Read against the other files of its size, and unchanged in the catalogue since." },
         "refused": { "$ref": "#/$defs/CompareTally", "$comment": "Shares its size and could not be read; refusals says why." },
         "waiting": { "$ref": "#/$defs/CompareTally", "$comment": "Shares its size and was not compared yet, or changed since it was." },
-        "left_out": { "$ref": "#/$defs/CompareTally", "$comment": "Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity." },
+        "left_out": { "$ref": "#/$defs/CompareTally", "$comment": "Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity. Or every other file of its size is one of these." },
         "empty_files": { "$ref": "#/$defs/Count" },
         "refusals": { "type": "array", "maxItems": 32, "items": { "$ref": "#/$defs/CompareRefusal" } },
         "listed": { "type": "boolean", "$comment": "False when some folder was not fully listed: there may be files nobody has counted." },
