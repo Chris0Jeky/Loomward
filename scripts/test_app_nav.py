@@ -237,7 +237,8 @@ def run_sway(new_page, check) -> None:
         check(tiers.evaluate(sways) == swings, f'sway ({motion}): a tile swings under the mouse: {swings}')
         # held, it stops where it is: the point under the mouse stays the tile's until it is let go
         page.mouse.down()
-        held = tiers.evaluate('(el) => getComputedStyle(el).rotate')
+        # the browser stops an animation at its next frame, so the first reading waits for that
+        held = tiers.evaluate('async (el) => { await Promise.all(el.getAnimations().map((a) => a.ready)); return getComputedStyle(el).rotate; }')
         page.wait_for_timeout(200)
         check(tiers.evaluate('(el) => getComputedStyle(el).rotate') == held, f'press ({motion}): a held tile keeps still ({held})')
         page.mouse.move(2, 2)
