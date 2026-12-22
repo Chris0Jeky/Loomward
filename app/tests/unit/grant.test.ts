@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ErrorCode, EventEnvelope, Root, SessionInfo } from '../../src/lib/contracts.gen';
 import { grantPicker, PICKER_DEADLINE_MS } from '../../src/lib/stores/grant.svelte';
+import { scans } from '../../src/lib/stores/scan.svelte';
 import { session } from '../../src/lib/stores/session.svelte';
 import { Client } from '../../src/lib/transport/client';
 import { TransportError, type Transport } from '../../src/lib/transport/transport';
@@ -193,6 +194,17 @@ describe('"Add a folder…" state machine', () => {
     expect(grantPicker.text).toContain('Added D:\\Photos');
   });
 
+  it('starts reading a folder that was added, once, and nothing when none was', async () => {
+    const seen = fake({ 'roots.request_grant': granted(root('rt_new')), 'scan.start': { error: 'permission_denied' } });
+    await grantPicker.ask([]);
+    grantPicker.sync([root('rt_new')]);
+    await vi.waitFor(() => expect(scans.problems['rt_new']).toMatch(/may not scan it/)); // a refusal is kept, not swallowed
+    expect(seen.map((s) => s.command)).toEqual(['roots.request_grant', 'scan.start']);
+    const none = fake({ 'roots.request_grant': { outcome: 'cancelled_by_user', root: null, refusal: null } });
+    await grantPicker.ask([]);
+    expect(none.map((s) => s.command)).toEqual(['roots.request_grant']);
+  });
+
   it('opens one dialog at a time and uses a fresh request id per click', async () => {
     let release!: (r: unknown) => void;
     const seen = fake({ 'roots.request_grant': () => new Promise((r) => { release = r; }) });
@@ -242,7 +254,7 @@ describe('"Add a folder…" state machine', () => {
   it('on deadline_exceeded it reads the roots instead of reopening the picker: a root that landed counts as granted', async () => {
     const seen = fake({ 'roots.request_grant': { error: 'deadline_exceeded' }, 'roots.list': { roots: [root('rt_old', 'C:\\Old'), root('rt_new', 'E:\\New')] } });
     await grantPicker.ask(['rt_old']);
-    expect(seen.map((s) => s.command)).toEqual(['roots.request_grant', 'roots.list']);
+    expect(seen.map((s) => s.command)).toEqual(['roots.request_grant', 'roots.list', 'scan.start']);
     expect(grantPicker).toMatchObject({ phase: 'granted', rootId: 'rt_new' });
   });
 

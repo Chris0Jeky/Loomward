@@ -10,6 +10,8 @@
   import Cloth from '../../lib/cloth/Cloth.svelte';
   import { threadPath } from '../../lib/cloth/thread';
   import { singleKeys } from '../../lib/stores/keys.svelte';
+  import { grantPicker } from '../../lib/stores/grant.svelte';
+  import AddFolder from '../../lib/ui/AddFolder.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
@@ -210,10 +212,14 @@
     {#if open}
       <h2 id="today-say"><VisibleName name={open.name} />{statement(open)}</h2>
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
-      <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}</p>
+      {#if !noGrant}<p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}</p>{/if}
     {:else}
-      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? (noGrant ? 'Choose a folder to begin' : 'No volume was observed') : 'Your disks could not be read'}</h2>
+      <h2 id="today-say">{!settled ? 'Reading your disks' : noGrant ? 'Choose a folder to begin' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>
       {#if settled && volumes.error}<p>{volumes.error}</p>{/if}
+    {/if}
+    {#if noGrant || grantPicker.phase !== 'idle'}
+      {#if noGrant}<p>Loomward reads nothing until you choose a folder. Then it starts by itself: names, sizes and dates only.</p>{/if}
+      <div class="add"><AddFolder {roots} reload={load} /></div>
     {/if}
   </div>
 </section>
@@ -256,14 +262,6 @@
   {/if}
   {#if unplaced}
     <p class="muted small">{unplaced} granted {unplaced === 1 ? 'folder sits' : 'folders sit'} on no volume listed here, so {unplaced === 1 ? 'its' : 'their'} space is not counted above.</p>
-  {/if}
-
-  {#if noGrant}
-    <section class="empty" aria-labelledby="today-empty">
-      <h2 id="today-empty">No granted folder yet</h2>
-      <p>Loomward reads nothing until you grant a folder, so there is no scan age to show and nothing to rescan.</p>
-      <p><a class="btn primary" href="#/health">Add a folder in Grants &amp; health</a></p>
-    </section>
   {/if}
 
   <div class="below">
@@ -365,6 +363,7 @@
   .say h2 { margin: 0; font-size: clamp(2.6rem, 1.3rem + 5.6vw, 6rem); line-height: 1.02; letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
   .say p { margin: var(--sp-3) 0 0; max-width: 60ch; font-size: 1.06rem; }
   .low { color: var(--danger); }
+  .say .add { margin-top: var(--sp-4); }
   .acts { display: flex; flex-wrap: wrap; gap: 10px; padding-top: var(--sp-2); }
   .go {
     padding: 9px 20px; border-radius: 999px; color: var(--text); text-decoration: none; background: var(--glass); border: 1px solid var(--control-line); backdrop-filter: blur(12px);
@@ -416,7 +415,6 @@
   .table { margin-bottom: var(--sp-5); }
   .table summary { min-height: 24px; margin-bottom: var(--sp-2); cursor: pointer; }
   small.warn { font-weight: 600; }
-  section.empty h2 { margin-top: 0; }
 
   @media (max-width: 900px) { .below { grid-template-columns: minmax(0, 1fr); margin-top: 36px; } }
   @media (max-width: 760px) {
