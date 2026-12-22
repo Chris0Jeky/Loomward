@@ -14,7 +14,7 @@
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
-  import { leadVolume, linkName, missingSources, moreViews, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
+  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
   const JOBS_LIMIT = 100;
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
@@ -138,13 +138,14 @@
 
   const problems = $derived([...loadProblems, ...reclaimProblems, ...newSinceProblems]);
   const settled = $derived(loaded && (volumes.items !== null || volumes.error !== ''));
-  const src = $derived<Sources>({ volumes: volumes.items, roots, alerts, jobs, reclaim });
-  const rows = $derived(volumes.items ? volumeRows(volumes.items, roots, now) : []);
+  const drives = $derived(volumes.items && nameDrives(volumes.items, roots));
+  const src = $derived<Sources>({ volumes: drives, roots, alerts, jobs, reclaim });
+  const rows = $derived(drives ? volumeRows(drives, roots, now) : []);
   const needs = $derived(needsYou(src, now));
   const unevaluated = $derived(unevaluatedAlerts(alerts));
   const unevaluatedNote = $derived(unevaluatedLine(unevaluated));
   const missing = $derived(settled ? missingSources(src, failedReclaim, failedNewSince) : []);
-  const newSinceRows = $derived(volumes.items && roots && newSinceRead ? newSinceLines(volumes.items, roots, newSince) : []);
+  const newSinceRows = $derived(drives && roots && newSinceRead ? newSinceLines(drives, roots, newSince) : []);
   const nothingRead = $derived(settled && !volumes.items && !roots && !alerts && !jobs);
   const noGrant = $derived(roots !== null && !roots.some((r) => r.grant_state === 'active'));
   const unplaced = $derived(volumes.items && roots ? unplacedRoots(volumes.items, roots) : 0);
@@ -211,7 +212,7 @@
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
       <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}</p>
     {:else}
-      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>
+      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? (noGrant ? 'Choose a folder to begin' : 'No volume was observed') : 'Your disks could not be read'}</h2>
       {#if settled && volumes.error}<p>{volumes.error}</p>{/if}
     {/if}
   </div>

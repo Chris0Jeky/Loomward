@@ -129,6 +129,19 @@ export function volumeRows(volumes: Volume[], roots: Root[] | null, now: number)
   });
 }
 
+/**
+ * The engine names a volume after the first folder granted on it, so "My stuff is 94% full" would be said of the drive.
+ * Such a volume is called "The drive with My stuff"; any other name is kept.
+ */
+export function nameDrives(volumes: Volume[], roots: Root[] | null): Volume[] {
+  return volumes.map((v) => {
+    const folder = roots?.filter((r) => r.volume_id === v.volume_id).map((r) => r.display_path.text)
+      .find((path) => v.display_name === path || v.display_name === leaf(path));
+    return folder === undefined ? v : { ...v, display_name: `The drive with ${leaf(folder)}` };
+  });
+}
+const leaf = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+
 /** Granted folders that sit on no listed volume: their space cannot be placed, and that is said. */
 export function unplacedRoots(volumes: Volume[], roots: Root[]): number {
   return activeRoots(roots).filter((r) => r.volume_id === null || !volumes.some((v) => v.volume_id === r.volume_id)).length;
@@ -285,7 +298,7 @@ export function needsYou(src: Sources, now: number): { section: Section; items: 
       const about = `alert-${i.kind}-${i.volume_id ?? ''}-${i.root_id ?? ''}`;
       const n = (seen.get(about) ?? 0) + 1;
       seen.set(about, n);
-      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: (i.root_id ? null : src.volumes?.find((v) => v.volume_id === i.volume_id)?.display_name) ?? i.label, volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);
