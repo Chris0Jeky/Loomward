@@ -44,6 +44,10 @@ def run_gone(browser: Browser, base: str, check) -> None:
     check(tiles.count() >= 8, f'gone: there are folders to pull out ({tiles.count()})')
     check(page.evaluate(FLOOR) == 0, 'gone: nothing lies on the floor at first')
     before = answers(page)
+    tiles.nth(before.index('not known what you would lose')).click()
+    expect(stage).to_contain_text('nothing is called safe')
+    expect(page.get_by_role('button', name='Compare its files')).to_be_visible()
+    page.get_by_role('button', name='Put it all back').click()
     check('nothing' not in before, f'gone: before a comparison no folder is called safe ({sorted(set(before))})')
     panel = page.get_by_role('region', name='What was compared')
     expect(panel).to_contain_text('not compared yet')
@@ -60,7 +64,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     # one safe folder: nothing falls, and the folder that keeps its files is marked
     tiles.nth(after.index('nothing')).click()
     expect(page.locator('.say em')).to_have_text('nothing')
-    expect(stage).to_contain_text('Nothing has fallen.')
+    expect(stage).to_contain_text('Nothing falls: it all exists somewhere else.')
     check(page.evaluate(FLOOR) == 0, 'gone: a safe folder drops nothing')
     expect(page.locator('.stage .keeps').first).to_be_visible()
     # a second one falls: the sentence and the picture agree

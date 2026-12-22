@@ -146,6 +146,7 @@
       <div class="row">
         <button class="btn primary" type="button" disabled={!plan || all} onclick={() => choose([plan!.root.id])}>Lose all of it</button>
         <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
+        {#if panel?.start && !compare.active && report?.reasons.some((r) => r.reason === 'waiting')}<button class="btn" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start === 'Go on' ? 'Go on comparing' : 'Compare its files'}</button>{/if}
       </div>
     {/if}
   </div>

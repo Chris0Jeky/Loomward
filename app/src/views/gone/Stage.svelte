@@ -69,7 +69,7 @@
         style:left={`${b.x}px`} style:top={`${b.y}px`} style:width={`${b.w}px`} style:height={`${b.h}px`} onclick={() => press(t)}><span><VisibleName name={t.name} /></span></button>
     {/if}
   {/each}
-  <p class:hide={falls}>{report ? 'Nothing has fallen.' : 'What exists only once falls down here.'}</p>
+  <p class:hide={falls}>{report?.verdict === 'nothing_lost' ? 'Nothing falls: it all exists somewhere else.' : report?.verdict === 'not_known' ? 'Not all of it is known, so nothing is called safe.' : 'What exists only once falls down here.'}</p>
 </div>
 
 <style>
