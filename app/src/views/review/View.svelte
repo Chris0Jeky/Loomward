@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Learning review', order: 50, group: 'decisions' };
+  export const meta = { title: 'Learning review', order: 50, group: 'decisions', hint: 'Your labels, and what Loomward suggests' };
 </script>
 
 <script lang="ts">

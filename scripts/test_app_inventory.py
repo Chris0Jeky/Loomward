@@ -3,6 +3,7 @@ import re
 from copy import deepcopy
 
 from playwright.sync_api import expect
+from test_app_nav import open_view
 from test_app_server import route_call, unroute_call
 
 
@@ -10,7 +11,7 @@ def run_inventory(page, base, check, *, live=False, shots=None):
     if not live:
         page.goto(f'{base}/?transport=mock#/explorer')
     for route, title in [('applications', 'Applications'), ('desktop', 'Desktop')]:
-        page.get_by_role('link', name=title, exact=True).click()
+        open_view(page, title)
         expect(page.get_by_role('heading', name=title, level=1)).to_be_focused()
         expect(page.locator('main table tbody tr').first).to_be_visible()
         expect(page.locator('main [role=status]')).to_contain_text('page 1 loaded')
@@ -65,7 +66,7 @@ def run_inventory(page, base, check, *, live=False, shots=None):
             else:
                 route.continue_()
         route_call(page, refuse)
-        page.get_by_role('link', name='Applications', exact=True).click()
+        open_view(page, 'Applications')
         expect(page.locator('main p.bad')).to_contain_text('Synthetic inventory refused')
         check(page.locator('main table').count() == 0, 'Applications: a refused refresh removes earlier data')
         unroute_call(page, refuse)

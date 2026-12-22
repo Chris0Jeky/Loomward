@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Agent access', order: 72, group: 'system' };
+  export const meta = { title: 'Agent access', order: 72, group: 'system', hint: 'What each connected agent may read' };
 </script>
 <script lang="ts">
   import { tick, untrack } from 'svelte';

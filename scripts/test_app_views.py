@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
+from test_app_nav import open_view
 from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -541,11 +542,11 @@ def check_explorer_context(browser, shots: Path | None = None) -> None:
     release = None
 
     def away():
-        page.locator('nav[aria-label="Views"] a[href="#/health"]').click()
+        open_view(page, 'Grants & health')
         expect(page.locator('main h1')).not_to_have_text('Explorer')
 
     def back():
-        page.locator('nav[aria-label="Views"] a[href="#/explorer"]').click()
+        open_view(page, 'Explorer')
         expect(page.locator('main h1')).to_have_text('Explorer')
         expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
 
@@ -2382,7 +2383,7 @@ def check_covers_result_retry(browser) -> None:
     page = browser.new_page()
     try:
         page.goto(f'{engine.base}/#token={TOKEN}')
-        page.get_by_role('link', name='Duplicates', exact=True).click()
+        open_view(page, 'Duplicates')
         retry = page.get_by_role('button', name='Retry result', exact=True)
         expect(retry).to_be_visible()
         expect(page.get_by_role('status').filter(has_text='Synthetic result read failed')).to_be_visible()

@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from playwright.sync_api import Page, expect
+from test_app_nav import open_view
 from test_app_views import wait_until
 
 
@@ -17,7 +18,7 @@ def run_agent_access(page: Page, base: str, shots: Path | None = None) -> None:
     expect(unknown).not_to_contain_text('External')
     print('PASS USB marker, offline USB retained, unknown bus not guessed')
 
-    page.get_by_role('navigation', name='Views').get_by_role('link', name='Agent access', exact=True).click()
+    open_view(page, 'Agent access')
     expect(page.get_by_role('heading', name='Agent access', level=1)).to_be_visible()
     table = page.get_by_role('table', name='MCP client grants')
     expect(table).to_contain_text('mcp:synthetic-reader')

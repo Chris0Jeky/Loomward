@@ -7,6 +7,8 @@ export interface ViewMeta {
   order: number;
   /** The navigation group (lib/shell/groups.ts). Every view declares one. */
   group: GroupId;
+  /** What the view is for, in a few words: the second line of its entry in the drawer. */
+  hint: string;
 }
 interface ViewModule {
   default: Component;
@@ -31,6 +33,7 @@ export const views: View[] = Object.entries(modules)
       title: m.meta?.title ?? name.charAt(0).toUpperCase() + name.slice(1),
       order: m.meta?.order ?? 100,
       group: groupOf(m.meta?.group),
+      hint: m.meta?.hint ?? '',
     };
   })
   .sort(navOrder);

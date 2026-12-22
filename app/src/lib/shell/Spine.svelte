@@ -1,0 +1,169 @@
+<script lang="ts">
+  import { flushSync } from 'svelte';
+  import { route } from '../stores/route.svelte';
+  import { session } from '../stores/session.svelte';
+  import { navGroups } from '../../views';
+  import { Drawer, step } from './drawer.svelte';
+  import type { GroupId } from './groups';
+
+  // `onstay`: the chosen link is the view already on show, so no route change will move the focus.
+  let { onstay }: { onstay: () => void } = $props();
+
+  const drawer = new Drawer<GroupId>();
+  let nav = $state<HTMLElement>();
+  const here = $derived(navGroups.find((g) => g.views.some((v) => v.name === route.name))?.id);
+
+  $effect(() => { void route.name; drawer.close(); });
+
+  const buttons = () => [...(nav?.querySelectorAll<HTMLElement>('.group-btn') ?? [])];
+  const links = (id: string) => [...(nav?.querySelectorAll<HTMLElement>(`#drawer-${id} a`) ?? [])];
+  function enter(id: GroupId): void {
+    flushSync(() => drawer.show(id)); // hidden links take no focus; the next key must already land in the drawer
+    const all = links(id);
+    (all.find((a) => a.hasAttribute('aria-current')) ?? all[0])?.focus();
+  }
+  function keys(e: KeyboardEvent): void {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const at = document.activeElement as HTMLElement;
+    const list = drawer.open && at.closest('.drawer') ? links(drawer.open) : buttons();
+    const next = step(e.key, list.indexOf(at), list.length);
+    if (next !== null) { e.preventDefault(); list[next]!.focus(); return; }
+    const own = at.dataset.group as GroupId | undefined;
+    if (e.key === 'ArrowRight' && own) { e.preventDefault(); enter(own); }
+    if (e.key === 'ArrowLeft' && !own && drawer.open) { e.preventDefault(); back(); }
+  }
+  function back(): void {
+    const id = drawer.open;
+    const inside = !!document.activeElement?.closest('.drawer');
+    drawer.close();
+    if (inside) buttons().find((b) => b.dataset.group === id)?.focus();
+  }
+</script>
+
+<svelte:window
+  onkeydowncapture={(e) => { if (e.key === 'Escape' && drawer.open) { e.stopPropagation(); back(); } }}
+  onpointerdown={(e) => { if (drawer.open && !nav?.contains(e.target as Node)) drawer.close(); }} />
+
+<!-- The keys are a convenience on top of ordinary buttons and links; Tab alone reaches everything. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<nav class="rail" aria-label="Views" bind:this={nav} onkeydown={keys}
+  onpointerleave={(e) => drawer.leave(e.pointerType)}
+  onfocusout={(e) => { if (e.relatedTarget && !nav?.contains(e.relatedTarget as Node)) drawer.close(); }}>
+  <span class="mark" aria-hidden="true">Lw<i></i></span>
+  <ul class="groups">
+    {#each navGroups as g (g.id)}
+      <li>
+        <button type="button" class="group-btn" data-group={g.id} aria-expanded={drawer.open === g.id} aria-controls={`drawer-${g.id}`}
+          aria-current={here === g.id ? 'true' : undefined}
+          onclick={() => drawer.press(g.id)} onpointerenter={(e) => drawer.rest(g.id, e.pointerType)}>
+          <svg viewBox="0 0 30 30" aria-hidden="true">
+            {#if g.id === 'workspace'}<path d="M4 8h22M4 15h22M4 22h22" /><path class="soft" d="M9 5v6M21 5v6M15 12v6M9 19v6M21 19v6" />
+            {:else if g.id === 'decisions'}<path d="M15 26V15M15 15C15 9 7 11 6 4M15 15c0-6 8-4 9-11" /><circle cx="15" cy="15" r="2.4" />
+            {:else}<path d="M8 4v22M15 4v22M22 4v22" /><path class="thick" d="M5 9h6M12 20h6M19 12h6" />{/if}
+          </svg>
+          {g.title}
+        </button>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="drawer" id={`drawer-${g.id}`} class:open={drawer.open === g.id} onpointerenter={() => drawer.hold()}>
+          <p class="question">{g.question}</p>
+          <ul aria-label={g.title}>
+            {#each g.views as v (v.name)}
+              <li>
+                <a href={`#/${v.name}`} aria-current={route.name === v.name ? 'page' : undefined} aria-describedby={`hint-${v.name}`}
+                  onclick={() => { if (route.name === v.name) { drawer.close(); onstay(); } }}>{v.title}</a>
+                <span id={`hint-${v.name}`}>{v.hint}</span>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      </li>
+    {/each}
+  </ul>
+  <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>{session.datasetClass ?? 'unknown'} data</span> <span class="safe">Changes nothing</span></p>
+</nav>
+
+<style>
+  .rail { position: fixed; inset: 0 auto 0 0; z-index: 20; width: var(--spine); display: flex; flex-direction: column; align-items: center; padding: 20px 0; }
+  /* The glass is on a layer of its own: a filter on the rail would trap the drawer inside it. */
+  .rail::before { content: ''; position: absolute; inset: 0; z-index: 2; background: var(--glass-deep); border-right: 1px solid var(--edge); backdrop-filter: blur(14px); }
+  .mark, .groups, .foot { position: relative; z-index: 3; }
+  .groups { z-index: auto; }
+  .mark { font: var(--head-weight) 1.9rem/1 var(--head-font); margin-bottom: 34px; }
+  .mark i { display: block; height: 2px; margin-top: 7px; background: var(--chrome-line); }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .groups { width: 100%; display: grid; gap: 10px; }
+
+  .group-btn {
+    position: relative; z-index: 3; width: 100%; display: grid; justify-items: center; gap: 7px; padding: 12px 4px 10px;
+    font: inherit; font-size: 0.8rem; color: var(--muted); background: none; border: 0; cursor: pointer; transition: color var(--dur) var(--ease);
+  }
+  .group-btn:focus-visible { outline-offset: -3px; }
+  svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; transition: transform calc(var(--dur) * 2) var(--ease); }
+  svg circle { fill: currentColor; }
+  .soft { opacity: 0.45; }
+  .thick { stroke-width: 3; }
+  .group-btn:hover, .group-btn[aria-expanded='true'], .group-btn[aria-current] { color: var(--text); }
+  .group-btn:hover svg, .group-btn[aria-expanded='true'] svg { transform: scale(1.14); }
+  .group-btn:active svg { transform: scale(0.94); }
+  .group-btn[aria-current]::before {
+    content: ''; position: absolute; inset: 14px auto 14px 0; width: 3px; border-radius: 0 3px 3px 0;
+    background: var(--accent); box-shadow: 0 0 16px 1px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .foot { margin: auto 8px 0; width: 78px; text-align: center; font-size: var(--fs-xs); line-height: 1.35; color: var(--muted); }
+  .foot span { display: block; }
+  .data::first-letter { text-transform: uppercase; }
+  .safe { margin-top: 8px; padding: 6px 4px; border: 1px dashed var(--permission); border-radius: 6px; }
+
+  .drawer {
+    position: fixed; z-index: 1; inset: 0 auto 0 var(--spine); width: min(348px, calc(100vw - var(--spine))); padding: 32px 20px; overflow-y: auto;
+    background: var(--glass); backdrop-filter: blur(26px) saturate(1.5); border-right: 1px solid var(--edge); box-shadow: 40px 0 90px rgb(0 0 0 / 0.55);
+    transform: translateX(-24px); opacity: 0; visibility: hidden;
+    transition: transform calc(var(--dur) * 2) var(--ease), opacity var(--dur), visibility 0s var(--dur);
+  }
+  .drawer.open { transform: none; opacity: 1; visibility: visible; transition-delay: 0s; }
+  .question { margin: 0 12px 20px; font: var(--head-weight) 1.5rem/1.2 var(--head-font); text-wrap: balance; }
+  .drawer li { position: relative; display: grid; padding: 9px 12px; border-radius: 8px; transition: background var(--dur) var(--ease); }
+  .drawer li + li { margin-top: 2px; }
+  .drawer li:hover, .drawer li:focus-within { background: color-mix(in srgb, var(--text) 9%, transparent); }
+  .drawer li:active { transform: scale(0.985); }
+  .drawer a { min-height: 24px; color: var(--text); text-decoration: none; }
+  .drawer a::after { content: ''; position: absolute; inset: 0; border-radius: 8px; } /* the whole row is the target */
+  .drawer a:focus-visible { outline: none; }
+  .drawer a:focus-visible::after { outline: 2px solid var(--focus); outline-offset: -2px; }
+  .drawer a[aria-current='page']::after { box-shadow: inset 3px 0 var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  .drawer li span { font-size: var(--fs-sm); color: var(--muted); }
+
+  /* A phone: the groups are a bar under the thumb, the drawer a sheet above it. */
+  @media (max-width: 760px) {
+    .rail { inset: auto 0 0; width: auto; padding: 0 6px env(safe-area-inset-bottom); }
+    .rail::before { border-right: 0; border-top: 1px solid var(--edge); }
+    .mark, .foot { display: none; }
+    .groups { grid-template-columns: repeat(3, 1fr); gap: 0; }
+    .group-btn { padding: 10px 4px 9px; gap: 3px; }
+    svg { width: 24px; height: 24px; }
+    .group-btn[aria-current]::before { inset: 0 30% auto; width: auto; height: 3px; border-radius: 0 0 3px 3px; }
+    .drawer { inset: auto 0 0; width: auto; max-height: calc(100vh - 48px); padding: 22px 10px calc(var(--bar) + 12px + env(safe-area-inset-bottom)); border-right: 0; border-top: 1px solid var(--edge); border-radius: 18px 18px 0 0; transform: translateY(24px); }
+  }
+  /* A phone's width with little height (400% zoom): nothing is pinned; the bar sits in the page and its drawer opens in line. */
+  @media (max-width: 760px) and (max-height: 500px) {
+    .rail { position: relative; }
+    .groups { align-items: start; }
+    .drawer { position: relative; z-index: 3; inset: auto; display: none; grid-column: 1 / -1; max-height: none; padding-bottom: 12px; border-radius: 0; box-shadow: none; }
+    .drawer.open { display: block; }
+    .groups, .groups > li { display: contents; }
+    .rail { display: grid; grid-template-columns: repeat(3, 1fr); }
+    .group-btn { order: 0; }
+    .drawer { order: 1; }
+  }
+  @media (min-width: 761px) and (max-height: 500px) {
+    .rail { overflow-y: auto; padding-top: 8px; }
+    .mark, .foot { display: none; }
+    .group-btn { padding-block: 8px; }
+  }
+  @media (forced-colors: active) {
+    .group-btn[aria-current]::before { background: Highlight; }
+    .drawer li:has(a[aria-current='page']) { outline: 2px solid Highlight; }
+    .drawer a[aria-current='page'] { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  }
+</style>

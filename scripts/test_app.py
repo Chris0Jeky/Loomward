@@ -40,6 +40,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import Page, expect, sync_playwright
 
 from test_app_collections import run_collections, run_live_collections
+from test_app_nav import current_view, open_view
 from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 from test_app_a11y import run_a11y
 import test_app_views
@@ -1207,24 +1208,26 @@ def main() -> None:
         expect(status).to_contain_text('Connected')
         check(page.url.endswith('#/today'), 'default route is the first discovered view (#/today)')
         nav = page.get_by_role('navigation', name='Views')
-        check(nav.get_by_role('link').count() >= 2, 'views are discovered into the navigation')
-        expect(nav.get_by_role('link', name='Today')).to_have_attribute('aria-current', 'page')
+        check(nav.locator('.drawer a').count() >= 2, 'views are discovered into the navigation')
+        check(current_view(page) == 'Today', 'the navigation marks the view on show')
         for group, view in (('Workspace', 'Today'), ('Decisions', 'Reclaim'), ('System', 'Grants & health')):
+            nav.get_by_role('button', name=group, exact=True).click()
             expect(nav.get_by_role('list', name=group, exact=True).get_by_role('link', name=view, exact=True)).to_have_count(1)
+        page.keyboard.press('Escape')
         # A new view starts at its top even when the last one was scrolled down (docs/30).
         page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
         check(page.evaluate('window.scrollY') > 200, 'Today is long enough to scroll')
-        nav.get_by_role('link', name='Tiers', exact=True).click()
+        open_view(page, 'Tiers')
         expect(page.get_by_role('heading', name='Tiers', level=1)).to_be_focused()
         check(page.evaluate('window.scrollY') < 8, 'a route change starts the new view at its top')
-        nav.get_by_role('link', name='Today', exact=True).click()
+        open_view(page, 'Today')
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         # Today links the find bar's cleanup searches: one opens Explorer with the query run (#1068 ?q=).
         page.get_by_role('list', name='Cleanup searches').get_by_role('link', name='Files over 4 GiB', exact=True).click()
         expect(page.get_by_placeholder('Search names')).to_have_value('size:>4gb kind:file')
         expect(page.get_by_text('Search results for')).to_be_visible()
         print('PASS today: a cleanup search link opens Explorer with the query run')
-        nav.get_by_role('link', name='Today', exact=True).click()
+        open_view(page, 'Today')
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         # #1092: one honest "new since" line per volume that holds a granted folder, linked to Explorer.
         new_since = page.get_by_role('region', name='New since the last scan')
@@ -1234,9 +1237,9 @@ def main() -> None:
         new_since.get_by_role('link', name='Open the largest new folder in Explorer').first.click()
         expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
         check('node=' in page.url, 'the new-since link opens Explorer on a node')
-        nav.get_by_role('link', name='Explorer', exact=True).click()
+        open_view(page, 'Explorer')
         expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
-        expect(nav.get_by_role('link', name='Explorer')).to_have_attribute('aria-current', 'page')
+        check(current_view(page) == 'Explorer', 'the navigation follows the route')
 
         rows = page.locator('main table tbody tr')
         expect(rows.first).to_be_visible()
@@ -1250,7 +1253,7 @@ def main() -> None:
         shot('woven-atlas-explorer.png')
 
         # Duplicate evidence is synthetic and observed, never advice to delete.
-        nav.get_by_role('link', name='Duplicates', exact=True).click()
+        open_view(page, 'Duplicates')
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_visible()
         expect(page.get_by_text('Equal content is an observation, not a recommendation to delete.', exact=True)).to_be_visible()
         page.get_by_role('button', name='Start inspection').click()
@@ -1293,7 +1296,7 @@ def main() -> None:
         page.get_by_role('button', name='Cancel check').click()
         expect(page.get_by_text('Cancelled. No verdict was produced and nothing was changed.')).to_be_visible()
         print('PASS covers: partial run labelled partial, uncovered list with Explorer link, unknown files, cancellation')
-        nav.get_by_role('link', name='Explorer', exact=True).click()
+        open_view(page, 'Explorer')
 
         # search pages with a keyset cursor: 'delta' matches far more than one page
         page.get_by_placeholder('Search names').fill('delta')
@@ -1348,7 +1351,7 @@ def main() -> None:
         print('PASS find bar: grammar chips, notices, typed filter and cleanup preset')
 
         # A real cross-view navigation: ?q= fills the box and searches.
-        nav.get_by_role('link', name='Today', exact=True).click()
+        open_view(page, 'Today')
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         page.evaluate("location.hash = '#/explorer?q=ext%3Apdf'")
         expect(box).to_have_value('ext:pdf')
@@ -1371,7 +1374,7 @@ def main() -> None:
         print('PASS drill down and breadcrumb back')
 
         # --- routes ----------------------------------------------------------------------------
-        page.get_by_role('navigation', name='Views').get_by_role('link', name='Grants & health').click()
+        open_view(page, 'Grants & health')
         expect(page.get_by_role('heading', name='Grants & health', level=1)).to_be_visible()
         expect(page.get_by_text('Synthetic Alpha', exact=False).first).to_be_visible()
         check(page.get_by_text('off', exact=True).count() == 10, 'all 10 file/process effect capabilities show as off')

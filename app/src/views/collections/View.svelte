@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Collections', order: 35, group: 'workspace' };
+  export const meta = { title: 'Collections', order: 35, group: 'workspace', hint: 'Your own groups; files stay where they are' };
 </script>
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';

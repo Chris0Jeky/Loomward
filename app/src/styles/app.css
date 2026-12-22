@@ -9,10 +9,7 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    repeating-linear-gradient(0deg, transparent 0 11px, color-mix(in srgb, var(--line) 22%, transparent) 11px 12px),
-    repeating-linear-gradient(90deg, transparent 0 11px, color-mix(in srgb, var(--line) 16%, transparent) 11px 12px),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
   font: 15px/1.5 var(--font-ui);
   -webkit-font-smoothing: antialiased;
@@ -24,8 +21,8 @@ h1, h2, h3 {
   line-height: 1.2;
   margin: 0 0 0.5em;
 }
-h1 { font-size: 1.7rem; }
-h2 { font-size: 1.15rem; }
+h1 { font-size: clamp(1.9rem, 1.5rem + 1.3vw, 2.6rem); line-height: 1.1; }
+h2 { font-size: 1.3rem; }
 p { margin: 0 0 0.75em; }
 a { color: var(--accent); }
 :focus-visible {
