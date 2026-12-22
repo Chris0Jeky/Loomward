@@ -35,6 +35,13 @@ it('a press on a group the mouse opened keeps it, and leaving no longer closes i
   d.press('a'); expect(d.open).toBe(null);
 });
 
+it('a drawer the mouse opened stays once something inside has the focus', () => {
+  const d = make();
+  d.rest('a', 'mouse'); vi.advanceTimersByTime(100);
+  d.keep(); d.leave('mouse'); vi.advanceTimersByTime(1000);
+  expect(d.open).toBe('a');
+});
+
 it('touch and pen never open by resting', () => {
   const d = make();
   d.rest('a', 'touch'); d.rest('a', 'pen'); vi.advanceTimersByTime(1000);

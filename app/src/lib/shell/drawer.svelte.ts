@@ -29,6 +29,8 @@ export class Drawer<Id extends string> {
   }
   /** The mouse is over the drawer itself: keep it, whatever was about to happen. */
   hold(): void { clearTimeout(this.#timer); }
+  /** Something inside took the focus: the drawer now stays until it is closed on purpose or the focus leaves. */
+  keep(): void { clearTimeout(this.#timer); this.#passing = false; }
   /** The mouse left the navigation. */
   leave(pointer: string): void {
     if (pointer !== 'mouse') return;

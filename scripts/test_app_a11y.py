@@ -127,7 +127,7 @@ def covered_controls(page: Page) -> list[str]:
     """Focus each control from near the top edge and again from under the bottom edge; compare its box with the pinned chrome."""
     return page.evaluate("""() => {
       const pinned = [...document.querySelectorAll('.masthead, .rail')].filter((e) => ['fixed', 'sticky'].includes(getComputedStyle(e).position)), out = [];
-      const reach = 'main button:not(:disabled), main input:not(:disabled), main select:not(:disabled), main a[href], main summary, main canvas[tabindex], .masthead button';
+      const reach = 'main button:not(:disabled), main input:not(:disabled), main select:not(:disabled), main a[href], main summary, main canvas[tabindex], .masthead button, .rail .group-btn';
       for (const el of document.querySelectorAll(reach)) {
         for (const edge of ['top', 'bottom']) {
           const before = el.getBoundingClientRect(); if (!before.width || !before.height) continue;
@@ -135,7 +135,9 @@ def covered_controls(page: Page) -> list[str]:
           window.scrollTo(0, window.scrollY + (edge === 'top' ? before.top - 20 : before.bottom - window.innerHeight + 4));
           el.focus();
           const r = el.getBoundingClientRect();
+          if (r.top < -0.5 || (r.bottom > window.innerHeight + 0.5 && r.height < window.innerHeight)) out.push(`${el.tagName} ${(el.textContent || '').trim().slice(0, 30)} off screen from the ${edge}`);
           for (const p of pinned) {
+            if (p.contains(el)) continue;
             const m = p.getBoundingClientRect();
             if (r.left < m.right && r.right > m.left && r.top < m.bottom - 0.5 && r.bottom > m.top + 0.5 && r.height < window.innerHeight * 0.6)
               out.push(`${el.tagName} ${(el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 30)} from the ${edge}`);
