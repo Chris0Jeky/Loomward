@@ -1,0 +1,290 @@
+//! "If it were gone": what the chosen folders hold that would still be somewhere else without them, as far as
+//! finished comparisons say (`compared.rs`). Only two files read against each other and found equal make one
+//! another's copy; whatever that does not settle is counted as not known, with the reason.
+use crate::compared::{by_size, newest, Row};
+use crate::{NodeKey, Reader, Result, Tally};
+use rusqlite::params;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// The most equal files outside that are kept to vouch for one inside.
+const VOUCHERS: usize = 4;
+/// A junction or a symbolic link: it goes, and what it points at stays.
+const LINK_TAGS: &str = "(0xA0000003,0xA000000C)";
+
+/// Why nothing can be said about a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NotKnown {
+    /// It, or a file of its size outside, has not been compared yet.
+    Waiting,
+    /// It, or a file of its size outside, could not be read.
+    Refused,
+    /// It, or a file of its size outside, is of a kind Loomward never reads.
+    LeftOut,
+}
+/// What one chosen folder holds. Every file is in exactly one place, claims included.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GoneFolder {
+    /// In none of the folders Loomward has read: gone for good. Equal files are counted once.
+    pub only_here: Tally,
+    /// Equal to one counted in `only_here`, or a further name of it.
+    pub again: Tally,
+    pub not_known: BTreeMap<NotKnown, Tally>,
+    pub empty_files: u64,
+    pub links: u64,
+    pub folders: u64,
+    /// Folders inside that were not fully listed: they may hold files nobody has counted.
+    pub unlisted: u64,
+}
+/// A file that stays somewhere, if the files named here are still what they were. Nobody has looked yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Claim {
+    /// Index of the chosen folder.
+    pub folder: usize,
+    pub row: i64,
+    pub size: u64,
+    /// Files outside that were read against it and are equal: other files, never other names of it.
+    pub copies: Vec<i64>,
+    /// Another name of this very file outside. It survives the folder, not the disk.
+    pub name: Option<i64>,
+}
+/// A folder that holds files found nowhere else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LostIn {
+    pub dir: i64,
+    pub lost: Tally,
+    /// Names of its largest such files.
+    pub names: Vec<String>,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Gone {
+    /// In the order asked. A folder inside another chosen one holds nothing of its own.
+    pub folders: Vec<GoneFolder>,
+    pub claims: Vec<Claim>,
+    /// Largest first.
+    pub lost: Vec<LostIn>,
+}
+/// Every entry the catalogue has for one folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub root: i64,
+    pub dir: i64,
+    /// Folder names below the root.
+    pub path: Vec<String>,
+    pub names: HashSet<String>,
+}
+
+enum Stands {
+    OnlyHere,
+    Again,
+    NotKnown(NotKnown),
+    Claim(Vec<i64>, Option<i64>),
+}
+fn unsettled(row: &Row, round: Option<i64>) -> Option<NotKnown> {
+    if !row.readable {
+        Some(NotKnown::LeftOut)
+    } else if row.round.is_none() || row.round != round {
+        Some(NotKnown::Waiting)
+    } else {
+        row.refusal.as_ref().map(|_| NotKnown::Refused)
+    }
+}
+/// One size: where each file inside stands. `inside` holds the indexes of the chosen files.
+fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
+    let round = newest(rows);
+    let chosen: HashSet<usize> = inside.iter().copied().collect();
+    let outside: Vec<&Row> = (0..rows.len())
+        .filter(|i| !chosen.contains(i) && !rows[*i].link)
+        .map(|i| &rows[i])
+        .collect();
+    let open = outside.iter().filter_map(|r| unsettled(r, round)).min();
+    let mut copies: HashMap<i64, Vec<&Row>> = HashMap::new();
+    let mut names = HashMap::new();
+    for &row in &outside {
+        if let (None, Some(part)) = (unsettled(row, round), row.part) {
+            copies.entry(part).or_default().push(row);
+        }
+        if row.object.1.is_some() {
+            names.entry(&row.object).or_insert(row.id);
+        }
+    }
+    let (mut parts, mut objects) = (HashSet::new(), HashSet::new());
+    inside
+        .iter()
+        .map(|&i| {
+            let row = &rows[i];
+            let mine = unsettled(row, round);
+            let part = row.part.filter(|_| mine.is_none());
+            let vouch: Vec<i64> = part
+                .and_then(|part| copies.get(&part))
+                .into_iter()
+                .flatten()
+                .filter(|other| other.object != row.object)
+                .take(VOUCHERS)
+                .map(|other| other.id)
+                .collect();
+            let name = names.get(&row.object).copied();
+            if !vouch.is_empty() || (name.is_some() && row.readable) {
+                return Stands::Claim(vouch, name);
+            }
+            if !row.readable {
+                return Stands::NotKnown(NotKnown::LeftOut);
+            }
+            // Nothing outside has its size, or everything outside was read against it and differs.
+            if !outside.is_empty() {
+                if let Some(why) = mine.into_iter().chain(open).min() {
+                    return Stands::NotKnown(why);
+                }
+            }
+            let known = !objects.insert(&row.object);
+            if part.is_some_and(|part| !parts.insert(part)) || known {
+                Stands::Again
+            } else {
+                Stands::OnlyHere
+            }
+        })
+        .collect()
+}
+
+impl Reader {
+    /// What losing these folders (catalogue folder rows) would lose.
+    pub fn gone(&mut self, chosen: &[i64]) -> Result<Gone> {
+        self.read(|conn| {
+            let mut gone = Gone::default();
+            let mut whose: HashMap<i64, usize> = HashMap::new();
+            let mut below = conn.prepare_cached(&format!(
+                "WITH RECURSIVE below(id) AS (
+                    SELECT ?1 WHERE ?1 IN (SELECT id FROM visible_dir)
+                    UNION ALL SELECT d.id FROM below b JOIN dir d ON d.parent_id=b.id WHERE d.listing_state!='absent_pending')
+                SELECT d.id, d.listing_state='excluded' AND d.reparse_tag IN {LINK_TAGS},
+                    d.listing_state!='complete' OR d.own_errors>0 FROM below b JOIN dir d ON d.id=b.id"
+            ))?;
+            // Outer folders first, so that one inside another adds nothing.
+            let mut order = Vec::with_capacity(chosen.len());
+            for (index, &dir) in chosen.iter().enumerate() {
+                order.push((crate::query::node_path(conn, NodeKey::Dir(dir))?.ancestors.len(), index));
+                gone.folders.push(GoneFolder::default());
+            }
+            order.sort_unstable();
+            for (_, index) in order {
+                let mut found = below.query([chosen[index]])?;
+                while let Some(r) = found.next()? {
+                    let dir: i64 = r.get(0)?;
+                    if whose.contains_key(&dir) {
+                        continue;
+                    }
+                    let folder = &mut gone.folders[index];
+                    if r.get(1)? {
+                        folder.links += 1;
+                        continue;
+                    }
+                    folder.folders += 1;
+                    folder.unlisted += u64::from(r.get::<_, bool>(2)?);
+                    whose.insert(dir, index);
+                }
+            }
+            let mut lost: HashMap<i64, (Tally, Vec<i64>)> = HashMap::new();
+            by_size(conn, None, |size, rows| {
+                let inside: Vec<usize> = (0..rows.len())
+                    .filter(|&i| whose.contains_key(&rows[i].dir))
+                    .filter(|&i| {
+                        if rows[i].link {
+                            gone.folders[whose[&rows[i].dir]].links += 1;
+                        }
+                        !rows[i].link
+                    })
+                    .collect();
+                if size == 0 {
+                    for &i in &inside {
+                        gone.folders[whose[&rows[i].dir]].empty_files += 1;
+                    }
+                    return;
+                }
+                if inside.is_empty() {
+                    return;
+                }
+                for (&i, stands) in inside.iter().zip(decide(rows, &inside)) {
+                    let row = &rows[i];
+                    let index = whose[&row.dir];
+                    let folder = &mut gone.folders[index];
+                    match stands {
+                        Stands::OnlyHere => {
+                            folder.only_here.add(1, size);
+                            let (tally, names) = lost.entry(row.dir).or_default();
+                            tally.add(1, size);
+                            if names.len() < 3 {
+                                names.push(row.id);
+                            }
+                        }
+                        Stands::Again => folder.again.add(1, size),
+                        Stands::NotKnown(why) => {
+                            folder.not_known.entry(why).or_default().add(1, size)
+                        }
+                        Stands::Claim(copies, name) => gone.claims.push(Claim {
+                            folder: index,
+                            row: row.id,
+                            size,
+                            copies,
+                            name,
+                        }),
+                    }
+                }
+            })?;
+            let mut name = conn.prepare_cached("SELECT name FROM file WHERE id=?1")?;
+            for (dir, (lost, rows)) in lost {
+                let names = rows
+                    .into_iter()
+                    .map(|row| name.query_row([row], |r| r.get(0)))
+                    .collect::<rusqlite::Result<_>>()?;
+                gone.lost.push(LostIn { dir, lost, names });
+            }
+            gone.lost
+                .sort_unstable_by_key(|l| (std::cmp::Reverse(l.lost.bytes), l.dir));
+            Ok(gone)
+        })
+    }
+
+    /// What the catalogue has in each folder at or below these, to be held against the disk: parents before what is
+    /// in them. A folder that was not fully listed is left out, and so is one too deep to spell.
+    pub fn listed_below(&mut self, chosen: &[i64]) -> Result<Vec<Listed>> {
+        self.read(|conn| {
+            // No name holds a slash.
+            let mut below = conn.prepare_cached(
+                "WITH RECURSIVE below(id, path) AS (
+                    SELECT id, ?2 FROM visible_dir WHERE id=?1
+                    UNION ALL SELECT d.id, b.path||'/'||d.name FROM below b JOIN dir d ON d.parent_id=b.id
+                        WHERE d.listing_state!='absent_pending')
+                SELECT d.id, d.root_id, b.path FROM below b JOIN dir d ON d.id=b.id WHERE d.listing_state='complete'",
+            )?;
+            let mut names = conn.prepare_cached(
+                "SELECT name FROM file WHERE dir_id=?1
+                UNION ALL SELECT name FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending'",
+            )?;
+            let mut listed = Vec::new();
+            let mut seen = HashSet::new();
+            for &dir in chosen {
+                let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
+                if path.truncated {
+                    continue;
+                }
+                let above: String = path.ancestors[1..].iter().map(|p| format!("/{}", p.name)).collect();
+                let mut found = below.query(params![dir, above])?;
+                while let Some(r) = found.next()? {
+                    let (dir, path): (i64, String) = (r.get(0)?, r.get(2)?);
+                    if !seen.insert(dir) {
+                        continue;
+                    }
+                    listed.push(Listed {
+                        root: r.get(1)?,
+                        dir,
+                        path: path.split('/').skip(1).map(str::to_owned).collect(),
+                        names: names
+                            .query_map([dir], |r| r.get(0))?
+                            .collect::<rusqlite::Result<_>>()?,
+                    });
+                }
+            }
+            listed.sort_unstable_by(|a, b| (a.root, &a.path).cmp(&(b.root, &b.path)));
+            Ok(listed)
+        })
+    }
+}

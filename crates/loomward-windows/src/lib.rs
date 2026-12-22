@@ -9,6 +9,8 @@ pub mod enumerate;
 pub mod identity;
 pub mod jobs;
 pub mod linkcount;
+#[cfg(any(feature = "content-read", test))]
+pub mod look;
 pub mod recycle_bin;
 pub mod storage_path;
 pub mod usn;

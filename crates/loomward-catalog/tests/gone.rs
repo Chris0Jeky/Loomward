@@ -1,0 +1,327 @@
+//! "Gone for good", "somewhere else too" and "not known": which of the three a file may be called.
+use loomward_catalog::*;
+
+struct Fixture {
+    _temp: tempfile::TempDir,
+    catalog: Catalog,
+    /// Grant, root and root folder of every root registered so far, by its number.
+    roots: std::cell::RefCell<std::collections::HashMap<u8, (i64, i64, i64)>>,
+}
+fn file(name: &str, id: u8, size: u64) -> Observation {
+    let mut f = Observation::file(name, size, Some(4096));
+    f.file_id = Some(vec![id; 16]);
+    f.created_ft = Some(1);
+    f.modified_ft = Some(2);
+    f.changed_ft = Some(3);
+    f
+}
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        Self {
+            _temp: temp,
+            catalog,
+            roots: Default::default(),
+        }
+    }
+    /// Grants (or finds) a root and scans it: the listing is all it holds afterwards. Returns grant and root.
+    fn scan(&self, id: u8, volume: &str, files: Vec<Observation>, state: &str) -> (i64, i64) {
+        let w = self.catalog.writer();
+        let register = || {
+            let observed = RootObservation {
+                volume_guid: None,
+                volume_key: volume.into(),
+                display_name: format!("Root {id}"),
+                display_path: format!(r"C:\Synthetic\{id}"),
+                root_file_id: Some(vec![id; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 1,
+            };
+            match w.call(WriteCommand::RegisterRoot(observed)).unwrap() {
+                WriteReply::Root {
+                    grant_id,
+                    root_id,
+                    dir_id,
+                } => (grant_id, root_id, dir_id),
+                other => panic!("{other:?}"),
+            }
+        };
+        let (grant_id, root_id, dir_id) =
+            *self.roots.borrow_mut().entry(id).or_insert_with(register);
+        let WriteReply::Run(run_id) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 2,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id,
+            files,
+            dirs: vec![],
+            state: state.into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id,
+            state: "completed".into(),
+            finished_at_ns: 3,
+        })
+        .unwrap();
+        (grant_id, root_id)
+    }
+    /// Settles one group of files that all look as `file` made them.
+    fn settle(&self, size: u64, files: &[(i64, u8, Found)]) {
+        let group = files
+            .iter()
+            .map(|(root, id, found)| ComparedFile {
+                root: *root,
+                file_id: vec![*id; 16],
+                size,
+                modified: 2,
+                changed: 3,
+                found: found.clone(),
+            })
+            .collect();
+        self.catalog
+            .writer()
+            .call(WriteCommand::Compared {
+                groups: vec![group],
+                round: None,
+                at_ns: 9,
+            })
+            .unwrap();
+    }
+    fn dir(&self, root: i64) -> i64 {
+        let roots = self.roots.borrow();
+        roots.values().find(|r| r.1 == root).unwrap().2
+    }
+    /// What losing these roots loses, one line for each.
+    fn gone(&self, roots: &[i64]) -> Gone {
+        let dirs: Vec<i64> = roots.iter().map(|&root| self.dir(root)).collect();
+        self.catalog.reader().unwrap().gone(&dirs).unwrap()
+    }
+}
+fn tally(files: u64, size: u64) -> Tally {
+    Tally {
+        files,
+        bytes: files * size,
+    }
+}
+
+/// Files of one folder: only here, again, not known, somewhere else.
+fn places(gone: &Gone, folder: usize) -> [u64; 4] {
+    let f = &gone.folders[folder];
+    let unknown = f.not_known.values().map(|t| t.files).sum();
+    let claims = gone.claims.iter().filter(|c| c.folder == folder).count() as u64;
+    [f.only_here.files, f.again.files, unknown, claims]
+}
+
+#[test]
+fn only_a_file_read_against_it_and_equal_vouches_for_one() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(
+        1,
+        "v",
+        vec![file("same", 1, 100), file("lone", 4, 7)],
+        "complete",
+    );
+    let (_, b) = f.scan(
+        2,
+        "v",
+        vec![file("copy", 2, 100), file("other", 3, 100)],
+        "complete",
+    );
+    // Sharing a size is nothing yet; a size of its own is enough to be found nowhere else.
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [1, 0, 1, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::Waiting, tally(1, 100))].into()
+    );
+
+    f.settle(
+        100,
+        &[
+            (a, 1, Found::Part(0)),
+            (b, 2, Found::Part(0)),
+            (b, 3, Found::Part(1)),
+        ],
+    );
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [1, 0, 0, 1]);
+    let claim = &gone.claims[0];
+    assert_eq!((claim.size, claim.copies.len(), claim.name), (100, 1, None));
+    // From the other side one of the two is a copy and the other is only there.
+    assert_eq!(places(&f.gone(&[b]), 0), [1, 0, 0, 1]);
+}
+
+#[test]
+fn a_file_that_changed_after_it_was_compared_is_not_known_on_either_side() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("same", 1, 100)], "complete");
+    let (_, b) = f.scan(2, "v", vec![file("copy", 2, 100)], "complete");
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(0))]);
+    assert_eq!(places(&f.gone(&[a]), 0), [0, 0, 0, 1]);
+    let mut edited = file("copy", 2, 100);
+    edited.modified_ft = Some(5);
+    f.scan(2, "v", vec![edited], "complete");
+    assert_eq!(places(&f.gone(&[a]), 0), [0, 0, 1, 0]);
+    assert_eq!(places(&f.gone(&[b]), 0), [0, 0, 1, 0]);
+}
+
+#[test]
+fn results_of_two_comparisons_are_never_set_against_each_other() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("a", 1, 100)], "complete");
+    let (_, b) = f.scan(2, "v", vec![file("b", 2, 100)], "complete");
+    f.settle(100, &[(a, 1, Found::Part(0))]);
+    f.settle(100, &[(b, 2, Found::Part(0))]);
+    assert_eq!(places(&f.gone(&[a]), 0), [0, 0, 1, 0]);
+    assert_eq!(places(&f.gone(&[b]), 0), [0, 0, 1, 0]);
+}
+
+#[test]
+fn another_name_of_the_same_file_is_not_a_copy_of_it() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(
+        1,
+        "v",
+        vec![file("a", 1, 100), file("a too", 1, 100)],
+        "complete",
+    );
+    let (_, b) = f.scan(2, "v", vec![file("a elsewhere", 1, 100)], "complete");
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [0, 0, 0, 2]);
+    assert!(gone
+        .claims
+        .iter()
+        .all(|c| c.copies.is_empty() && c.name.is_some()));
+    // The same file number on another disk is another file.
+    let (_, c) = f.scan(3, "w", vec![file("stranger", 1, 100)], "complete");
+    assert_eq!(places(&f.gone(&[c]), 0), [0, 0, 1, 0]);
+    // With every name gone the file is gone, once.
+    let gone = f.gone(&[a, b, c]);
+    assert_eq!(places(&gone, 0), [1, 1, 0, 0]);
+    assert_eq!(
+        (places(&gone, 1), places(&gone, 2)),
+        ([0, 1, 0, 0], [1, 0, 0, 0])
+    );
+}
+
+#[test]
+fn copies_that_all_go_are_one_loss_and_the_last_one_that_stays_vouches() {
+    let f = Fixture::new();
+    let roots: Vec<i64> = (1..=3)
+        .map(|n| f.scan(n, "v", vec![file("p", n, 100)], "complete").1)
+        .collect();
+    let same: Vec<_> = (1..=3)
+        .map(|n| (roots[n as usize - 1], n, Found::Part(0)))
+        .collect();
+    f.settle(100, &same);
+    let gone = f.gone(&roots[..2]);
+    assert_eq!(
+        (places(&gone, 0), places(&gone, 1)),
+        ([0, 0, 0, 1], [0, 0, 0, 1])
+    );
+    assert!(gone.lost.is_empty());
+    let gone = f.gone(&roots);
+    assert_eq!(
+        (places(&gone, 0), places(&gone, 1)),
+        ([1, 0, 0, 0], [0, 1, 0, 0])
+    );
+    assert_eq!(gone.lost.len(), 1);
+    assert_eq!(
+        (gone.lost[0].lost, &gone.lost[0].names[..]),
+        (tally(1, 100), &["p".to_owned()][..])
+    );
+}
+
+#[test]
+fn one_unread_file_of_its_size_outside_leaves_a_file_not_known() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("a", 1, 100)], "complete");
+    let mut private = file("secret.pem", 3, 100);
+    private.flags = 1;
+    let (_, b) = f.scan(2, "v", vec![file("b", 2, 100), private], "complete");
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(1))]);
+    let gone = f.gone(&[a]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::LeftOut, tally(1, 100))].into()
+    );
+    // A copy that was found does not care about the one that was not read.
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(0))]);
+    assert_eq!(places(&f.gone(&[a]), 0), [0, 0, 0, 1]);
+    // And the unread file itself is never claimed, not even as gone.
+    assert_eq!(places(&f.gone(&[b]), 0), [0, 0, 1, 1]);
+    // A refusal says so.
+    f.settle(
+        100,
+        &[
+            (a, 1, Found::Part(0)),
+            (b, 2, Found::Refused("sharing_violation".into())),
+        ],
+    );
+    assert_eq!(
+        f.gone(&[a]).folders[0].not_known,
+        [(NotKnown::Refused, tally(1, 100))].into()
+    );
+}
+
+#[test]
+fn links_go_but_lose_nothing_and_an_unlisted_folder_is_said() {
+    let f = Fixture::new();
+    let mut link = file("shortcut", 9, 100);
+    link.attrs = 0x400;
+    link.reparse_tag = Some(0xA000_000C);
+    link.flags = 1 << 4;
+    let (_, a) = f.scan(
+        1,
+        "v",
+        vec![file("a", 1, 100), link, file("empty", 8, 0)],
+        "partial",
+    );
+    let gone = f.gone(&[a]);
+    let folder = &gone.folders[0];
+    assert_eq!(places(&gone, 0), [1, 0, 0, 0]);
+    assert_eq!((folder.links, folder.empty_files), (1, 1));
+    assert_eq!((folder.folders, folder.unlisted), (1, 1));
+    // A link of its size outside vouches for nothing and puts nothing in doubt.
+    let (_, b) = f.scan(2, "v", vec![file("b", 2, 100)], "complete");
+    assert_eq!(
+        places(&f.gone(&[b]), 0),
+        [0, 0, 1, 0],
+        "a and b were never compared"
+    );
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(1))]);
+    assert_eq!(places(&f.gone(&[b]), 0), [1, 0, 0, 0]);
+}
+
+#[test]
+fn an_ended_grant_vouches_for_nothing_and_cannot_be_chosen() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("a", 1, 100)], "complete");
+    let (grant, b) = f.scan(2, "v", vec![file("b", 2, 100)], "complete");
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(0))]);
+    f.catalog
+        .writer()
+        .call(WriteCommand::RevokeGrant {
+            grant_id: grant,
+            revoked_at_ns: 9,
+        })
+        .unwrap();
+    assert_eq!(places(&f.gone(&[a]), 0), [1, 0, 0, 0]);
+    let ended = f.catalog.reader().unwrap().gone(&[f.dir(b)]);
+    assert!(matches!(ended, Err(Error::NotFound)));
+}
