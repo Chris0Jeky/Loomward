@@ -1088,6 +1088,7 @@ def run_live_serve(browser_path: str | None) -> None:
             check("script-src 'self'" in headers.get('content-security-policy', '') and headers.get('x-content-type-options') == 'nosniff', 'static page carries the CSP and nosniff headers')
             expect(page.get_by_role('heading', name='Unavailable', level=1)).to_be_visible()
             expect(page.get_by_role('status', name='Session status')).to_contain_text('No transport')
+            check(page.get_by_role('link', name='Open the app with invented data').count() == 0, 'the production app does not offer invented data it cannot show')
             print('PASS the production app refuses mock mode under the server CSP')
 
             page.evaluate('sessionStorage.clear()')
@@ -1458,6 +1459,23 @@ def main() -> None:
         expect(status).to_contain_text('Simulation')
         expect(status).to_contain_text('Unavailable')
         check(page.locator('main table').count() == 0 and 'Synthetic' not in page.locator('main').inner_text(), 'no data and no demo data without an engine')
+        # A way back that the keyboard reaches: the steps, the command to copy, and invented data only when asked for (#1247).
+        page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
+        copy = page.get_by_role('button', name='Copy command', exact=True)
+        reached = False
+        page.locator('main').focus()
+        for _ in range(6):
+            page.keyboard.press('Tab')
+            if copy.evaluate('(b) => b === document.activeElement'):
+                reached = True
+                break
+        check(reached, 'without an engine the setup command is a few Tabs away')
+        page.keyboard.press('Enter')
+        expect(page.get_by_text('Copied.', exact=True)).to_be_visible()
+        clip = page.evaluate('navigator.clipboard.readText()')
+        check(clip.startswith('cargo run -p loomward-http --bin loomward-serve') and 'token' not in clip, 'the copied command starts the engine and holds no key')
+        check(page.get_by_role('button', name='Try again now').count() == 0, 'a page with no session address offers no retry that could not work')
+        expect(page.get_by_role('link', name='Open the app with invented data')).to_have_attribute('href', '?transport=mock#/today')
         shot('unavailable.png')
 
         # --- http mode against the fake engine ---------------------------------------------------
@@ -1488,7 +1506,13 @@ def main() -> None:
         page.keyboard.press('m')
         page.wait_for_timeout(300)
         check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
+        again = page.get_by_role('button', name='Try again now', exact=True)
+        again.focus()
+        page.wait_for_timeout(2500)  # its own attempts come and go meanwhile
+        expect(again).to_be_focused()
+        check(True, 'the way back keeps the focus while the page tries by itself')
         engine.down = False
+        page.keyboard.press('Enter')
         expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         print('PASS drop to unavailable and recover')

@@ -20,6 +20,7 @@ class Session {
   state = $state<Connection>('connecting');
   mode = $state<TransportMode | 'none'>('none');
   info = $state<SessionInfo | null>(null);
+  /** Why there is no connection. It stays while a new attempt runs, and goes when one succeeds. */
   reason = $state('');
   /** Bumped whenever data may be stale (reconnect, `stream.lagged`, `tree.invalidated`, `roots.changed`). */
   epoch = $state(0);
@@ -50,6 +51,16 @@ class Session {
   /** Dataset class of the connected session, or null when unknown. */
   get datasetClass(): DatasetClass | null {
     return this.state === 'connected' ? (this.info?.dataset_class ?? null) : null;
+  }
+
+  /** What can bring the connection back: this page can try again, it must be reloaded, or it has no session address at all. */
+  get way(): 'retry' | 'reload' | 'address' {
+    void this.state; void this.reason; // the two fields below change only together with these
+    return this.streamFailed ? 'reload' : this.client ? 'retry' : 'address';
+  }
+  /** Try now instead of at the next planned moment. A failure plans the next one as usual. */
+  retry(): void {
+    if (this.state === 'unavailable') void this.connect();
   }
 
   async start(): Promise<void> {

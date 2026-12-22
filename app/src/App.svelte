@@ -5,6 +5,7 @@
   import { theme, THEMES, type Theme } from './lib/stores/theme.svelte';
   import { views } from './views';
   import Spine from './lib/shell/Spine.svelte';
+  import Unreachable from './lib/shell/Unreachable.svelte';
   import Overview from './lib/shell/Overview.svelte';
   import { volumes } from './lib/stores/volumes.svelte';
   import type { VolumeList } from './lib/contracts.gen';
@@ -101,16 +102,10 @@
           <p class="muted">There is no view called <code>{route.name}</code>.</p>
         </section>
       {/if}
+    {:else if session.reason || session.state === 'unavailable'}
+      <Unreachable />
     {:else}
-      <section class="panel unavailable" role="alert">
-        <h1>{session.state === 'connecting' ? 'Connecting' : 'Unavailable'}</h1>
-        {#if session.state === 'unavailable'}
-          <p>Loomward cannot reach its engine, so it shows nothing. Earlier data is not kept on screen and nothing here is sample data.</p>
-          {#if session.reason}<p class="muted">{session.reason}</p>{/if}
-        {:else}
-          <p class="muted">Waiting for the engine to answer.</p>
-        {/if}
-      </section>
+      <section class="panel" role="alert"><h1>Connecting</h1><p class="muted">Waiting for the engine to answer.</p></section>
     {/if}
   </main>
 
@@ -160,7 +155,6 @@
   main { min-width: 0; max-width: 1560px; padding: 22px var(--gutter) 40px; }
   /* the skip-link target takes focus: keyboard users get the focus ring (2.4.7); a pointer click gets none */
   main:focus:not(:focus-visible) { outline: none; }
-  .unavailable h1 { color: var(--danger); }
 
   .legend {
     display: flex; flex-wrap: wrap; gap: 8px 22px; justify-content: center; padding: 14px var(--gutter) 24px;

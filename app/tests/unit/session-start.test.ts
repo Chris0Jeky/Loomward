@@ -81,6 +81,26 @@ describe('session.start token handling', () => {
     expect(setItem).toHaveBeenCalledWith(TOKEN_KEY, TOKEN);
   });
 
+  it('tries again at once when asked, keeps the reason meanwhile, and plans the next try after a failure', async () => {
+    stubBrowser(`#token=${TOKEN}`);
+    const fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    vi.stubGlobal('fetch', fetch);
+    await session.start();
+    expect(session.state).toBe('unavailable');
+    expect(session.way).toBe('retry');
+    const reason = session.reason;
+    const before = fetch.mock.calls.length;
+
+    session.retry();
+    session.retry(); // a second press while it tries does not ask twice
+    expect(session.state).toBe('connecting');
+    expect(session.reason).toBe(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetch.mock.calls.length).toBe(before + 1);
+    expect(session.state).toBe('unavailable');
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
   it('stays unavailable with no retry when no engine is configured', async () => {
     const { replaceState, setItem } = stubBrowser('#/');
 
@@ -92,6 +112,9 @@ describe('session.start token handling', () => {
     expect(session.info).toBeNull();
     expect(replaceState).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+    expect(session.way).toBe('address');
+    session.retry(); // nothing to retry with: it must not pretend
+    expect(session.state).toBe('unavailable');
     // markUnavailable(reason, false): no retry timer may be scheduled.
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(30_000);
