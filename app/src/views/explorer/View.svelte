@@ -193,6 +193,21 @@
     return p && !p.truncated && typeof p.text === 'string' ? p.text : null;
   }
 
+  /** Called just before the rows change. The row in use may go away with its listing: the place to go on from is then the folder on show. */
+  function handOver(mine: number): void {
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && at.matches('button.crumb') && tableEl?.contains(at)) void tick().then(() => { if (!at.isConnected) void restoreLocationFocus(at, mine); });
+  }
+
+  /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then, of the same generation; best effort. */
+  async function whyEmpty(node_id: NodeId, mine: number, listing: Page): Promise<void> {
+    try {
+      const { result } = await session.client!.call('node.inspect', { node_id }, { signal: abort?.signal, expectedGeneration: listing.generation ?? undefined });
+      if (mine !== gen || result.row.coverage === 'complete') return;
+      notice = `${notice} The coverage of this folder is ${result.row.coverage}, so it may not be empty.`.trimStart();
+    } catch { /* the plain message claims nothing */ }
+  }
+
   /** Remember which granted root this trail starts in while its node ID is live: IDs change on an engine restart, the granted path does not (#198). Best effort. */
   async function bindRoot(crumb: Crumb): Promise<void> {
     try {
@@ -235,6 +250,7 @@
       if (!append) pageGen = page.generation;
       // The fallback's notice is true only once the ancestor has listed: a failed one shows just its error.
       if (recovery && here) gone = { lost: recovery.lost, now: here.name };
+      if (!append && !recovery) handOver(mine);
       rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
       if (page.collection) {
         collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
@@ -254,6 +270,7 @@
       next = page.next_cursor;
       budgetHit = page.budget_hit;
       if (!searching && here) seenIds.add(here.id);
+      if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
       if (hadFocus) {
@@ -293,6 +310,7 @@
       error = session.handle(e);
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
+        handOver(mine);
         rows = [];
         total = null;
         next = null;
@@ -394,6 +412,7 @@
         total = null;
         next = null;
         if (recovery) {
+          notice = '';
           gone = { lost: recovery.lost, now: null };
           await restoreLocationFocus(recovery.focus, mine);
         }
@@ -668,7 +687,7 @@
   {#if error}
     <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={reload}>Try again</button></p>
   {/if}
-  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{:else}{notice}{/if}</p>
+  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{/if}{notice ? (gone ? ` ${notice}` : notice) : ''}</p>
 
   <div class="bar" role="group" aria-label="Selected rows">
     <CopyTo items={selected} />
