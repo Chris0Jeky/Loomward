@@ -2,7 +2,7 @@
 //! finished comparisons say (`compared.rs`). Only two files read against each other and found equal make one
 //! another's copy; whatever that does not settle is counted as not known, with the reason.
 use crate::compared::{by_size, newest, Row};
-use crate::{NodeKey, Reader, Result, Tally};
+use crate::{NodeKey, Reader, Result, Tally, EXCLUDED_FLAGS};
 use rusqlite::params;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -29,13 +29,13 @@ pub struct GoneFolder {
     /// Equal to one counted in `only_here`, or a further name of it.
     pub again: Tally,
     pub not_known: BTreeMap<NotKnown, Tally>,
-    pub empty_files: u64,
     pub links: u64,
     pub folders: u64,
     /// Folders inside that were not fully listed: they may hold files nobody has counted.
     pub unlisted: u64,
 }
-/// A file that stays somewhere, if the files named here are still what they were. Nobody has looked yet.
+/// A file that loses nothing, if the files named here are still what they were. Nobody has looked yet. One of no
+/// size had nothing to lose, and names no other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claim {
     /// Index of the chosen folder.
@@ -66,6 +66,13 @@ pub struct Gone {
     pub lost: Vec<LostIn>,
     pub lost_folders: u64,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    File,
+    Folder,
+    /// Seen, and left alone: a link, a placeholder, Loomward's own state.
+    Excluded,
+}
 /// Every entry the catalogue has for one folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
@@ -75,7 +82,7 @@ pub struct Listed {
     pub dir: i64,
     /// Folder names below the root.
     pub path: Vec<String>,
-    pub names: HashSet<String>,
+    pub names: HashMap<String, Entry>,
 }
 
 enum Stands {
@@ -175,7 +182,7 @@ impl Reader {
                 "WITH RECURSIVE below(id) AS (
                     SELECT ?1 WHERE ?1 IN (SELECT id FROM visible_dir)
                     UNION ALL SELECT d.id FROM below b JOIN dir d ON d.parent_id=b.id WHERE d.listing_state!='absent_pending')
-                SELECT d.id, d.listing_state='excluded' AND d.reparse_tag IN {LINK_TAGS},
+                SELECT d.id, d.listing_state='excluded' AND coalesce(d.reparse_tag IN {LINK_TAGS},0),
                     d.listing_state!='complete' OR d.own_errors>0 FROM below b JOIN dir d ON d.id=b.id"
             ))?;
             gone.folders.resize_with(chosen.len(), GoneFolder::default);
@@ -209,7 +216,19 @@ impl Reader {
                     .collect();
                 if size == 0 {
                     for &i in &inside {
-                        gone.folders[whose[&rows[i].dir]].empty_files += 1;
+                        let folder = whose[&rows[i].dir];
+                        if rows[i].readable {
+                            gone.claims.push(Claim {
+                                folder,
+                                row: rows[i].id,
+                                size,
+                                copies: Vec::new(),
+                                name: None,
+                            });
+                        } else {
+                            let not_known = &mut gone.folders[folder].not_known;
+                            not_known.entry(NotKnown::LeftOut).or_default().add(1, size);
+                        }
                     }
                     return;
                 }
@@ -282,8 +301,9 @@ impl Reader {
                 WHERE d.listing_state='complete' AND d.own_errors=0",
             )?;
             let mut names = conn.prepare_cached(
-                "SELECT name FROM file WHERE dir_id=?1
-                UNION ALL SELECT name FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending'",
+                "SELECT name, 0, flags & ?2 != 0 FROM file WHERE dir_id=?1
+                UNION ALL SELECT name, 1, listing_state='excluded' FROM dir
+                    WHERE parent_id=?1 AND listing_state!='absent_pending'",
             )?;
             let mut listed = Vec::new();
             let mut seen = HashSet::new();
@@ -306,7 +326,14 @@ impl Reader {
                         dir,
                         path: path.split('/').skip(1).map(str::to_owned).collect(),
                         names: names
-                            .query_map([dir], |r| r.get(0))?
+                            .query_map(params![dir, EXCLUDED_FLAGS], |r| {
+                                let entry = match (r.get(1)?, r.get(2)?) {
+                                    (_, true) => Entry::Excluded,
+                                    (false, _) => Entry::File,
+                                    (true, _) => Entry::Folder,
+                                };
+                                Ok((r.get(0)?, entry))
+                            })?
                             .collect::<rusqlite::Result<_>>()?,
                     });
                 }

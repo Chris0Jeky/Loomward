@@ -2,9 +2,9 @@
 //! found equal; before any of them vouches for another, both are looked at again on the disk, and so is every
 //! chosen folder. Whatever time or change leaves open is counted as not known. Reads metadata only.
 use crate::{fail, now, Inner, Out, ReadWork};
-use loomward_catalog::{Claim, CompareFile, Gone, Listed, NodeKey, NotKnown, Tally};
+use loomward_catalog::{Claim, CompareFile, Entry, Gone, Listed, NodeKey, NotKnown, Tally};
 use loomward_engine::{
-    compare::{still_the_same, LookAt},
+    compare::{still_the_same, Kind, LookAt},
     scan::GrantedRoot,
 };
 use loomward_protocol::*;
@@ -85,25 +85,30 @@ impl Look<'_> {
                 })
                 .collect();
             let (mut root_seen, mut root_whole) = (Vec::new(), Vec::new());
-            let looked = self
-                .inner
-                .engine
-                .look_again(granted, &wanted, |index, looked| {
-                    let (listed, files) = &visits[index].1;
-                    let looked = looked.unwrap_or_default();
-                    if let Some(listed) = listed {
-                        let same = looked
-                            .names
-                            .is_some_and(|names| names.is_subset(&listed.names));
-                        root_whole.push((listed.dir, same));
-                    }
-                    for (n, (row, file, _)) in files.iter().enumerate() {
-                        let now = looked.files.get(n).and_then(Option::as_ref);
-                        let same = now.is_some_and(|now| still_the_same(&file.candidate, now));
-                        root_seen.push((*row, if same { Seen::Same } else { Seen::Changed }));
-                    }
-                    Instant::now() < self.until
-                });
+            let looked =
+                self.inner
+                    .engine
+                    .look_again(granted, &wanted, self.until, |index, looked| {
+                        let (listed, files) = &visits[index].1;
+
+                        if let Some(listed) = listed {
+                            let names = looked.as_ref().and_then(|looked| looked.names.as_ref());
+                            let same = names.is_some_and(|now| {
+                                now.iter().all(|(name, &kind)| known(listed, name, kind))
+                            });
+                            root_whole.push((listed.dir, same));
+                        }
+                        for (n, (row, file, _)) in files.iter().enumerate() {
+                            let now = match looked.as_ref().map(|looked| looked.files.get(n)) {
+                                Some(None) => continue, // no time left
+                                Some(Some(now)) => now.as_ref(),
+                                None => None,
+                            };
+                            let same = now.is_some_and(|now| still_the_same(&file.candidate, now));
+                            root_seen.push((*row, if same { Seen::Same } else { Seen::Changed }));
+                        }
+                        Instant::now() < self.until
+                    });
             // A grant that ended while it was looked at says nothing.
             if looked.is_ok() {
                 seen.extend(root_seen);
@@ -114,11 +119,23 @@ impl Look<'_> {
     }
 }
 
+/// Whether the catalogue has this name as the same kind of thing.
+fn known(listed: &Listed, name: &str, now: Kind) -> bool {
+    match listed.names.get(name) {
+        Some(Entry::File) => now == Kind::File,
+        Some(Entry::Folder) => now == Kind::Folder,
+        // Loomward's own state folder is left alone and is a plain folder.
+        Some(Entry::Excluded) => now == Kind::Elsewhere || name.eq_ignore_ascii_case(".loomward"),
+        None => false,
+    }
+}
+
 /// What the claims came to, per chosen folder.
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 struct Settled {
     elsewhere: Tally,
     other_name: Tally,
+    empty: Tally,
     changed: Tally,
     not_looked: Tally,
 }
@@ -160,6 +177,7 @@ fn settle(
                     *next += 1;
                     return true;
                 }
+                (Seen::Same, None) if claim.size == 0 => &mut folder.empty,
                 (Seen::NotLooked, _) | (_, Some(Seen::NotLooked)) => &mut folder.not_looked,
                 (Seen::Changed, _) | (_, None) => &mut folder.changed,
             };
@@ -324,7 +342,7 @@ fn report(
             "only_here": wire(folder.only_here),
             "again": wire(folder.again),
             "not_known": wire(not_known),
-            "empty_files": folder.empty_files,
+            "empty_files": claims.empty.files,
             "links": folder.links,
             "folders": folder.folders,
             "not_listed": folder.unlisted,

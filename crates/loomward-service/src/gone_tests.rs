@@ -159,6 +159,48 @@ mod native {
     }
 
     #[test]
+    fn an_empty_file_or_a_link_that_became_something_is_no_longer_nothing() {
+        let Some(p) = pair(|a, b| {
+            put(a, "notes/empty.txt", b"");
+            put(a, "ways/.loomward/state", b"never counted");
+            std::fs::create_dir_all(b.join("backup")).unwrap();
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                .args([a.join("ways/there"), b.join("backup")])
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }) else {
+            return;
+        };
+        let answer = ask(&p, &[(&p.a, "notes")]);
+        assert_eq!(short(&answer), ("nothing_lost", [0; 5]));
+        assert_eq!(answer["folders"][0]["empty_files"], 1);
+        // Loomward's own folder is never read, and says so.
+        let answer = ask(&p, &[(&p.a, "ways")]);
+        assert_eq!(answer["verdict"], "not_known");
+        let folder = &answer["folders"][0];
+        assert_eq!(
+            [
+                &folder["links"],
+                &folder["not_listed"],
+                &folder["changed_folders"]
+            ],
+            [1, 1, 0]
+        );
+
+        put(&p.a_path, "notes/empty.txt", b"written after the scan");
+        assert_eq!(
+            short(&ask(&p, &[(&p.a, "notes")])),
+            ("not_known", [0, 0, 0, 0, 1])
+        );
+        std::fs::remove_dir(p.a_path.join("ways/there")).unwrap();
+        put(&p.a_path, "ways/there/new.txt", b"a real folder now");
+        let answer = ask(&p, &[(&p.a, "ways")]);
+        assert_eq!(answer["folders"][0]["changed_folders"], 1);
+    }
+
+    #[test]
     fn something_new_in_the_folder_is_never_covered_by_what_was_compared() {
         let Some(p) = backed_up(|_, _| ()) else {
             return;

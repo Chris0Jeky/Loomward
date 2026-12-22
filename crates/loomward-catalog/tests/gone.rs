@@ -294,8 +294,12 @@ fn links_go_but_lose_nothing_and_an_unlisted_folder_is_said() {
     );
     let gone = f.gone(&[a]);
     let folder = &gone.folders[0];
-    assert_eq!(places(&gone, 0), [1, 0, 0, 0]);
-    assert_eq!((folder.links, folder.empty_files), (1, 1));
+    assert_eq!(
+        places(&gone, 0),
+        [1, 0, 0, 1],
+        "the empty one is still to be looked at"
+    );
+    assert_eq!((gone.claims[0].size, folder.links), (0, 1));
     assert_eq!((folder.folders, folder.unlisted), (1, 1));
     // A link of its size outside vouches for nothing and puts nothing in doubt.
     let (_, b) = f.scan(2, "v", vec![file("b", 2, 100)], "complete");

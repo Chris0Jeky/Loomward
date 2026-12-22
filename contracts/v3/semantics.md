@@ -1413,11 +1413,12 @@ Every catalogued file in a chosen folder is counted in exactly one place:
 - `not_known`, with `reasons`: `waiting` (it or a file of its size outside was not compared yet), `refused` (could not
   be read), `left_out` (never read), `changed` (it, or every equal file outside, is no longer what was compared) and
   `not_looked` (the deadline came first, or the folder with the copy is away).
-- `empty_files`.
+- `empty_files`: still empty just now.
 
 `links` counts junctions and symbolic links: they are never followed, so a file seen through one is neither a copy nor
 a loss. Each chosen folder is listed again on the disk. `not_listed` counts folders the last scan did not finish;
-`changed_folders` counts folders that now hold a name the scan did not see, or that could not be looked at.
+`changed_folders` counts folders that now hold a name the scan did not see, or one that stands for another kind of
+thing (a real folder where a link was), or that could not be looked at.
 
 `verdict` is `some_lost` when any file is `only_here`. It is `nothing_lost` only when no file is `only_here`,
 `other_name` or `not_known`, and no chosen folder is unlisted or changed. Everything else is `not_known`. "Only here"
