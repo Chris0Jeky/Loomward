@@ -144,7 +144,7 @@ pub struct Placed {
 #[derive(Debug, Default)]
 pub struct SameSize {
     /// Members of a class have equal bytes; two classes differ. The only member of the only class had nothing
-    /// beside it and was not read.
+    /// beside it and was compared with nothing.
     pub classes: Vec<Vec<usize>>,
     /// (a further name, the index read for it): one file with several names. Never a second copy.
     pub names: Vec<(usize, usize)>,
@@ -186,6 +186,129 @@ pub fn compare_same_size(
         Err(Reason::Unsupported)
     }
 }
+/// Files read side by side: a group with more is split by digests first, and is never held in memory.
+pub const LANES: usize = 16;
+/// The largest file `SmallReader` reads whole.
+pub const SMALL: u64 = 1024 * 1024;
+
+/// Small files taken one at a time, in whatever order the caller likes, for a caller that keeps their bytes and
+/// settles groups from them (`compare_read`). Each takes the steps `compare_same_size` takes for its files, in
+/// the same order: opened and verified, denying writers; read; verified again. It is closed before the next one
+/// is opened, so nobody is kept from writing for longer than one small read. Callers must use Engine.
+#[cfg(any(feature = "content-read", test))]
+#[doc(hidden)]
+pub struct SmallReader {
+    #[cfg(windows)]
+    lanes: native::lanes::Small,
+}
+#[cfg(any(feature = "content-read", test))]
+impl SmallReader {
+    /// Roots that cannot be read through fail their own files, not the reader.
+    pub fn new(
+        roots: &[(&Path, &OpenedIdentity)],
+        budget: Budget,
+        cancels: &[Arc<AtomicBool>],
+    ) -> Result<Self, Reason> {
+        #[cfg(windows)]
+        {
+            native::non_elevated()?;
+            let mut meter = Meter::new(budget);
+            meter.other_cancels = cancels.to_vec();
+            meter.check()?;
+            Ok(Self {
+                lanes: native::lanes::Small {
+                    readers: roots
+                        .iter()
+                        .map(|(path, expected)| {
+                            native::Reader::new(path, expected, (|_, _| {}) as _)
+                        })
+                        .collect(),
+                    meter,
+                },
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (roots, budget, cancels);
+            Err(Reason::Unsupported)
+        }
+    }
+    /// The bytes of the whole file, at most `SMALL`; none when `whole` is false, and then the file is only opened
+    /// and verified. Either way it must still be what `file` says when this is over.
+    pub fn read(&mut self, file: &Placed, whole: bool) -> Result<Vec<u8>, Reason> {
+        #[cfg(windows)]
+        {
+            self.lanes.read(file, whole)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (file, whole);
+            Err(Reason::Unsupported)
+        }
+    }
+}
+/// What `compare_same_size` settles for one group of at most `LANES` files, from the bytes `SmallReader` read:
+/// `read[i]` is what `SmallReader` said of file `i`. The first name of each object must hold its whole file,
+/// unless there is only one object: that one needs no bytes and is settled as alone. Nothing is read or waited
+/// for here, so a stop does not reach it.
+#[cfg(any(feature = "content-read", test))]
+#[doc(hidden)]
+pub fn compare_read(
+    files: &[Placed],
+    read: &[Result<Vec<u8>, Reason>],
+) -> Result<SameSize, Reason> {
+    #[cfg(windows)]
+    {
+        let budget = Budget {
+            bytes: u64::MAX,
+            time: Duration::from_secs(30 * 24 * 3600),
+        };
+        settle(files, &mut Held(read), &mut Meter::new(budget))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (files, read);
+        Err(Reason::Unsupported)
+    }
+}
+/// Files already read.
+#[cfg(all(windows, any(feature = "content-read", test)))]
+struct Held<'a>(&'a [Result<Vec<u8>, Reason>]);
+#[cfg(all(windows, any(feature = "content-read", test)))]
+impl same_size::Lanes for Held<'_> {
+    type Handle = ();
+    fn open(&mut self, index: usize, _: &Meter) -> Result<(), Reason> {
+        self.0[index].as_ref().map(|_| ()).map_err(|&reason| reason)
+    }
+    fn read(
+        &mut self,
+        index: usize,
+        _: &(),
+        offset: u64,
+        block: &mut [u8],
+        _: &mut Meter,
+    ) -> Result<(), Reason> {
+        let bytes = self.0[index].as_ref().map_err(|&reason| reason)?;
+        let from = bytes.get(offset as usize..offset as usize + block.len());
+        block.copy_from_slice(from.ok_or(Reason::Io)?);
+        Ok(())
+    }
+    fn finish(&mut self, _: usize, _: &(), _: &Meter) -> Result<(), Reason> {
+        Ok(())
+    }
+    fn digest(&mut self, _: usize, _: &mut Meter) -> Result<[u8; 32], Reason> {
+        Err(Reason::Unsupported) // a group this large is not held in memory
+    }
+}
+/// A file that is not read, and why: before anything is opened.
+#[cfg(windows)]
+fn refusal(seen: &ObservedIdentity) -> Option<Reason> {
+    let empty = seen.size.parse::<u64>().map_or(true, |bytes| bytes == 0);
+    attributes(seen.attributes).err().or_else(|| {
+        (seen.object.quality != crate::identity::IdentityQuality::FileId128 || empty)
+            .then_some(Reason::Unsupported)
+    })
+}
 #[cfg(windows)]
 fn settle(
     files: &[Placed],
@@ -197,13 +320,9 @@ fn settle(
     let mut size = None;
     for (index, file) in files.iter().enumerate() {
         let seen = &file.entry.expected;
-        let bytes = seen.size.parse::<u64>().ok().filter(|&bytes| bytes > 0);
-        let refused = attributes(seen.attributes).err().or_else(|| {
-            (seen.object.quality != crate::identity::IdentityQuality::FileId128
-                || bytes.is_none()
-                || *size.get_or_insert(bytes) != bytes)
-                .then_some(Reason::Unsupported)
-        });
+        let bytes = seen.size.parse::<u64>().ok();
+        let refused = refusal(seen)
+            .or_else(|| (*size.get_or_insert(bytes) != bytes).then_some(Reason::Unsupported));
         if let Some(reason) = refused {
             done.skipped.push(Skip {
                 entry: index,
