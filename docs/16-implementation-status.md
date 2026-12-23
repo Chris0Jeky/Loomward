@@ -901,11 +901,11 @@ download. It only reads. No capability, safety gate or invariant opened; **C8 re
 
 | Change | PR |
 |---|---|
-| Files of one size are compared byte by byte in the background, and `gone.answer` says what losing chosen folders would lose; the page, a whole drive, and shielded folders. | #1269 to #1273 |
+| On request, files of one size are compared byte by byte in the background, and `gone.answer` says what losing chosen folders would lose; the page, a whole drive, and shielded folders. | #1269 to #1273 |
 | A folder with a damaged name (half of a character pair) no longer counts as changed every time. | #1276 |
 | Small files are compared a batch at a time. 8,703 made-up files (2.95 GiB) on a SATA hard disk, cold: 184 s and 126 s, against 308 s and 374 s before. | #1277 |
 | A first install shows no pages and starts the app; the first screen says what the app is for with an invented example; the page opens with an answer; a drive that goes away takes its answer along. Equal files inside one folder are no longer each counted as lost before they are compared. | #1278 |
-| `gone.web_notes`: which of the lost files Windows noted a web address for. Not "can be fetched again": [why](research/where-a-file-came-from.md). | #1279 |
+| `gone.web_notes`: for how many of the lost files Windows noted a web address, and from which sites. Not "can be fetched again": [why](research/where-a-file-came-from.md). | #1279 |
 
 Tried with the published nightly `0.3.0-nightly.20261223.554` in a virtual machine (Windows Server 2025, build 26100),
 1,366 made-up files on a second virtual disk: the app starts as soon as the installer is done, first true answer
