@@ -570,7 +570,7 @@
 
 <h1>Explorer</h1>
 <p class="lede">
-  A paged table over the {session.datasetClass ?? 'unknown'} dataset: the text equivalent of the maps. Names are plain text and hidden characters
+  Your folders as a table: the text equivalent of the maps. Names are plain text and hidden characters
   are shown as badges; an unknown size stays <span class="unknown">unknown</span>.
 </p>
 
