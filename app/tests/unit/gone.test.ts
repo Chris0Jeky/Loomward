@@ -29,8 +29,15 @@ describe('before a folder is pulled out', () => {
     expect(outlook(report('not_known', [folder({ not_known: t(3) })], { reasons: [{ reason: 'waiting', ...t(3) }] })).text).toBe('not known yet');
   });
   it('says at once what no comparison is needed for, and counts folders only when each has its answer', () => {
-    expect(atRest(status({ lone: t(464), waiting: t(9) }), tiles, own('safe'))!.head).toBe('At least 464 files exist only once.');
-    expect(atRest(status({ waiting: t(9) }), tiles, own())).toBeNull();
+    const waits = status({ lone: t(464), waiting: t(9) });
+    // The number of single files can be far below what one folder alone would lose: they never stand side by side.
+    expect(atRest(waits, tiles, own('lost', 'unknown', 'lost'))!.head).toBe('At least 2 of these 3 folders hold files that are only there.');
+    expect(atRest(waits, tiles, own('lost', 'lost', 'lost'))!.head).toBe('Each of these 3 folders holds files that are only there.');
+    expect(atRest(waits, tiles, own('lost'))!.head).toBe('At least 1 of these 3 folders holds files that are only there.');
+    expect(atRest(waits, tiles, own('lost', 'safe', 'safe'))).toEqual(atRest(status({}), tiles, own('lost', 'safe', 'safe')));
+    for (const none of [own(), own('safe'), own('unknown', 'unknown', 'unknown')]) expect(atRest(waits, tiles, none)!.head).toBe('At least 464 files exist only once.');
+    expect(atRest(waits, tiles.slice(0, 1), own('lost'))).toBeNull();
+    expect(atRest(status({ waiting: t(9) }), tiles, own('unknown', 'unknown', 'unknown'))).toBeNull();
     for (const some of [own('safe', 'lost'), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
     expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('2 of these 3 folders hold files that are only there.');
     expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '1 of these 3 folders holds files that are only there.', note: expect.stringContaining('keep each other safe') });
