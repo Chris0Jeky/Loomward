@@ -216,6 +216,29 @@ mod native {
         assert_eq!(answer["folders"][0]["changed_folders"], 2);
     }
 
+    /// An NTFS name with an unpaired surrogate is read back lossy: the folder is still the one it was.
+    #[test]
+    fn a_folder_whose_name_is_not_valid_unicode_is_not_a_changed_folder() {
+        use std::os::windows::ffi::OsStringExt;
+        let Some(p) = pair(|a, _| {
+            put(a, "pics/one.jpg", b"picture one");
+            let mut name: Vec<u16> = "half ".encode_utf16().collect();
+            name.push(0xD83D);
+            name.extend(" pair".encode_utf16());
+            let odd = a.join("pics").join(std::ffi::OsString::from_wide(&name));
+            std::fs::create_dir(&odd).unwrap();
+            std::fs::write(odd.join("two.jpg"), b"picture two").unwrap();
+        }) else {
+            return;
+        };
+        let answer = ask(&p, &[(&p.a, "pics")]);
+        assert_eq!(answer["folders"][0]["folders"], 2);
+        assert_eq!(answer["folders"][0]["changed_folders"], 0);
+        // Its file was never compared: still not known, for the reason it had.
+        assert_eq!(short(&answer), ("some_lost", [0, 0, 1, 0, 1]));
+        assert_eq!(why(&answer), ["left_out"]);
+    }
+
     #[test]
     fn a_junction_brings_no_copy_and_another_name_is_not_one() {
         let Some(p) = pair(|a, b| {

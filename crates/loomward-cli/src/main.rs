@@ -6,10 +6,11 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod covers;
+mod plan_from_scan;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {
@@ -23,12 +24,24 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
             } else {
                 50_000
             };
-            // Native opens refuse an elevated token, so skip the probe once rather than per file.
-            let probe: Option<loomward_core::inventory::Probe<'_>> =
-                (!elevated()).then_some(&windows_probe);
-            let scan =
-                loomward_core::inventory::scan_with_probe(Path::new(&args[1]), limit, 64, probe)?;
+            let scan = observe(Path::new(&args[1]), limit)?;
             Ok(if cmd == "scan" { scan } else { summarise(scan) })
+        }
+        Some("plan-from-scan") if args.len() == 2 => {
+            let spec = plan_from_scan::read_spec(Path::new(&args[1]))?;
+            let now_ns = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos() as i128;
+            plan_from_scan::run(
+                &spec,
+                &plan_from_scan::Observe {
+                    space: &volume_space,
+                    volume_of: &volume_identity,
+                    summary: &scan_summary,
+                    now_ns,
+                },
+            )
         }
         Some("plan") if args.len() == 2 => {
             let file = std::fs::File::open(&args[1]).map_err(|e| e.to_string())?;
@@ -45,6 +58,44 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
         _ => Err(USAGE.into()),
     }
 }
+/// One read-only metadata scan of an explicit root, with the Windows probe when not elevated.
+fn observe(root: &Path, limit: usize) -> Result<serde_json::Value, String> {
+    // Native opens refuse an elevated token, so skip the probe once rather than per file.
+    let probe: Option<loomward_core::inventory::Probe<'_>> =
+        (!elevated()).then_some(&windows_probe);
+    loomward_core::inventory::scan_with_probe(root, limit, 64, probe)
+}
+
+/// The name-free `scan-summary` of one root.
+fn scan_summary(root: &Path, limit: usize) -> Result<serde_json::Value, String> {
+    observe(root, limit).map(summarise)
+}
+
+/// Space on the volume holding one declared path; no volume enumeration.
+fn volume_space(path: &Path) -> Result<plan_from_scan::Space, String> {
+    let space = loomward_windows::volumes::space(path).map_err(|e| e.to_string())?;
+    let number = |s: &str| s.parse::<u64>().map_err(|e| e.to_string());
+    Ok(plan_from_scan::Space {
+        capacity_bytes: number(&space.capacity_bytes)?,
+        free_bytes: number(&space.free_bytes)?,
+        read_only: space.read_only,
+    })
+}
+
+/// Identity of the volume holding one declared path.
+#[cfg(windows)]
+fn volume_identity(path: &Path) -> Result<String, String> {
+    loomward_windows::identity::observe(path)
+        .map(|object| object.object.volume_serial)
+        .map_err(|e| e.to_string())
+}
+
+/// Identity of the volume holding one declared path.
+#[cfg(not(windows))]
+fn volume_identity(_: &Path) -> Result<String, String> {
+    Err("volume identity is unavailable on this platform".into())
+}
+
 /// Windows allocation and hard-link identity, one metadata-only open per file (no content read,
 /// reparse entries not followed). Unknown (`None`) elsewhere, when elevated, or on any error.
 fn windows_probe(path: &Path) -> Option<loomward_core::inventory::Observed> {
@@ -279,6 +330,35 @@ mod tests {
         .unwrap();
         assert_eq!(summary["summary"]["file_count"], 0);
         assert!(summary["summary"]["newest_mtime_ns"].is_null());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn plan_from_scan_reports_unobservable_volume_off_windows() {
+        let t = tempfile::tempdir().unwrap();
+        let spec = t.path().join("spec.json");
+        let root = t.path().join("data");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(
+            &spec,
+            serde_json::json!({"source_id": "hdd", "target_free_bytes": 1, "max_transfer_bytes": 1,
+                "volumes": [{"id": "hdd", "path": root.to_string_lossy(), "tier": 1, "reserve_bytes": 0}],
+                "roots": [{"id": "data", "path": root.to_string_lossy(), "volume_id": "hdd",
+                    "pinned": false, "active": false, "protected": false}]})
+            .to_string(),
+        )
+        .unwrap();
+        let err =
+            execute(&["plan-from-scan".into(), spec.to_string_lossy().to_string()]).unwrap_err();
+        // The volume identity check now runs before space is read (#1249 review), and neither
+        // is observable off Windows: the run stops there, naming the volume.
+        assert!(
+            err.contains("volume `hdd`: identity unavailable: volume identity is unavailable on this platform"),
+            "{err}"
+        );
+        assert!(execute(&["plan-from-scan".into()])
+            .unwrap_err()
+            .contains("plan-from-scan SPEC.json"));
     }
 
     /// A stdout stand-in whose every write and flush fails with one error kind.
