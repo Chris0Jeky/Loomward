@@ -193,17 +193,14 @@ pub const SMALL: u64 = 1024 * 1024;
 
 /// Small files taken one at a time, in whatever order the caller likes, for a caller that keeps their bytes and
 /// settles groups from them (`compare_read`). Each takes the steps `compare_same_size` takes for its files, in
-/// the same order: opened and verified, denying writers; read; verified again. Callers must use Engine.
+/// the same order: opened and verified, denying writers; read; verified again. It is closed before the next one
+/// is opened, so nobody is kept from writing for longer than one small read. Callers must use Engine.
 #[cfg(any(feature = "content-read", test))]
 #[doc(hidden)]
 pub struct SmallReader {
     #[cfg(windows)]
     lanes: native::lanes::Small,
 }
-/// A file `SmallReader` opened and has not closed.
-#[cfg(any(feature = "content-read", test))]
-#[doc(hidden)]
-pub struct SmallOpen(#[cfg(windows)] native::Opened);
 #[cfg(any(feature = "content-read", test))]
 impl SmallReader {
     /// Roots that cannot be read through fail their own files, not the reader.
@@ -236,40 +233,24 @@ impl SmallReader {
             Err(Reason::Unsupported)
         }
     }
-    pub fn open(&mut self, file: &Placed) -> Result<SmallOpen, Reason> {
+    /// The bytes of the whole file, at most `SMALL`; none when `whole` is false, and then the file is only opened
+    /// and verified. Either way it must still be what `file` says when this is over.
+    pub fn read(&mut self, file: &Placed, whole: bool) -> Result<Vec<u8>, Reason> {
         #[cfg(windows)]
         {
-            self.lanes.open(file).map(SmallOpen)
+            self.lanes.read(file, whole)
         }
         #[cfg(not(windows))]
         {
-            let _ = file;
-            Err(Reason::Unsupported)
-        }
-    }
-    /// `read`: the bytes of the whole file, at most `SMALL`; otherwise none. Either way the file must still be
-    /// what was opened, or this fails.
-    pub fn close(
-        &mut self,
-        file: &Placed,
-        opened: &SmallOpen,
-        read: bool,
-    ) -> Result<Vec<u8>, Reason> {
-        #[cfg(windows)]
-        {
-            self.lanes.close(file, &opened.0, read)
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (file, opened, read);
+            let _ = (file, whole);
             Err(Reason::Unsupported)
         }
     }
 }
 /// What `compare_same_size` settles for one group of at most `LANES` files, from the bytes `SmallReader` read:
-/// `read[i]` is how opening and closing file `i` went. The first name of each object must hold its whole file,
-/// unless it is the only one that was opened: that one was closed unread and is settled as alone. Nothing is
-/// read or waited for here, so a stop does not reach it.
+/// `read[i]` is what `SmallReader` said of file `i`. The first name of each object must hold its whole file,
+/// unless there is only one object: that one needs no bytes and is settled as alone. Nothing is read or waited
+/// for here, so a stop does not reach it.
 #[cfg(any(feature = "content-read", test))]
 #[doc(hidden)]
 pub fn compare_read(

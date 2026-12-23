@@ -3,7 +3,7 @@
 use crate::{duplicates::matches_scan, scan::GrantedRoot, Engine, EngineError, EngineResult};
 use loomward_catalog::DuplicateCandidate;
 use loomward_windows::duplicate_reader::{
-    self, Budget, Entry, Placed, Reason, SameSize, SmallOpen, SmallReader, LANES, SMALL,
+    self, Budget, Entry, Placed, Reason, SameSize, SmallReader, LANES, SMALL,
 };
 pub use loomward_windows::look::{Kind, LookAt, Looked};
 use std::{
@@ -20,8 +20,8 @@ const UNTIL_PAUSED: Duration = Duration::from_secs(30 * 24 * 3600);
 const METADATA: Duration = Duration::from_secs(60);
 
 /// Groups of files up to `SMALL` bytes, and at most `LANES` of them, are taken a batch at a time: every file of
-/// the batch is found, opened and read in the order of its record on the disk, the bytes are kept, and the groups
-/// are settled from memory. A hard disk spends its time seeking, not reading, and in group order (by size) every
+/// the batch is looked at, then opened, read and closed, in the order of its record on the disk, the bytes are
+/// kept, and the groups are settled from memory. A hard disk spends its time seeking, not reading, and in group order (by size) every
 /// file is somewhere else. Larger groups go one at a time: two long reads at once make a disk seek too.
 const THREADS: usize = 4;
 /// The most file bytes, and the most files, a batch holds at once.
@@ -179,22 +179,21 @@ enum Slot {
     /// No longer what the scan saw.
     Changed,
     Refused(Reason),
-    /// Opened, or not. `plan`: whether the file stands for its object in a group that needs it (a name of one
-    /// that is already in hand does not), and then whether its bytes are to be read: not when it has nothing
-    /// to be read against.
+    /// Still what the scan saw. `plan`: whether the file stands for its object (another name of one that is
+    /// already in hand does not), and then whether its bytes are to be read: not when its group has no other
+    /// object to read it against.
     Seen {
         file: Placed,
-        opened: Result<SmallOpen, Reason>,
         plan: Option<bool>,
     },
-    Closed {
+    Read {
         file: Placed,
         bytes: Result<Vec<u8>, Reason>,
     },
 }
 
-/// The files of `groups` (`first` is the index of the first one among all the groups) are looked at, opened
-/// and then read, in the order of their records on the disk, a few at a time; the groups are settled from the
+/// The files of `groups` (`first` is the index of the first one among all the groups) are looked at, and then
+/// opened, read and closed, in the order of their records on the disk, a few at a time; the groups are settled from the
 /// bytes in memory, which equal what reading them group by group would have settled. The answer is a prefix
 /// of `groups`: those a stop did not reach.
 fn read_batch(
@@ -218,52 +217,46 @@ fn read_batch(
         SmallReader::new(roots, budget, cancels)
     };
     let cancelled = || cancels.iter().any(|c| c.load(Ordering::Acquire));
-    // Every file in turn: metadata only, so it must still be exactly what the scan saw before its content is
-    // opened, and then opened, denying writers.
-    let looked = each(order.len(), threads, reader, |reader, n| {
-        if cancelled() {
-            return Err(Reason::Cancelled);
-        }
-        let (group, at) = order[n];
-        let (root, candidate) = &groups[group][at];
-        let (path, expected) = roots[*root];
-        let slot = match duplicate_reader::observe_candidate(
-            path,
-            expected,
-            std::path::Path::new(&candidate.relative),
-            Budget {
-                bytes: 0,
-                time: METADATA,
-            },
-            cancels[0].clone(),
-        ) {
-            Ok(observed) if matches_scan(candidate, &observed) => {
-                let file = Placed {
-                    root: *root,
-                    entry: Entry {
-                        relative: candidate.relative.clone().into(),
-                        expected: observed,
-                    },
-                };
-                let opened = reader.open(&file);
-                if let Err(&reason) = opened.as_ref() {
-                    if stops(reason) {
-                        return Err(reason);
-                    }
-                }
-                Slot::Seen {
-                    file,
-                    opened,
-                    plan: None,
-                }
+    // Every file in turn, metadata only: it must still be exactly what the scan saw before it is opened.
+    let looked = each(
+        order.len(),
+        threads,
+        || Ok(()),
+        |(), n| {
+            if cancelled() {
+                return Err(Reason::Cancelled);
             }
-            Ok(_) => Slot::Changed,
-            Err(reason) if stops(reason) => return Err(reason),
-            Err(reason) => Slot::Refused(reason),
-        };
-        *slots[group][at].lock().unwrap() = slot;
-        Ok(())
-    });
+            let (group, at) = order[n];
+            let (root, candidate) = &groups[group][at];
+            let (path, expected) = roots[*root];
+            let slot = match duplicate_reader::observe_candidate(
+                path,
+                expected,
+                std::path::Path::new(&candidate.relative),
+                Budget {
+                    bytes: 0,
+                    time: METADATA,
+                },
+                cancels[0].clone(),
+            ) {
+                Ok(observed) if matches_scan(candidate, &observed) => {
+                    let file = Placed {
+                        root: *root,
+                        entry: Entry {
+                            relative: candidate.relative.clone().into(),
+                            expected: observed,
+                        },
+                    };
+                    Slot::Seen { file, plan: None }
+                }
+                Ok(_) => Slot::Changed,
+                Err(reason) if stops(reason) => return Err(reason),
+                Err(reason) => Slot::Refused(reason),
+            };
+            *slots[group][at].lock().unwrap() = slot;
+            Ok(())
+        },
+    );
     match looked {
         Ok(()) => {}
         Err(Reason::Cancelled) => return Ok(Vec::new()), // nothing has been settled yet
@@ -271,15 +264,14 @@ fn read_batch(
     }
     let mut slots: Vec<Vec<Mutex<Slot>>> = slots;
     // What to read: of the files that stand for their object, those of a group that has two to be read against
-    // each other. One that is alone is opened and checked, and never read.
+    // each other. One that is alone is opened and verified, and never read.
     for group in &mut slots {
         let mut objects = HashSet::new();
         let mut standing = Vec::new();
         for (at, slot) in group.iter_mut().enumerate() {
-            if let Slot::Seen { file, opened, .. } = slot.get_mut().unwrap() {
+            if let Slot::Seen { file, .. } = slot.get_mut().unwrap() {
                 let object = &file.entry.expected.object;
-                if objects.insert((object.volume_serial.clone(), object.file_id)) && opened.is_ok()
-                {
+                if objects.insert((object.volume_serial.clone(), object.file_id)) {
                     standing.push(at);
                 }
             }
@@ -309,14 +301,12 @@ fn read_batch(
         let taken = std::mem::replace(&mut *slots[group][at].lock().unwrap(), Slot::Unseen);
         let Slot::Seen {
             file,
-            opened: Ok(opened),
             plan: Some(whole),
         } = taken
         else {
             return Ok(());
         };
-        let bytes = reader.close(&file, &opened, whole);
-        drop(opened);
+        let bytes = reader.read(&file, whole);
         match bytes {
             Err(reason) if stops(reason) => return Err(reason),
             Ok(ref bytes) if whole => {
@@ -326,7 +316,7 @@ fn read_batch(
             }
             _ => {}
         }
-        *slots[group][at].lock().unwrap() = Slot::Closed { file, bytes };
+        *slots[group][at].lock().unwrap() = Slot::Read { file, bytes };
         Ok(())
     });
     match closed {
@@ -338,17 +328,7 @@ fn read_batch(
     for (index, (group, slots)) in groups.iter().zip(slots).enumerate() {
         let slots: Vec<Slot> = slots.into_iter().map(|s| s.into_inner().unwrap()).collect();
         // A file whose turn to be read did not come, or was stopped, leaves its group unsaid.
-        let unread = |slot: &Slot| {
-            matches!(
-                slot,
-                Slot::Unseen
-                    | Slot::Seen {
-                        opened: Ok(_),
-                        plan: Some(_),
-                        ..
-                    }
-            )
-        };
+        let unread = |slot: &Slot| matches!(slot, Slot::Unseen | Slot::Seen { plan: Some(_), .. });
         if slots.iter().any(unread) {
             break;
         }
@@ -357,12 +337,12 @@ fn read_batch(
         for (at, slot) in slots.into_iter().enumerate() {
             match slot {
                 Slot::Refused(reason) => found[at] = CompareFound::Refused(reason.as_str()),
-                Slot::Seen { file, opened, .. } => {
+                Slot::Seen { file, .. } => {
                     indices.push(at);
                     files.push(file);
-                    read.push(opened.map(|_| Vec::new()));
+                    read.push(Ok(Vec::new())); // another name: what is said of the first holds for it
                 }
-                Slot::Closed { file, bytes } => {
+                Slot::Read { file, bytes } => {
                     indices.push(at);
                     files.push(file);
                     read.push(bytes);
@@ -726,14 +706,9 @@ mod tests {
             .share_mode(0)
             .open(one.join("locked"))
             .unwrap();
-        let mut read = 0;
         let found = f
             .engine
-            .compare_same_size(&f.roots, &[group.to_vec()], &Default::default(), |_, n| {
-                if n != FINISHED {
-                    read = n
-                }
-            })
+            .compare_same_size(&f.roots, &[group.to_vec()], &Default::default(), |_, _| {})
             .unwrap();
         assert!(
             matches!(
@@ -746,7 +721,6 @@ mod tests {
             ),
             "{found:?}"
         );
-        assert_eq!(read, 0);
     }
 
     type Group = Vec<(usize, DuplicateCandidate)>;
@@ -962,8 +936,8 @@ mod tests {
                 let finished = heard.iter().filter(|h| **h == (group, FINISHED)).count();
                 assert_eq!(finished, 1, "group {group} is finished once");
             }
-            // Nothing is read against nothing: not the names of one file, nor what is left alone.
-            for group in [2, 4, 8, 9] {
+            // What has no other file beside it is not read: the names of one file, or what is left alone.
+            for group in [2, 8, 9] {
                 assert!(
                     heard
                         .iter()

@@ -1429,8 +1429,8 @@ mod native {
         );
         assert_eq!(stopped.unwrap_err(), Reason::Cancelled);
     }
-    /// The same files settled from bytes `SmallReader` kept: every file is opened, then read in the opposite
-    /// order to the one they are listed in.
+    /// The same files settled from bytes `SmallReader` kept, read in the opposite order to the one they are
+    /// listed in.
     fn kept(roots: &[&Path], files: &[(usize, Entry)], read: bool) -> SameSize {
         let ids: Vec<_> = roots.iter().map(|root| root_id(root)).collect();
         let roots: Vec<_> = roots.iter().copied().zip(&ids).collect();
@@ -1442,14 +1442,8 @@ mod native {
             })
             .collect();
         let mut reader = SmallReader::new(&roots, Budget::test(), &[]).unwrap();
-        let opened: Vec<_> = files.iter().map(|file| reader.open(file)).collect();
-        let mut held: Vec<_> = files.iter().map(|_| Ok(Vec::new())).collect();
-        for index in (0..files.len()).rev() {
-            held[index] = match opened[index].as_ref() {
-                Ok(opened) => reader.close(&files[index], opened, read),
-                Err(reason) => Err(*reason),
-            };
-        }
+        let mut held: Vec<_> = files.iter().rev().map(|f| reader.read(f, read)).collect();
+        held.reverse();
         compare_read(&files, &held).unwrap()
     }
     fn same_answer(roots: &[&Path], files: &[(usize, Entry)]) -> SameSize {
@@ -1510,12 +1504,8 @@ mod native {
             entry: entry(root, "big"),
         };
         let mut reader = SmallReader::new(&[(root, &id)], Budget::test(), &[]).unwrap();
-        let opened = reader.open(&file).unwrap();
-        assert_eq!(
-            reader.close(&file, &opened, true).unwrap_err(),
-            Reason::Unsupported
-        );
-        assert!(reader.close(&file, &opened, false).is_ok());
+        assert_eq!(reader.read(&file, true).unwrap_err(), Reason::Unsupported);
+        assert!(reader.read(&file, false).is_ok());
     }
     #[test]
     fn native_a_stop_reaches_a_small_reader_but_not_the_settling_of_what_it_read() {
@@ -1536,13 +1526,10 @@ mod native {
             std::slice::from_ref(&cancel),
         )
         .unwrap();
-        let opened: Vec<_> = files.iter().map(|f| reader.open(f).unwrap()).collect();
-        let first = reader.close(&files[0], &opened[0], true).unwrap();
+        let first = reader.read(&files[0], true).unwrap();
+        fs::write(root.join("a"), b"else").unwrap(); // it is no longer held, so others may write to it
         cancel.store(true, Ordering::Release);
-        assert_eq!(
-            reader.close(&files[1], &opened[1], true).unwrap_err(),
-            Reason::Cancelled
-        );
+        assert_eq!(reader.read(&files[1], true).unwrap_err(), Reason::Cancelled);
         // What was read is still settled.
         let r = compare_read(&files[..1], &[Ok(first)]).unwrap();
         assert_eq!(r.classes, vec![vec![0]]);

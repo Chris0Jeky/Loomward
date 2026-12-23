@@ -58,33 +58,30 @@ impl<F: FnMut(u64)> Lanes for Group<'_, F> {
     }
 }
 
-/// Small files taken one at a time, in the order the caller likes: opened and verified now, read whole and
-/// verified again later, through the same steps `Group` takes for each of its files.
+/// Small files taken one at a time, in the order the caller likes, through the steps `Group` takes for each of its
+/// files.
 pub(in crate::duplicate_reader) struct Small {
     pub readers: Vec<Result<Quiet, Reason>>,
     pub meter: Meter,
 }
 impl Small {
-    pub fn open(&mut self, file: &Placed) -> Result<Opened, Reason> {
+    pub fn read(&mut self, file: &Placed, whole: bool) -> Result<Vec<u8>, Reason> {
         // Refused before it is opened, as `settle` refuses it.
         if let Some(reason) = crate::duplicate_reader::refusal(&file.entry.expected) {
             return Err(reason);
         }
         let (reader, entry) = reader_of(&mut self.readers, file)?;
-        reader.open(entry, true, &self.meter)
-    }
-    /// `read`: the whole file is read first (it holds at most `SMALL` bytes) and returned; either way it must
-    /// still be the file that was opened when this is over.
-    pub fn close(&mut self, file: &Placed, opened: &Opened, read: bool) -> Result<Vec<u8>, Reason> {
-        let (reader, entry) = reader_of(&mut self.readers, file)?;
         let mut bytes = Vec::new();
-        if read {
+        if whole {
             let size = entry.expected.size.parse::<u64>().ok();
             let size = size.filter(|&size| (1..=crate::duplicate_reader::SMALL).contains(&size));
             bytes.resize(size.ok_or(Reason::Unsupported)? as usize, 0);
+        }
+        let opened = reader.open(entry, true, &self.meter)?;
+        if whole {
             reader.read(0, &opened.file, 0, &mut bytes, &mut self.meter)?;
         }
-        reader.finish(opened, entry, &self.meter)?;
+        reader.finish(&opened, entry, &self.meter)?;
         Ok(bytes)
     }
 }
