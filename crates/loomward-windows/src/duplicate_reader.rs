@@ -144,7 +144,7 @@ pub struct Placed {
 #[derive(Debug, Default)]
 pub struct SameSize {
     /// Members of a class have equal bytes; two classes differ. The only member of the only class had nothing
-    /// beside it and was not read.
+    /// beside it and was compared with nothing.
     pub classes: Vec<Vec<usize>>,
     /// (a further name, the index read for it): one file with several names. Never a second copy.
     pub names: Vec<(usize, usize)>,

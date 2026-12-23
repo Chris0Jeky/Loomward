@@ -48,8 +48,8 @@ impl Engine {
     /// at its start that were already all read.
     ///
     /// `on_read` hears a group's index and that group's bytes read so far, then `FINISHED` once it is settled,
-    /// however much of it was read. Several groups may be in hand, so their calls interleave. It is called on the
-    /// thread that reads, one call at a time: cancelling while bytes are being heard stops the read it follows.
+    /// however much of it was read. Several groups may be in hand, so their calls interleave. It is called one
+    /// call at a time: cancelling while bytes are being heard stops the read in hand, or in a batch the next one.
     pub fn compare_same_size(
         &self,
         roots: &[GrantedRoot],
@@ -192,6 +192,37 @@ enum Slot {
     },
 }
 
+/// Whether a file is still exactly what the scan saw, by its metadata only. A stop is the only failure: a file
+/// that cannot be looked at, or not in time, is refused and holds up nothing else.
+fn look(
+    roots: &Native,
+    root: usize,
+    candidate: &DuplicateCandidate,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Slot, Reason> {
+    let (path, expected) = roots[root];
+    let budget = Budget {
+        bytes: 0,
+        time: METADATA,
+    };
+    let relative = std::path::Path::new(&candidate.relative);
+    match duplicate_reader::observe_candidate(path, expected, relative, budget, cancel.clone()) {
+        Ok(observed) if matches_scan(candidate, &observed) => Ok(Slot::Seen {
+            file: Placed {
+                root,
+                entry: Entry {
+                    relative: candidate.relative.clone().into(),
+                    expected: observed,
+                },
+            },
+            plan: None,
+        }),
+        Ok(_) => Ok(Slot::Changed),
+        Err(Reason::Cancelled) => Err(Reason::Cancelled),
+        Err(reason) => Ok(Slot::Refused(reason)),
+    }
+}
+
 /// The files of `groups` (`first` is the index of the first one among all the groups) are looked at, and then
 /// opened, read and closed, in the order of their records on the disk, a few at a time; the groups are settled from the
 /// bytes in memory, which equal what reading them group by group would have settled. The answer is a prefix
@@ -228,31 +259,7 @@ fn read_batch(
             }
             let (group, at) = order[n];
             let (root, candidate) = &groups[group][at];
-            let (path, expected) = roots[*root];
-            let slot = match duplicate_reader::observe_candidate(
-                path,
-                expected,
-                std::path::Path::new(&candidate.relative),
-                Budget {
-                    bytes: 0,
-                    time: METADATA,
-                },
-                cancels[0].clone(),
-            ) {
-                Ok(observed) if matches_scan(candidate, &observed) => {
-                    let file = Placed {
-                        root: *root,
-                        entry: Entry {
-                            relative: candidate.relative.clone().into(),
-                            expected: observed,
-                        },
-                    };
-                    Slot::Seen { file, plan: None }
-                }
-                Ok(_) => Slot::Changed,
-                Err(reason) if stops(reason) => return Err(reason),
-                Err(reason) => Slot::Refused(reason),
-            };
+            let slot = look(roots, *root, candidate, &cancels[0])?;
             *slots[group][at].lock().unwrap() = slot;
             Ok(())
         },
@@ -447,30 +454,13 @@ fn compare(
             return Err(Reason::Cancelled);
         }
         // Metadata only: the file must still be exactly what the scan saw before its content is opened.
-        let (path, expected) = roots[*root];
-        match duplicate_reader::observe_candidate(
-            path,
-            expected,
-            std::path::Path::new(&candidate.relative),
-            Budget {
-                bytes: 0,
-                time: METADATA,
-            },
-            cancels[0].clone(),
-        ) {
-            Ok(observed) if matches_scan(candidate, &observed) => {
-                files.push(Placed {
-                    root: *root,
-                    entry: Entry {
-                        relative: candidate.relative.clone().into(),
-                        expected: observed,
-                    },
-                });
+        match look(roots, *root, candidate, &cancels[0])? {
+            Slot::Seen { file, .. } => {
+                files.push(file);
                 indices.push(index);
             }
-            Ok(_) => {}
-            Err(Reason::Cancelled) => return Err(Reason::Cancelled),
-            Err(reason) => found[index] = CompareFound::Refused(reason.as_str()),
+            Slot::Refused(reason) => found[index] = CompareFound::Refused(reason.as_str()),
+            _ => {}
         }
     }
     let budget = Budget {
@@ -484,7 +474,7 @@ fn compare(
 
 /// What `settled` says of the files of a group, `indices` being their places in it.
 fn record(settled: &SameSize, indices: &[usize], found: &mut [CompareFound]) {
-    // One file with nothing beside it is opened and never read. Only the caller knows whether an earlier
+    // One file with nothing beside it was compared with nothing, read or not. Only the caller knows whether an earlier
     // comparison speaks for it.
     let alone = settled.classes.iter().map(Vec::len).sum::<usize>() == 1;
     for (part, class) in settled.classes.iter().enumerate() {
