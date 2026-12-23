@@ -39,7 +39,7 @@ const GENERATION = '1';
 const EPOCH = 'e_mock_epoch';
 /** Which revision scopes (semantics.md section 5) a command's response is read at: catalogue, state.db, both, or neither. */
 const REVS: Partial<Record<string, 'c' | 's' | 'cs'>> = {
-  'reclaim.plan': 'cs', 'compare.status': 'c', 'gone.answer': 'c',
+  'reclaim.plan': 'cs', 'compare.status': 'c', 'gone.answer': 'c', 'gone.web_notes': 'c',
   'collections.search': 'cs', 'collections.list': 'cs', 'collections.create': 'cs', 'collections.members': 'cs', 'collections.update_members': 'cs',
   'node.inspect': 'cs', 'threads.meaning': 'cs',
   'health.get': 'c', 'tree.children': 'c', 'search.query': 'c', 'stats.breakdown': 'c',

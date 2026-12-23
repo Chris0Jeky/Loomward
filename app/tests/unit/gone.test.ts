@@ -203,6 +203,20 @@ describe('on the mock', () => {
       expect(f.elsewhere.files + f.only_here.files + f.again.files + f.not_known.files + f.other_name.files + f.empty_files).toBe(all[i]!.files);
     }
   });
+  it('web notes cover the files gone.answer calls only here or again, from two example hosts', async () => {
+    const p = await plan(), ids = [...p.tiles, ...p.small].map((x) => x.id);
+    const answer = await ask(...ids), notes = (await client.call('gone.web_notes', { node_ids: ids })).result;
+    const alone = answer.folders.reduce((n, f) => n + f.only_here.files + f.again.files, 0);
+    expect(alone).toBeGreaterThan(30);
+    expect(notes.looked.files + notes.not_looked.files).toBe(alone);
+    expect(notes.noted.files).toBeGreaterThan(alone / 4);
+    expect(notes.noted.files).toBeLessThan(alone / 2);
+    expect(notes.sites.map((s) => s.host).sort()).toEqual(['downloads.example.net', 'example.org']);
+    expect(notes.sites.reduce((n, s) => n + s.files, 0)).toBe(notes.noted.files);
+    expect(notes.more_sites).toBe(0);
+    for (const f of notes.folders) expect(answer.lost.map((l) => l.node_id)).toContain(f.node_id);
+    await expect(client.call('gone.web_notes', { node_ids: [] })).rejects.toMatchObject({ code: 'invalid_request' });
+  });
   it('the counts of one connection are never shown on the next', async () => {
     const compare = new Compare();
     await compare.sync();
