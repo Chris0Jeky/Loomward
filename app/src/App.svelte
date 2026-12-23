@@ -3,7 +3,7 @@
   import { session } from './lib/stores/session.svelte';
   import { route } from './lib/stores/route.svelte';
   import { theme, THEMES, type Theme } from './lib/stores/theme.svelte';
-  import { MARKS } from './lib/format/marks';
+  import { MARKS, FILES_SHOWN } from './lib/format/marks';
   import { views } from './views';
   import Spine from './lib/shell/Spine.svelte';
   import Unreachable from './lib/shell/Unreachable.svelte';
@@ -20,8 +20,8 @@
   }));
 
   const themeLabel: Record<Theme, string> = { 'woven-atlas': 'Warm', observatory: 'Cool' }; // a look, not a page: the names of the themes read like places
-  const modeLabel = { mock: 'Mock transport (invented data)', http: 'Browser · loopback HTTP', tauri: 'Desktop · Tauri', none: 'No transport' };
-  const connLabel = { connecting: 'Connecting', connected: 'Connected', unavailable: 'Unavailable' };
+  const modeLabel = { mock: 'Trial page, all made up', http: 'In your browser, on this PC only', tauri: 'Desktop app', none: 'No link to Loomward' };
+  const connLabel = { connecting: 'Waiting for an answer', connected: 'Ready', unavailable: 'No answer' };
 
   const current = $derived(views.find((v) => v.name === route.name));
   const Current = $derived(current?.component);
@@ -81,10 +81,10 @@
   <div role="status" aria-label="Session status">
     <ul class="status">
       <li class="chip dataset" data-class={session.datasetClass ?? 'unknown'}>
-        Dataset <strong>{session.datasetClass ?? 'unknown'}</strong>
+        Files shown: <strong>{FILES_SHOWN[session.datasetClass ?? 'unknown']}</strong>
       </li>
-      <li class="chip sim" title="Loomward v0.3 observes and simulates. It never moves, deletes or changes anything.">
-        <strong>Simulation</strong> · no file or process effects
+      <li class="chip sim" title="Loomward never moves or deletes your files. Besides its own records it writes only what you ask for: a copy, or a report you save.">
+        <strong>Moves and deletes nothing</strong> · stops no program
       </li>
       <li class="chip mode" data-mode={session.mode}>{modeLabel[session.mode]}</li>
       <li class="chip conn" data-state={session.state}>{connLabel[session.state]}</li>

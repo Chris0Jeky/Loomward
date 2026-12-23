@@ -32,7 +32,7 @@ def run_live_reserve(browser, exe: Path, dist: Path, check, call, evidence: Path
             page.set_default_timeout(10000)
             page.on('pageerror', lambda error: errors.append(str(error)))
             page.goto(url)
-            expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+            expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
             return page, url.split('/#token=')[1]
 
         def stop():
@@ -130,7 +130,7 @@ def run_live_reserve(browser, exe: Path, dist: Path, check, call, evidence: Path
             observer.set_default_timeout(10000)
             observer.on('pageerror', lambda error: errors.append(str(error)))
             observer.goto(page.url.split('#', 1)[0] + '#token=' + token)
-            expect(observer.get_by_role('status', name='Session status')).to_contain_text('Connected')
+            expect(observer.get_by_role('status', name='Session status')).to_contain_text('Ready')
             observer.evaluate("location.hash = '#/tiers'")
             expect(observer.get_by_label('Keep at least free for Reserve target', exact=True)).to_have_value('80')
             observer.get_by_role('button', name=re.compile('Show saved scenario')).first.click()

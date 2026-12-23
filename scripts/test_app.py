@@ -261,7 +261,7 @@ def live_learning_isolated(browser, exe: Path) -> None:
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.set_default_timeout(8000)
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         evidence = live_learning(page, token, Path(state.name))
         check(not errors, 'learning: no browser errors before restart')
         page.context.close()
@@ -275,7 +275,7 @@ def live_learning_isolated(browser, exe: Path) -> None:
         page.set_default_timeout(8000)
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         live_history_restart(page, token, Path(state.name), evidence)
         check(not errors, 'history: no browser errors after restart and paging')
         check((original.read_bytes(), original.stat().st_mtime_ns) == before_original, 'history: original bytes and modification time unchanged')
@@ -291,7 +291,7 @@ def live_learning_isolated(browser, exe: Path) -> None:
         page.set_default_timeout(8000)
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         live_review_deferral_restart(page, token, Path(state.name), deferred)
         check(not errors, 'deferral: no browser errors')
         check((original.read_bytes(), original.stat().st_mtime_ns) == before_original, 'deferral: original bytes and modification time unchanged')
@@ -584,7 +584,7 @@ def live_placement(browser, exe: Path) -> None:
             errors: list[str] = []
             page.on('pageerror', lambda e: errors.append(str(e)))
             page.goto(url)
-            expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+            expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
             page.evaluate("location.hash = '#/tiers'")
             expect(page.get_by_role('heading', name='Tiers', level=1)).to_be_visible()
             page.get_by_label('Declared tier for Synthetic source').select_option('0')
@@ -625,7 +625,7 @@ def live_scan_refusals(browser, exe: Path) -> None:
         page = browser.new_context(viewport={'width': 1360, 'height': 900}).new_page()
         page.set_default_timeout(8000)
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         page.evaluate("location.hash = '#/duplicates'")
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_visible()
         expect(page.get_by_role('button', name='Start inspection')).to_be_disabled()
@@ -688,7 +688,7 @@ def live_personal_scan(browser, exe: Path) -> None:
         page = browser.new_context(viewport={'width': 1360, 'height': 900}).new_page()
         page.set_default_timeout(8000)
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset personal')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: yours')
         page.evaluate("location.hash = '#/health'")
         expect(page.get_by_role('heading', name='Grants & health', level=1)).to_be_visible()
         item = page.locator('ul.scans li')
@@ -825,7 +825,7 @@ def live_personal_learning_isolated(browser, exe: Path) -> None:
         page = browser.new_context(viewport={'width': 1360, 'height': 900}).new_page()
         page.set_default_timeout(8000)
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset personal')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: yours')
         live_personal_learning(page, token)
         page.context.close()
     finally:
@@ -1096,17 +1096,17 @@ def run_live_serve(browser_path: str | None) -> None:
             headers = res.headers if res else {}
             check("script-src 'self'" in headers.get('content-security-policy', '') and headers.get('x-content-type-options') == 'nosniff', 'static page carries the CSP and nosniff headers')
             expect(page.get_by_role('heading', name='Unavailable', level=1)).to_be_visible()
-            expect(page.get_by_role('status', name='Session status')).to_contain_text('No transport')
+            expect(page.get_by_role('status', name='Session status')).to_contain_text('No link to Loomward')
             check(page.get_by_role('link', name='Open the app with invented data').count() == 0, 'the production app does not offer invented data it cannot show')
             print('PASS the production app refuses mock mode under the server CSP')
 
             page.evaluate('sessionStorage.clear()')
             page.goto(url)
             status = page.get_by_role('status', name='Session status')
-            expect(status).to_contain_text('Connected')
+            expect(status).to_contain_text('Ready')
             check('token' not in page.url, 'the token is scrubbed from the address bar')
-            expect(status).to_contain_text('Dataset synthetic')
-            expect(status).to_contain_text('Browser')
+            expect(status).to_contain_text('Files shown: invented')
+            expect(status).to_contain_text('In your browser, on this PC only')
             check(page.evaluate(f"""async () => (await fetch('/api/v3/call', {{method: 'POST', body: '{{}}', headers: {{'Content-Type': 'application/json'}}}})).status""") == 403, 'a call without the token header is refused')
             hello = page.evaluate("""async (token) => (await (await fetch('/api/v3/call', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Loomward-Token': token},
                 body: JSON.stringify({protocol: 'loomward/3', request_id: 'live_1', command: 'session.hello', payload: {}})})).json())""", token)
@@ -1115,7 +1115,7 @@ def run_live_serve(browser_path: str | None) -> None:
                 body: JSON.stringify({protocol: 'loomward/3', request_id: 'live_2', command: 'roots.list', payload: {}})})).json())""", token)
             check(roots['ok'] and roots['result']['roots'] == [] and roots['meta']['state_rev'] is not None, 'a fresh synthetic catalogue lists no roots, never demo data')
             page.wait_for_timeout(1500)  # the SSE stream stays open: still connected
-            expect(status).to_contain_text('Connected')
+            expect(status).to_contain_text('Ready')
             print('PASS http transport connected through loomward-serve')
             run_live_collections(page, token, Path(state.name), check)
             run_inventory(page, base, check, live=True)
@@ -1136,7 +1136,7 @@ def run_live_serve(browser_path: str | None) -> None:
             proc.terminate()
             proc.wait(timeout=10)
             expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=15000)
-            expect(status).to_contain_text('Dataset unknown')
+            expect(status).to_contain_text('Files shown: none yet')
             print('PASS a stopped server flips the shell to unavailable')
 
             check(hosts <= {'127.0.0.1'}, f'every request stayed on loopback: {sorted(hosts)}')
@@ -1213,10 +1213,10 @@ def main() -> None:
         page.goto(f'{base}/?transport=mock')
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         status = page.get_by_role('status', name='Session status')
-        expect(status).to_contain_text('Dataset synthetic')
-        expect(status).to_contain_text('Simulation')
-        expect(status).to_contain_text('Mock transport')
-        expect(status).to_contain_text('Connected')
+        expect(status).to_contain_text('Files shown: invented')
+        expect(status).to_contain_text('Moves and deletes nothing')
+        expect(status).to_contain_text('Trial page, all made up')
+        expect(status).to_contain_text('Ready')
         check(page.url.endswith('#/today'), 'default route is the first discovered view (#/today)')
         nav = page.get_by_role('navigation', name='Views')
         check(nav.locator('.drawer a').count() >= 2, 'views are discovered into the navigation')
@@ -1433,8 +1433,8 @@ def main() -> None:
         check(atlas['bg'] != obs['bg'], 'the two themes have different backgrounds')
         check(len({obs['meaning'], obs['residency'], obs['permission']}) == 3 and len({atlas['meaning'], atlas['residency'], atlas['permission']}) == 3, 'three distinct thread colours in each theme')
         check('Cascadia' in obs['num'], 'observatory numerics use the monospace face')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset synthetic')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Simulation')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: invented')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Moves and deletes nothing')
         shot('observatory-explorer.png')
         page.reload()
         expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
@@ -1454,7 +1454,7 @@ def main() -> None:
         page.set_viewport_size({'width': 375, 'height': 800})
         page.wait_for_timeout(200)
         check(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'no horizontal page scroll at 375 px')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Simulation')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Moves and deletes nothing')
         shot('narrow.png')
         page.set_viewport_size({'width': 1360, 'height': 900})
 
@@ -1464,9 +1464,9 @@ def main() -> None:
         alert = page.get_by_role('alert')
         expect(alert).to_contain_text('Unavailable')
         status = page.get_by_role('status', name='Session status')
-        expect(status).to_contain_text('Dataset unknown')
-        expect(status).to_contain_text('Simulation')
-        expect(status).to_contain_text('Unavailable')
+        expect(status).to_contain_text('Files shown: none yet')
+        expect(status).to_contain_text('Moves and deletes nothing')
+        expect(status).to_contain_text('No answer')
         check(page.locator('main table').count() == 0 and 'Synthetic' not in page.locator('main').inner_text(), 'no data and no demo data without an engine')
         # A way back that the keyboard reaches: the steps, the command to copy, and invented data only when asked for (#1247).
         page.context.grant_permissions(['clipboard-read', 'clipboard-write'])
@@ -1492,17 +1492,17 @@ def main() -> None:
         # consume its late response and drop the engine before the new document subscribes (#696).
         with page.expect_response(lambda r: r.url == f'{base}/api/v3/events' and r.status == 200):
             page.goto(f'{base}/?transport=http#token={TOKEN}')  # an unknown transport value must not select mock
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         check('token' not in page.url, 'the token is scrubbed from the address bar')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset personal')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Browser')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: yours')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('In your browser, on this PC only')
         check(TOKEN in engine.tokens_seen and 'session.hello' in engine.calls, 'calls and the event stream carry the token header')
-        check('Mock' not in page.get_by_role('status', name='Session status').inner_text(), 'http mode is not labelled mock')
+        check('made up' not in page.get_by_role('status', name='Session status').inner_text(), 'http mode is not labelled mock')
         shot('http-connected.png')
         # Connected follows session.hello; wait for the stream too before deliberately dropping it.
         with page.expect_response(lambda r: r.url.endswith('/api/v3/events') and r.status == 200):
             page.reload()
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         print('PASS a reload of the tab keeps the session without the fragment')
 
         # All views stand over the page; when the engine goes away they leave, so the message is seen, and cannot come back over it.
@@ -1511,13 +1511,13 @@ def main() -> None:
         before_outage = len(errors)
         engine.down = True
         expect(page.get_by_role('alert').filter(has_text='Unavailable')).to_contain_text('Unavailable', timeout=10000)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset unknown')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: none yet')
         check(page.locator('main h1', has_text='Today').count() == 0, 'the view is gone while the engine is down')
         page.keyboard.press('m')
         page.wait_for_timeout(300)
         check(page.get_by_role('dialog', name='All views').count() == 0, 'all views do not cover the message that the engine is gone')
         engine.down = False  # the page comes back by itself
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
         # the same again, with the button
         with page.expect_response(lambda r: r.url.endswith('/api/v3/events') and r.status == 200):
@@ -1533,7 +1533,7 @@ def main() -> None:
         # Only the button opens a stream without a resume id; the page's own attempts always carry one.
         with page.expect_request(lambda r: r.url.endswith('/api/v3/events') and 'last-event-id' not in r.headers):
             page.keyboard.press('Enter')
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected', timeout=20000)
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready', timeout=20000)
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
         # The browser logs every attempt the stopped engine refused. Those lines, and only those, are expected.
         other = [e for e in errors[before_outage:] if not re.match(r'console: Failed to load resource: .* 503 .*/api/v3/', e)]

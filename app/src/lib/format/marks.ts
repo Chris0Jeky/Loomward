@@ -39,3 +39,6 @@ export const coverageSentence = (state: string): string =>
 /** A coverage state as a short remark; nothing for a complete one. */
 export const coverageNote = (state: string): string =>
   ({ complete: '', partial: 'may be incomplete', excluded: 'left out on purpose', denied: 'could not be read', unscanned: 'not scanned yet', unknown: 'not measured', stale: 'from an older scan', cancelled: 'the scan was stopped' })[state] ?? state.replaceAll('_', ' ');
+
+/** The files on the page, as the status line and the navigation say it. Without a connection there are none. */
+export const FILES_SHOWN = { personal: 'yours', synthetic: 'invented', unknown: 'none yet' } as const;
