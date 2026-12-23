@@ -171,6 +171,13 @@
     notes = next;
   }
 
+  // The first folder was chosen here: its button is gone, so the focus goes to the heading of what came instead.
+  let heading: HTMLElement | undefined;
+  let empty = false;
+  $effect(() => {
+    if (empty && usable.length && document.activeElement === document.body) heading?.focus({ preventScroll: true });
+    empty = !!roots && !usable.length;
+  });
   onMount(() => () => { stop?.abort(); stop = undefined; rootsTicket++; planTicket++; });
   $effect(() => { void session.connectionEpoch; untrack(() => { stop?.abort(); stop = undefined; asking = false; report = null; answered = []; }); });
   $effect(() => { void session.connectionEpoch; void scans.settled; untrack(() => void loadRoots()); });
@@ -232,13 +239,12 @@
 {/snippet}
 {#snippet named()}{#if one}{what}<VisibleName name={one} />{:else}these {formatCount(out.length)} folders{/if}{/snippet}
 
+<h1 bind:this={heading} tabindex="-1">If it were gone</h1>
 {#if roots && !usable.length}
-  <h1 class="alone">If it were gone</h1>
   <Welcome {roots} reload={loadRoots} />
 {:else}
 <div class="gone">
   <div class="say">
-    <h1>If it were gone</h1>
       <h2>
         {#if !out.length}{#if reading}Reading your folder.{:else}{rest?.head ?? 'Pull a folder out and see what you would lose.'}{/if}
         {:else if said}Without {@render named()}, {said.before}<em class={said.tone}>{said.strong}</em>.
