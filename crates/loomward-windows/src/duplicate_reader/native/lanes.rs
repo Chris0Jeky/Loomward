@@ -11,14 +11,19 @@ pub(in crate::duplicate_reader) struct Group<'a, F> {
     pub entries: &'a [Placed],
     pub on_read: F,
 }
+fn reader_of<'a>(
+    readers: &'a mut [Result<Quiet, Reason>],
+    placed: &'a Placed,
+) -> Result<(&'a mut Quiet, &'a Entry), Reason> {
+    match readers.get_mut(placed.root) {
+        Some(Ok(reader)) => Ok((reader, &placed.entry)),
+        Some(Err(reason)) => Err(*reason),
+        None => Err(Reason::InvalidPath),
+    }
+}
 impl<F: FnMut(u64)> Group<'_, F> {
     fn at(&mut self, index: usize) -> Result<(&mut Quiet, &Entry), Reason> {
-        let placed = &self.entries[index];
-        match self.readers.get_mut(placed.root) {
-            Some(Ok(reader)) => Ok((reader, &placed.entry)),
-            Some(Err(reason)) => Err(*reason),
-            None => Err(Reason::InvalidPath),
-        }
+        reader_of(&mut self.readers, &self.entries[index])
     }
 }
 impl<F: FnMut(u64)> Lanes for Group<'_, F> {
@@ -50,5 +55,33 @@ impl<F: FnMut(u64)> Lanes for Group<'_, F> {
         let digest = reader.hash(index, entry, false, meter)?;
         (self.on_read)(meter.read);
         Ok(digest)
+    }
+}
+
+/// Small files taken one at a time, in the order the caller likes, through the steps `Group` takes for each of its
+/// files.
+pub(in crate::duplicate_reader) struct Small {
+    pub readers: Vec<Result<Quiet, Reason>>,
+    pub meter: Meter,
+}
+impl Small {
+    pub fn read(&mut self, file: &Placed, whole: bool) -> Result<Vec<u8>, Reason> {
+        // Refused before it is opened, as `settle` refuses it.
+        if let Some(reason) = crate::duplicate_reader::refusal(&file.entry.expected) {
+            return Err(reason);
+        }
+        let (reader, entry) = reader_of(&mut self.readers, file)?;
+        let mut bytes = Vec::new();
+        if whole {
+            let size = entry.expected.size.parse::<u64>().ok();
+            let size = size.filter(|&size| (1..=crate::duplicate_reader::SMALL).contains(&size));
+            bytes.resize(size.ok_or(Reason::Unsupported)? as usize, 0);
+        }
+        let opened = reader.open(entry, true, &self.meter)?;
+        if whole {
+            reader.read(0, &opened.file, 0, &mut bytes, &mut self.meter)?;
+        }
+        reader.finish(&opened, entry, &self.meter)?;
+        Ok(bytes)
     }
 }
