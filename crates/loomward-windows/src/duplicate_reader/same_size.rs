@@ -6,10 +6,14 @@ use std::collections::BTreeMap;
 /// Files read side by side. More than this and digests first split the group (a different digest proves a
 /// difference), then each bucket is still compared byte by byte.
 pub(super) const LANES: usize = 16;
+/// The largest single read, and the first turn of every file.
 #[cfg(not(test))]
 const BLOCK: u64 = 1024 * 1024;
 #[cfg(test)]
 const BLOCK: u64 = 4;
+/// What the files in hand are read in one round, together: the bound on the memory their blocks take. More
+/// files than this has blocks get one block each.
+const ROUND: u64 = 32 * BLOCK;
 
 pub(super) trait Lanes {
     type Handle;
@@ -116,33 +120,61 @@ fn side_by_side(
     }
     let mut alike: Vec<Vec<usize>> = vec![open.keys().copied().collect()];
     let mut offset = 0;
+    // A turn is what one file is read before the next one is: on a hard disk, a seek for every turn. Different
+    // files mostly differ early, so the first is one block; each further one is longer, up to the share of a
+    // round that the files still in doubt leave each other.
+    let mut turn = BLOCK;
+    let mut spare: Vec<Vec<u8>> = Vec::new();
     while offset < size {
-        let count = (size - offset).min(BLOCK) as usize;
-        let mut next = Vec::new();
-        let mut reading = false;
-        for class in alike {
-            if class.len() < 2 {
-                next.push(class); // nothing left it could be equal to
-                continue;
-            }
-            reading = true;
-            let mut split: Vec<(Vec<u8>, Vec<usize>)> = Vec::new();
-            for index in class {
-                let mut block = vec![0; count];
-                match lanes.read(index, &open[&index], offset, &mut block, meter) {
-                    Ok(()) => match split.iter_mut().find(|(bytes, _)| *bytes == block) {
-                        Some((_, members)) => members.push(index),
-                        None => split.push((block, vec![index])),
-                    },
-                    Err(reason) => refuse(index, reason, skipped)?,
-                }
-            }
-            next.extend(split.into_iter().map(|(_, members)| members));
-        }
-        alike = next;
-        if !reading {
+        // A class of one has nothing left it could be equal to.
+        let live: usize = alike.iter().map(Vec::len).filter(|&n| n > 1).sum();
+        if live == 0 {
             break;
         }
+        let share = (ROUND / BLOCK / live as u64).max(1) * BLOCK;
+        let count = (size - offset).min(turn).min(share) as usize;
+        turn = (turn * 4).min(ROUND);
+        // A block for each file in doubt at most: only different contents are held, the rest are used again.
+        spare.truncate(live);
+        let mut next = Vec::new();
+        for class in alike {
+            if class.len() < 2 {
+                next.push(class);
+                continue;
+            }
+            let mut split: Vec<(Vec<u8>, Vec<usize>)> = Vec::new();
+            for index in class {
+                let mut block = spare.pop().unwrap_or_default();
+                if block.capacity() < count {
+                    block = vec![0; count];
+                } else {
+                    block.resize(count, 0);
+                }
+                // One request at a time: a pause is heard between them, and the disk still reads straight on.
+                let read = block
+                    .chunks_mut(BLOCK as usize)
+                    .zip((offset..).step_by(BLOCK as usize))
+                    .try_for_each(|(piece, at)| lanes.read(index, &open[&index], at, piece, meter));
+                match read {
+                    Ok(()) => match split.iter_mut().find(|(bytes, _)| *bytes == block) {
+                        Some((_, members)) => {
+                            members.push(index);
+                            spare.push(block);
+                        }
+                        None => split.push((block, vec![index])),
+                    },
+                    Err(reason) => {
+                        refuse(index, reason, skipped)?;
+                        spare.push(block);
+                    }
+                }
+            }
+            for (block, members) in split {
+                spare.push(block);
+                next.push(members);
+            }
+        }
+        alike = next;
         offset += count as u64;
     }
     let mut classes = Vec::new();
@@ -192,6 +224,8 @@ mod tests {
         colliding: bool,
         read: u64,
         digests: usize,
+        /// Every read asked for: the file, the offset, the length.
+        requests: Vec<(usize, u64, u64)>,
     }
     impl Lanes for Memory {
         type Handle = ();
@@ -217,6 +251,7 @@ mod tests {
             meter: &mut Meter,
         ) -> Result<(), Reason> {
             meter.reserve(block.len() as u64)?;
+            self.requests.push((index, offset, block.len() as u64));
             if self.torn.get(&index).is_some_and(|&at| at == offset) {
                 return Err(Reason::Io);
             }
@@ -310,6 +345,88 @@ mod tests {
                 let rest: Vec<usize> = (0..3).filter(|&i| i != fail).collect();
                 assert_eq!(run(&mut m), (vec![rest], vec![fail]));
             }
+        }
+    }
+
+    /// What each file was read before another was: requests of one file that follow each other.
+    fn turns(requests: &[(usize, u64, u64)]) -> Vec<(usize, u64, u64)> {
+        let mut turns: Vec<(usize, u64, u64)> = Vec::new();
+        for &(index, offset, len) in requests {
+            assert!(len <= BLOCK, "one request is one block: a pause is heard between them");
+            match turns.last_mut() {
+                Some((last, start, held)) if *last == index && *start + *held == offset => {
+                    *held += len
+                }
+                _ => turns.push((index, offset, len)),
+            }
+        }
+        turns
+    }
+    fn lengths_of_the_first(memory: &Memory) -> Vec<u64> {
+        turns(&memory.requests)
+            .iter()
+            .filter(|turn| turn.0 == 0)
+            .map(|turn| turn.2)
+            .collect()
+    }
+
+    #[test]
+    fn a_turn_grows_from_one_block_as_far_as_the_files_in_hand_can_share_a_round() {
+        for (files, grown) in [(2, vec![16, 64]), (3, vec![16, 40]), (16, vec![8, 8])] {
+            let mut m = Memory {
+                files: vec![vec![7; 400]; files],
+                ..Memory::default()
+            };
+            assert_eq!(run(&mut m).0, vec![(0..files).collect::<Vec<_>>()]);
+            let lengths = lengths_of_the_first(&m);
+            assert_eq!(lengths[..3], [4, grown[0], grown[1]], "{files} files");
+            assert_eq!(lengths.iter().sum::<u64>(), 400);
+            assert!(lengths.iter().all(|len| len * files as u64 <= ROUND));
+            assert_eq!(m.read, 400 * files as u64, "nothing twice");
+        }
+        // Files that left the group leave their share to the others.
+        let mut m = Memory {
+            files: (0..16)
+                .map(|i| vec![if i < 2 { 0 } else { i }; 400])
+                .collect(),
+            ..Memory::default()
+        };
+        run(&mut m);
+        assert_eq!(lengths_of_the_first(&m)[..3], [4, 16, 64]);
+    }
+
+    #[test]
+    fn longer_turns_never_change_the_partition() {
+        // The turns of two, three and four files end at 4, 20, 52, 60, 84, 100, 116 and so on.
+        for at in [0, 3, 4, 19, 20, 51, 52, 59, 60, 83, 84, 147, 148, 198, 199] {
+            let same = vec![0; 200];
+            let mut odd = same.clone();
+            odd[at] = 1;
+            for (files, expected) in [
+                (vec![&same, &odd], vec![vec![0], vec![1]]),
+                (vec![&same, &same, &odd], vec![vec![0, 1], vec![2]]),
+                (vec![&odd, &same, &odd, &same], vec![vec![0, 2], vec![1, 3]]),
+            ] {
+                let mut m = Memory {
+                    files: files.into_iter().cloned().collect(),
+                    ..Memory::default()
+                };
+                assert_eq!(run(&mut m), (expected, vec![]), "different at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_read_that_fails_inside_a_longer_turn_refuses_only_that_file() {
+        for at in [8, 16, 36, 80] {
+            let mut m = Memory {
+                files: vec![vec![7; 200]; 3],
+                torn: [(1, at)].into(),
+                ..Memory::default()
+            };
+            assert_eq!(run(&mut m), (vec![vec![0, 2]], vec![1]), "torn at {at}");
+            let last = m.requests.iter().filter(|r| r.0 == 1).map(|r| r.1).max();
+            assert_eq!(last, Some(at), "nothing is asked of it after that");
         }
     }
 
