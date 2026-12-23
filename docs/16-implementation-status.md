@@ -893,3 +893,25 @@ fix the first two anyway). Open follow-ups: #1159's slice rows and `new_since` c
 totals nullable: a contracts/v3 change across protocol, catalog and app); #1158, #1156 and the measurement issues
 (#120, #414, #787, #24, #101, #1121, #1129) are unchanged. The q-30 updater key and q-19 alert dismissal stay with the
 owner.
+
+## If it were gone, and the first two minutes, 23 December 2026
+
+A person can now ask what they would lose if a folder were gone, and gets a first true answer 5 clicks after the
+download. It only reads. No capability, safety gate or invariant opened; **C8 remains closed**.
+
+| Change | PR |
+|---|---|
+| On request, files of one size are compared byte by byte in the background, and `gone.answer` says what losing chosen folders would lose; the page, a whole drive, and shielded folders. | #1269 to #1273 |
+| A folder with a damaged name (half of a character pair) no longer counts as changed every time. | #1276 |
+| Small files are compared a batch at a time. 8,703 made-up files (2.95 GiB) on a SATA hard disk, cold: 184 s and 126 s, against 308 s and 374 s before. | #1277 |
+| A first install shows no pages and starts the app; the first screen says what the app is for with an invented example; the page opens with an answer; a drive that goes away takes its answer along. Equal files inside one folder are no longer each counted as lost before they are compared. | #1278 |
+| `gone.web_notes`: for how many of the lost files Windows noted a web address, and from which sites. Not "can be fetched again": [why](research/where-a-file-came-from.md). | #1279 |
+
+Tried with the published nightly `0.3.0-nightly.20261223.554` in a virtual machine (Windows Server 2025, build 26100),
+1,366 made-up files on a second virtual disk: the app starts as soon as the installer is done, first true answer
+2.0 s after confirming the folder, 1,291 files compared in 10.4 s. An upgrade by hand over the nightly of 22 December
+kept the folder and took 7 clicks.
+
+Not tried: a real Windows 11 PC, silent and in-app updates with this installer, `/D=`, a real USB drive pulled out.
+Known: 8 `lab_copy` tests fail on the owner's PC with `destination_acl_not_inherited`, also without these changes, and
+pass hosted.
