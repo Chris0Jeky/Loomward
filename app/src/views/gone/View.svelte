@@ -197,12 +197,14 @@
     const timer = setInterval(() => void volumes.poll(), 5000);
     return () => clearInterval(timer);
   });
+  // A value, not the list: the list is new at every poll, and would end an answer that takes longer than that.
+  const unreachable = $derived(inScope.some((r) => away.includes(r)));
   // While nothing is out, every folder in the picture is asked about by itself, one after another. A press goes first.
   $effect(() => { void plan; void compare.settled; void awayKey; own = new Map(); });
   $effect(() => {
     const c = session.client, tiles = plan?.tiles;
     void compare.settled;
-    if (!c || !tiles || out.length || compare.active || !compare.status || inScope.some((r) => away.includes(r))) return;
+    if (!c || !tiles || out.length || compare.active || !compare.status || unreachable) return;
     void awayKey;
     const end = new AbortController();
     void (async () => {
