@@ -1,0 +1,246 @@
+<script module lang="ts">
+  export const meta = { title: 'Make room', order: 33, group: 'decisions', hint: 'What fills a drive, and what could move' };
+  const kept = new Map<string, string[]>(); // the ticks of each drive, until the app is closed
+</script>
+
+<script lang="ts">
+  import { onMount, tick, untrack } from 'svelte';
+  import type { NodeId, Root, TreeSlice } from '../../lib/contracts.gen';
+  import { formatBytes } from '../../lib/format/bytes';
+  import { escapedName } from '../../lib/format/names';
+  import { formatCount } from '../../lib/format/time';
+  import { route } from '../../lib/stores/route.svelte';
+  import { scans } from '../../lib/stores/scan.svelte';
+  import { session } from '../../lib/stores/session.svelte';
+  import { volumes } from '../../lib/stores/volumes.svelte';
+  import AddFolder from '../../lib/ui/AddFolder.svelte';
+  import VisibleName from '../../lib/ui/VisibleName.svelte';
+  import { drives } from '../gone/model';
+  import { percentFull } from '../today/model';
+  import { filling, going, kindOf, planText, programsLiveHere, STEPS, suggest, total, usedAfter, type Filling, type Kind, type Piece } from './model';
+
+  const SHOWN = 10;
+  let roots = $state<Root[] | null>(null);
+  let scope = $state('');
+  let what = $state.raw<Filling | null>(null);
+  let kinds = $state.raw<ReadonlyMap<NodeId, Kind>>(new Map());
+  let chosen = $state.raw<ReadonlySet<NodeId>>(new Set());
+  let touched = $state(false); // by hand: from then on the choice is the owner's
+  let problem = $state('');
+  let copied = $state('');
+  let every = $state(false);
+  let ticket = 0;
+
+  const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
+  /** Where the drives could not be read, the folders are still worth showing. */
+  const disks = $derived.by(() => { const known = drives(volumes.items, usable); return known.length || !usable.length || !(volumes.items || volumes.error) ? known : [{ id: 'unknown', name: 'the drive', roots: usable, used: null }]; });
+  const disk = $derived(disks.find((d) => d.id === scope) ?? null);
+  const name = $derived(disk?.name ?? 'the drive');
+  const space = $derived(volumes.items?.find((v) => v.volume_id === scope && v.online) ?? null);
+  const reading = $derived((disk?.roots ?? usable).some((r) => scans.view(r.root_id, 0)?.active) ?? false);
+  const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
+  const locked = $derived(new Set(disk?.roots.filter((r) => programsLiveHere(r.display_path.text)).map((r) => r.root_id) ?? []));
+  const fixed = $derived(locked.size > 0 && locked.size === disk?.roots.length);
+  const list = $derived(what ? going(what.pieces, chosen) : []);
+  const moved = $derived(total(list));
+  const now = $derived(space && usedAfter(space, 0n));
+  const then = $derived(space && usedAfter(space, moved));
+  const shown = $derived(what ? (every ? what.pieces : what.pieces.slice(0, SHOWN)) : []);
+  const largest = $derived(Number(what?.pieces[0]?.bytes ?? 1n) || 1);
+  const parts = $derived.by(() => {
+    if (!what || !space || now === null) return null;
+    const all = BigInt(space.capacity_bytes!), free = BigInt(space.free_bytes!), used = all - free, stays = what.read - moved, other = used - what.read;
+    if (stays < 0n || other < 0n) return null; // measured at two moments, or files that share their room
+    return ([['go', 'Could move', moved], ['stay', 'Stays, read by Loomward', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
+      .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
+  });
+  const paths = $derived.by(() => {
+    const out = new Map<NodeId, string>(), base = disk?.roots.length === 1 ? `${disk.roots[0]!.display_path.text.replace(/\\+$/, '')}\\` : '';
+    for (const p of what?.pieces ?? []) {
+      const at = base ? base + p.name : disk?.roots.find((r) => r.display_path.text.endsWith(p.name))?.display_path.text ?? p.name;
+      out.set(p.id, at);
+      for (const k of p.kids) out.set(k.id, `${at}\\${k.name}`);
+    }
+    return out;
+  });
+
+  async function load(): Promise<void> {
+    const c = session.client, mine = ++ticket;
+    if (!c) return;
+    try {
+      const list = (await c.call('roots.list', {})).result.roots;
+      if (mine !== ticket) return;
+      roots = list;
+      await tick();
+      if (!disks.some((d) => d.id === scope)) {
+        const asked = new URLSearchParams(route.search).get('volume');
+        scope = (disks.find((d) => d.id === asked) ?? [...disks].sort((a, b) => full(b.id) - full(a.id))[0])?.id ?? '';
+        await tick();
+      }
+      if (!disk || !disk.roots.some((r) => r.totals)) { what = null; return; }
+      const read: { root: Root; slice: TreeSlice }[] = [];
+      for (const root of disk.roots) {
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / disk.roots.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
+        if (mine !== ticket) return;
+        read.push({ root, slice: result });
+      }
+      const next = filling(read), known = new Map<NodeId, Kind>();
+      // The largest folders only: each answer is a pass over the files of one.
+      const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
+      const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 })));
+      if (mine !== ticket) return;
+      largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p.name, t.status === 'fulfilled' ? t.value.result : undefined)); });
+      const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));
+      const before = (touched ? [...chosen] : kept.get(scope))?.filter((id) => ids.has(id));
+      what = next;
+      kinds = known;
+      problem = '';
+      touched ||= !!before;
+      chosen = new Set(before ?? (fixed ? [] : suggest(next.pieces, known, space)));
+    } catch (e) {
+      const text = session.handle(e);
+      if (mine === ticket) { what = null; problem = text; }
+    }
+  }
+  const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
+
+  function press(p: Piece): void {
+    const next = new Set(chosen);
+    if (!next.delete(p.id)) { next.add(p.id); for (const k of p.kids) next.delete(k.id); }
+    touched = true;
+    chosen = next;
+    kept.set(scope, [...next]);
+    copied = '';
+  }
+  function show(id: string): void { scope = id; touched = false; what = null; copied = ''; every = false; void load(); }
+  async function copy(): Promise<void> {
+    try { await navigator.clipboard.writeText(planText(name, space, list, paths)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
+  }
+
+  onMount(() => () => { ticket++; });
+  $effect(() => { void session.connectionEpoch; void scans.settled; void (volumes.items === null); untrack(() => { if (volumes.items || volumes.error) void load(); }); });
+  $effect(() => session.listen((e) => { if (e.event === 'roots.changed') void load(); }));
+  const size = (p: Piece) => (p.bytes === null ? 'not known' : `${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes.toString())}`);
+  const start = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+</script>
+
+{#snippet drive()}<VisibleName name={name} />{/snippet}
+{#snippet row(p: Piece, inside: Piece | null)}
+  {@const kind = kinds.get(p.id)}
+  {@const along = !!inside && chosen.has(inside.id)}
+  <label class:off={p.bytes === null || fixed}>
+    <input type="checkbox" checked={along || chosen.has(p.id)} disabled={along || p.bytes === null || fixed} onchange={() => press(p)} />
+    <span class="name"><VisibleName name={p.name} /></span>
+    <span class="num size" class:unknown={p.bytes === null}>{size(p)}</span>
+    {#if !inside}<span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / largest) * 100}%`}></i></span>{/if}
+    {#if p.bytes === null}<span class="why">Loomward was not allowed to look inside.</span>
+    {:else if !inside && kind?.text && !fixed}<span class="why" class:warn={kind.move === 'ask'}>{kind.text}</span>{/if}
+  </label>
+{/snippet}
+
+<h1>Make room</h1>
+{#if roots && !usable.length}
+  <h2 class="say">What fills your disk, and what could move?</h2>
+  <p>Choose a folder, such as Pictures or Downloads. Loomward reads names, sizes and dates, and changes nothing.</p>
+  <AddFolder {roots} reload={load} label="Choose a folder…" />
+{:else}
+  <h2 class="say">
+    {#if reading}Reading your folder.
+    {:else if !disk}{volumes.items || problem || volumes.error ? 'No drive can be shown.' : 'Looking at your drives.'}
+    {:else if now === null}{#if list.length}These folders would free {formatBytes(moved.toString())}.{:else}How full {@render drive()} is, is not known.{/if}
+    {:else}<VisibleName name={start(name)} /> is {percentFull(now)} full.{#if list.length && then !== null}{' '}<em>Move {formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'} and it is {percentFull(then)}.</em>{/if}{/if}
+  </h2>
+  {#if stuck}<p class="bad" role="alert">Reading did not start. {stuck}</p>{/if}
+  {#if problem || volumes.error}<p class="bad" role="alert">{problem || volumes.error}</p>{/if}
+  {#if disks.length > 1}
+    <div class="lw-field pick"><label class="lbl" for="room-drive">Drive</label>
+      <select id="room-drive" value={scope} onchange={(e) => show(e.currentTarget.value)}>{#each disks as d (d.id)}<option value={d.id}>{escapedName(start(d.name))}</option>{/each}</select></div>
+  {/if}
+
+  {#if parts}
+    <div class="bar" aria-hidden="true">{#each parts as p (p.key)}<i class={p.key} style={`width:${p.share}%`}></i>{/each}</div>
+    <ul class="parts" aria-label="What fills the drive">{#each parts as p (p.key)}<li><i class={p.key} aria-hidden="true"></i>{p.label} <strong class="num">{p.text}</strong></li>{/each}</ul>
+  {/if}
+
+  {#if what}
+    <div class="two">
+      <section aria-labelledby="room-what">
+        <h3 id="room-what">What fills it, the largest first</h3>
+        {#if fixed}<p class="note">Windows and installed programs are looked for here. Do not move these by hand: use “Installed apps” in the Windows settings.</p>
+        {:else}<p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound. Change it as you like.' : 'Tick what you want on another drive.'}</p>{/if}
+        <ul class="rows">
+          {#each shown as p (p.id)}
+            <li class:on={chosen.has(p.id)}>
+              {@render row(p, null)}
+              {#if p.kids.length > 1}<details><summary>Inside<span class="sr-only"> {escapedName(p.name)}</span></summary><ul>{#each p.kids.slice(0, 30) as k (k.id)}<li>{@render row(k, p)}</li>{/each}</ul>{#if p.kids.length > 30}<p class="muted">{formatCount(p.kids.length - 30)} smaller folders are not listed.</p>{/if}</details>{/if}
+            </li>
+          {:else}<li class="muted">There are no folders inside.</li>{/each}
+        </ul>
+        {#if what.pieces.length > shown.length}<button class="btn" type="button" onclick={() => { every = true; }}>Show {formatCount(what.pieces.length - shown.length)} smaller ones</button>{/if}
+        {#if what.loose}<p class="muted">Files beside these folders: {formatBytes(what.loose.toString())}.</p>{/if}
+      </section>
+
+      <section class="plan" aria-labelledby="room-plan">
+        <h3 id="room-plan">Your plan</h3>
+        {#if list.length}
+          <p class="sum" role="status">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{list.some((p) => p.atLeast) ? 'at least ' : ''}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>
+          <ul class="list">{#each list as p (p.id)}<li><VisibleName name={paths.get(p.id) ?? p.name} /> <span class="num">{size(p)}</span></li>{/each}</ul>
+          <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
+          <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">Which files exist only here?</a></p>
+          <p class="live" class:has={!!copied} role="status">{copied}</p>
+          {#if what.linked}<p class="muted">Some files here go by two names and share their room, so less may come free.</p>{/if}
+          <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>
+        {:else}
+          <p role="status">Nothing is ticked, so everything stays where it is.</p>
+        {/if}
+      </section>
+    </div>
+  {:else if reading}<p role="status">Names, sizes and dates only. The list comes when it has been read.</p>
+  {:else if disk && !problem}<p class="empty">{disk.roots.every((r) => r.scan.state === 'never_scanned') ? 'This folder has not been read yet.' : 'Looking at the folders.'} <a href="#/health">Folders and when they were read</a></p>{/if}
+
+  <section class="more" aria-labelledby="room-more">
+    <h3 id="room-more">Something missing?</h3>
+    <p>Loomward sees only the folders you choose. The rest of the drive is Windows, programs and folders you have not added.</p>
+    <AddFolder {roots} reload={load} label="Add another folder…" />
+  </section>
+{/if}
+
+<style>
+  h1 { margin: 0 0 2px; font-size: 1.15rem; }
+  .say { margin: 0 0 var(--sp-4); font-size: clamp(1.8rem, 1.2rem + 2vw, 3rem); line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance; }
+  .say em { font-style: normal; color: var(--accent); }
+  .pick { margin-bottom: var(--sp-4); }
+  .bar { display: flex; height: 26px; overflow: hidden; border: 1px solid var(--control-line); border-radius: var(--radius); background: var(--bg); }
+  .bar i { min-width: 0; }
+  i.go { background: var(--accent); }
+  i.stay { background: var(--residency); }
+  i.other { background: repeating-linear-gradient(135deg, var(--muted) 0 1px, transparent 1px 7px); }
+  .parts { display: flex; flex-wrap: wrap; gap: 4px 22px; margin: var(--sp-2) 0 var(--sp-4); padding: 0; list-style: none; font-size: var(--fs-sm); }
+  .parts i { display: inline-block; width: 14px; height: 14px; margin-right: 7px; vertical-align: -2px; border: 1px solid var(--control-line); border-radius: 3px; }
+  .two { display: grid; grid-template-columns: minmax(0, 6fr) minmax(280px, 5fr); gap: 24px clamp(24px, 3vw, 48px); align-items: start; }
+  h3 { font-size: 1.15rem; }
+  .rows, .rows ul, .list { margin: 0; padding: 0; list-style: none; }
+  .rows > li { padding: 7px 0; border-bottom: 1px solid var(--line); }
+  label { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; cursor: pointer; }
+  label.off { cursor: default; color: var(--muted); }
+  input { width: 18px; height: 18px; margin: 0; }
+  .name { overflow-wrap: anywhere; font-weight: 600; }
+  .track { grid-column: 2 / -1; height: 5px; border-radius: 3px; background: var(--raised); overflow: hidden; }
+  .track i { display: block; height: 100%; background: var(--residency); }
+  .on > label .track i { background: var(--accent); }
+  .why { grid-column: 2 / -1; font-size: var(--fs-sm); color: var(--muted); }
+  .why.warn { color: var(--warn); }
+  details { margin: 2px 0 0 30px; font-size: var(--fs-sm); }
+  summary { width: fit-content; min-height: 24px; cursor: pointer; color: var(--accent); }
+  details li { padding: 4px 0; }
+  details .name { font-weight: 400; }
+  .plan { position: sticky; top: 16px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--accent); border-radius: var(--radius); }
+  .plan .sum { font-size: 1.1rem; }
+  .plan .list li { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+  .plan .list .num { flex: none; }
+  .plan ol { margin: var(--sp-3) 0; padding-left: 20px; }
+  .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+  .more { margin-top: 28px; }
+  @media (max-width: 900px) { .two { grid-template-columns: minmax(0, 1fr); } .plan { position: static; } }
+  @media (forced-colors: active) { i.go, .track i { background: Highlight; } i.stay { background: CanvasText; } }
+</style>

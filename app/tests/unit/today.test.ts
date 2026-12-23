@@ -52,10 +52,15 @@ describe('ageText', () => {
 
 describe('nameDrives', () => {
   const mine = root({ display_path: { text: 'C:\\made up\\My stuff', truncated: false } });
-  const names = (name: string, roots: Root[] | null) => nameDrives([volume({ display_name: name })], roots).map((v) => v.display_name);
+  const names = (name: string, roots: Root[] | null) => nameDrives([volume({ display_name: name, mount_points: [] })], roots).map((v) => v.display_name);
   it('never calls the drive by the name of the folder granted on it', () => {
     expect(names('My stuff', [mine])).toEqual(['The drive with My stuff']);
     expect(names('C:\\made up\\My stuff', [mine])).toEqual(['The drive with My stuff']); // after a catalogue rebuild the name is the whole path
+  });
+  it('uses the letter where Windows told it, and no other mount point', () => {
+    const at = (...mount_points: string[]) => nameDrives([volume({ display_name: 'My stuff', mount_points })], [mine])[0]!.display_name;
+    expect(at('C:\\')).toBe('C:');
+    expect(at('D:\\Mounted\\Disk\\')).toBe('The drive with My stuff');
   });
   it('keeps every other name: a letter, a folder of another drive, or no roots read', () => {
     expect(names('C:', [mine])).toEqual(['C:']);
@@ -77,7 +82,7 @@ describe('nameDrives', () => {
   it('renames a drive alert from its own label, never from the cached drive list, and leaves a folder alert alone', () => {
     const item = (over: Partial<AlertItem>) => ({ kind: 'low_space', status: 'alert', label: 'My stuff', volume_id: 'vo_a', root_id: null, measured_bytes: '1', threshold_bytes: '2', capacity_bytes: '3', coverage: 'complete', ...over }) as AlertItem;
     const alerts = { settings: {}, items: [item({}), item({ label: 'opaque-key' }), item({ kind: 'fast_growth', label: 'My stuff', root_id: 'rt_1' })] } as unknown as AlertReport;
-    const src: Sources = { volumes: [volume({ display_name: 'a forgotten folder' })], roots: [mine], alerts, jobs: null, reclaim: new Map() };
+    const src: Sources = { volumes: [volume({ display_name: 'a forgotten folder', mount_points: [] })], roots: [mine], alerts, jobs: null, reclaim: new Map() };
     expect(needsYou(src, NOW)[0]!.items.map((n) => n.name)).toEqual(['The drive with My stuff', 'opaque-key', 'My stuff']);
   });
 });
@@ -533,10 +538,11 @@ describe('the disk on show', () => {
     const texts = (...a: Parameters<typeof nextSteps>) => nextSteps(...a).map((s) => s.text);
     const plan = {} as ReclaimPlan;
     expect(nextSteps('vo_a', [root()], new Map([['vo_a', plan]]), [line('#/explorer?node=n1')])).toEqual([
-      { href: '#/reclaim?volume=vo_a', text: 'See what could go' }, { href: '#/explorer?node=n1', text: 'See what is new' },
+      { href: '#/room?volume=vo_a', text: 'Make room' }, { href: '#/reclaim?volume=vo_a', text: 'See what could go' }, // two at most: what is new has its own section below
     ]);
+    expect(texts('vo_a', [root()], new Map(), [line('#/explorer?node=n1')])).toEqual(['See what is new']);
     expect(texts('vo_a', [root()], new Map(), [line(null)])).toEqual(['Look inside']);
-    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Look inside']); // a plan that could not be read leads nowhere
+    expect(texts('vo_a', [root()], new Map([['vo_a', null]]), [])).toEqual(['Make room']); // nearly full, and only the reclaim plan could not be read
     expect(texts('vo_a', [], new Map(), [])).toEqual(['Grant a folder']);
     expect(texts('vo_a', null, new Map(), [])).toEqual(['Open Tiers']); // folders not read: it does not claim there are none
     expect(texts('vo_a', [root({ scan: { ...root().scan, generation: null } })], new Map(), [])).toEqual(['Open Tiers']); // nothing read yet: there is no inside to show

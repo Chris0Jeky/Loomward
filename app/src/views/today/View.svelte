@@ -166,7 +166,7 @@
   const count = $derived(needs.reduce((n, s) => n + s.items.length, 0));
 
   // The first folder of all leads straight to what it is for.
-  $effect(() => { if (noGrant && grantPicker.phase === 'granted') location.hash = '#/gone'; });
+  $effect(() => { if (noGrant && grantPicker.phase === 'granted') location.hash = '#/room'; });
 
   // What needs you: J and K move through it, and a thread runs from the one in hand to its disk.
   let board = $state<HTMLElement>();

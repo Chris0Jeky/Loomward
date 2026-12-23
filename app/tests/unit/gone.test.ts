@@ -152,7 +152,7 @@ describe('the pieces', () => {
   });
   it('an answer about a drive says what was not read', () => {
     const roots = [{ root_id: 'rt_1', volume_id: 'vo_1', grant_state: 'active', display_path: { text: 'D:\\My stuff', truncated: false } }, { root_id: 'rt_2', volume_id: 'vo_1', grant_state: 'revoked', display_path: { text: 'D:\\Old', truncated: false } }] as Root[];
-    const volume = { volume_id: 'vo_1', display_name: 'My stuff', online: true, capacity_bytes: '4000', free_bytes: '1000' } as Volume;
+    const volume = { volume_id: 'vo_1', display_name: 'My stuff', mount_points: [] as string[], online: true, capacity_bytes: '4000', free_bytes: '1000' } as Volume;
     const [d] = drives([volume, { ...volume, volume_id: 'vo_2' }], roots);
     expect([d!.name, d!.roots.length, d!.used]).toEqual(['the drive with My stuff', 1, '3000']);
     const p = pieces(slice([node(0, null, 10, 1024)]))!;

@@ -138,6 +138,7 @@ impl SpaceFake {
                     free_bytes: free.to_string(),
                     read_only: Some(false),
                     cluster_bytes: None,
+                    drive: None,
                 },
                 crate::now_ns(),
             )),
@@ -1335,6 +1336,8 @@ fn volumes_list_observes_space_for_an_active_personal_grant() {
     let capacity: u64 = rows[0]["capacity_bytes"].as_str().unwrap().parse().unwrap();
     let free: u64 = rows[0]["free_bytes"].as_str().unwrap().parse().unwrap();
     assert!(capacity > 0 && free <= capacity, "{}", rows[0]);
+    let drive = tmp.path().to_str().unwrap()[..3].to_ascii_uppercase();
+    assert_eq!(rows[0]["mount_points"], json!([drive]));
 }
 
 /// #519: revoking the grant ends the observation; the volume reports unknown, never zero.
