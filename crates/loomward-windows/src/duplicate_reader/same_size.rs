@@ -352,7 +352,10 @@ mod tests {
     fn turns(requests: &[(usize, u64, u64)]) -> Vec<(usize, u64, u64)> {
         let mut turns: Vec<(usize, u64, u64)> = Vec::new();
         for &(index, offset, len) in requests {
-            assert!(len <= BLOCK, "one request is one block: a pause is heard between them");
+            assert!(
+                len <= BLOCK,
+                "one request is one block: a pause is heard between them"
+            );
             match turns.last_mut() {
                 Some((last, start, held)) if *last == index && *start + *held == offset => {
                     *held += len
