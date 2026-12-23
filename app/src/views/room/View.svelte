@@ -17,7 +17,7 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
   import { percentFull } from '../today/model';
-  import { approx, filling, going, kindOf, planText, ROOMY, STEPS, suggest, total, usedAfter, within, type Filling, type Kind, type Piece } from './model';
+  import { approx, filling, going, IN_STEP, kindOf, planText, ROOMY, STEPS, suggest, total, usedAfter, within, type Filling, type Kind, type Piece } from './model';
 
   const SHOWN = 10;
   let roots = $state<Root[] | null>(null);
@@ -140,7 +140,8 @@
     <span class="num size" class:unknown={p.bytes === null}>{size(p)}</span>
     {#if !inside}<span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / largest) * 100}%`}></i></span>{/if}
     {#if p.bytes === null}<span class="why">{p.unread === 'rule' ? 'Left out by a rule, so it was not read.' : p.unread === 'later' ? 'Not read yet, or not to the end.' : 'Loomward was not allowed to look inside.'}</span>
-    {:else if p.stays}{#if !inside}<span class="why">Windows or installed programs are looked for here. Do not move it by hand: use “Installed apps” in the Windows settings.</span>{/if}
+    {:else if p.stays}{#if !inside}<span class="why">Windows or installed programs are looked for here, or in a folder inside. Do not move it by hand: use “Installed apps” in the Windows settings.</span>{/if}
+    {:else if p.synced}<span class="why warn">{IN_STEP}</span>
     {:else if !inside && kind?.text}<span class="why" class:warn={kind.move === 'ask'}>{kind.text}</span>{/if}
   </label>
 {/snippet}
@@ -195,8 +196,9 @@
         <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
         {#if list.length}
           <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
+          {#if list.some((p) => p.synced)}<p class="warn">{#each list.filter((p) => p.synced) as p, i (p.id)}{i ? ', ' : ''}<VisibleName name={p.name} />{/each}: {IN_STEP}</p>{/if}
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
-          <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
+          <p class="acts"><button class="btn primary" type="button" disabled={reading} onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
           {#if what.linked}<p class="muted">A file can go by two names and take its room only once, so less may come free.</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>

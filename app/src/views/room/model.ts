@@ -102,9 +102,10 @@ const PROGRAMS = ['executable', 'system', 'code', 'model'], PAPERS = ['document'
 const SYNCED = /\b(onedrive|dropbox|icloud ?drive|icloud|google drive|my drive|nextcloud)\b/i;
 const MIXED: Kind = { move: 'yours', text: 'Different kinds of files.' };
 
+export const IN_STEP = 'Another program may keep files in it in step with the internet: what you delete here can go there too. Move it in that program.';
 /** What is known about moving a folder, from where it is and the kinds of file in it. Never that it is safe. */
 export function kindOf({ synced }: Pick<Piece, 'synced'>, b: Breakdown | undefined): Kind {
-  if (synced) return { move: 'ask', text: 'Another program may keep files in it in step with the internet: what you delete here can go there too. Move it in that program.' };
+  if (synced) return { move: 'ask', text: IN_STEP };
   if (!b) return { move: 'yours', text: '' };
   const all = [...b.buckets, { key: 'other', ...b.other }, { key: 'unknown', ...b.unknown }].map((x) => ({ key: x.key, bytes: Number(x.bytes), files: x.files }));
   const share = (keys: string[], of: 'bytes' | 'files') => { const total = all.reduce((n, x) => n + x[of], 0); return total ? all.reduce((n, x) => n + (keys.includes(x.key) ? x[of] : 0), 0) / total : 0; };
@@ -153,7 +154,7 @@ export function usedAfter(space: Space, moved: bigint): number | null {
 }
 
 /** What to say before a size that is not exact. */
-export const approx = (of: Pick<Piece, 'about' | 'atLeast'>[]): string => (of.some((p) => p.about) ? 'about ' : of.some((p) => p.atLeast) ? 'at least ' : '');
+export const approx = (of: Pick<Piece, 'about' | 'atLeast'>[]): string => (of.some((p) => p.atLeast) ? 'at least ' : of.some((p) => p.about) ? 'about ' : '');
 
 /** The plan as text, to keep or to work through. */
 export function planText(drive: string, space: Space | null, list: Piece[]): string {
@@ -161,6 +162,7 @@ export function planText(drive: string, space: Space | null, list: Piece[]): str
   return [
     `Make room on ${escapedName(drive)}`,
     ...list.map((p) => `- ${escapedName(p.path)}: ${approx([p])}${formatBytes(p.bytes!.toString())}`),
+    ...(list.some((p) => p.synced) ? [`${list.filter((p) => p.synced).map((p) => escapedName(p.name)).join(', ')}: ${IN_STEP}`] : []),
     `Together ${approx(list)}${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
     ...STEPS(escapedName(drive)).map((s, i) => `${i + 1}. ${s}`),
   ].join('\r\n');

@@ -123,6 +123,8 @@ describe('the plan', () => {
     // the check, and a word about the last copy, come before anything is deleted; and the bin holds more than these folders
     expect(text).toMatch(/2\. Compare[\s\S]*4\. Keep one more copy[\s\S]*5\. Then delete the folders on C:[\s\S]*look into it first/);
     expect(text.match(/delete/g)).toHaveLength(2);
+    expect(text).not.toContain('in step');
+    expect(planText('C:', space, [piece('OneDrive', 1, { synced: true })])).toContain('OneDrive: Another program may keep files in it in step');
     expect(planText('C:', { capacity_bytes: null, free_bytes: null }, [all[0]!])).not.toContain('goes from');
   });
 });
