@@ -5,18 +5,20 @@ class Volumes {
   items = $state<Volume[] | null>(null);
   error = $state('');
   private ticket = 0;
+  /** The read that is on screen: only a later one replaces it, so a slow read still counts. */
+  private shown = 0;
 
   async refresh(): Promise<void> {
     const c = session.client;
-    const mine = ++this.ticket;
+    const mine = (this.shown = ++this.ticket);
     this.items = null;
     this.error = '';
     if (!c) return;
     try {
       const { result } = await c.call('volumes.list', {});
-      if (mine === this.ticket) this.items = result.volumes;
+      if (mine === this.shown) this.items = result.volumes;
     } catch (e) {
-      if (mine === this.ticket) this.error = session.handle(e);
+      if (mine === this.shown) this.error = session.handle(e);
     }
   }
 
@@ -24,15 +26,15 @@ class Volumes {
   async poll(): Promise<void> {
     const c = session.client;
     if (!c || !this.items || document.hidden) return;
-    const mine = ++this.ticket; // the read before it may be from before the drive went
+    const mine = ++this.ticket;
     try {
       const { result } = await c.call('volumes.list', {});
-      if (mine === this.ticket) this.items = result.volumes;
+      if (mine > this.shown) { this.shown = mine; this.items = result.volumes; }
     } catch { /* what is on screen stays; the next read says what is wrong */ }
   }
 
   changed(items: Volume[]): void {
-    this.ticket++;
+    this.shown = ++this.ticket;
     // volumes.changed rows never carry storage_path (LW-137): keep what the last volumes.list observed.
     const before = this.items;
     this.items = items.map((v) => {

@@ -114,6 +114,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     page.evaluate(drives, '&drives=away')
     away = page.get_by_text('cannot be reached. Its drive is not connected')
     expect(away).to_be_visible(timeout=8000)
+    check(page.locator('.say em').count() == 0, 'gone: while it looks again, the answer from before the drive went is not shown')
     expect(page.locator('.say h2')).to_contain_text('There is no answer for ')
     page.evaluate(drives, '')
     expect(away).to_have_count(0, timeout=8000)

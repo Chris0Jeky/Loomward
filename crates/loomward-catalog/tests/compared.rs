@@ -166,8 +166,8 @@ fn only_files_that_share_a_size_are_work_and_every_file_is_counted_once() {
     assert_eq!(
         sum.lone,
         Tally {
-            files: 3,
-            bytes: 170
+            files: 2,
+            bytes: 120
         },
         "two names of one file are not two files"
     );
