@@ -141,7 +141,7 @@
       <div class="drawer" id="drawer-find" class:open={drawer.open === 'find'} inert={drawer.open !== 'find'} onpointerenter={() => drawer.hold()} onfocusin={() => drawer.keep()}><FindViews {finder} ongo={go} /></div>
     </li>
   </ul>
-  <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>Files: {FILES_SHOWN[session.datasetClass ?? 'unknown']}</span> <span class="safe">Only looks</span></p>
+  <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>Files: {FILES_SHOWN[session.datasetClass ?? 'unknown']}</span> <span class="safe">Deletes nothing</span></p>
 </nav>
 
 <style>

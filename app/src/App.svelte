@@ -83,8 +83,8 @@
       <li class="chip dataset" data-class={session.datasetClass ?? 'unknown'}>
         Files shown: <strong>{FILES_SHOWN[session.datasetClass ?? 'unknown']}</strong>
       </li>
-      <li class="chip sim" title="Loomward looks and works things out. It never moves, changes or deletes a file, and never stops a program.">
-        <strong>Only looks</strong> · your files stay as they are
+      <li class="chip sim" title="Loomward never moves or deletes your files. Besides its own records it writes only what you ask for: a copy, or a report you save.">
+        <strong>Moves and deletes nothing</strong> · stops no program
       </li>
       <li class="chip mode" data-mode={session.mode}>{modeLabel[session.mode]}</li>
       <li class="chip conn" data-state={session.state}>{connLabel[session.state]}</li>
