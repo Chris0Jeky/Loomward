@@ -134,7 +134,7 @@ impl DesktopDialogs {
     }
 }
 
-pub const PICKER_TITLE: &str = "Loomward: choose a folder to observe (metadata only)";
+pub const PICKER_TITLE: &str = "Loomward: choose a folder to read";
 pub const GRANT_TITLE: &str = "Loomward: read this folder?";
 
 /// The picker's starting view: the user's profile folder, with nothing selected. A stray Enter
@@ -147,15 +147,20 @@ pub fn start_directory() -> Option<PathBuf> {
 }
 
 /// Letters and printable ASCII stay readable; anything else (controls, bidi overrides, zero-width
-/// marks, the Hangul fillers) is written as `\u{..}`, and literal backslashes are doubled.
+/// marks, the Hangul fillers) is written as `\u{..}`. Backslashes are doubled only where they stand before
+/// `u{` or before such an escape: a name can never pass for an escape, and a path still reads as a path.
 pub fn readable(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            // The Hangul fillers are letters that draw nothing: they stay hidden (LW-145).
-            let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
-            if c == '\\' {
+    // The Hangul fillers are letters that draw nothing: they stay hidden (LW-145).
+    let plain = |c: char| {
+        let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+        (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~')
+    };
+    text.char_indices()
+        .map(|(at, c)| {
+            let next = text[at..].trim_start_matches('\\');
+            if c == '\\' && (next.starts_with("u{") || next.starts_with(|n| !plain(n))) {
                 "\\\\".to_string()
-            } else if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
+            } else if plain(c) {
                 c.to_string()
             } else {
                 format!("\\u{{{:04X}}}", c as u32)
@@ -166,13 +171,13 @@ pub fn readable(text: &str) -> String {
 
 /// The one-line confirmation after a pick. Letters of any script stay readable (bar the invisible
 /// Hangul fillers); everything else outside printable ASCII (controls, bidi overrides, zero-width
-/// marks) is written as `\u{..}`, and literal backslashes are doubled.
+/// marks) is written as `\u{..}`.
 pub fn grant_text(folder: &Path) -> String {
     let shown = readable(&folder.to_string_lossy());
     format!(
         "Let Loomward read the names, sizes and dates in {shown}?\n\n\
-         It never changes your files, and reads no file contents unless you ask it to find \
-         duplicates. Cancel (the default) grants nothing."
+         It never changes your files, and opens them only when you ask it to compare them. \
+         Cancel (the default) adds nothing."
     )
 }
 
@@ -421,6 +426,13 @@ mod tests {
         let unowned = DesktopDialogs::new(DatasetClass::Personal);
         *unowned.picker.lock().unwrap() = Some(rfd::FileDialog::new());
         assert_eq!(unowned.pick_folder_with(|_| Some(picked.clone())), None);
+    }
+
+    #[test]
+    fn a_path_reads_as_a_path_and_a_name_never_passes_for_an_escape() {
+        assert_eq!(readable(r"L:\My stuff\new"), r"L:\My stuff\new");
+        assert_eq!(readable("a\u{202E}b"), r"a\u{202E}b");
+        assert_eq!(readable(r"C:\u{202E}b"), r"C:\\u{202E}b");
     }
 
     #[test]

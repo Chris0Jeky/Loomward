@@ -5,7 +5,7 @@ import type {
 } from '../contracts.gen';
 import type { TelemetrySample } from '../contracts.gen';
 import { createCollectionMock } from './mock-collections';
-import { createScanMock } from './mock-scan';
+import { createScanMock, LAB_ROOT_IDS } from './mock-scan';
 import { createViewMock } from './mock-views';
 import { createInventoryMock } from './mock-inventory';
 import { createAlertMock } from './mock-alerts';
@@ -28,6 +28,12 @@ export interface MockOptions {
   /** Node count of the synthetic catalogue, at most 6,000. */
   count?: number;
   now?: () => Date;
+  /** Starts as a new person does: no folder is granted. */
+  noFolders?: boolean;
+  /** Asked at every read: every drive is unplugged for as long as it says so. */
+  drivesAway?: () => boolean;
+  /** Asked at every gone.answer: how long it takes, as on a large folder or a drive that went. */
+  answerMs?: () => number;
 }
 
 const DATASET: DatasetClass = 'synthetic';
@@ -314,6 +320,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   });
 
   const HOSTILE_ROOT_ID = 'rt_mock_9';
+  if (opts.noFolders) for (const id of [...tree.rootIndexes.map((i) => rootId(tree.nodes[i]!)), HOSTILE_ROOT_ID, ...LAB_ROOT_IDS]) views.revokedRoots.set(id, t0);
   const hostileRoot = (): Root => ({
     ...rootRow(tree.nodes[tree.rootIndexes[1]!]!), root_id: HOSTILE_ROOT_ID, display_path: { text: '[mock] reports‮txt.exe', truncated: false },
     grant_state: views.revokedRoots.has(HOSTILE_ROOT_ID) ? 'revoked' : 'active',
@@ -480,6 +487,16 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     now, fail: failWith, emit, folder: nodeFor, chain: topOf, node: (i) => tree.nodes[i]!, jobs: { ...scan.handlers },
     files: () => tree.nodes.filter((n) => n.kind === 'file' && active(n)),
   }));
+  const { 'volumes.list': drives, 'gone.answer': gone } = handlers;
+  handlers['volumes.list'] = (p) => {
+    const list = drives!(p) as import('../contracts.gen').VolumeList;
+    return opts.drivesAway?.() ? { ...list, volumes: list.volumes.map((v) => ({ ...v, online: false })) } : list;
+  };
+  handlers['gone.answer'] = async (p) => {
+    const ms = opts.answerMs?.();
+    if (ms) await new Promise((r) => setTimeout(r, ms));
+    return opts.drivesAway?.() ? fail('device_offline', 'the granted root is offline') : gone!(p);
+  };
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
     (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,

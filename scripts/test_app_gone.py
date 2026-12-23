@@ -46,9 +46,12 @@ def run_gone(browser: Browser, base: str, check) -> None:
     before = answers(page)
     tiles.nth(before.index('not known what you would lose')).click()
     expect(stage).to_contain_text('nothing is called safe')
-    expect(page.get_by_role('button', name='Compare its files')).to_be_visible()
     page.get_by_role('button', name='Put it all back').click()
     check('nothing' not in before, f'gone: before a comparison no folder is called safe ({sorted(set(before))})')
+    # at rest: what is certain without opening a file, and a word on every folder
+    expect(page.locator('.say h2')).to_have_text(re.compile(r'^(At least \d+|Each) of these \d+ folders holds? files that are only there\.$'))
+    expect(page.locator('.stage small')).to_have_count(tiles.count())
+    check(page.locator('.stage small.safe').count() == 0, 'gone: before a comparison no folder is labelled safe either')
     panel = page.get_by_role('region', name='What was compared')
     expect(panel).to_contain_text('not compared yet')
     panel.get_by_role('button', name='Compare them').click()
@@ -58,7 +61,11 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(panel).to_contain_text('not compared yet')
     go_on.click()
     expect(panel).to_contain_text('were compared byte by byte')
+    expect(page.locator('.say h2')).to_have_text(re.compile(r'^\d+ of these \d+ folders hold files that are only there\.$'))
+    expect(page.locator('.stage small')).to_have_count(tiles.count())
+    labels = page.locator('.stage small').all_inner_texts()
     after = answers(page)
+    check([x == 'nothing lost' for x in labels] == [a == 'nothing' for a in after], f'gone: the word on a folder is its own answer ({labels})')
     check('nothing' in after and any(re.match(r'\d', a) for a in after), f'gone: afterwards one folder is safe and others are not ({after})')
 
     # one safe folder: nothing falls, and the folder that keeps its files is marked
@@ -99,6 +106,33 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
     page.context.close()
 
+    # the drive goes while the page is open: the page says so and answers nothing; when it is back, it answers by itself
+    page = new_page(1280, 860, reduced_motion='reduce')
+    drives = "(s) => history.replaceState(null, '', location.pathname + '?transport=mock' + s + location.hash)"
+    page.locator('.stage button').first.click()
+    expect(page.locator('.say em')).to_be_visible()
+    page.evaluate(drives, '&drives=away&answers=1500')
+    away = page.get_by_text('cannot be reached. Its drive is not connected')
+    expect(away).to_be_visible(timeout=8000)
+    check(page.locator('.say em').count() == 0, 'gone: while it looks again, the answer from before the drive went is not shown')
+    expect(page.locator('.say h2')).to_contain_text('There is no answer for ')
+    page.evaluate(drives, '')
+    expect(away).to_have_count(0, timeout=8000)
+    expect(page.locator('.say em')).to_be_visible()
+    check(True, 'gone: an answer from before the drive went does not stay, and comes again with the drive')
+    page.context.close()
+
+    # a folder that takes longer than the time between two looks at the drives still gets its word
+    page = browser.new_context(viewport={'width': 1280, 'height': 860}, reduced_motion='reduce').new_page()
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.clock.install()
+    page.goto(f'{base}/?transport=mock&answers=6500#/gone')
+    expect(page.locator('.stage button').first).to_be_visible()
+    for _ in range(15):
+        page.clock.run_for(1000)
+    check(page.locator('.stage small').count() >= 1, 'gone: looking at the drives does not end an answer that takes long')
+    page.context.close()
+
     # with motion the threads travel and then everything rests
     page = new_page(1280, 860)
     page.get_by_role('button', name='Lose all of it').click()
@@ -118,5 +152,28 @@ def run_gone(browser: Browser, base: str, check) -> None:
         check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'1.4.10 If it were gone reflows at {width}px')
         least = page.evaluate("Math.min(...[...document.querySelectorAll('.stage button')].flatMap((b) => [b.offsetWidth, b.offsetHeight]))")
         check(least >= 24, f'2.5.8 every folder is a target of 24px or more at {width}px ({least})')
+        page.context.close()
+
+    # nobody has chosen a folder yet: an example that says it is one, and the way to the first folder
+    for width, height in ((1280, 800), (390, 844)):
+        page = browser.new_context(viewport={'width': width, 'height': height}, reduced_motion='reduce').new_page()
+        page.set_default_timeout(8000)
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.goto(f'{base}/?transport=mock&folders=none#/today')
+        expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
+        example = page.get_by_role('figure')
+        expect(example).to_contain_text('Example')
+        expect(example).to_contain_text('These folders are invented')
+        expect(example.get_by_role('status')).to_have_text('Without Old laptop, you would lose 214 files.')
+        example.get_by_role('button', name=re.compile(r'^Photos 2019 \(copy\),')).click()
+        expect(example.get_by_role('status')).to_have_text('Without Photos 2019 (copy), you would lose nothing.')
+        expect(page.locator('.picks')).to_have_count(0)
+        page.evaluate("location.hash = '#/gone'")
+        expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_focused()
+        expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
+        page.evaluate("location.hash = '#/today'")
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
+        expect(page.get_by_role('figure')).to_be_visible()
+        check(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'1.4.10 the first screen reflows at {width}px')
         page.context.close()
     check(not errors, f'gone: no page errors {errors}')

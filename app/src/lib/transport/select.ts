@@ -3,7 +3,7 @@ import { createMockTransport } from './mock';
 import type { Transport } from './transport';
 
 export type Choice =
-  | { mode: 'mock' }
+  | { mode: 'mock'; noFolders?: true }
   | { mode: 'tauri' }
   | { mode: 'http'; base: string; token: string }
   | { mode: 'none'; reason: string };
@@ -31,7 +31,7 @@ export function tokenFromHash(hash: string): string | null {
  */
 export function chooseTransport(env: Env, dev = import.meta.env.DEV): Choice {
   const q = new URLSearchParams(env.search);
-  if (dev && q.get('transport') === 'mock') return { mode: 'mock' };
+  if (dev && q.get('transport') === 'mock') return q.get('folders') === 'none' ? { mode: 'mock', noFolders: true } : { mode: 'mock' };
   if (env.hasTauri) return { mode: 'tauri' };
   const token = tokenFromHash(env.hash) ?? env.storedToken;
   if (!token) {
@@ -44,7 +44,7 @@ export function chooseTransport(env: Env, dev = import.meta.env.DEV): Choice {
 }
 
 export async function buildTransport(c: Exclude<Choice, { mode: 'none' }>): Promise<Transport> {
-  if (c.mode === 'mock') return createMockTransport();
+  if (c.mode === 'mock') return createMockTransport({ noFolders: c.noFolders, drivesAway: () => new URLSearchParams(location.search).get('drives') === 'away', answerMs: () => Number(new URLSearchParams(location.search).get('answers') ?? 0) });
   if (c.mode === 'http') return createHttpTransport({ base: c.base, token: c.token });
   return (await import('./tauri')).createTauriTransport();
 }

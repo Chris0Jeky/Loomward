@@ -215,7 +215,8 @@ fn another_name_of_the_same_file_is_not_a_copy_of_it() {
     assert_eq!(places(&gone, 0), [1, 1, 0, 0]);
     assert_eq!(
         (places(&gone, 1), places(&gone, 2)),
-        ([0, 1, 0, 0], [1, 0, 0, 0])
+        ([0, 1, 0, 0], [0, 0, 1, 0]),
+        "the stranger may be equal to it: nobody has compared them"
     );
 }
 
@@ -266,6 +267,51 @@ fn copies_that_all_go_are_one_loss_and_the_last_one_that_stays_vouches() {
         (gone.lost[0].lost, &gone.lost[0].names[..]),
         (tally(1, 100), &["p".to_owned()][..])
     );
+}
+
+#[test]
+fn equal_files_inside_are_not_counted_as_lost_before_they_are_compared() {
+    let f = Fixture::new();
+    let files = vec![
+        file("p", 1, 100),
+        file("q", 2, 100),
+        file("r", 3, 100),
+        file("p too", 1, 100),
+        file("alone", 9, 7),
+    ];
+    let (_, a) = f.scan(1, "v", files, "complete");
+    // Three files of one size that nothing outside has: at least one is lost, and they may all be equal.
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [2, 1, 2, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::Waiting, tally(2, 100))].into()
+    );
+    // One could not be read: it may be equal to the other two, which are the same.
+    let refused = Found::Refused("sharing_violation".into());
+    f.settle(
+        100,
+        &[
+            (a, 1, refused.clone()),
+            (a, 2, Found::Part(0)),
+            (a, 3, Found::Part(0)),
+        ],
+    );
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [2, 1, 2, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::Refused, tally(2, 100))].into()
+    );
+    f.settle(
+        100,
+        &[
+            (a, 1, Found::Part(0)),
+            (a, 2, Found::Part(0)),
+            (a, 3, Found::Part(1)),
+        ],
+    );
+    assert_eq!(places(&f.gone(&[a]), 0), [3, 2, 0, 0]);
 }
 
 #[test]

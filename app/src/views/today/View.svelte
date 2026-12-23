@@ -12,6 +12,7 @@
   import { singleKeys } from '../../lib/stores/keys.svelte';
   import { grantPicker } from '../../lib/stores/grant.svelte';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
+  import Welcome from '../gone/Welcome.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
@@ -57,6 +58,7 @@
     jobs = j.status === 'fulfilled' ? j.value.result.jobs : null;
     loadProblems = [r, a, j].flatMap((x) => (x.status === 'rejected' ? [session.handle(x.reason)] : []));
     loaded = true;
+    now = Date.now(); // a scan that ended since the last tick is not in the future
     refreshed++;
   }
 
@@ -108,7 +110,7 @@
   });
   $effect(() => session.listen(onEvent));
   $effect(() => {
-    const t = setInterval(() => { now = Date.now(); }, 30_000); // ages ("5 min ago") move without a reload
+    const t = setInterval(() => { now = Date.now(); void volumes.poll(); }, 10_000); // ages ("5 min ago") move without a reload, and a drive that went is seen
     return () => clearInterval(t);
   });
 
@@ -163,6 +165,9 @@
   const steps = $derived(open ? nextSteps(open.id, roots, reclaim, newSinceRows) : []);
   const count = $derived(needs.reduce((n, s) => n + s.items.length, 0));
 
+  // The first folder of all leads straight to what it is for.
+  $effect(() => { if (noGrant && grantPicker.phase === 'granted') location.hash = '#/gone'; });
+
   // What needs you: J and K move through it, and a thread runs from the one in hand to its disk.
   let board = $state<HTMLElement>();
   let over = $state<string | null>(null); // under a mouse that moves: one that rests while J scrolls the page says nothing
@@ -205,28 +210,28 @@
 
 <svelte:window onkeydown={keys} />
 
-<section class="hero" aria-labelledby="today-say">
-  <div class="cloth"><Cloth large used={open?.used ?? null} tier={volume?.tier.tier ?? null} tight={low} /></div>
+<section class={noGrant ? 'first' : 'hero'} aria-labelledby={noGrant ? undefined : 'today-say'}>
+  {#if !noGrant}<div class="cloth"><Cloth large used={open?.used ?? null} tier={volume?.tier.tier ?? null} tight={low} /></div>{/if}
   <div class="say">
-    <h1>Today</h1>
-    {#if open}
+    <h1>Today</h1><!-- one element in both shapes: it may hold the focus when the folders arrive -->
+    {#if noGrant}<Welcome {roots} reload={load} />
+    {:else if open}
       <h2 id="today-say"><VisibleName name={open.name} />{statement(open)}</h2>
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
-      {#if !noGrant}<p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}</p>{/if}
+      <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}<a class="go" href="#/gone">See what exists only once</a></p>
     {:else}
-      <h2 id="today-say">{!settled ? 'Reading your disks' : noGrant ? 'Choose a folder to begin' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>
+      <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>
       {#if settled && volumes.error}<p>{volumes.error}</p>{/if}
     {/if}
-    {#if noGrant || grantPicker.phase !== 'idle'}
-      {#if noGrant}<p>Loomward reads nothing until you choose a folder. Then it starts by itself: names, sizes and dates only.</p>{/if}
-      <div class="add"><AddFolder {roots} reload={load} /></div>
-    {/if}
+    {#if !noGrant && grantPicker.phase !== 'idle'}<div class="add"><AddFolder {roots} reload={load} /></div>{/if}
   </div>
 </section>
 <p class="sr-only" role="status" aria-label="Chosen volume">{rows.some((v) => v.name === said.name) ? said.text : ''}</p>
 
 {#if !settled}
   <p class="empty" role="status">Reading volumes, granted folders and alerts.</p>
+{:else if noGrant && !roots!.some((r) => r.grant_state === 'identity_changed')}
+  <p class="muted small">Your disks, and anything that needs you, appear here once there is a folder.</p>
 {:else if nothingRead}
   <section class="panel" role="alert" aria-labelledby="today-down">
     <h2 id="today-down">Today could not read anything</h2>
@@ -356,10 +361,12 @@
 <style>
   /* The cloth runs from edge to edge; the words stand on it, and grow it when they need more room. */
   .hero { position: relative; display: grid; align-items: end; min-height: min(66vh, 620px); margin: 0 calc(-1 * var(--gutter)); padding: calc(var(--masthead, 74px) + 56px) var(--gutter) 28px; background: var(--cloth-ink); overflow: hidden; }
+  .first { padding: calc(var(--masthead, 74px) + 24px) 0 var(--sp-5); }
   .cloth { position: absolute; inset: 0; }
   .cloth::after { content: ''; position: absolute; inset: 0; background: linear-gradient(0deg, var(--bg) 0, color-mix(in srgb, var(--bg) 82%, transparent) 28%, color-mix(in srgb, var(--bg) 10%, transparent) 66%, color-mix(in srgb, var(--bg) 50%, transparent) 100%); }
   .say { position: relative; min-width: 0; }
   .say h1 { margin: 0 0 var(--sp-1); font-size: 1.15rem; color: var(--text); }
+  .first h1 { margin: 0 0 var(--sp-4); }
   .say h2 { margin: 0; font-size: clamp(2.6rem, 1.3rem + 5.6vw, 6rem); line-height: 1.02; letter-spacing: -0.02em; text-wrap: balance; overflow-wrap: anywhere; }
   .say p { margin: var(--sp-3) 0 0; max-width: 60ch; font-size: 1.06rem; }
   .low { color: var(--danger); }

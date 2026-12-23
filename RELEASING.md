@@ -34,14 +34,14 @@ re-running the same version.
 
 | Asset | What it is |
 |---|---|
-| `Loomward_<version>_x64-setup.exe` | NSIS installer: per-user (`%LOCALAPPDATA%`), no administrator rights, **unsigned** (SmartScreen warns) |
+| `Loomward_<version>_x64-setup.exe` | NSIS installer: per-user (`%LOCALAPPDATA%`), no administrator rights, **unsigned** (SmartScreen warns); a first install shows no pages and starts the app (`native/installer.nsh`) |
 | `SHA256SUMS.txt` | SHA-256 of the installer, one `sha256sum` line |
 | `Loomward_<version>_x64-setup.exe.sig`, `latest.json` | Only when the updater key is stored (see *The update channels*): the installer's updater signature and the manifest the opt-in updater reads; `latest.json` is also copied to the `preview-latest` pre-release |
 
 The release body (`.github/release/preview-notes.md`) says the build is unsigned; that it runs the
 engine on the tester's machine, starts with no folders and reads only folders added through the
-Windows folder picker (*Grants & health*, *Add a folder*), metadata only; that file contents are
-read only for duplicates on a folder the tester added and for a backup receipt the tester picks;
+Windows folder picker (the first screen, or *Grants & health*), metadata only; that file contents are
+read only when the tester asks for a comparison of folders they added, and for a backup receipt they pick;
 that learning is local and uses the tester's own labels; what it refuses; that it has no file or
 process effect; and where its state lives. It links the evidence index and the issue tracker. The app's
 state is under `%LOCALAPPDATA%\Loomward Data\v3\`, a sibling of the per-user install directory
