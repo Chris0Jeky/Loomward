@@ -200,10 +200,10 @@ export function outlook(r: GoneReport): Outlook {
   if (v.tone === 'lost') return { tone: 'lost', text: `${formatCount(r.folders.reduce((a, f) => a + f.only_here.files, 0))}${v.before.includes('at least') ? ' or more' : ''} only here` };
   return v.tone === 'safe' ? { tone: 'safe', text: 'nothing lost' } : { tone: 'unknown', text: r.reasons.some((x) => x.reason === 'waiting') ? 'not known yet' : 'not known' };
 }
-/** A pressed folder's fresh answer beside what was said of it before. When they differ the disk changed, so the others are asked again too. */
-export function heard(own: ReadonlyMap<NodeId, Outlook>, asked: NodeId[], r: GoneReport): ReadonlyMap<NodeId, Outlook> {
+/** A pressed folder's fresh answer beside what was said of it before. When they differ the disk changed, so the others are asked again too; while a comparison runs that is no sign, and all are asked again at its end. */
+export function heard(own: ReadonlyMap<NodeId, Outlook>, asked: NodeId[], r: GoneReport, comparing: boolean): ReadonlyMap<NodeId, Outlook> {
   const before = asked.length === 1 ? own.get(asked[0]!) : undefined, fresh = outlook(r);
-  return !before || (before.tone === fresh.tone && before.text === fresh.text) ? own : new Map([[asked[0]!, fresh]]);
+  return !before || (before.tone === fresh.tone && before.text === fresh.text) ? own : new Map([...(comparing ? own : []), [asked[0]!, fresh]]);
 }
 /** Before a folder is chosen: what is already certain, or null when nothing is. */
 export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook>): { head: string; note: string } | null {
@@ -218,8 +218,9 @@ export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<
   if (open) return { head: `At least ${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.`, note: 'More is known once the files that share a size are compared.' };
   // The good news first: somebody short of space looks for the folder that nothing would be lost without.
   // By name only when no other folder in the picture answers to it: a "Photos" that is safe is not the other "Photos".
-  const called = (t: Tile) => `${escapedName(t.name)}${t.within ? ` in ${escapedName(t.within)}` : ''}`, names = tiles.map(called);
-  const safe = tiles.filter((t) => own.get(t.id)?.tone === 'safe').map(called), clear = safe.every((x) => names.indexOf(x) === names.lastIndexOf(x));
+  const called = (t: Tile) => `${escapedName(t.name)}${t.within ? ` in ${escapedName(t.within)}` : ''}`;
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase(), good = tiles.filter((t) => own.get(t.id)?.tone === 'safe'), safe = good.map(called);
+  const clear = good.every((t) => !tiles.some((x) => x !== t && (same(called(x), called(t)) || (!t.within && same(x.name, t.name)))));
   if (lose && safe.length === 1 && clear) return {
     head: `Without ${safe[0]}, you would lose nothing.`,
     note: `${n === 2 ? 'The other folder in the picture holds' : 'All the other folders in the picture hold'} files that are only there. Each was looked at alone, among what Loomward has read. Press one to pull it out.`,

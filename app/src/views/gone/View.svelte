@@ -130,7 +130,7 @@
       const { result } = await c.call('gone.answer', { node_ids: [...ids] }, { deadlineMs: 60_000, signal: mine.signal });
       if (!stands()) return;
       report = result; answered = ids; every = false; problem = '';
-      own = heard(own, ids, result);
+      own = heard(own, ids, result, compare.active);
     } catch (e) {
       if (!stands()) return;
       report = null; answered = [];

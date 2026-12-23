@@ -49,16 +49,17 @@ describe('before a folder is pulled out', () => {
     expect(rest(['Trips', 'Backup', 'Music'], 'lost', 'safe', 'lost')).toMatchObject({ head: 'Without Backup, you would lose nothing.', note: expect.stringMatching(/^All the other folders in the picture hold files that are only there\./) });
     expect(rest(['Trips', 'Backup'], 'lost', 'safe').note).toMatch(/^The other folder in the picture holds files/);
     expect(rest(['Photos < 2020', 'Photos < 2019', 'Music'], 'lost', 'safe', 'lost').head).toBe('Without Photos in 2019, you would lose nothing.');
-    expect(rest(['Photos', 'Photos', 'Music'], 'lost', 'safe', 'lost')).toMatchObject({ head: '1 of these 3 folders holds nothing that is only there.', note: expect.stringMatching(/^Look for “nothing lost” in the picture\./) });
+    for (const two of [['Photos', 'Photos', 'Music'], ['Photos < 2019', 'photos', 'Music']]) expect(rest(two, 'lost', 'safe', 'lost')).toMatchObject({ head: '1 of these 3 folders holds nothing that is only there.', note: expect.stringMatching(/^Look for “nothing lost” in the picture\./) });
     expect(rest(['Trips', 'Old', 'Backup'], 'lost', 'safe', 'safe')).toMatchObject({ head: '2 of these 3 folders hold nothing that is only there.', note: expect.stringMatching(/^Old, Backup\. .*keep each other safe/) });
     expect(rest(['Trips', 'A', 'B', 'C', 'D', 'E'], 'lost', 'safe', 'safe', 'safe', 'safe', 'safe').note).toMatch(/^A, B, C and 2 more\./);
     expect(rest(['Trips', 'Back\u200bup'], 'lost', 'safe').head).not.toContain('\u200b');
   });
   it('a pressed folder that is no longer safe takes back what was said before', () => {
     const said = own('safe', 'lost', 'safe'), now = report('some_lost', [folder({ only_here: t(2) })]), safe = new Map([['a', outlook(report('nothing_lost', [folder({ elsewhere: t(3) })]))]]);
-    expect([...heard(said, ['a'], now)]).toEqual([['a', { tone: 'lost', text: '2 only here' }]]);
-    expect(heard(safe, ['a'], report('nothing_lost', [folder({ elsewhere: t(3) })]))).toBe(safe);
-    for (const other of [['a', 'b'], ['d']]) expect(heard(said, other, now)).toBe(said);
+    expect([...heard(said, ['a'], now, false)]).toEqual([['a', { tone: 'lost', text: '2 only here' }]]);
+    expect([...heard(said, ['a'], now, true)].map(([id, o]) => id + o.tone)).toEqual(['alost', 'blost', 'csafe']);
+    expect(heard(safe, ['a'], report('nothing_lost', [folder({ elsewhere: t(3) })]), false)).toBe(safe);
+    for (const other of [['a', 'b'], ['d']]) expect(heard(said, other, now, false)).toBe(said);
   });
   it('counts the files in the progress, and gives a time only when there is a pace', () => {
     const job = (files_done: number, bytes_done: string, patch = {}) => ({ started_at: '2026-12-22T10:00:00Z', compare_progress: { files_done, files_total: 1000, bytes_done, bytes_total: '2000000000' }, ...patch }) as unknown as Job;
