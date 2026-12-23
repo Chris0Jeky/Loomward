@@ -49,7 +49,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     page.get_by_role('button', name='Put it all back').click()
     check('nothing' not in before, f'gone: before a comparison no folder is called safe ({sorted(set(before))})')
     # at rest: what is certain without opening a file, and a word on every folder
-    expect(page.locator('.say h2')).to_have_text(re.compile(r'^At least [\d,]+ files exist only once\.$'))
+    expect(page.locator('.say h2')).to_have_text(re.compile(r'^(At least \d+|Each) of these \d+ folders holds? files that are only there\.$'))
     expect(page.locator('.stage small')).to_have_count(tiles.count())
     check(page.locator('.stage small.safe').count() == 0, 'gone: before a comparison no folder is labelled safe either')
     panel = page.get_by_role('region', name='What was compared')

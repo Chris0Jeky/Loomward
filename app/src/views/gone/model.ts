@@ -202,13 +202,14 @@ export function outlook(r: GoneReport): Outlook {
 /** Before a folder is chosen: what is already certain, or null when nothing is. */
 export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook>): { head: string; note: string } | null {
   if (!s || !tiles.length) return null;
-  if (s.waiting.files) {
-    const n = s.lone.files;
-    return n ? { head: `At least ${files(n)} ${is(n, 'exists', 'exist')} only once.`, note: `No other file Loomward has read has the same size, so ${is(n, 'it has', 'they have')} no copy there.` } : null;
+  const all = tiles.map((t) => own.get(t.id)), n = tiles.length, waits = s.waiting.files > 0;
+  const lose = all.filter((o) => o?.tone === 'lost').length, open = all.some((o) => !o || o.tone === 'unknown');
+  if (waits && !lose) {
+    const lone = s.lone.files; // said only while no folder has a number of its own: the two count different things
+    return lone ? { head: `At least ${files(lone)} ${is(lone, 'exists', 'exist')} only once.`, note: `No other file Loomward has read has the same size, so ${is(lone, 'it has', 'they have')} no copy there.` } : null;
   }
-  const all = tiles.map((t) => own.get(t.id)), n = tiles.length;
-  if (n < 2 || all.some((o) => !o || o.tone === 'unknown')) return null;
-  const lose = all.filter((o) => o!.tone === 'lost').length;
+  if (n < 2 || (open && !waits)) return null;
+  if (open) return { head: `At least ${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.`, note: 'More is known once the files that share a size are compared.' };
   return {
     head: lose === n ? `Each of these ${formatCount(n)} folders holds files that are only there.` : lose ? `${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.` : 'None of these folders holds a file that is only there.',
     note: `Each was looked at alone, among what Loomward has read. ${n - lose > 1 ? 'Two that hold the same files keep each other safe, so pull them out together to see.' : 'Press one to pull it out.'}`,
