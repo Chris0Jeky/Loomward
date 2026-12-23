@@ -32,6 +32,8 @@ export interface MockOptions {
   noFolders?: boolean;
   /** Asked at every read: every drive is unplugged for as long as it says so. */
   drivesAway?: () => boolean;
+  /** Asked at every gone.answer: how long it takes, as on a large folder or a drive that went. */
+  answerMs?: () => number;
 }
 
 const DATASET: DatasetClass = 'synthetic';
@@ -490,8 +492,11 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     const list = drives!(p) as import('../contracts.gen').VolumeList;
     return opts.drivesAway?.() ? { ...list, volumes: list.volumes.map((v) => ({ ...v, online: false })) } : list;
   };
-  // Windows takes its time to give up on a drive that went.
-  handlers['gone.answer'] = async (p) => (opts.drivesAway?.() ? (await new Promise((r) => setTimeout(r, 1500)), fail('device_offline', 'the granted root is offline')) : gone!(p));
+  handlers['gone.answer'] = async (p) => {
+    const ms = opts.answerMs?.();
+    if (ms) await new Promise((r) => setTimeout(r, ms));
+    return opts.drivesAway?.() ? fail('device_offline', 'the granted root is offline') : gone!(p);
+  };
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
     (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,

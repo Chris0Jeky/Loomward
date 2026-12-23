@@ -111,7 +111,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     drives = "(s) => history.replaceState(null, '', location.pathname + '?transport=mock' + s + location.hash)"
     page.locator('.stage button').first.click()
     expect(page.locator('.say em')).to_be_visible()
-    page.evaluate(drives, '&drives=away')
+    page.evaluate(drives, '&drives=away&answers=1500')
     away = page.get_by_text('cannot be reached. Its drive is not connected')
     expect(away).to_be_visible(timeout=8000)
     check(page.locator('.say em').count() == 0, 'gone: while it looks again, the answer from before the drive went is not shown')
@@ -120,6 +120,17 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(away).to_have_count(0, timeout=8000)
     expect(page.locator('.say em')).to_be_visible()
     check(True, 'gone: an answer from before the drive went does not stay, and comes again with the drive')
+    page.context.close()
+
+    # a folder that takes longer than the time between two looks at the drives still gets its word
+    page = browser.new_context(viewport={'width': 1280, 'height': 860}, reduced_motion='reduce').new_page()
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.clock.install()
+    page.goto(f'{base}/?transport=mock&answers=6500#/gone')
+    expect(page.locator('.stage button').first).to_be_visible()
+    for _ in range(15):
+        page.clock.run_for(1000)
+    check(page.locator('.stage small').count() >= 1, 'gone: looking at the drives does not end an answer that takes long')
     page.context.close()
 
     # with motion the threads travel and then everything rests
