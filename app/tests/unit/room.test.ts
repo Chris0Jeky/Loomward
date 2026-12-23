@@ -10,7 +10,7 @@ const slice = (...rows: Row[]) => ({
     allocated_bytes: gib === null ? null : String(gib * GiB), logical_bytes: gib === null ? null : String(gib * GiB),
   }) as unknown as SliceNode),
 }) as TreeSlice;
-const root = (failed = 0, over: object = {}) => ({ root_id: 'rt_1', scan: { state: failed ? 'partial' : 'complete' }, totals: { failed, skipped: 0, multi_link_entries: 0 }, ...over }) as unknown as Root;
+const root = (failed = 0, over: object = {}) => ({ root_id: 'rt_1', display_path: { text: 'C:\\Users\\Sam\\My stuff', truncated: false }, scan: { state: failed ? 'partial' : 'complete' }, totals: { failed, skipped: 0, multi_link_entries: 0 }, ...over }) as unknown as Root;
 const names = (p: Piece[]) => p.map((x) => x.name);
 const mix = (...rows: [ExtFamily, number, number][]) => ({ buckets: rows.map(([key, bytes, files]) => ({ key, label: key, bytes: String(bytes), files })), other: { bytes: '0', files: 0 }, unknown: { bytes: '0', files: 0 } }) as unknown as Breakdown;
 
@@ -31,6 +31,11 @@ describe('what fills the drive', () => {
     expect(at(root(1))).toEqual({ Photos: false, Work: true });
     expect(at(root(2))).toEqual({ Photos: true, Work: true }); // one refusal is not in view: it can be anywhere
     expect(at(root(1, { scan: { state: 'cancelled' } }))).toEqual({ Photos: true, Work: true });
+  });
+  it('what Windows and programs need stays, beside other folders too', () => {
+    const { pieces } = filling([{ root: root(0, { display_path: { text: 'C:\\Program Files\\Game', truncated: false } }), slice: slice(['Game', null, 9]) }, { root: root(), slice: slice(['My stuff', null, 1]) }]);
+    expect(names(going(pieces, new Set(['nd_Game', 'nd_My stuff'])))).toEqual(['My stuff']);
+    expect(suggest(pieces, new Map([['nd_Game', { move: 'easy', text: '' }]]), { capacity_bytes: String(10 * GiB), free_bytes: '0' })).toEqual([]);
   });
   it('a folder that was not read has no size, never zero, and cannot be chosen', () => {
     const { pieces } = filling([{ root: root(1), slice: slice(['My stuff', null, 1, 'partial'], ['Shut', 0, null, 'denied']) }]);
@@ -61,7 +66,7 @@ describe('what is known about moving a folder', () => {
 });
 
 describe('the plan', () => {
-  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, kids: [], ...over });
+  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, stays: false, kids: [], ...over });
   const easy: Kind = { move: 'easy', text: '' }, space = { capacity_bytes: String(100 * GiB), free_bytes: String(5 * GiB) };
   const all = [piece('Film', 12), piece('Game', 11), piece('Trip', 9), piece('Songs', 8), piece('Shut', null)];
   const kinds = new Map([['nd_Film', easy], ['nd_Game', { move: 'ask', text: '' } as Kind], ['nd_Trip', easy], ['nd_Songs', easy], ['nd_Shut', easy]]);

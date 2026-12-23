@@ -259,6 +259,10 @@ releases the service read permit while at most eight unfinished observation help
 own permits until the OS calls return.
 Stored canonical row references and input digests survive restart and never confer effect authority.
 
+In a `volumes.list` row, `mount_points` holds the drive letter (`C:\`) when the space was read through an active grant and
+Windows named a letter for it. It is empty otherwise: a volume mounted in a folder is a path outside the grant and is not
+reported. `volumes.changed` leaves it empty.
+
 `volumes.list` rows may carry an optional `storage_path` (LW-137): the bus type, bridge, BOT/UAS,
 sector geometry, removal policy and write-cache facts the Windows storage query observed through
 an active online grant's own root, plus a `health` object. A `null` fact is unknown, never a

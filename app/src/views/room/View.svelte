@@ -17,7 +17,7 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
   import { percentFull } from '../today/model';
-  import { filling, going, kindOf, planText, programsLiveHere, STEPS, suggest, total, usedAfter, type Filling, type Kind, type Piece } from './model';
+  import { filling, going, kindOf, planText, STEPS, suggest, total, usedAfter, type Filling, type Kind, type Piece } from './model';
 
   const SHOWN = 10;
   let roots = $state<Root[] | null>(null);
@@ -29,6 +29,8 @@
   let problem = $state('');
   let copied = $state('');
   let every = $state(false);
+  /** Folders on this drive the list leaves out, by name. */
+  let missed = $state.raw<string[]>([]);
   let ticket = 0;
 
   const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
@@ -39,8 +41,6 @@
   const space = $derived(volumes.items?.find((v) => v.volume_id === scope && v.online) ?? null);
   const reading = $derived((disk?.roots ?? usable).some((r) => scans.view(r.root_id, 0)?.active) ?? false);
   const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
-  const locked = $derived(new Set(disk?.roots.filter((r) => programsLiveHere(r.display_path.text)).map((r) => r.root_id) ?? []));
-  const fixed = $derived(locked.size > 0 && locked.size === disk?.roots.length);
   const list = $derived(what ? going(what.pieces, chosen) : []);
   const moved = $derived(total(list));
   const now = $derived(space && usedAfter(space, 0n));
@@ -78,12 +78,21 @@
         await tick();
       }
       if (!disk || !disk.roots.some((r) => r.totals)) { what = null; return; }
-      const read: { root: Root; slice: TreeSlice }[] = [];
-      for (const root of disk.roots) {
-        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / disk.roots.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
+      const read: { root: Root; slice: TreeSlice }[] = [], without: string[] = [], here = disk.roots;
+      let last: unknown;
+      for (const root of here) try {
+        if (!root.totals) { without.push(root.display_path.text); continue; }
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
         if (mine !== ticket) return;
         read.push({ root, slice: result });
+      } catch (e) {
+        if (mine !== ticket) return;
+        session.handle(e);
+        last = e;
+        without.push(root.display_path.text);
       }
+      missed = without;
+      if (!read.length) throw last;
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
@@ -96,7 +105,7 @@
       kinds = known;
       problem = '';
       touched ||= !!before;
-      chosen = new Set(before ?? (fixed ? [] : suggest(next.pieces, known, space)));
+      chosen = new Set(before ?? suggest(next.pieces, known, space));
     } catch (e) {
       const text = session.handle(e);
       if (mine === ticket) { what = null; problem = text; }
@@ -119,6 +128,8 @@
 
   onMount(() => () => { ticket++; });
   $effect(() => { void session.connectionEpoch; void scans.settled; void (volumes.items === null); untrack(() => { if (volumes.items || volumes.error) void load(); }); });
+  let asked = route.search;
+  $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open
   $effect(() => session.listen((e) => { if (e.event === 'roots.changed') void load(); }));
   const size = (p: Piece) => (p.bytes === null ? 'not known' : `${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes.toString())}`);
   const start = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -128,13 +139,14 @@
 {#snippet row(p: Piece, inside: Piece | null)}
   {@const kind = kinds.get(p.id)}
   {@const along = !!inside && chosen.has(inside.id)}
-  <label class:off={p.bytes === null || fixed}>
-    <input type="checkbox" checked={along || chosen.has(p.id)} disabled={along || p.bytes === null || fixed} onchange={() => press(p)} />
+  <label class:off={p.bytes === null || p.stays}>
+    <input type="checkbox" checked={along || chosen.has(p.id)} disabled={along || p.bytes === null || p.stays} onchange={() => press(p)} />
     <span class="name"><VisibleName name={p.name} /></span>
     <span class="num size" class:unknown={p.bytes === null}>{size(p)}</span>
     {#if !inside}<span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / largest) * 100}%`}></i></span>{/if}
     {#if p.bytes === null}<span class="why">Loomward was not allowed to look inside.</span>
-    {:else if !inside && kind?.text && !fixed}<span class="why" class:warn={kind.move === 'ask'}>{kind.text}</span>{/if}
+    {:else if p.stays}{#if !inside}<span class="why">Windows or installed programs are looked for here. Do not move it by hand: use “Installed apps” in the Windows settings.</span>{/if}
+    {:else if !inside && kind?.text}<span class="why" class:warn={kind.move === 'ask'}>{kind.text}</span>{/if}
   </label>
 {/snippet}
 
@@ -166,8 +178,8 @@
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
-        {#if fixed}<p class="note">Windows and installed programs are looked for here. Do not move these by hand: use “Installed apps” in the Windows settings.</p>
-        {:else}<p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound. Change it as you like.' : 'Tick what you want on another drive.'}</p>{/if}
+        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound. Change it as you like.' : 'Tick what you want on another drive.'}</p>
+        {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
           {#each shown as p (p.id)}
             <li class:on={chosen.has(p.id)}>

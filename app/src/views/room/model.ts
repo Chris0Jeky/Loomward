@@ -12,6 +12,8 @@ export interface Piece {
   files: number | null;
   /** Something inside was not read, so it may be larger. */
   atLeast: boolean;
+  /** Windows or installed programs are looked for here: it does not move by hand. */
+  stays: boolean;
   kids: Piece[];
 }
 export interface Filling {
@@ -41,6 +43,7 @@ export function filling(read: { root: Root; slice: TreeSlice }[]): Filling {
     nodes.forEach((n, i) => { if (n.parent !== null && n.kind === 'dir') kids[n.parent]!.push(i); });
     linked ||= !!root.totals?.multi_link_entries;
     let gaps = 0;
+    const stays = programsLiveHere(root.display_path.text);
     nodes.forEach((n, i) => {
       if (n.kind !== 'dir' || !(GAPS.includes(n.coverage) || n.files === null)) return;
       gaps++;
@@ -52,6 +55,7 @@ export function filling(read: { root: Root; slice: TreeSlice }[]): Filling {
       return {
         id: n.node_id, name: n.name, bytes: size(n), files: n.files,
         atLeast: n.size_unknown_files > 0 || (n.coverage !== 'complete' && (!placed || holed.has(i))),
+        stays,
         kids: deep ? kids[i]!.map((k) => piece(k, deep - 1)).sort(large) : [],
       };
     };
@@ -107,7 +111,7 @@ export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space
   for (const p of pieces) {
     const used = space && usedAfter(space, moved);
     if (used === null || used <= ROOMY) break;
-    if (!p.bytes || p.atLeast || kinds.get(p.id)?.move !== 'easy') continue;
+    if (!p.bytes || p.atLeast || p.stays || kinds.get(p.id)?.move !== 'easy') continue;
     out.push(p.id);
     moved += p.bytes;
   }
@@ -116,7 +120,7 @@ export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space
 
 /** The chosen folders, without those that go along inside another chosen one. */
 export function going(pieces: Piece[], chosen: ReadonlySet<NodeId>): Piece[] {
-  return pieces.flatMap((p) => (chosen.has(p.id) ? [p] : p.kids.filter((k) => chosen.has(k.id)))).filter((p) => p.bytes !== null);
+  return pieces.flatMap((p) => (chosen.has(p.id) ? [p] : p.kids.filter((k) => chosen.has(k.id)))).filter((p) => p.bytes !== null && !p.stays);
 }
 export const total = (of: Piece[]): bigint => of.reduce((n, p) => n + (p.bytes ?? 0n), 0n);
 

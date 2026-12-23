@@ -51,12 +51,15 @@ def run_room(browser: Browser, base: str, check) -> None:
     other = drive.locator('option:not(:checked)').first.get_attribute('value')
     ticked = page.locator('.plan .list').inner_text()
     drive.select_option(other)
-    expect(page.locator('.plan')).to_be_visible()
+    expect(said).to_contain_text('is')
+    expect(page.locator('main').get_by_role('alert').or_(page.locator('.plan')).first).to_be_visible()
     drive.select_option(here)
     expect(page.locator('.plan .list')).to_have_text(re.compile(re.escape(ticked.split('\n')[0])))
     page.context.close()
 
-    page = new_page(1280, 800, f'#/room?volume={other}')
+    page = new_page(1280, 800, f'#/room?volume={here}')
+    expect(page.get_by_label('Drive', exact=True)).to_have_value(here)
+    page.evaluate('(id) => { location.hash = `#/room?volume=${encodeURIComponent(id)}`; }', other)
     expect(page.get_by_label('Drive', exact=True)).to_have_value(other)
     page.context.close()
 

@@ -296,7 +296,7 @@ def run_nav(browser: Browser, base: str, check) -> None:
 
     # a click opens, a second click closes, a click elsewhere closes
     decisions.click()
-    expect(nav.get_by_role('list', name='Decisions', exact=True).get_by_role('link')).to_have_count(6)
+    expect(nav.get_by_role('list', name='Decisions', exact=True).get_by_role('link')).to_have_count(7)
     expect(decisions).to_have_attribute('aria-expanded', 'true')
     expect(nav.get_by_role('link', name='Reclaim', exact=True)).to_have_accessible_description('Space on one volume, by possible next step')
     system.click()
