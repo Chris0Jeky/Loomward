@@ -57,7 +57,7 @@ pub struct LostIn {
     /// Names of its largest such files.
     pub names: Vec<String>,
 }
-/// A file counted as `only_here` or `again`.
+/// A file counted as `only_here`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Alone {
     pub row: i64,
@@ -73,7 +73,7 @@ pub struct Gone {
     /// Largest first, as many as were asked for.
     pub lost: Vec<LostIn>,
     pub lost_folders: u64,
-    /// The `only_here` and `again` files, as many as were asked for (`Reader::gone_alone`), else none.
+    /// The `only_here` files, as many as were asked for (`Reader::gone_alone`), else none.
     pub alone: Vec<Alone>,
     /// Those beyond them.
     pub alone_over: Tally,
@@ -193,7 +193,7 @@ impl Reader {
         self.gone_alone(chosen, most, 0)
     }
 
-    /// As `gone`, and the first `take` of its `only_here` and `again` files are listed in `alone`.
+    /// As `gone`, and the first `take` of its `only_here` files are listed in `alone`.
     pub fn gone_alone(&mut self, chosen: &[i64], most: usize, take: usize) -> Result<Gone> {
         self.read(|conn| {
             let mut gone = Gone::default();
@@ -259,7 +259,7 @@ impl Reader {
                     let row = &rows[i];
                     let index = whose[&row.dir];
                     let folder = &mut gone.folders[index];
-                    if take > 0 && matches!(stands, Stands::OnlyHere | Stands::Again) {
+                    if take > 0 && matches!(stands, Stands::OnlyHere) {
                         if gone.alone.len() < take {
                             gone.alone.push(Alone { row: row.id, dir: row.dir, size });
                         } else {

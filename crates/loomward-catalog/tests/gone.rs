@@ -391,7 +391,7 @@ fn a_held_reader_answers_from_one_moment() {
 #[test]
 fn the_files_found_nowhere_else_are_listed_up_to_what_was_asked_for() {
     let f = Fixture::new();
-    // One file with two names is counted once and again once.
+    // One file with two names is one file: its other name is not listed.
     let files = vec![file("a", 1, 100), file("b", 5, 11), file("b too", 5, 11)];
     let (_, a) = f.scan(1, "v", files, "complete");
     let dir = f.dir(a);
@@ -402,17 +402,14 @@ fn the_files_found_nowhere_else_are_listed_up_to_what_was_asked_for() {
     let all = reader.gone_alone(&[dir], 10, 10).unwrap();
     let mut sizes: Vec<u64> = all.alone.iter().map(|x| x.size).collect();
     sizes.sort_unstable();
-    assert_eq!(
-        (sizes, all.alone_over),
-        (vec![11, 11, 100], Tally::default())
-    );
+    assert_eq!((sizes, all.alone_over), (vec![11, 100], Tally::default()));
     assert!(all.alone.iter().all(|x| x.dir == dir));
     // What does not fit is counted, never dropped.
-    let some = reader.gone_alone(&[dir], 10, 2).unwrap();
-    assert_eq!((some.alone.len(), some.alone_over.files), (2, 1));
+    let some = reader.gone_alone(&[dir], 10, 1).unwrap();
+    assert_eq!((some.alone.len(), some.alone_over.files), (1, 1));
     assert_eq!(
         some.alone_over.bytes + some.alone.iter().map(|x| x.size).sum::<u64>(),
-        122
+        111
     );
     assert_eq!(places(&some, 0), [2, 1, 0, 0]);
 }

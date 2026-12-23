@@ -959,7 +959,7 @@
       "required": ["node_id", "files"],
       "properties": {
         "node_id": { "$ref": "#/$defs/NodeId", "$comment": "One of the folders gone.answer lists in lost." },
-        "files": { "$ref": "#/$defs/Count", "$comment": "Files in it with a note." }
+        "files": { "$ref": "#/$defs/Count", "$comment": "Files with a note among those only here, never more than lost says." }
       }
     },
     "WebNotesReport": {
@@ -972,10 +972,10 @@
         "sites": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/WebNotesSite" }, "$comment": "Hosts, most files first, then by name." },
         "more_sites": { "$ref": "#/$defs/Count", "$comment": "Hosts beyond sites." },
         "folders": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/WebNotesFolder" }, "$comment": "The folders of gone.answer's lost, in its order, that hold noted files." },
-        "not_looked": { "$ref": "#/$defs/CompareTally", "$comment": "Changed since the scan, unreadable, a placeholder, or beyond the time or the number." },
+        "not_looked": { "$ref": "#/$defs/CompareTally", "$comment": "Changed since the scan, unreadable, a placeholder, or beyond the time or the number, or with an address that could not be told." },
         "looked_at": { "$ref": "#/$defs/Timestamp" }
       },
-      "$comment": "looked and not_looked together are every file gone.answer counts as only_here or again. A note says where a file came from, never that it can be fetched again or that it is unchanged since."
+      "$comment": "looked and not_looked together are every file gone.answer counts as only_here. A note says where a file came from, never that it can be fetched again or that it is unchanged since."
     },
     "JobRefRequest": {
       "type": "object",

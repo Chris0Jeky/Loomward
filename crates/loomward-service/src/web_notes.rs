@@ -1,4 +1,4 @@
-//! `gone.web_notes`: of the files `gone.answer` calls only here or again, which have a web address Windows noted when
+//! `gone.web_notes`: of the files `gone.answer` calls only here, which have a web address Windows noted when
 //! they were saved. Each file that is still exactly what the scan saw has its `:Zone.Identifier` stream read (4 KiB at
 //! most) and keeps the host of an http or https address; the address itself never gets this far. Nothing is written.
 use crate::gone::{Look, CLOSING, LOST, ROWS};
@@ -16,17 +16,6 @@ use std::{
 const FILES: usize = 20_000;
 const TIME: Duration = Duration::from_secs(30);
 const SITES: usize = 20;
-/// A smaller bound for a test to hit; 0 is none.
-#[cfg(test)]
-pub(crate) static TEST_FILES: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
-fn files_bound() -> usize {
-    #[cfg(test)]
-    if let n @ 1.. = TEST_FILES.load(std::sync::atomic::Ordering::Relaxed) {
-        return n;
-    }
-    FILES
-}
 
 /// What the notes came to. Every file is in `not_looked` or in `looked`; `noted` are among the looked.
 #[derive(Default, Debug)]
@@ -51,7 +40,7 @@ fn count(files: &[Alone], notes: &HashMap<i64, WebNote>, over: Tally) -> Noted {
     add(&mut done.not_looked, over.files, over.bytes);
     for file in files {
         match notes.get(&file.row) {
-            None => add(&mut done.not_looked, 1, file.size),
+            None | Some(WebNote::Unread) => add(&mut done.not_looked, 1, file.size),
             Some(WebNote::Host(host)) => {
                 add(&mut done.looked, 1, file.size);
                 add(&mut done.noted, 1, file.size);
@@ -75,8 +64,12 @@ impl Inner {
         // One moment for the claims and the files, as for `gone.answer`.
         reader.hold().map_err(crate::catalog_error)?;
         let dirs = self.chosen_dirs(&request.node_ids, &mut reader)?;
+        #[cfg(not(test))]
+        let most = FILES;
+        #[cfg(test)]
+        let most = self.hooks.web_notes_most.lock().unwrap().unwrap_or(FILES);
         let gone = reader
-            .gone_alone(&dirs, LOST, files_bound())
+            .gone_alone(&dirs, LOST, most)
             .map_err(crate::catalog_error)?;
         let now_ = Instant::now();
         let until = work.map_or(now_ + CLOSING * 5, |work| work.deadline - CLOSING);
@@ -161,6 +154,7 @@ mod tests {
             (3, WebNote::NoAddress),
             (4, WebNote::NoStream),
             (5, host("b.example.net")),
+            (6, WebNote::Unread),
         ]);
         let over = Tally {
             files: 2,

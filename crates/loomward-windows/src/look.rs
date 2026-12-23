@@ -481,7 +481,7 @@ mod tests {
         assert_eq!(looked.notes[0], None, "an offline file would be recalled");
         assert_eq!(
             looked.notes[1],
-            Some(WebNote::NoAddress),
+            Some(WebNote::Unread),
             "the address was beyond what is read"
         );
         if linked {

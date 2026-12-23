@@ -135,7 +135,7 @@ pub struct WebNotesSite {
 pub struct WebNotesFolder {
     /// One of the folders `gone.answer` lists in `lost`.
     pub node_id: NodeId,
-    /// Files in it with a note.
+    /// Files with a note among those only here, never more than `lost` says.
     pub files: Count,
 }
 
@@ -152,7 +152,7 @@ pub struct WebNotesReport {
     pub more_sites: Count,
     /// The folders of `gone.answer`'s `lost`, in its order, that hold noted files.
     pub folders: BoundedVec<WebNotesFolder, 0, 200>,
-    /// Files not looked at: changed since the scan, unreadable, a placeholder, or beyond the time or the number.
+    /// Files not looked at: changed since the scan, unreadable, a placeholder, or beyond the time or the number, or with an address that could not be told.
     pub not_looked: CompareTally,
     pub looked_at: Timestamp,
 }

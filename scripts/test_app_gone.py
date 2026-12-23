@@ -88,8 +88,10 @@ def run_gone(browser: Browser, base: str, check) -> None:
     # which of them came from the web: only when asked, as where they came from, and gone with the next answer
     lost = page.get_by_role('region', name='Only here')
     ask = lost.get_by_role('button', name='Which came from the web?')
-    ask.click()
-    expect(lost).to_contain_text(re.compile(r'For [\d,]+ of [\d,]+ files, .+, Windows noted a web address when they were saved\.'))
+    ask.focus()
+    page.keyboard.press('Enter')
+    expect(lost.get_by_role('status')).to_be_focused()
+    expect(lost.get_by_role('status')).to_contain_text(re.compile(r'For [\d,]+ of [\d,]+ files, .+, Windows noted a web address when they were saved\.'))
     expect(lost).to_contain_text('Nobody has checked that they are still there')
     expect(lost).to_contain_text('example.org')
     expect(ask).to_have_count(0)

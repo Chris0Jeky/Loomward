@@ -342,6 +342,8 @@ mod native {
             std::fs::hard_link(a.join("same/this.txt"), a.join("names/that.txt")).unwrap();
             put(a, "pics/one.jpg", b"picture one");
             put(b, "backup/1.jpg", b"picture one");
+            put(a, "lost/web (1).exe", b"downloaded"); // fetched twice: one file is lost, and one address noted
+            stream(a, "lost/web (1).exe", FROM_FILES);
             stream(a, "lost/web.exe", FROM_FILES);
             stream(a, "lost/page.html", A_PAGE);
             stream(a, "lost/deep/edited.bin", FROM_NET);
@@ -357,8 +359,8 @@ mod native {
             (p.a.as_str(), "pics"),
         ];
         let answer = ask(&p, &chosen);
-        // five files only here, one more name of one of them, one with a copy outside
-        assert_eq!(short(&answer), ("some_lost", [1, 0, 5, 1, 0]));
+        // six files only here, one more name of one of them and one equal to another, one with a copy outside
+        assert_eq!(short(&answer), ("some_lost", [1, 0, 5, 2, 0]));
         let notes = web_notes(&p, &chosen);
         assert_eq!(
             (
@@ -366,9 +368,9 @@ mod native {
                 files(&notes["noted"]),
                 files(&notes["not_looked"])
             ),
-            (6, 4, 0)
+            (5, 3, 0)
         );
-        assert_eq!(notes["noted"]["bytes"], "113");
+        assert_eq!(notes["noted"]["bytes"], "82");
         // The picture has a note too, and a copy outside: it is not among them.
         let sites: Vec<(&str, u64)> = notes["sites"]
             .as_array()
@@ -379,25 +381,22 @@ mod native {
         assert_eq!(
             sites,
             [
-                ("example.org", 2),
                 ("downloads.example.net", 1),
+                ("example.org", 1),
                 ("files.example.org", 1)
             ]
         );
         assert_eq!(notes["more_sites"], 0);
-        // Folders of `lost` only; the other name of the file is in none of them.
-        let lost: Vec<_> = answer["lost"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|l| l["node_id"].clone())
-            .collect();
+        // Folders of `lost` only, and never more files than it says of them.
+        let lost = answer["lost"].as_array().unwrap();
         let at: Vec<_> = notes["folders"].as_array().unwrap().iter().collect();
         assert_eq!(
             at.iter().map(|f| f["files"].as_u64().unwrap()).sum::<u64>(),
             3
         );
-        assert!(at.iter().all(|f| lost.contains(&f["node_id"])));
+        assert!(at.iter().all(|f| lost
+            .iter()
+            .any(|l| l["node_id"] == f["node_id"] && files(l) >= files(f))));
         let shown = notes.to_string();
         assert!(
             !shown.contains("tOkEn") && !shown.contains("a.exe") && !shown.contains("8080"),
@@ -412,9 +411,8 @@ mod native {
                 files(&notes["noted"]),
                 files(&notes["not_looked"])
             ),
-            (5, 3, 1)
+            (4, 2, 1)
         );
-        assert_eq!(files(&notes["looked"]) + files(&notes["not_looked"]), 6);
     }
 
     #[test]
@@ -427,9 +425,8 @@ mod native {
         }) else {
             return;
         };
-        crate::web_notes::TEST_FILES.store(2, std::sync::atomic::Ordering::Relaxed);
+        *p.svc.inner.hooks.web_notes_most.lock().unwrap() = Some(2);
         let notes = web_notes(&p, &[(&p.a, "lost")]);
-        crate::web_notes::TEST_FILES.store(0, std::sync::atomic::Ordering::Relaxed);
         assert_eq!(
             (
                 files(&notes["looked"]),

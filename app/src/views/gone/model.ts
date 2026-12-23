@@ -242,7 +242,7 @@ export function driveNotes(d: Drive, plan: Pieces, r: GoneReport): string[] {
 /** Which of the files that are only here came from the web, by the note Windows keeps beside them. Never that they could be had again. */
 export function fromWeb(r: WebNotesReport): { line: string; notes: string[] } {
   const files = (n: number) => `${formatCount(n)} ${n === 1 ? 'file' : 'files'}`;
-  const missed = r.not_looked.files ? [`${files(r.not_looked.files)} could not be looked at: changed since the last reading, kept online only, or too many at once.`] : [];
+  const missed = r.not_looked.files ? [`${files(r.not_looked.files)} could not be looked at: changed since the last reading, kept online only, out of reach, or too many at once.`] : [];
   if (!r.looked.files) return { line: 'None of these files could be looked at now.', notes: [] };
   if (!r.noted.files) return { line: `Windows noted no web address for ${r.looked.files === 1 ? 'the one file' : `any of the ${files(r.looked.files)}`} it was asked about.`, notes: ['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.', ...missed] };
   return {

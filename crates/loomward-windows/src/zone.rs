@@ -14,10 +14,12 @@ pub enum WebNote {
     NoAddress,
     /// No such stream.
     NoStream,
+    /// There may be an address, or is one, and its host cannot be told: nothing is known.
+    Unread,
 }
 
 /// The note in `bytes`, the first of a stream. `cut`: the stream went on beyond them, so the last line may be
-/// partial and is left out.
+/// partial and is left out, and an address that was not found may be further on.
 pub fn parse(bytes: &[u8], cut: bool) -> WebNote {
     let text = decode(bytes);
     let mut text = text.as_str();
@@ -31,11 +33,15 @@ pub fn parse(bytes: &[u8], cut: bool) -> WebNote {
             inside = section.trim().eq_ignore_ascii_case("ZoneTransfer");
         } else if let (true, Some((key, value))) = (inside, line.split_once('=')) {
             if key.trim().eq_ignore_ascii_case("HostUrl") {
-                return host_of(value.trim()).map_or(WebNote::NoAddress, WebNote::Host);
+                return host_of(value.trim());
             }
         }
     }
-    WebNote::NoAddress
+    if cut {
+        WebNote::Unread
+    } else {
+        WebNote::NoAddress
+    }
 }
 
 /// UTF-16 with a byte order mark, else UTF-8 (a BOM dropped); ANSI bytes that are not UTF-8 become U+FFFD, which no
@@ -53,12 +59,20 @@ fn decode(bytes: &[u8]) -> String {
     }
 }
 
-/// The host of an http or https address; nothing else is an address.
-fn host_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
-        return None;
+/// The host of an http or https address; nothing else is a web address.
+fn host_of(url: &str) -> WebNote {
+    match url.split_once("://") {
+        Some((scheme, rest))
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            host_in(rest).map_or(WebNote::Unread, WebNote::Host)
+        }
+        _ => WebNote::NoAddress,
     }
+}
+
+/// The host at the start of `rest`, what follows the scheme; `None` when it is not spelled as one.
+fn host_in(rest: &str) -> Option<String> {
     let authority = rest.split(['/', '?', '#', '\\']).next()?;
     let host = authority
         .rsplit_once('@')
@@ -71,7 +85,7 @@ fn host_of(url: &str) -> Option<String> {
     let host = host.to_ascii_lowercase();
     let spelled = host
         .bytes()
-        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_'));
     // A bracketed IPv6 address has a colon and a bracket: it never gets here as a host.
     (spelled && host.len() <= 253 && host.split('.').all(|label| !label.is_empty())).then_some(host)
 }
@@ -105,19 +119,26 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_web_address_counts_for_nothing() {
+    fn what_is_no_web_address_counts_for_nothing_and_a_host_that_cannot_be_told_is_unknown() {
         for url in [
             "about:internet",
             "",
             "ftp://example.org/f",
             "file:///C:/Users/x/a.zip",
             "C:\\Users\\x\\a.zip",
+        ] {
+            assert_eq!(
+                parse(zone(url).as_bytes(), false),
+                WebNote::NoAddress,
+                "{url}"
+            );
+        }
+        for url in [
             "https://",
             "https:///path",
             "https://[::1]/x",
             "https://[::1]:80/x",
             "https://exa mple.org/",
-            "https://exa_mple.org/",
             "https://example..org/",
             "https://example.org./",
             "https://.example.org/",
@@ -127,8 +148,12 @@ mod tests {
             "https://a:b:c@",
             &format!("https://{}.org/", "a".repeat(250)),
         ] {
-            assert_eq!(host(&zone(url)), None, "{url}");
+            assert_eq!(parse(zone(url).as_bytes(), false), WebNote::Unread, "{url}");
         }
+        assert_eq!(
+            host(&zone("https://my_bucket.example/x")).unwrap(),
+            "my_bucket.example"
+        );
         assert_eq!(host(&zone(&format!("https://{}/", "a".repeat(254)))), None);
         let longest = [
             "a".repeat(63),
@@ -185,14 +210,14 @@ mod tests {
     fn a_stream_cut_short_never_gives_half_a_host() {
         let line = zone("https://example.org/f.exe");
         let cut_in_host = &line.as_bytes()[..line.find("example.org").unwrap() + 3];
-        assert_eq!(parse(cut_in_host, true), WebNote::NoAddress);
+        assert_eq!(parse(cut_in_host, true), WebNote::Unread);
         assert_eq!(
             parse(cut_in_host, false),
             WebNote::Host("exa".into()),
             "whole streams stop where they stop"
         );
         let kept = &line.as_bytes()[..line.find("/f.exe").unwrap() + 2];
-        assert_eq!(parse(kept, true), WebNote::NoAddress);
+        assert_eq!(parse(kept, true), WebNote::Unread);
         let after = format!("{line}ReferrerUrl=https://x");
         assert_eq!(
             parse(&after.as_bytes()[..after.len() - 3], true),

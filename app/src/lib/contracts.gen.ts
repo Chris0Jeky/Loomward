@@ -826,11 +826,11 @@ export interface WebNotesSite {
 export interface WebNotesFolder {
   /** One of the folders gone.answer lists in lost. */
   node_id: NodeId;
-  /** Files in it with a note. */
+  /** Files with a note among those only here, never more than lost says. */
   files: Count;
 }
 
-/** looked and not_looked together are every file gone.answer counts as only_here or again. A note says where a file came from, never that it can be fetched again or that it is unchanged since. */
+/** looked and not_looked together are every file gone.answer counts as only_here. A note says where a file came from, never that it can be fetched again or that it is unchanged since. */
 export interface WebNotesReport {
   /** Files whose stream was read, or found to be absent, just now. */
   looked: CompareTally;
@@ -842,7 +842,7 @@ export interface WebNotesReport {
   more_sites: Count;
   /** The folders of gone.answer's lost, in its order, that hold noted files. */
   folders: WebNotesFolder[];
-  /** Changed since the scan, unreadable, a placeholder, or beyond the time or the number. */
+  /** Changed since the scan, unreadable, a placeholder, or beyond the time or the number, or with an address that could not be told. */
   not_looked: CompareTally;
   looked_at: Timestamp;
 }

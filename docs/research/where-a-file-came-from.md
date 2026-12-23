@@ -28,7 +28,7 @@ And no address says nothing at all: a file out of a zip has none.
 
 Checking the address would mean a network request, which this product does not make by itself (AGENTS.md, invariant 2).
 
-**What was built.** `gone.web_notes` counts the files that are only here and have such an address, and names the hosts.
+**What was built.** `gone.web_notes` counts, among the files that are only here, those with such an address, and names the hosts.
 The full address can hold private tokens, so it never leaves the reader. The page says "Windows noted a web address when
 they were saved" and "Nobody has checked that they are still there, and you may have changed them since". A file with an
 address still counts as lost.

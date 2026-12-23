@@ -3,7 +3,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { GoneLost, GoneReport, NodeId, Root, TreeSlice, WebNotesReport } from '../../lib/contracts.gen';
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
@@ -34,6 +34,7 @@
   let web = $state.raw<WebNotesReport | null>(null);
   let webAsking = $state(false);
   let webProblem = $state('');
+  let webBox = $state<HTMLElement>();
   /** What each folder comes to by itself, as far as it was looked at. */
   let own = $state.raw<ReadonlyMap<NodeId, Outlook>>(new Map());
   let now = $state(Date.now());
@@ -149,7 +150,10 @@
     webProblem = '';
     try {
       const { result } = await c.call('gone.web_notes', { node_ids: [...answered] }, { deadlineMs: 45_000 });
-      if (report === about) web = result;
+      if (report !== about) return;
+      web = result;
+      await tick();
+      if (document.activeElement === document.body) webBox?.focus({ preventScroll: true }); // the button is gone
     } catch (e) {
       const text = session.handle(e);
       if (report === about) webProblem = text;
@@ -302,13 +306,14 @@
       {#if lost.length && report}
         <section aria-labelledby="gone-lost">
           <h3 id="gone-lost">Only here</h3>
-          <div role="status">{#if webAsking}<p class="muted">Looking at the notes beside these files.</p>{:else if webSaid}<p>{webSaid.line}</p>{/if}</div>
-          {#if web && webSaid}
-            {#if web.sites.length}<ul class="sites">{#each web.sites as s (s.host)}<li><strong>{s.host}</strong> {formatCount(s.files)}</li>{/each}{#if web.more_sites}<li>and {formatCount(web.more_sites)} more</li>{/if}</ul>{/if}
-            {#each webSaid.notes as n (n)}<p class="muted">{n}</p>{/each}
-          {:else if !webAsking}
-            <p><button class="btn" type="button" onclick={() => void askWeb()}>Which came from the web?</button></p>
-          {/if}
+          <div role="status" tabindex="-1" bind:this={webBox}>
+            {#if web && webSaid}
+              <p>{webSaid.line}</p>
+              {#if web.sites.length}<ul class="sites">{#each web.sites as s (s.host)}<li><strong>{s.host}</strong> {formatCount(s.files)}</li>{/each}{#if web.more_sites}<li>and {formatCount(web.more_sites)} more</li>{/if}</ul>{/if}
+              {#each webSaid.notes as n (n)}<p class="muted">{n}</p>{/each}
+            {:else if webAsking}<p class="muted">Looking at the notes beside these files.</p>{/if}
+          </div>
+          {#if !web}<p><button class="btn" type="button" aria-disabled={webAsking ? 'true' : undefined} onclick={() => void askWeb()}>Which came from the web?</button></p>{/if}
           {#if webProblem}<p class="bad" role="alert">{webProblem}</p>{/if}
           <ul class="list">
             {#each lost as l (l.node_id)}
@@ -372,6 +377,7 @@
   .list strong { font-weight: 600; overflow-wrap: anywhere; }
   .list span { grid-column: 1; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
   .list .btn { grid-area: 1 / 2 / 3 / 3; }
+  .more [role='status']:focus:not(:focus-visible) { outline: none; }
   .sites { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 var(--sp-2); padding: 0; }
   .sites li { min-width: 0; color: var(--muted); font-size: 0.92rem; overflow-wrap: anywhere; }
   .sites strong { color: var(--text); font-weight: 600; }

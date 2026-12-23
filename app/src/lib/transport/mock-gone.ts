@@ -115,7 +115,7 @@ export function createGoneMock(o: Options) {
     },
     'gone.web_notes': (p: Record<string, unknown>): WebNotesReport => {
       // Invented: a file has a note when its index is a multiple of three, from one of two hosts; every eleventh is not looked at.
-      const { parts, lost } = sorted(p), files = parts.flatMap((x) => [...x.only_here, ...x.again]);
+      const { parts, lost } = sorted(p), files = parts.flatMap((x) => x.only_here);
       const hostOf = (n: SynthNode) => (Math.floor(n.index / 3) % 2 ? 'example.org' : 'downloads.example.net');
       const looked = files.filter((n) => n.index % 11 !== 0), noted = looked.filter((n) => n.index % 3 === 0);
       const sites = ['downloads.example.net', 'example.org'].map((host) => ({ host, list: noted.filter((n) => hostOf(n) === host) })).filter((s) => s.list.length)
