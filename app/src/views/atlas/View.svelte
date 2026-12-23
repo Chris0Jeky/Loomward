@@ -14,7 +14,7 @@
   import { isHumanMeaning, Meaning, overlayMeaning } from '../../lib/stores/meaning.svelte';
   import MeaningThread from '../../lib/ui/MeaningThread.svelte';
   import RegionList from './RegionList.svelte';
-  import { SliceNav, announceSlice, canvasLabel, deniedBelow, describeNode, describeSize, formatApprox, isDenied, pathTo, readPalette, type SliceKey } from './shared.svelte';
+  import { SliceNav, announceSlice, canvasLabel, deniedBelow, describeNode, describeSize, formatApprox, isDenied, pathTo, readLine, tiersOn, readPalette, type SliceKey } from './shared.svelte';
   import { driveSpeed, MARKS } from '../../lib/format/marks';
   import { Say } from '../../lib/ui/say.svelte';
   import LoadError from './LoadError.svelte';
@@ -45,11 +45,7 @@
   // The state of each mark on this map, in a line of its own: colours by name, drives by speed, unread folders by name.
   const COLOURED = new Set(['labelled', 'suggested', 'mixed']);
   const labels = $derived([...new Set(visibleNodes.flatMap((n) => COLOURED.has(n.threads.meaning.state) && n.threads.meaning.label ? [n.threads.meaning.label] : []))].sort());
-  const speeds = $derived.by(() => {
-    const seen = new Set((nav.slice?.nodes ?? []).filter((n) => n.kind !== 'atlas').map((n) => n.threads.residency.tier));
-    const known = [...seen].filter((t) => t !== null).sort((a, b) => a - b).map((t) => `${driveSpeed(t)} (tier ${t})`);
-    return { known, missing: seen.has(null) };
-  });
+  const speeds = $derived(tiersOn(nav.slice?.nodes ?? []));
   const unread = $derived((nav.slice?.nodes ?? []).filter(isDenied));
   let revealed = false;
   let shownKey: SliceKey | null = null; // what the last "Showing ..." announced: a refetch of the same view stays silent
@@ -176,14 +172,14 @@
     residency: [
       { label: 'Fast drive (tier 0)', threads: { residency: { volume_id: 'v', tier: 0, tier_basis: 'declared' } } },
       { label: 'Slower drive (tier 1)', threads: { residency: { volume_id: 'v', tier: 1, tier_basis: 'declared' } } },
-      { label: 'Slowest drive (tier 2 and up)', threads: { residency: { volume_id: 'v', tier: 2, tier_basis: 'declared' } } },
+      { label: 'Slow drive (tier 2 and up)', threads: { residency: { volume_id: 'v', tier: 2, tier_basis: 'declared' } } },
       { label: 'Only online, not on this computer', threads: { residency: { volume_id: 'v', tier: 0, tier_basis: 'declared' }, permission: { state: 'granted', reason: 'cloud_placeholder' } } },
       { label: 'Not known', threads: { residency: { volume_id: null, tier: null, tier_basis: 'unknown' } } },
     ],
     selvedge: [
       { label: 'Loomward was not allowed in', stitch: 'band' },
       { label: 'May be incomplete', stitch: 'running' },
-      { label: 'Left out on purpose: private or protected', stitch: 'cross' },
+      { label: 'Left out: private, protected, only online, or a link', stitch: 'cross' },
       { label: 'You no longer let Loomward read it', stitch: 'double' },
       { label: 'Not known', stitch: 'dotted' },
     ],
@@ -199,6 +195,9 @@
       ...legend.selvedge.map((l) => ({ only: 'selvedge' as const, stitch: l.stitch })),
     ];
     items.forEach((o, i) => { const c = swatches[i]; if (c) drawSwatch(c, p, o as never); });
+  });
+  $effect(() => {
+    const p = palette;
     labels.forEach((label, i) => { const c = dyed[i]; if (c) drawSwatch(c, p, { threads: { ...base, meaning: { state: 'labelled', label } }, only: 'warp' } as never); });
   });
 </script>
@@ -247,12 +246,12 @@
   <div>
     <label><input type="checkbox" bind:checked={show.residency} /><i class="sign residency" aria-hidden="true"></i>{MARKS.residency}</label>
     <p>Stripes: bright on a fast drive, dark on a slow one.</p>
-    {#if show.residency && nav.slice}<p class="now">{#if speeds.known.length}Here: {speeds.known.join(', ')}.{/if}{#if speeds.missing}{speeds.known.length ? ' For some boxes it is not known.' : 'Not known yet.'}{' '}<a href="#/tiers">Say which drive is fast</a>{/if}</p>{/if}
+    {#if show.residency && nav.slice}<p class="now">{#if speeds.known.length}Here: {speeds.known.map((t) => `${driveSpeed(t)} (tier ${t})`).join(', ')}.{/if}{#if speeds.missing}{speeds.known.length ? ' For some boxes it is not known.' : 'Not known yet.'}{' '}<a href="#/tiers">Say which drive is fast</a>{/if}</p>{/if}
   </div>
   <div>
     <label><input type="checkbox" bind:checked={show.permission} /><i class="sign permission" aria-hidden="true"></i>{MARKS.permission}</label>
     <p>Dashed edge: Loomward could not see all of it.</p>
-    {#if show.permission && nav.slice}<p class="now">{#if unread.length}{unread.length === 1 ? 'Not allowed into the folder' : 'Not allowed into the folders'} {#each unread.slice(0, 3) as n, i (n.node_id)}{#if i > 0}{', '}{/if}<b>“<VisibleName name={n.name} />”</b>{/each}{#if unread.length > 3}{' '}and {nav.slice.truncated ? 'at least ' : ''}{formatCount(unread.length - 3)} more{/if}.{:else if nav.slice.nodes[0]?.coverage === 'complete'}Everything here was read.{:else}The last scan could not read everything here.{/if}</p>{/if}
+    {#if show.permission && nav.slice}<p class="now">{#if unread.length}{unread.length === 1 ? 'Not allowed into the folder' : 'Not allowed into the folders'} {#each unread.slice(0, 3) as n, i (n.node_id)}{#if i > 0}{', '}{/if}<b>“<VisibleName name={n.name} />”</b>{/each}{#if unread.length > 3}{' '}and {nav.slice.truncated ? 'at least ' : ''}{formatCount(unread.length - 3)} more{/if}.{:else}{readLine(nav.slice.nodes)}{/if}</p>{/if}
   </div>
 </fieldset>
 
@@ -310,11 +309,11 @@
     </div>
     <div>
       <h3><i class="sign permission" aria-hidden="true"></i>{MARKS.permission}</h3>
-      <p>The edge is drawn once, around the outermost box it is true for; the boxes inside share it. No edge means all of it was read.</p>
+      <p>The edge is drawn once, around the outermost box it is true for; the boxes inside share it. No edge means all of it was read. For this map Loomward reads names, sizes and dates, not what is inside a file.</p>
       <ul class="states">{#each legend.selvedge as l, i (l.label)}<li><canvas bind:this={swatches[legend.meaning.length + legend.residency.length + i]} aria-hidden="true"></canvas>{l.label}</li>{/each}</ul>
     </div>
   </div>
-  <p class="muted small">Three more things you may see: a box called “Not shown here” is space that is counted, but the map was too full to show what is in it. A box called “12 smaller” holds that many items too small to draw. Crossed lines mean the size on disk is not known. None of them is empty.</p>
+  <p class="muted small">Three more things you may see: a box called “Not shown here” is space that is counted, but the map was too full to show what is in it. A box called “12 smaller” holds that many smaller items together. Crossed lines mean the size on disk is not known. None of them is empty.</p>
 </section>
 
 <style>

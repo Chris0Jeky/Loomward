@@ -469,7 +469,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
     # click then drill through the text list: select X, then open X. The old inspector path repeated the last part.
     page.locator('main details.as-text summary').click()
     listed = page.locator('main details.as-text li').first.inner_text()
-    check(re.search(r'scanned folder.*tier \d.*(guess|kinds|labelled|label).*at least \d+ inside could not be read', listed, re.S) is not None, f'1.1.1 the text list gives kind, thread states and denied count below: "{listed[:200]}"')
+    check(re.search(r'scanned folder.*tier \d.*(labelled|loomward’s guess|several kinds|no label|no guess|not looked at yet).*at least \d+ inside could not be read', listed, re.S | re.I) is not None, f'1.1.1 the text list gives kind, thread states and denied count below: "{listed[:200]}"')
     row = page.locator('main details.as-text li', has=page.locator('button.open')).first
     name = row.locator('button.open').inner_text().strip()
     row.locator('button.inspect').click()
@@ -505,7 +505,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
     check(bool(first), f'4.1.3 focusing the cloth announces the active region: "{live.inner_text()[:70]}"')
     said = live.inner_text()
     check(re.search(r'^[^,]+, (scanned folder|folder|file|drive|all folders|smaller items), ', said) is not None, f'1.1.1 the announcement names the kind: "{said[:90]}"')
-    check(re.search(r'(tier \d|drive speed not known)', said) is not None and re.search(r'guess|kinds|label', said, re.I) is not None and re.search(r'at least \d+ inside could not be read', said) is not None,
+    check(re.search(r'(tier \d|drive speed not known)', said) is not None and re.search(r'labelled|loomward’s guess|several kinds|no label|no guess|not looked at yet', said, re.I) is not None and re.search(r'at least \d+ inside could not be read', said) is not None,
           f'1.1.1 the announcement carries the thread states and the denied count below: "{said}"')
     # edge feedback: from the first region, one direction has no neighbour
     page.keyboard.press('Home')

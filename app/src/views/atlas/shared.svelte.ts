@@ -2,7 +2,7 @@
 import { entryBytes, parseBytes, formatBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
 import { escapedName } from '../../lib/format/names';
-import { driveSpeed, MEANING, READ } from '../../lib/format/marks';
+import { coverageSentence, driveSpeed, MEANING, READ } from '../../lib/format/marks';
 import { session } from '../../lib/stores/session.svelte';
 import type { Anchor, Basis, TreeSlice } from '../../lib/contracts.gen';
 import type { NodeInfo, Palette, SliceLike, SliceNodeLike } from '../../../viz/types.js';
@@ -60,6 +60,19 @@ export function threadNotes(n: Pick<SliceNodeLike, 'threads'>): string[] {
   if (t.meaning.state !== 'none') out.push(`${MEANING[t.meaning.state].toLowerCase().replace('loomward', 'Loomward')}${t.meaning.label ? `: ${canvasLabel(t.meaning.label)}` : ''}`);
   if (t.permission.state !== 'granted' && t.permission.state !== 'denied') out.push(READ[t.permission.state]?.toLowerCase() ?? t.permission.state);
   return out;
+}
+
+/** What the map says about reading when no folder was refused: "everything" needs a complete scan of something. */
+export function readLine(nodes: Pick<SliceNodeLike, 'kind' | 'coverage'>[]): string {
+  const top = nodes[0];
+  if (!top || (nodes.length === 1 && top.kind === 'atlas')) return 'Nothing has been scanned yet.';
+  return coverageSentence(top.coverage) || 'Everything here was read.';
+}
+
+/** The tiers on the map. A drive's own box never carries one (the folders on it do), so it does not count as unknown. */
+export function tiersOn(nodes: Pick<SliceNodeLike, 'kind' | 'threads'>[]): { known: number[]; missing: boolean } {
+  const seen = new Set(nodes.filter((n) => n.kind !== 'atlas' && n.kind !== 'volume').map((n) => n.threads.residency.tier));
+  return { known: [...seen].filter((t) => t !== null).sort((a, b) => a - b), missing: seen.has(null) };
 }
 
 /**

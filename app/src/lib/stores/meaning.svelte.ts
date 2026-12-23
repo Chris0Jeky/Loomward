@@ -35,6 +35,7 @@ export class Meaning {
     this.abort = null;
     this.loaded = false;
     this.items = {};
+    this.untaught = false;
     this.message = '';
     this.busy = false;
   }
@@ -53,6 +54,7 @@ export class Meaning {
     this.abort?.abort();
     const ctl = this.abort = new AbortController();
     this.message = '';
+    this.untaught = false;
     this.loaded = false;
     this.busy = true;
     const visible = [...new Set(ids)];

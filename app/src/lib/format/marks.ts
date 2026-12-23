@@ -16,8 +16,8 @@ export const MEANING: Record<MeaningThread['state'], string> = {
   unknown: 'Not known',
 };
 
-/** The drive behind a tier number: 0 is the fastest. Every tier past 2 is drawn as the slowest. */
-export const driveSpeed = (tier: number): string => ['fast drive', 'slower drive', 'slowest drive'][Math.min(Math.max(tier, 0), 2)]!;
+/** The drive behind a tier number: 0 is the fastest. Every tier from 2 up is drawn alike. */
+export const driveSpeed = (tier: number): string => ['fast drive', 'slower drive', 'slow drive'][Math.min(Math.max(tier, 0), 2)]!;
 
 /** Whether Loomward read this, from the permission state of a node. */
 export const READ: Record<string, string> = {
@@ -31,6 +31,10 @@ const REASON: Record<string, string> = {
 /** Why, in a sentence; nothing when the state has said it already. An unlisted reason is shown as it came. */
 export const readReason = (reason: string | null): string =>
   !reason || ['metadata_grant_active', 'access_denied', 'mixed_children'].includes(reason) ? '' : REASON[reason] ?? reason.replaceAll('_', ' ');
+
+/** How far the last scan got, as a sentence; nothing for a complete one. `partial` covers a refusal, a stop and a scan that still runs, so it names no cause. */
+export const coverageSentence = (state: string): string =>
+  ({ complete: '', partial: 'The last scan did not read everything here.', excluded: 'This was left out on purpose.', denied: 'Loomward was not allowed in.', unscanned: 'This has not been scanned yet.', unknown: 'How much of this was read is not known.', stale: 'This is from an older scan.', cancelled: 'The scan was stopped before the end.' })[state] ?? `State of the scan: ${state.replaceAll('_', ' ')}.`;
 
 /** A coverage state as a short remark; nothing for a complete one. */
 export const coverageNote = (state: string): string =>

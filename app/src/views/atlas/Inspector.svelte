@@ -7,7 +7,7 @@
   import type { NodeInfo, Palette } from '../../../viz/types.js';
   import { drawSwatch, zeroCounts } from '../../../viz/woven-treemap.js';
   import { driveNames, formatApprox, kindLabel, sizeUnknown } from './shared.svelte';
-  import { coverageNote, driveSpeed, MARKS, READ, readReason } from '../../lib/format/marks';
+  import { coverageNote, coverageSentence, driveSpeed, MARKS, READ, readReason } from '../../lib/format/marks';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import type { Meaning } from '../../lib/stores/meaning.svelte';
   import NodeMeaning from '../../lib/ui/NodeMeaning.svelte';
@@ -57,7 +57,7 @@
     if (denied) out.push('Loomward was not allowed to look inside. What is in here, and how big it is, is not known. That does not mean it is empty.');
     else if (src && untotalled) out.push(`Nothing was counted here (${coverageNote(src.coverage)}): size and contents are not known. That does not mean it is empty.`);
     else if (excluded) out.push('Left out on purpose, so nothing here was counted. That does not mean it is empty.');
-    else if (src && src.coverage !== 'complete') out.push(src.coverage === 'partial' ? 'The last scan could not read everything, so there may be more here than was counted.' : `These numbers may be out of date or too low: ${coverageNote(src.coverage)}.`);
+    else if (src && src.coverage !== 'complete' && !(src.kind === 'file' && src.coverage === 'excluded')) out.push(`${coverageSentence(src.coverage)} ${src.coverage === 'partial' ? 'There may be more than was counted.' : 'These numbers may be out of date or too low.'}`);
     if (z.denied) out.push(`${z.denied} folder${z.denied > 1 ? 's' : ''} in here could not be read, so ${z.denied > 1 ? 'they have' : 'it has'} no box and no size.`);
     if (z.unmeasured) out.push(`${z.unmeasured} item${z.unmeasured > 1 ? 's' : ''} in here ${z.unmeasured > 1 ? 'were' : 'was'} not measured.`);
     if (src && src.size_unknown_files > 0) out.push(`The size on disk of ${formatCount(src.size_unknown_files)} file${src.size_unknown_files > 1 ? 's' : ''} is not known${basis === 'allocated' ? ' (drawn with crossed lines, and left out of the total)' : ''}.`);

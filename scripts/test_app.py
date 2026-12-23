@@ -242,7 +242,7 @@ def meaning_weft(page: Page, base: str) -> None:
     expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
     page.get_by_role('button', name=re.compile('^Inspect ')).first.click()
     expect(page.get_by_role('region', name='Node inspector')).to_contain_text('What it is')
-    expect(page.get_by_role('region', name='Node inspector').locator('.meaning-thread .state')).not_to_be_empty()
+    expect(page.get_by_role('region', name='Node inspector').locator('.meaning-thread .state')).to_contain_text(re.compile('^(Labelled|Loomward’s guess|Several kinds|No label|Not looked at yet|No guess|Not known)'))
 
 
 def live_learning_isolated(browser, exe: Path) -> None:
