@@ -334,7 +334,7 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn plan_from_scan_reports_unobservable_volume_space_off_windows() {
+    fn plan_from_scan_reports_unobservable_volume_off_windows() {
         let t = tempfile::tempdir().unwrap();
         let spec = t.path().join("spec.json");
         let root = t.path().join("data");
@@ -350,7 +350,12 @@ mod tests {
         .unwrap();
         let err =
             execute(&["plan-from-scan".into(), spec.to_string_lossy().to_string()]).unwrap_err();
-        assert!(err.contains("volume `hdd`: space unavailable"), "{err}");
+        // The volume identity check now runs before space is read (#1249 review), and neither
+        // is observable off Windows: the run stops there, naming the volume.
+        assert!(
+            err.contains("volume `hdd`: identity unavailable: volume identity is unavailable on this platform"),
+            "{err}"
+        );
         assert!(execute(&["plan-from-scan".into()])
             .unwrap_err()
             .contains("plan-from-scan SPEC.json"));
