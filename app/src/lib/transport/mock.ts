@@ -490,7 +490,8 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     const list = drives!(p) as import('../contracts.gen').VolumeList;
     return opts.drivesAway?.() ? { ...list, volumes: list.volumes.map((v) => ({ ...v, online: false })) } : list;
   };
-  handlers['gone.answer'] = (p) => (opts.drivesAway?.() ? fail('device_offline', 'the granted root is offline') : gone!(p));
+  // Windows takes its time to give up on a drive that went.
+  handlers['gone.answer'] = async (p) => (opts.drivesAway?.() ? (await new Promise((r) => setTimeout(r, 1500)), fail('device_offline', 'the granted root is offline')) : gone!(p));
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
     (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,

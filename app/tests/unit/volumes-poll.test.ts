@@ -34,6 +34,15 @@ describe('a drive that is unplugged is noticed', () => {
     await older;
     expect(volumes.items![0]!.online).toBe(false);
   });
+  it('a read that takes longer than the time between two polls still counts', async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    session.client = client(() => new Promise((r) => { answers.push(r); }));
+    const older = volumes.poll();
+    void volumes.poll();
+    answers[0]!({ result: { volumes: [volume(false)] } });
+    await older;
+    expect(volumes.items![0]!.online).toBe(false);
+  });
   it('a newer list wins, and a hidden window asks for nothing', async () => {
     let answer!: (v: unknown) => void;
     session.client = client(() => new Promise((r) => { answer = r; }));

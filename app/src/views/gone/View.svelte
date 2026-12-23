@@ -190,9 +190,9 @@
   $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
   $effect(() => { if (compare.settled) untrack(() => void ask()); });
   $effect(() => { void report; web = null; webAsking = false; webProblem = ''; });
-  // A drive came or went: the last answer looked at files that may not be there now.
+  // A drive came or went: the last answer looked at files that may not be there now, so it does not stay up meanwhile.
   let wasAway: string | null = null;
-  $effect(() => { const key = awayKey; if (wasAway !== null && wasAway !== key) untrack(() => void ask()); wasAway = key; });
+  $effect(() => { const key = awayKey; if (wasAway !== null && wasAway !== key) untrack(() => { report = null; answered = []; void ask(); }); wasAway = key; });
   $effect(() => {
     const timer = setInterval(() => void volumes.poll(), 5000);
     return () => clearInterval(timer);
