@@ -19,10 +19,12 @@ use std::{
 
 /// Catalogue rows read at once, and the most that is compared under one admission.
 const ROWS: usize = 2_000;
+/// Groups and bytes given to the engine in one call. It reads the small ones in the order of their files on the
+/// disk, so more at once is less seeking, and a pause loses more; it holds their bytes in memory, hence the bound.
 const TASKS: usize = 200;
 const TASK_BYTES: u64 = 64 << 20;
 /// How often settled groups are written, between calls to the engine: a pause keeps what a call answered for,
-/// and loses the groups in hand and any read beside them that come after the first of those.
+/// and loses the call in hand, except its first groups that were already all read.
 const WRITE_EVERY: Duration = Duration::from_secs(2);
 /// Files written at once: the writer takes 32 MiB a command, about 131,000 files.
 const WRITE_FILES: usize = 20_000;
