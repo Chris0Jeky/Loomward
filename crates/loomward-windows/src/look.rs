@@ -78,7 +78,11 @@ pub fn look_again(
                     Err(_) => break,
                 }
             }
-            let found = (open.len() == folder.path.len() + 1).then(|| {
+            let there = open.len() == folder.path.len() + 1;
+            if !there && Instant::now() >= until {
+                break; // looking for its name took the time that was left: not looked at, rather than gone
+            }
+            let found = there.then(|| {
                 look(
                     &source,
                     &open.last().expect("the root stays").1,
