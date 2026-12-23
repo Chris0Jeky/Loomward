@@ -2390,6 +2390,14 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_visible(timeout=5000)
     expect(page.locator('main .say h2')).to_have_text('Reading your folder.')
     ok(len(engine.scan_calls) == 1, 'the first folder leads to what it is for, and reading starts once')
+    expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_focused()
+
+    # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
+    engine.roots[0]['grant_state'] = 'identity_changed'
+    page.evaluate("location.hash = '#/today'")
+    page.reload()
+    expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
+    expect(page.locator('main')).to_contain_text('now looks like a different folder')
 
     # no picker: the button is gone and the page says where folders are added
     engine.grant_picker = False

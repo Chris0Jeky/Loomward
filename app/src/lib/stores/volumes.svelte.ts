@@ -22,8 +22,9 @@ class Volumes {
 
   /** Reads the drives again behind what is on screen: nothing announces a drive that was unplugged. */
   async poll(): Promise<void> {
-    const c = session.client, mine = this.ticket;
+    const c = session.client;
     if (!c || !this.items || document.hidden) return;
+    const mine = ++this.ticket; // the read before it may be from before the drive went
     try {
       const { result } = await c.call('volumes.list', {});
       if (mine === this.ticket) this.items = result.volumes;

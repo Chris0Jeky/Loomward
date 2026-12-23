@@ -568,11 +568,18 @@ fn concurrent_disclosure_is_declined() {
 fn folder_grant_distinguishes_literal_escapes_from_hidden_characters() {
     use loomward_desktop::dialogs::grant_text;
     let literal = grant_text(Path::new(r"C:\synthetic\x\u{202E}y"));
-    assert!(literal.contains(r"C:\\synthetic\\x\\u{202E}y"), "{literal}");
-    assert_ne!(
-        grant_text(Path::new(r"x\u{202E}y")),
-        grant_text(Path::new("x\u{202E}y"))
-    );
+    // Doubled only where a reader could take it for an escape; elsewhere a path reads as a path.
+    assert!(literal.contains(r"C:\synthetic\x\\u{202E}y"), "{literal}");
+    for (literal, hidden) in [
+        (r"x\u{202E}y", "x\u{202E}y"),
+        (r"C:\u{202E}b", "C:\\\u{202E}b"),
+        (r"\\u{202E}b", "\\\u{202E}b"),
+    ] {
+        assert_ne!(
+            grant_text(Path::new(literal)),
+            grant_text(Path::new(hidden))
+        );
+    }
 }
 
 #[test]

@@ -24,6 +24,16 @@ describe('a drive that is unplugged is noticed', () => {
     expect(volumes.items![0]!.online).toBe(false);
     expect(volumes.error).toBe('');
   });
+  it('an older poll that comes last does not bring the drive back', async () => {
+    const answers: ((v: unknown) => void)[] = [];
+    session.client = client(() => new Promise((r) => { answers.push(r); }));
+    const older = volumes.poll(), newer = volumes.poll();
+    answers[1]!({ result: { volumes: [volume(false)] } });
+    await newer;
+    answers[0]!({ result: { volumes: [volume(true)] } });
+    await older;
+    expect(volumes.items![0]!.online).toBe(false);
+  });
   it('a newer list wins, and a hidden window asks for nothing', async () => {
     let answer!: (v: unknown) => void;
     session.client = client(() => new Promise((r) => { answer = r; }));

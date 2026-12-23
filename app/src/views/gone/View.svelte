@@ -18,6 +18,7 @@
   import Stage from './Stage.svelte';
   import Welcome from './Welcome.svelte';
 
+  const UNREACHED = 'Its drive is not connected, or the folder was moved or renamed. When it is back, this page looks again by itself.';
   const FIRST = 8; // of the lost folders; the rest on request
   const compare = new Compare();
   let roots = $state<Root[] | null>(null);
@@ -53,14 +54,16 @@
     const v = verdict(report);
     return all && disk ? { ...v, notes: [...v.notes.slice(0, 1), ...driveNotes(disk, plan, report), ...v.notes.slice(1)] } : v;
   });
-  /** Granted folders whose drive is not there now. */
+  /** Granted folders that cannot be reached now: the drive went, or the folder did. */
   const away = $derived(usable.filter((r) => volumes.items?.some((v) => v.volume_id === r.volume_id && !v.online)));
   const awayKey = $derived(away.map((r) => r.root_id).join('\n'));
   const reading = $derived(inScope.map((r) => scans.view(r.root_id, 0)).find((v) => v?.active) ?? null);
   const readSoFar = $derived(inScope.reduce((n, r) => n + (scans.book[r.root_id]?.progress?.indexed_files ?? 0), 0));
   const rest = $derived(atRest(compare.status, plan?.tiles ?? [], own));
   const unfinished = $derived(compare.active || !!compare.status?.waiting.files);
-  const first = $derived(unfinished && !reading && !out.length); // comparing comes before pulling out
+  const stuck = $derived(inScope.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
+  const comparable = $derived(compare.active || !reading); // a comparison that runs can always be paused
+  const first = $derived(unfinished && comparable && !out.length); // comparing comes before pulling out
   const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
   const run = $derived(compare.job?.compare_progress ?? null);
   const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
@@ -123,7 +126,12 @@
       if (!stands()) return;
       report = null; answered = [];
       const code = e instanceof LoomwardError ? e.code : '';
-      if (code === 'device_offline') { problem = ''; void volumes.poll(); return; } // `away` says which drive
+      if (code === 'device_offline') {
+        problem = '';
+        await volumes.poll();
+        if (stands() && !away.length) problem = `A folder cannot be reached. ${UNREACHED}`; // else the line above says which
+        return;
+      }
       problem = code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
     } finally { if (stop === mine) asking = false; }
   }
@@ -162,7 +170,8 @@
   $effect(() => {
     const c = session.client, tiles = plan?.tiles;
     void compare.settled;
-    if (!c || !tiles || out.length || compare.active || !compare.status || awayKey) return;
+    if (!c || !tiles || out.length || compare.active || !compare.status || inScope.some((r) => away.includes(r))) return;
+    void awayKey;
     const end = new AbortController();
     void (async () => {
       await Promise.resolve();
@@ -216,7 +225,8 @@
         {:else}There is no answer for {@render named()}.{/if}
       </h2>
       <p class="sr-only" role="status">{spoken}</p>
-      {#if away.length}<p class="bad" role="status">{#each away as r, i (r.root_id)}{i ? ', ' : ''}<VisibleName name={r.display_path.text} />{/each} cannot be reached: its drive is not connected. Connect it, and this page looks again by itself.</p>{/if}
+      <div role="status">{#if away.length}<p class="bad">{#each away as r, i (r.root_id)}{i ? ', ' : ''}<VisibleName name={r.display_path.text} />{/each} cannot be reached. {UNREACHED}</p>{/if}</div>
+      {#if stuck}<p class="bad" role="alert">Reading did not start. {stuck}</p>{/if}
       {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
       {#if said}
         <ul class="notes" class:old={asking}>{#each said.notes as n (n)}<li>{n}</li>{/each}</ul>
@@ -228,7 +238,7 @@
         <button class="btn" class:primary={!first} type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
         <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
       </div>
-      {#if unfinished && !reading && !first}{@render comparison()}{/if}
+      {#if unfinished && comparable && !first}{@render comparison()}{/if}
   </div>
 
   {#if usable.length}
@@ -260,7 +270,7 @@
         </details>
       {/if}
 
-      {#if !unfinished && !reading}{@render comparison()}{/if}
+      {#if !unfinished && comparable}{@render comparison()}{/if}
 
       {#if lost.length && report}
         <section aria-labelledby="gone-lost">
@@ -307,7 +317,7 @@
   em.safe { color: var(--accent); }
   em.unknown { text-decoration: underline dotted 1px; text-underline-offset: 0.14em; }
   h3 { margin: 0 0 var(--sp-2); font-size: 1rem; }
-  .say > p { margin: var(--sp-3) 0 0; }
+  .say > p, .say > div > p { margin: var(--sp-3) 0 0; }
   .compared { margin-top: var(--sp-5); }
   .more .compared { margin: 0; }
   .compared p { margin: 0 0 var(--sp-2); }

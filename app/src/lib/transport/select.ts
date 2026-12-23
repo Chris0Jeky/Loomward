@@ -44,7 +44,7 @@ export function chooseTransport(env: Env, dev = import.meta.env.DEV): Choice {
 }
 
 export async function buildTransport(c: Exclude<Choice, { mode: 'none' }>): Promise<Transport> {
-  if (c.mode === 'mock') return createMockTransport({ noFolders: c.noFolders });
+  if (c.mode === 'mock') return createMockTransport({ noFolders: c.noFolders, drivesAway: () => new URLSearchParams(location.search).get('drives') === 'away' });
   if (c.mode === 'http') return createHttpTransport({ base: c.base, token: c.token });
   return (await import('./tauri')).createTauriTransport();
 }

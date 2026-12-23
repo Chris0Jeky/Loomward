@@ -106,6 +106,21 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
     page.context.close()
 
+    # the drive goes while the page is open: the page says so and answers nothing; when it is back, it answers by itself
+    page = new_page(1280, 860, reduced_motion='reduce')
+    drives = "(s) => history.replaceState(null, '', location.pathname + '?transport=mock' + s + location.hash)"
+    page.locator('.stage button').first.click()
+    expect(page.locator('.say em')).to_be_visible()
+    page.evaluate(drives, '&drives=away')
+    away = page.get_by_text('cannot be reached. Its drive is not connected')
+    expect(away).to_be_visible(timeout=8000)
+    expect(page.locator('.say h2')).to_contain_text('There is no answer for ')
+    page.evaluate(drives, '')
+    expect(away).to_have_count(0, timeout=8000)
+    expect(page.locator('.say em')).to_be_visible()
+    check(True, 'gone: an answer from before the drive went does not stay, and comes again with the drive')
+    page.context.close()
+
     # with motion the threads travel and then everything rests
     page = new_page(1280, 860)
     page.get_by_role('button', name='Lose all of it').click()

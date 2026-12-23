@@ -2,7 +2,8 @@
 ;
 ; A first install asks nothing: it installs for this user, makes both shortcuts and starts Loomward. The pages it
 ; skips only repeated those defaults, and the licence (LICENSE.txt beside the program) asks nobody to accept it in
-; order to run the program. Over an earlier install the template's own choices stay. `/D=folder` still picks
+; order to run the program. Over an earlier install the template still asks what to do with it and where to
+; install; only the welcome and licence pages are gone there too. `/D=folder` still picks
 ; another folder; silent and updater runs (`/S`, `/P`) are unchanged.
 
 Var LoomwardFirst
