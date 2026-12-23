@@ -635,6 +635,7 @@
 {/if}
 
 <style>
+  .simbanner a { display: inline-block; min-height: 24px; line-height: 24px; }
   .simbanner { border: 1px dashed var(--permission); border-radius: var(--radius); padding: 8px 12px; background: var(--surface); }
   .simlabel { display: inline-block; font-family: var(--font-mono); font-size: 0.85rem; border: 1px solid var(--permission); border-radius: 999px; padding: 2px 12px; margin: 0 0 12px; }
   .bad { color: var(--danger); }

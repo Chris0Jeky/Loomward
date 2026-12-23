@@ -211,6 +211,7 @@
 {/if}
 
 <style>
+  .two a, .empty a { display: inline-block; min-height: 24px; line-height: 24px; }
   h1 { margin: 0 0 2px; font-size: 1.15rem; }
   .say { margin: 0 0 var(--sp-4); font-size: clamp(1.8rem, 1.2rem + 2vw, 3rem); line-height: 1.1; letter-spacing: -0.02em; text-wrap: balance; }
   .say em { font-style: normal; color: var(--accent); }
