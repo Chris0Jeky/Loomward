@@ -2,6 +2,7 @@
 import { entryBytes, parseBytes, formatBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
 import { escapedName } from '../../lib/format/names';
+import { driveSpeed, MEANING, READ } from '../../lib/format/marks';
 import { session } from '../../lib/stores/session.svelte';
 import type { Anchor, Basis, TreeSlice } from '../../lib/contracts.gen';
 import type { NodeInfo, Palette, SliceLike, SliceNodeLike } from '../../../viz/types.js';
@@ -34,7 +35,7 @@ export const canvasLabel = (name: string) => escapedName(name);
 /** Byte label for a lossy layout number (exact strings are shown wherever the slice has them). */
 export const formatApprox = (n: number) => formatBytes(String(Math.max(0, Math.round(n))));
 
-const KIND: Record<string, string> = { dir: 'folder', file: 'file', root: 'root folder', volume: 'volume', atlas: 'all roots', other: 'folded items' };
+const KIND: Record<string, string> = { dir: 'folder', file: 'file', root: 'scanned folder', volume: 'drive', atlas: 'all folders', other: 'smaller items' };
 export const kindLabel = (kind: string): string => KIND[kind] ?? kind;
 
 /** Coverage states in which a size of 0 means "nothing was measured here", not "empty". */
@@ -52,12 +53,12 @@ export function sizeUnknown(n: Pick<SliceNodeLike, 'size_bytes' | 'coverage' | '
 }
 export const isDenied = (n: Pick<SliceNodeLike, 'coverage' | 'threads'>): boolean => n.coverage === 'denied' || n.threads.permission.state === 'denied';
 
-/** What the three threads say about a node, in words: residency, meaning, and any permission other than plain granted or denied. */
+/** What the three marks say about a node, in words: where it is, what it is, and anything short of plainly read (denied is said with the size). */
 export function threadNotes(n: Pick<SliceNodeLike, 'threads'>): string[] {
   const t = n.threads;
-  const out = [t.residency.tier === null ? 'residency unknown' : `tier ${t.residency.tier}`];
-  if (t.meaning.state !== 'none') out.push(`meaning ${t.meaning.state}${t.meaning.label ? ` ${canvasLabel(t.meaning.label)}` : ''}`);
-  if (t.permission.state !== 'granted' && t.permission.state !== 'denied') out.push(`permission ${t.permission.state}`);
+  const out = [t.residency.tier === null ? 'drive speed not known' : `${driveSpeed(t.residency.tier)} (tier ${t.residency.tier})`];
+  if (t.meaning.state !== 'none') out.push(`${MEANING[t.meaning.state].toLowerCase().replace('loomward', 'Loomward')}${t.meaning.label ? `: ${canvasLabel(t.meaning.label)}` : ''}`);
+  if (t.permission.state !== 'granted' && t.permission.state !== 'denied') out.push(READ[t.permission.state]?.toLowerCase() ?? t.permission.state);
   return out;
 }
 
@@ -80,7 +81,7 @@ export function deniedBelow(slice: SliceLike | null | undefined): Map<string, nu
   });
   return out;
 }
-export const deniedBelowText = (count: number): string => `at least ${formatCount(count)} access denied below`;
+export const deniedBelowText = (count: number): string => `at least ${formatCount(count)} inside could not be read`;
 
 /**
  * What a keyboard cursor or an Inspect press says about a region (denied and unknown parts included).
@@ -90,14 +91,14 @@ export const deniedBelowText = (count: number): string => `at least ${formatCoun
  */
 export function describeSize(n: NodeInfo, below?: Map<string, number>): string {
   const src = n.src;
-  if (!src) return `${formatApprox(n.size)} · ${n.synthetic === 'fold' ? (n.folded === null ? 'some items folded, count unknown' : `${n.folded} items folded`) : 'not in this slice'}`;
+  if (!src) return `${formatApprox(n.size)} · ${n.synthetic === 'fold' ? (n.folded === null ? 'smaller items, how many is not known' : `${n.folded} smaller items`) : 'not shown here'}`;
   const z = n.zero.filter((x) => x.coverage === 'denied').length;
   const inside = below?.get(n.id) ?? 0;
   const denied = isDenied(src);
   // the basis is not known here, so files of unknown allocation always count
-  const size = sizeUnknown(src, true) ? `size unknown${denied ? ', access denied' : ''}` : entryBytes(src, src.size_bytes);
-  const deniedText = below ? (inside ? ` · ${deniedBelowText(inside)}` : '') : z ? ` · ${z} access denied` : '';
-  return `${size}${deniedText}${src.size_unknown_files ? ` · ${src.size_unknown_files} alloc unknown` : ''}`;
+  const size = sizeUnknown(src, true) ? `size not known${denied ? ', could not be read' : ''}` : entryBytes(src, src.size_bytes);
+  const deniedText = below ? (inside ? ` · ${deniedBelowText(inside)}` : '') : z ? ` · ${z} could not be read` : '';
+  return `${size}${deniedText}${src.size_unknown_files ? ` · size on disk not known for ${src.size_unknown_files}` : ''}`;
 }
 /** Name, kind, size and the thread states; "Enter opens it" when it can be opened. */
 export const describeNode = (n: NodeInfo, below?: Map<string, number>): string => {
@@ -110,7 +111,7 @@ export const describeNode = (n: NodeInfo, below?: Map<string, number>): string =
  * Names from the start of the trail to `node`, read from the current slice rather than from renderer
  * state (which can lag a slice behind, e.g. a node selected before it was drilled into): the node is
  * found in `slice.nodes` by id and parent indices lead up to the anchor at index 0, whose name is the
- * last crumb already ("All roots"), so it is not repeated. A synthetic cell (a fold or the loose
+ * last crumb already ("All folders"), so it is not repeated. A synthetic cell (a fold or the loose
  * remainder) is not in the slice: it is named after the real node it sits in. Parents precede
  * children, so the walk only moves to a smaller index; a malformed slice (a parent at or after its
  * child, a second root) ends the walk instead of looping.
@@ -141,8 +142,16 @@ export interface SliceKey { anchor: string; basis: string; provisional: boolean;
 export function announceSlice(prev: SliceKey | null, s: SliceLike, name: string): { key: SliceKey; text: string | null } {
   const key: SliceKey = { anchor: s.anchor_node_id, basis: s.basis, provisional: s.aggregate_state === 'provisional_live', truncated: s.truncated };
   const same = prev !== null && prev.anchor === key.anchor && prev.basis === key.basis && prev.provisional === key.provisional && prev.truncated === key.truncated;
-  const text = same ? null : `Showing ${canvasLabel(name)}: ${formatCount(s.nodes.length)} nodes${key.truncated ? ', more exist than this slice holds' : ''}${key.provisional ? ', provisional sums from a running scan' : ''}.`;
+  const text = same ? null : `Showing ${canvasLabel(name)}: ${formatCount(s.nodes.length)} files and folders${key.truncated ? ', and there are more' : ''}${key.provisional ? ', still scanning, so sizes may change' : ''}.`;
   return { key, text };
+}
+
+/** What each drive is called, by volume id: filled from every slice that lists drives. */
+export const driveNames = $state<Record<string, string>>({});
+
+/** A drive without a name of its own carries the name of the folder scanned on it: say which of the two is meant, as Today does. */
+export function nameDrives<T extends SliceNodeLike>(nodes: T[]): T[] {
+  return nodes.map((n, i) => n.kind === 'volume' && nodes.some((c) => c.parent === i && c.kind === 'root' && c.name === n.name) ? { ...n, name: `The drive with ${n.name}` } : n);
 }
 
 export interface Crumb { id: string; name: string; anchor: Anchor }
@@ -180,6 +189,8 @@ export class SliceNav {
       });
       if (mine !== this.ticket) return false;
       validateSlice(result, this.opts.maxNodes);
+      result.nodes = nameDrives(result.nodes);
+      for (const n of result.nodes) if (n.kind === 'volume' && n.threads.residency.volume_id) driveNames[n.threads.residency.volume_id] = n.name;
       this.trail = trail;
       this.basis = basis;
       this.slice = result;
@@ -197,7 +208,7 @@ export class SliceNav {
 
   /** Retry the current view; with no trail yet (the first load failed) that is the start. */
   load(): Promise<boolean> { return this.trail.length ? this.go(this.trail) : this.start(); }
-  start(): Promise<boolean> { return this.go([{ id: 'atlas', name: 'All roots', anchor: { kind: 'atlas' } }]); }
+  start(): Promise<boolean> { return this.go([{ id: 'atlas', name: 'All folders', anchor: { kind: 'atlas' } }]); }
   drill(id: string, name: string): Promise<boolean> {
     if (this.here?.id === id) return Promise.resolve(true);
     return this.go([...this.trail, { id, name, anchor: { kind: 'node', node_id: id } }]);

@@ -115,6 +115,13 @@ table.tbl { width: 100%; border-collapse: collapse; }
 .tag.unk { color: var(--muted); border-color: var(--unknown); border-style: dotted; font-style: italic; }
 
 .unknown { color: var(--muted); font-style: italic; }
+
+/* The three marks a box on the map can carry, drawn as the map draws them: coloured threads across for what it is,
+   metal stripes down for where it is, a dashed edge for what was not read. */
+.sign { display: inline-block; flex: none; width: 22px; height: 14px; }
+.sign.meaning { background: repeating-linear-gradient(0deg, var(--meaning) 0 3px, transparent 3px 5px); }
+.sign.residency { background: repeating-linear-gradient(90deg, var(--residency) 0 3px, transparent 3px 5px); }
+.sign.permission { border: 2px dashed var(--permission); }
 .small { font-size: var(--fs-sm); }
 .bad { color: var(--danger); }
 .warn { color: var(--warn); }

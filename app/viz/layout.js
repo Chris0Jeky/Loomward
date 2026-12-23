@@ -80,7 +80,7 @@ export function buildTree(slice, label = (n) => n) {
     const listed = v.children.reduce((s, c) => s + c.size, 0);
     const rest = v.size - listed;
     if (rest > v.size * REMAINDER_MIN_SHARE) {
-      v.children.push({ id: `${v.id}#rest`, name: 'Not in this slice', label: 'Not in this slice', size: rest, src: null, parent: v, children: [], zero: [], synthetic: 'remainder', folded: 0 });
+      v.children.push({ id: `${v.id}#rest`, name: 'Not shown here', label: 'Not shown here', size: rest, src: null, parent: v, children: [], zero: [], synthetic: 'remainder', folded: 0 });
     }
     v.children.sort((a, b) => b.size - a.size || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   }

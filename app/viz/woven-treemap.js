@@ -184,16 +184,16 @@ export function createWovenTreemap(canvas, options) {
       // labels
       const size = fmt(v.size);
       if (folded) {
-        const name = v.synthetic === 'fold' ? v.label : v.folded === null ? 'Some smaller (count unknown)' : `${v.folded.toLocaleString('en-GB')} folded`;
+        const name = v.synthetic === 'fold' ? v.label : v.folded === null ? 'Some smaller' : `${v.folded.toLocaleString('en-GB')} smaller`;
         if (w > 70 && h > 22) labels.push({ cell: c, x, y, w, h, kind: 'fold', name, size, note: '', text: null, sizeText: null });
       } else if (v.synthetic === 'remainder') {
         if (w > 70 && h > 26) labels.push({ cell: c, x, y, w, h, kind: 'rest', name: v.label, size, note: '', text: null, sizeText: null });
       } else if (!c.leaf && c.header) {
         const z = zeroCounts(v);
         const parts = [];
-        if (z.denied) parts.push(`${z.denied} access denied`);
-        if (z.unmeasured) parts.push(`${z.unmeasured} unmeasured`);
-        if (basis === 'allocated' && src && src.size_unknown_files > 0) parts.push(`${src.size_unknown_files} alloc unknown`);
+        if (z.denied) parts.push(`${z.denied} could not be read`);
+        if (z.unmeasured) parts.push(`${z.unmeasured} not measured`);
+        if (basis === 'allocated' && src && src.size_unknown_files > 0) parts.push(`${src.size_unknown_files} not known`);
         labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 ? 'head0' : 'head', name: v.label, size, note: parts.join(' · '), text: null, sizeText: null });
       } else if (c.leaf && w > 54 && h > 26) {
         labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 && w > 190 && h > 110 ? 'display' : 'leaf', name: v.label, size, note: '', text: null, sizeText: null });
@@ -312,7 +312,7 @@ export function createWovenTreemap(canvas, options) {
     if (view.provisional) {
       // a dashed brass frame plus words: live sums must never pass for committed ones
       ctx.save(); ctx.strokeStyle = palette.permission; ctx.lineWidth = 1.5; ctx.setLineDash([6, 5]); ctx.strokeRect(1, 1, W - 2, H - 2); ctx.restore();
-      const text = 'Provisional: sums from a running scan';
+      const text = 'Still scanning: sizes may change';
       ctx.font = palette.fontSmall;
       const tw = ctx.measureText(text).width;
       ctx.fillStyle = palette.scrim; ctx.fillRect(W - tw - 22, H - 24, tw + 16, 18);

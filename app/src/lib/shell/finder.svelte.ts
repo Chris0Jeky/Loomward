@@ -23,7 +23,7 @@ export function match(typed: string, view: Findable): Hit | null {
   const words = typed.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return null;
   const title = view.title.toLowerCase();
-  const hint = view.hint.toLowerCase();
+  const hint = `${view.hint} ${view.name}`.toLowerCase(); // the address too: a page that was renamed is still found by its old name
   const hit: Hit = { score: 0, marks: [] };
   for (const w of words) {
     const at = find(title, w);

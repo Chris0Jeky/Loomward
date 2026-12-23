@@ -18,6 +18,8 @@ export class Meaning {
   items = $state<Record<string, MeaningThread>>({});
   message = $state('');
   busy = $state(false);
+  /** No model has been trained: the way out is a label, not a wait. */
+  untaught = $state(false);
   /** A load attempt has finished (reply, failure or budget): a missing node is then unknown, not unasked. */
   loaded = $state(false);
   private abort: AbortController | null = null;
@@ -59,12 +61,13 @@ export class Meaning {
       const { result } = await client.call('threads.meaning', { node_ids: visible.slice(0, 1000) }, { signal: ctl.signal });
       if (ctl.signal.aborted) return;
       this.items = Object.fromEntries(result.items.map(i => [i.node_id, i.meaning]));
-      this.message = result.budget_hit || visible.length > 1000 ? 'Meaning work budget reached; unreturned nodes remain unknown.'
-        : result.model_id === null ? 'No fitted model yet. The cloth has no meaning weft.' : '';
+      this.untaught = result.model_id === null;
+      this.message = result.budget_hit || visible.length > 1000 ? 'Too many boxes to look at in one go: the rest stay not known. Open a folder to see its own.'
+        : result.model_id === null ? 'Loomward has not learned to guess yet, so only what you labelled has a colour.' : '';
     } catch (e) {
       if (!ctl.signal.aborted) {
         this.items = {};
-        this.message = e instanceof Error ? e.message : 'Meaning unavailable.';
+        this.message = e instanceof Error ? e.message : 'What things are could not be read.';
       }
     } finally {
       if (!ctl.signal.aborted) { this.busy = false; this.loaded = true; }
