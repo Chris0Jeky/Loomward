@@ -122,7 +122,7 @@
   }
 
   onMount(() => () => { ticket++; });
-  $effect(() => { void session.connectionEpoch; void scans.settled; void (volumes.items === null); untrack(() => { if (volumes.items || volumes.error) void load(); }); });
+  $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
   let asked = route.search;
   $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open
   $effect(() => session.listen((e) => { if (e.event === 'roots.changed') void load(); }));
