@@ -108,3 +108,51 @@ pub struct GoneReport {
     pub kept_folders: Count,
     pub looked_at: Timestamp,
 }
+
+/// `gone.web_notes`: which of the files found nowhere else Windows noted a web address for when they were saved.
+/// Read from the stream `:Zone.Identifier` a browser writes. A note says where a file came from, never that it can
+/// be fetched again or that it is unchanged since.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebNotesRequest {
+    /// Folders, as for `gone.answer`.
+    pub node_ids: UniqueVec<NodeId, 1, 64>,
+}
+
+/// One web host named by notes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebNotesSite {
+    /// Host only, lowercase: no scheme, user, port or path.
+    pub host: BoundedStr<1, 253>,
+    pub files: Count,
+    pub bytes: Bytes,
+}
+
+/// A folder holding files with a note.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebNotesFolder {
+    /// One of the folders `gone.answer` lists in `lost`.
+    pub node_id: NodeId,
+    /// Files in it with a note.
+    pub files: Count,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebNotesReport {
+    /// Files whose stream was read, or found to be absent, just now.
+    pub looked: CompareTally,
+    /// Of those, the files with an http or https address.
+    pub noted: CompareTally,
+    /// Hosts, most files first, then by name.
+    pub sites: BoundedVec<WebNotesSite, 0, 20>,
+    /// Hosts beyond `sites`.
+    pub more_sites: Count,
+    /// The folders of `gone.answer`'s `lost`, in its order, that hold noted files.
+    pub folders: BoundedVec<WebNotesFolder, 0, 200>,
+    /// Files not looked at: changed since the scan, unreadable, a placeholder, or beyond the time or the number.
+    pub not_looked: CompareTally,
+    pub looked_at: Timestamp,
+}
