@@ -128,7 +128,7 @@ it('a store covers a node while a request is in flight or once it answered for i
 it('after any failure the inspector can fetch for itself', async () => {
   const failing = new Meaning();
   await failing.load({ call: () => Promise.reject(new Error('boom')) } as unknown as Client, ['nd_a']);
-  expect(failing.message).toBe('boom');
+  expect(failing.message).toBe('Could not find out what things are: boom.');
   expect(failing.covers('nd_a')).toBe(false);
   const other = new Meaning();
   await other.load({ call: () => Promise.reject(new LoomwardError({ code: 'capability_unavailable', message: 'x', retryable: false, detail: null })) } as unknown as Client, ['nd_a']);

@@ -69,7 +69,7 @@ export class Meaning {
     } catch (e) {
       if (!ctl.signal.aborted) {
         this.items = {};
-        this.message = e instanceof Error ? e.message : 'What things are could not be read.';
+        this.message = `Could not find out what things are${e instanceof Error ? `: ${e.message}` : ''}.`;
       }
     } finally {
       if (!ctl.signal.aborted) { this.busy = false; this.loaded = true; }
