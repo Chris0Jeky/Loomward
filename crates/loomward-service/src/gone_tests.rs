@@ -279,4 +279,156 @@ mod native {
             ("some_lost", [0, 0, 2, 0, 0])
         );
     }
+
+    const FROM_FILES: &str =
+        "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://u:tOkEn@Files.Example.org/a.exe?k=1\r\n";
+    const FROM_NET: &str =
+        "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=http://downloads.example.net:8080/b\r\n";
+    const FROM_ORG: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.org/c\r\n";
+    const A_PAGE: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n";
+
+    fn stream(root: &Path, name: &str, text: &str) {
+        std::fs::write(root.join(format!("{name}:Zone.Identifier")), text).unwrap();
+    }
+    fn web_notes(p: &Pair, folders: &[(&str, &str)]) -> Value {
+        let ids: Vec<_> = folders
+            .iter()
+            .map(|(root, name)| node(p, root, name))
+            .collect();
+        let payload = json!({"node_ids": ids});
+        json!(ok("gone.web_notes", call(&p.svc, "gone.web_notes", payload)).0)
+    }
+    fn files(tally: &Value) -> u64 {
+        tally["files"].as_u64().unwrap()
+    }
+
+    #[test]
+    fn a_web_address_is_noted_only_for_files_that_are_only_here_and_still_what_they_were() {
+        let Some(p) = pair(|a, b| {
+            put(a, "lost/web.exe", b"downloaded");
+            put(a, "lost/page.html", b"made in a page, longer");
+            put(a, "lost/plain.txt", b"no note at all, longer still");
+            put(
+                a,
+                "lost/deep/edited.bin",
+                b"edited later, even longer than the others",
+            );
+            put(a, "same/this.txt", b"one file, two names, and a note");
+            stream(a, "same/this.txt", FROM_ORG);
+            std::fs::create_dir(a.join("names")).unwrap();
+            std::fs::hard_link(a.join("same/this.txt"), a.join("names/that.txt")).unwrap();
+            put(a, "pics/one.jpg", b"picture one");
+            put(b, "backup/1.jpg", b"picture one");
+            stream(a, "lost/web.exe", FROM_FILES);
+            stream(a, "lost/page.html", A_PAGE);
+            stream(a, "lost/deep/edited.bin", FROM_NET);
+            stream(a, "pics/one.jpg", FROM_ORG);
+        }) else {
+            return;
+        };
+        compare(&p);
+        let chosen = [
+            (p.a.as_str(), "lost"),
+            (p.a.as_str(), "same"),
+            (p.a.as_str(), "names"),
+            (p.a.as_str(), "pics"),
+        ];
+        let answer = ask(&p, &chosen);
+        // five files only here, one more name of one of them, one with a copy outside
+        assert_eq!(short(&answer), ("some_lost", [1, 0, 5, 1, 0]));
+        let notes = web_notes(&p, &chosen);
+        assert_eq!(
+            (
+                files(&notes["looked"]),
+                files(&notes["noted"]),
+                files(&notes["not_looked"])
+            ),
+            (6, 4, 0)
+        );
+        assert_eq!(notes["noted"]["bytes"], "113");
+        // The picture has a note too, and a copy outside: it is not among them.
+        let sites: Vec<(&str, u64)> = notes["sites"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["host"].as_str().unwrap(), s["files"].as_u64().unwrap()))
+            .collect();
+        assert_eq!(
+            sites,
+            [
+                ("example.org", 2),
+                ("downloads.example.net", 1),
+                ("files.example.org", 1)
+            ]
+        );
+        assert_eq!(notes["more_sites"], 0);
+        // Folders of `lost` only; the other name of the file is in none of them.
+        let lost: Vec<_> = answer["lost"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["node_id"].clone())
+            .collect();
+        let at: Vec<_> = notes["folders"].as_array().unwrap().iter().collect();
+        assert_eq!(
+            at.iter().map(|f| f["files"].as_u64().unwrap()).sum::<u64>(),
+            3
+        );
+        assert!(at.iter().all(|f| lost.contains(&f["node_id"])));
+        let shown = notes.to_string();
+        assert!(
+            !shown.contains("tOkEn") && !shown.contains("a.exe") && !shown.contains("8080"),
+            "{shown}"
+        );
+        // A file written after the scan is not looked into: it is not what it was.
+        put(&p.a_path, "lost/deep/edited.bin", b"edited after the scan");
+        let notes = web_notes(&p, &chosen);
+        assert_eq!(
+            (
+                files(&notes["looked"]),
+                files(&notes["noted"]),
+                files(&notes["not_looked"])
+            ),
+            (5, 3, 1)
+        );
+        assert_eq!(files(&notes["looked"]) + files(&notes["not_looked"]), 6);
+    }
+
+    #[test]
+    fn what_is_beyond_the_bound_is_counted_as_not_looked_and_nobody_but_the_owner_asks() {
+        let Some(p) = pair(|a, _| {
+            for (n, name) in ["one", "two", "three"].iter().enumerate() {
+                put(a, &format!("lost/{name}.exe"), &vec![b'x'; 10 + n]);
+                stream(a, &format!("lost/{name}.exe"), FROM_ORG);
+            }
+        }) else {
+            return;
+        };
+        crate::web_notes::TEST_FILES.store(2, std::sync::atomic::Ordering::Relaxed);
+        let notes = web_notes(&p, &[(&p.a, "lost")]);
+        crate::web_notes::TEST_FILES.store(0, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            (
+                files(&notes["looked"]),
+                files(&notes["noted"]),
+                files(&notes["not_looked"])
+            ),
+            (2, 2, 1)
+        );
+        let bytes = |tally: &Value| tally["bytes"].as_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(bytes(&notes["looked"]) + bytes(&notes["not_looked"]), 33);
+        let ask = json!({"node_ids": [node(&p, &p.a, "lost")]});
+        for client in ["ask:local", "mcp:reader"] {
+            let denied = p.svc.call(
+                request("gone.web_notes", ask.clone()),
+                &CallContext::client(client),
+            );
+            assert_eq!(err(denied).code, ErrorCode::PermissionDenied);
+        }
+        let file = json!({"node_ids": [node(&p, &p.a, "one.exe")]});
+        assert_eq!(
+            err(call(&p.svc, "gone.web_notes", file)).code,
+            ErrorCode::InvalidRequest
+        );
+    }
 }

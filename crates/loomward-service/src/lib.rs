@@ -54,6 +54,7 @@ mod reclaim;
 mod sink;
 #[cfg(test)]
 mod tests;
+mod web_notes;
 mod worktrees;
 
 pub use client_refs::{ClientReference, ClientReferenceIds};
@@ -623,7 +624,7 @@ fn default_deadline(c: Command) -> u64 {
         // One pass over every catalogued file.
         Command::CompareStatus => 15_000,
         // The same pass, then every file that has a copy is looked at again.
-        Command::GoneAnswer => 60_000,
+        Command::GoneAnswer | Command::GoneWebNotes => 60_000,
         Command::PlacementSimulate | Command::AskSummary => 10_000,
         // Live git under a time budget (worktrees.rs); the app asks for a minute.
         Command::WorktreesReport => 30_000,
