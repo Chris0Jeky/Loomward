@@ -13,10 +13,10 @@
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import { LoomwardError } from '../../lib/transport/client';
-  import AddFolder from '../../lib/ui/AddFolder.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import { addBytes, comparing, driveNotes, drives, MOST_CHOSEN, pieces, progress, verdict, type Pieces, type Tile } from './model';
+  import { addBytes, atRest, comparing, driveNotes, drives, MOST_CHOSEN, outlook, pieces, progress, timeLeft, verdict, type Outlook, type Pieces, type Tile } from './model';
   import Stage from './Stage.svelte';
+  import Welcome from './Welcome.svelte';
 
   const FIRST = 8; // of the lost folders; the rest on request
   const compare = new Compare();
@@ -29,6 +29,9 @@
   let asking = $state(false);
   let problem = $state('');
   let every = $state(false);
+  /** What each folder comes to by itself; null: it could not be said. */
+  let own = $state.raw<ReadonlyMap<NodeId, Outlook | null>>(new Map());
+  let now = $state(Date.now());
   /** What the owner wants to keep a copy of. A note on this page: nothing is copied. */
   let notes = $state.raw(new Map<NodeId, GoneLost>());
   let planKey = ''; // the scope and folders `plan` was made for
@@ -50,6 +53,14 @@
     const v = verdict(report);
     return all && disk ? { ...v, notes: [...v.notes.slice(0, 1), ...driveNotes(disk, plan, report), ...v.notes.slice(1)] } : v;
   });
+  /** Granted folders whose drive is not there now. */
+  const away = $derived(usable.filter((r) => volumes.items?.some((v) => v.volume_id === r.volume_id && !v.online)));
+  const awayKey = $derived(away.map((r) => r.root_id).join('\n'));
+  const reading = $derived(inScope.map((r) => scans.view(r.root_id, 0)).find((v) => v?.active) ?? null);
+  const readSoFar = $derived(inScope.reduce((n, r) => n + (scans.book[r.root_id]?.progress?.indexed_files ?? 0), 0));
+  const rest = $derived(atRest(compare.status, plan?.tiles ?? [], own));
+  const unfinished = $derived(compare.active || !!compare.status?.waiting.files);
+  const first = $derived(unfinished && !reading && !out.length); // comparing comes before pulling out
   const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
   const run = $derived(compare.job?.compare_progress ?? null);
   const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
@@ -111,7 +122,9 @@
     } catch (e) {
       if (!stands()) return;
       report = null; answered = [];
-      problem = e instanceof LoomwardError && e.code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
+      const code = e instanceof LoomwardError ? e.code : '';
+      if (code === 'device_offline') { problem = ''; void volumes.poll(); return; } // `away` says which drive
+      problem = code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
     } finally { if (stop === mine) asking = false; }
   }
   function choose(ids: NodeId[]): void {
@@ -137,46 +150,90 @@
   $effect(() => { void scopeKey; untrack(() => { if (roots && planKey !== scopeKey) { settle(); void loadPlan(); } }); });
   $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
   $effect(() => { if (compare.settled) untrack(() => void ask()); });
+  // A drive came or went: the last answer looked at files that may not be there now.
+  let wasAway: string | null = null;
+  $effect(() => { const key = awayKey; if (wasAway !== null && wasAway !== key) untrack(() => void ask()); wasAway = key; });
+  $effect(() => {
+    const timer = setInterval(() => void volumes.poll(), 5000);
+    return () => clearInterval(timer);
+  });
+  // While nothing is out, every folder in the picture is asked about by itself, one after another. A press goes first.
+  $effect(() => { void plan; void compare.settled; void awayKey; own = new Map(); });
+  $effect(() => {
+    const c = session.client, tiles = plan?.tiles;
+    void compare.settled;
+    if (!c || !tiles || out.length || compare.active || !compare.status || awayKey) return;
+    const end = new AbortController();
+    void (async () => {
+      await Promise.resolve();
+      for (const { id } of tiles) {
+        if (own.has(id)) continue;
+        let said: Outlook | null = null;
+        try { said = outlook((await c.call('gone.answer', { node_ids: [id] }, { deadlineMs: 30_000, signal: end.signal })).result); } catch { /* it stays without a word */ }
+        if (end.signal.aborted) return;
+        own = new Map(own).set(id, said);
+      }
+    })();
+    return () => end.abort();
+  });
   $effect(() => {
     if (!compare.active) return;
-    const timer = setInterval(() => void compare.refresh(), 2000);
+    const timer = setInterval(() => { now = Date.now(); void compare.refresh(); }, 2000);
     return () => clearInterval(timer);
   });
 </script>
 
+{#snippet comparison()}
+  <section class="compared" aria-labelledby="gone-compare">
+    <h3 id="gone-compare">What was compared</h3>
+    {#if compare.active}
+      <p>Comparing files of the same size, byte by byte{#if run}: {formatCount(run.files_done)} of {formatCount(run.files_total)} files, {formatBytes(run.bytes_done)} of {formatBytes(run.bytes_total)}{/if}. {timeLeft(compare.job, now)}</p>
+      <progress aria-label="Comparing" max="1" value={progress(compare.job) ?? undefined}></progress>
+      <button class="btn" type="button" disabled={compare.pending || compare.job?.state === 'cancel_requested'} onclick={() => compare.pause()}>{compare.job?.state === 'cancel_requested' ? 'Pausing' : 'Pause'}</button>
+    {:else if panel}
+      <p>{panel.line}</p>
+      {#each panel.notes as n (n)}<p class="muted">{n}</p>{/each}
+      {#if panel.start}<p><button class="btn primary" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start}</button></p><p class="muted">It reads these files on your disk and changes nothing. You can pause.</p>{/if}
+    {:else if !compare.problem}<p class="muted">Counting the files that share a size.</p>{/if}
+    {#if compare.job?.error}<p class="bad" role="alert">{compare.job.error.message}</p>{/if}
+    {#if compare.problem}<p class="bad" role="alert">{compare.problem}</p>{/if}
+  </section>
+{/snippet}
 {#snippet named()}{#if one}{what}<VisibleName name={one} />{:else}these {formatCount(out.length)} folders{/if}{/snippet}
 
+{#if roots && !usable.length}
+  <h1 class="alone">If it were gone</h1>
+  <Welcome {roots} reload={loadRoots} />
+{:else}
 <div class="gone">
   <div class="say">
     <h1>If it were gone</h1>
-    {#if roots && !usable.length}
-      <h2>Choose a folder to begin</h2>
-      <p>Loomward can say only what it has read. Add a folder, and it reads names, sizes and dates.</p>
-      <AddFolder {roots} reload={loadRoots} />
-    {:else}
       <h2>
-        {#if !out.length}Pull a folder out and see what you would lose.
+        {#if !out.length}{#if reading}Reading your folder.{:else}{rest?.head ?? 'Pull a folder out and see what you would lose.'}{/if}
         {:else if said}Without {@render named()}, {said.before}<em class={said.tone}>{said.strong}</em>.
         {:else if asking}Without {@render named()}…
         {:else}There is no answer for {@render named()}.{/if}
       </h2>
       <p class="sr-only" role="status">{spoken}</p>
+      {#if away.length}<p class="bad" role="status">{#each away as r, i (r.root_id)}{i ? ', ' : ''}<VisibleName name={r.display_path.text} />{/each} cannot be reached: its drive is not connected. Connect it, and this page looks again by itself.</p>{/if}
       {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
       {#if said}
         <ul class="notes" class:old={asking}>{#each said.notes as n (n)}<li>{n}</li>{/each}</ul>
       {:else if asking}<p class="muted">Looking at its files again.</p>
-      {:else if !out.length}<p class="muted">Press a folder in the picture. Nothing on your disk moves.</p>{/if}
+      {:else if !out.length && reading}<p role="status">Names, sizes and dates only{readSoFar ? `: ${formatCount(readSoFar)} files so far` : ''}.</p>
+      {:else if !out.length}<p>{rest?.note ?? 'Press a folder in the picture. Nothing on your disk moves.'}</p>{/if}
+      {#if first}{@render comparison()}{/if}
       <div class="row">
-        <button class="btn primary" type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
+        <button class="btn" class:primary={!first} type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
         <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
-        {#if panel?.start && !compare.active && report?.reasons.some((r) => r.reason === 'waiting')}<button class="btn" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start === 'Go on' ? 'Go on comparing' : 'Compare its files'}</button>{/if}
       </div>
-    {/if}
+      {#if unfinished && !reading && !first}{@render comparison()}{/if}
   </div>
 
   {#if usable.length}
     <div class="picture">
-      {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} />
+      {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} {own} />
+      {:else if reading}<p class="empty">The picture comes when the folder has been read.</p>
       {:else if inScope.length && inScope.every((r) => r.scan.state === 'never_scanned')}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
       {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still lose all of it.</p>
       {:else if !problem}<p class="empty" role="status">Reading the folders.</p>{/if}
@@ -202,20 +259,7 @@
         </details>
       {/if}
 
-      <section aria-labelledby="gone-compare">
-        <h3 id="gone-compare">What was compared</h3>
-        {#if compare.active}
-          <p>Comparing files of the same size, byte by byte{#if run}: {formatCount(run.files_done)} of {formatCount(run.files_total)} files, {formatBytes(run.bytes_done)} of {formatBytes(run.bytes_total)}{/if}.</p>
-          <progress aria-label="Comparing" max="1" value={progress(compare.job) ?? undefined}></progress>
-          <button class="btn" type="button" disabled={compare.pending || compare.job?.state === 'cancel_requested'} onclick={() => compare.pause()}>{compare.job?.state === 'cancel_requested' ? 'Pausing' : 'Pause'}</button>
-        {:else if panel}
-          <p>{panel.line}</p>
-          {#each panel.notes as n (n)}<p class="muted">{n}</p>{/each}
-          {#if panel.start}<p><button class="btn primary" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start}</button></p><p class="muted">It reads these files on your disk and changes nothing. You can pause.</p>{/if}
-        {:else if !compare.problem}<p class="muted">Counting the files that share a size.</p>{/if}
-        {#if compare.job?.error}<p class="bad" role="alert">{compare.job.error.message}</p>{/if}
-        {#if compare.problem}<p class="bad" role="alert">{compare.problem}</p>{/if}
-      </section>
+      {#if !unfinished && !reading}{@render comparison()}{/if}
 
       {#if lost.length && report}
         <section aria-labelledby="gone-lost">
@@ -248,6 +292,7 @@
     </div>
   {/if}
 </div>
+{/if}
 
 <style>
   .gone { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); grid-template-areas: 'say picture' 'more picture'; grid-template-rows: auto 1fr; gap: 0 clamp(16px, 2.5vw, 40px); }
@@ -261,7 +306,10 @@
   em.safe { color: var(--accent); }
   em.unknown { text-decoration: underline dotted 1px; text-underline-offset: 0.14em; }
   h3 { margin: 0 0 var(--sp-2); font-size: 1rem; }
-  .say p { margin: var(--sp-3) 0 0; }
+  .say > p { margin: var(--sp-3) 0 0; }
+  .compared { margin-top: var(--sp-5); }
+  .more .compared { margin: 0; }
+  .compared p { margin: 0 0 var(--sp-2); }
   .notes { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: grid; gap: 6px; color: var(--muted); }
   .notes.old { opacity: 0.6; }
   .row { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--sp-4) 0 0; }

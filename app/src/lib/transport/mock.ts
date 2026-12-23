@@ -5,7 +5,7 @@ import type {
 } from '../contracts.gen';
 import type { TelemetrySample } from '../contracts.gen';
 import { createCollectionMock } from './mock-collections';
-import { createScanMock } from './mock-scan';
+import { createScanMock, LAB_ROOT_IDS } from './mock-scan';
 import { createViewMock } from './mock-views';
 import { createInventoryMock } from './mock-inventory';
 import { createAlertMock } from './mock-alerts';
@@ -28,6 +28,8 @@ export interface MockOptions {
   /** Node count of the synthetic catalogue, at most 6,000. */
   count?: number;
   now?: () => Date;
+  /** Starts as a new person does: no folder is granted. */
+  noFolders?: boolean;
 }
 
 const DATASET: DatasetClass = 'synthetic';
@@ -314,6 +316,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   });
 
   const HOSTILE_ROOT_ID = 'rt_mock_9';
+  if (opts.noFolders) for (const id of [...tree.rootIndexes.map((i) => rootId(tree.nodes[i]!)), HOSTILE_ROOT_ID, ...LAB_ROOT_IDS]) views.revokedRoots.set(id, t0);
   const hostileRoot = (): Root => ({
     ...rootRow(tree.nodes[tree.rootIndexes[1]!]!), root_id: HOSTILE_ROOT_ID, display_path: { text: '[mock] reports‮txt.exe', truncated: false },
     grant_state: views.revokedRoots.has(HOSTILE_ROOT_ID) ? 'revoked' : 'active',

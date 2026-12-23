@@ -20,6 +20,16 @@ class Volumes {
     }
   }
 
+  /** Reads the drives again behind what is on screen: nothing announces a drive that was unplugged. */
+  async poll(): Promise<void> {
+    const c = session.client, mine = this.ticket;
+    if (!c || !this.items || document.hidden) return;
+    try {
+      const { result } = await c.call('volumes.list', {});
+      if (mine === this.ticket) this.items = result.volumes;
+    } catch { /* what is on screen stays; the next read says what is wrong */ }
+  }
+
   changed(items: Volume[]): void {
     this.ticket++;
     // volumes.changed rows never carry storage_path (LW-137): keep what the last volumes.list observed.

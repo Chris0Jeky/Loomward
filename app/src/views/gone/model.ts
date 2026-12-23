@@ -175,12 +175,44 @@ export function comparing(s: CompareStatus, job: Job | null): Comparing {
   return { line, notes, start: w ? (paused || done ? 'Go on' : 'Compare them') : null };
 }
 
-/** 0..1 by bytes, or by files when the bytes say nothing. Null: not started. */
+/** Finding a file on a hard disk takes about as long as reading this much of it. Without it many small files are "99%" for minutes. */
+const FINDING = 2_000_000;
+/** 0..1, by the bytes and the files together. Null: not started. */
 export function progress(job: Job | null): number | null {
   const p = job?.compare_progress;
   if (!p) return null;
-  const all = bytesToNumber(p.bytes_total) ?? 0;
-  return all > 0 ? Math.min(1, (bytesToNumber(p.bytes_done) ?? 0) / all) : p.files_total ? p.files_done / p.files_total : null;
+  const all = (bytesToNumber(p.bytes_total) ?? 0) + p.files_total * FINDING;
+  return all > 0 ? Math.min(1, ((bytesToNumber(p.bytes_done) ?? 0) + p.files_done * FINDING) / all) : null;
+}
+/** "About 4 minutes left", from the pace so far; '' until there is a pace to go by. */
+export function timeLeft(job: Job | null, now: number): string {
+  const at = progress(job), since = now - Date.parse(job?.started_at ?? '');
+  if (at === null || at < 0.02 || at >= 1 || !(since >= 5000)) return '';
+  const minutes = Math.round((since / at) * (1 - at) / 60_000);
+  return minutes < 1 ? 'Less than a minute left.' : `About ${formatCount(minutes)} ${is(minutes, 'minute', 'minutes')} left.`;
+}
+
+/** What one folder comes to by itself, for its place in the picture. */
+export interface Outlook { text: string; tone: Verdict['tone'] }
+export function outlook(r: GoneReport): Outlook {
+  const v = verdict(r);
+  if (v.tone === 'lost') return { tone: 'lost', text: `${formatCount(r.folders.reduce((a, f) => a + f.only_here.files, 0))}${v.before.includes('at least') ? ' or more' : ''} only here` };
+  return v.tone === 'safe' ? { tone: 'safe', text: 'nothing lost' } : { tone: 'unknown', text: 'not known yet' };
+}
+/** Before a folder is chosen: what is already certain, or null when nothing is. */
+export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook | null>): { head: string; note: string } | null {
+  if (!s || !tiles.length) return null;
+  if (s.waiting.files) {
+    const n = s.lone.files;
+    return n ? { head: `At least ${files(n)} ${is(n, 'exists', 'exist')} only once.`, note: `No other file Loomward has read has the same size, so ${is(n, 'it has', 'they have')} no copy there.` } : null;
+  }
+  const all = tiles.map((t) => own.get(t.id)), n = tiles.length;
+  if (n < 2 || all.some((o) => !o || o.tone === 'unknown')) return null;
+  const lose = all.filter((o) => o!.tone === 'lost').length;
+  return {
+    head: lose === n ? `Each of these ${formatCount(n)} folders holds files that are only there.` : lose ? `${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.` : 'None of these folders holds a file that is only there.',
+    note: `Each was looked at alone, among what Loomward has read. ${n - lose > 1 ? 'Two that hold the same files keep each other safe, so pull them out together to see.' : 'Press one to pull it out.'}`,
+  };
 }
 
 export const addBytes = (of: { bytes: string }[]): string => of.reduce((a, x) => a + (parseBytes(x.bytes) ?? 0n), 0n).toString();
