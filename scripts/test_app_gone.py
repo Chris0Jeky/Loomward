@@ -79,7 +79,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(page.locator('.say em')).to_have_text(re.compile(r'^\d'))
     expect(page.locator('.say h2')).to_contain_text('Without these 2 folders')
     check(page.evaluate(FLOOR) > 0, 'gone: what is only there lies on the floor, at once with reduced motion')
-    page.get_by_role('button', name='Pretend it is all gone').click()
+    page.get_by_role('button', name='Pretend everything here is gone').click()
     expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
     said = page.locator('.say em')
     expect(said).to_have_text(re.compile(r'^\d'))
@@ -148,7 +148,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
 
     # with motion the threads travel and then everything rests
     page = new_page(1280, 860)
-    page.get_by_role('button', name='Pretend it is all gone').click()
+    page.get_by_role('button', name='Pretend everything here is gone').click()
     expect(page.locator('.say em')).to_be_visible()
     page.wait_for_timeout(2500)
     check(page.evaluate(FLOOR) > 0, 'gone: with motion they come to lie on the floor too')
