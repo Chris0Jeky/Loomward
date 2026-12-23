@@ -338,7 +338,7 @@ pub(crate) use native::volume_guid;
 #[cfg(windows)]
 pub(crate) use native::{non_elevated, open_watch_root};
 #[cfg(all(windows, any(feature = "content-read", test)))]
-pub(crate) use native::{open_data_stream, open_relative_noncached};
+pub(crate) use native::{open_data_stream, open_relative_noncached, open_zone_stream};
 #[cfg(windows)]
 pub use native::{
     open_metadata_child, open_readonly_directory, running_elevated, IoCancellation, NativeDir,
