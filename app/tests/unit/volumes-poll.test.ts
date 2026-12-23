@@ -4,7 +4,7 @@ import { session } from '../../src/lib/stores/session.svelte';
 import { volumes } from '../../src/lib/stores/volumes.svelte';
 import type { Client } from '../../src/lib/transport/client';
 
-const volume = (online: boolean) => ({ volume_id: 'vo_1', online }) as Volume;
+const volume = (online: boolean) => ({ volume_id: 'vo_1', online, mount_points: [] as string[] }) as Volume;
 const client = (call: () => Promise<unknown>) => ({ call: vi.fn(call) }) as unknown as Client;
 
 describe('a drive that is unplugged is noticed', () => {
