@@ -1,3 +1,4 @@
+import { escapedName } from '../../lib/format/names';
 import type { CompareStatus, CompareTally, GoneReport, GoneUnknown, Job, NodeId, NullableBytes, Root, SliceNode, TreeSlice, Volume, WebNotesReport } from '../../lib/contracts.gen';
 import { bytesToNumber, formatBytes, parseBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
@@ -210,8 +211,18 @@ export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<
   }
   if (n < 2 || (open && !waits)) return null;
   if (open) return { head: `At least ${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.`, note: 'More is known once the files that share a size are compared.' };
+  // The good news first: somebody short of space looks for the folder that nothing would be lost without.
+  const safe = tiles.filter((t) => own.get(t.id)?.tone === 'safe').map((t) => escapedName(t.name));
+  if (lose && safe.length === 1) return {
+    head: `Without ${safe[0]}, you would lose nothing.`,
+    note: `${n === 2 ? 'The other folder holds' : `The other ${formatCount(n - 1)} folders hold`} files that are only there. Each was looked at alone, among what Loomward has read. Press one to pull it out.`,
+  };
+  if (lose && safe.length) return {
+    head: `${formatCount(safe.length)} of these ${formatCount(n)} folders hold nothing that is only there.`,
+    note: `${safe.slice(0, 3).join(', ')}${safe.length > 3 ? ` and ${formatCount(safe.length - 3)} more` : ''}. Each was looked at alone, among what Loomward has read. Two that hold the same files keep each other safe, so pull them out together to see.`,
+  };
   return {
-    head: lose === n ? `Each of these ${formatCount(n)} folders holds files that are only there.` : lose ? `${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.` : 'None of these folders holds a file that is only there.',
+    head: lose === n ? `Each of these ${formatCount(n)} folders holds files that are only there.` : 'None of these folders holds a file that is only there.',
     note: `Each was looked at alone, among what Loomward has read. ${n - lose > 1 ? 'Two that hold the same files keep each other safe, so pull them out together to see.' : 'Press one to pull it out.'}`,
   };
 }

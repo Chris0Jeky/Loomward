@@ -61,7 +61,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(panel).to_contain_text('not compared yet')
     go_on.click()
     expect(panel).to_contain_text('were compared byte by byte')
-    expect(page.locator('.say h2')).to_have_text(re.compile(r'^\d+ of these \d+ folders hold files that are only there\.$'))
+    expect(page.locator('.say h2')).to_have_text(re.compile(r'^(Without .+, you would lose nothing|\d+ of these \d+ folders hold nothing that is only there)\.$'))
     expect(page.locator('.stage small')).to_have_count(tiles.count())
     labels = page.locator('.stage small').all_inner_texts()
     after = answers(page)
@@ -79,7 +79,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(page.locator('.say em')).to_have_text(re.compile(r'^\d'))
     expect(page.locator('.say h2')).to_contain_text('Without these 2 folders')
     check(page.evaluate(FLOOR) > 0, 'gone: what is only there lies on the floor, at once with reduced motion')
-    page.get_by_role('button', name='Lose all of it').click()
+    page.get_by_role('button', name='Pretend it is all gone').click()
     expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
     said = page.locator('.say em')
     expect(said).to_have_text(re.compile(r'^\d'))
@@ -113,7 +113,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
     choice = page.get_by_label('In the picture')
     drive = choice.locator('optgroup[label="All that was read on a drive"] option').first
     choice.select_option(value=drive.get_attribute('value'))
-    page.get_by_role('button', name='Lose the whole drive').click()
+    page.get_by_role('button', name='Pretend the whole drive is gone').click()
     expect(page.locator('.say h2')).to_contain_text('Without what was read on ')
     expect(page.locator('.say .notes')).to_contain_text('what was not read is not in this answer')
     expect(page.locator('.stage button[aria-pressed="false"]')).to_have_count(0)
@@ -148,7 +148,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
 
     # with motion the threads travel and then everything rests
     page = new_page(1280, 860)
-    page.get_by_role('button', name='Lose all of it').click()
+    page.get_by_role('button', name='Pretend it is all gone').click()
     expect(page.locator('.say em')).to_be_visible()
     page.wait_for_timeout(2500)
     check(page.evaluate(FLOOR) > 0, 'gone: with motion they come to lie on the floor too')

@@ -39,8 +39,9 @@ describe('before a folder is pulled out', () => {
     expect(atRest(waits, tiles.slice(0, 1), own('lost'))).toBeNull();
     expect(atRest(status({ waiting: t(9) }), tiles, own('unknown', 'unknown', 'unknown'))).toBeNull();
     for (const some of [own('safe', 'lost'), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
-    expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('2 of these 3 folders hold files that are only there.');
-    expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '1 of these 3 folders holds files that are only there.', note: expect.stringContaining('keep each other safe') });
+    expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('Without a, you would lose nothing.');
+    expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.note).toContain('The other 2 folders hold files that are only there.');
+    expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '2 of these 3 folders hold nothing that is only there.', note: expect.stringMatching(/^a, b\. .*keep each other safe/) });
     expect(atRest(status({}), tiles.slice(0, 1), own('lost'))).toBeNull();
   });
   it('counts the files in the progress, and gives a time only when there is a pace', () => {

@@ -49,6 +49,7 @@
   const disk = $derived(disks.find((d) => d.id === scope) ?? null);
   const inScope = $derived(disk ? disk.roots : usable.filter((r) => r.root_id === scope));
   const scopeKey = $derived([scope, ...inScope.map((r) => r.root_id)].join('\n'));
+  const allOfIt = $derived(disk ? 'Pretend the whole drive is gone' : 'Pretend it is all gone'); // "Lose all of it" read as a real delete button
   const all = $derived(!!plan && plan.whole.every((t) => out.includes(t.id)));
   const chosen = $derived(new Set(out));
   const pick = $derived(plan ? [...plan.tiles, ...plan.small] : []);
@@ -268,9 +269,10 @@
       {:else if !out.length}<p>{rest?.note ?? 'Press a folder in the picture. Nothing on your disk moves.'}</p>{/if}
       {#if first}{@render comparison()}{/if}
       <div class="row">
-        <button class="btn" class:primary={!first} type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
+        <button class="btn" class:primary={!first} type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{allOfIt}</button>
         <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
       </div>
+      <p class="muted">Only pretend: nothing on your disk is touched.</p>
       {#if unfinished && comparable && !first}{@render comparison()}{/if}
   </div>
 
@@ -279,7 +281,7 @@
       {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} {own} />
       {:else if reading}<p class="empty">The picture comes when the folder has been read.</p>
       {:else if inScope.length && inScope.every((r) => r.scan.state === 'never_scanned')}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
-      {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still lose all of it.</p>
+      {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still pretend it is all gone.</p>
       {:else if !problem}<p class="empty" role="status">Reading the folders.</p>{/if}
     </div>
 
@@ -299,7 +301,7 @@
         <details><summary>{plan.small.length ? 'Smaller folders, and files beside them' : 'Files beside these folders'}</summary>
           {#if plan.small.length}<div class="row">{#each plan.small as t (t.id)}<button class="btn" type="button" aria-pressed={all || chosen.has(t.id)} onclick={() => press(t)}><VisibleName name={t.name} /></button>{/each}</div>{/if}
           {#if plan.more}<p class="muted">{formatCount(plan.more)} more folders are not listed here.</p>{/if}
-          {#if plan.loose}<p class="muted">{formatCount(plan.loose)} {plan.loose === 1 ? 'file is' : 'files are'} in none of the folders shown. “{disk ? 'Lose the whole drive' : 'Lose all of it'}” counts {plan.loose === 1 ? 'it' : 'them'} too.</p>{/if}
+          {#if plan.loose}<p class="muted">{formatCount(plan.loose)} {plan.loose === 1 ? 'file is' : 'files are'} in none of the folders shown. “{allOfIt}” counts {plan.loose === 1 ? 'it' : 'them'} too.</p>{/if}
         </details>
       {/if}
 
