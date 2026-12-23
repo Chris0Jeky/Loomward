@@ -1336,7 +1336,8 @@ fn volumes_list_observes_space_for_an_active_personal_grant() {
     let capacity: u64 = rows[0]["capacity_bytes"].as_str().unwrap().parse().unwrap();
     let free: u64 = rows[0]["free_bytes"].as_str().unwrap().parse().unwrap();
     assert!(capacity > 0 && free <= capacity, "{}", rows[0]);
-    let drive = tmp.path().to_str().unwrap()[..3].to_ascii_uppercase();
+    let path = tmp.path().to_str().unwrap();
+    let drive = path.trim_start_matches(r"\\?\")[..3].to_ascii_uppercase();
     assert_eq!(rows[0]["mount_points"], json!([drive]));
 }
 
