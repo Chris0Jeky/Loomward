@@ -2,6 +2,7 @@
   import { flushSync, tick } from 'svelte';
   import { route } from '../stores/route.svelte';
   import { session } from '../stores/session.svelte';
+  import { FILES_SHOWN } from '../format/marks';
   import { singleKeys } from '../stores/keys.svelte';
   import { navGroups, views } from '../../views';
   import { Drawer, step } from './drawer.svelte';
@@ -140,7 +141,7 @@
       <div class="drawer" id="drawer-find" class:open={drawer.open === 'find'} inert={drawer.open !== 'find'} onpointerenter={() => drawer.hold()} onfocusin={() => drawer.keep()}><FindViews {finder} ongo={go} /></div>
     </li>
   </ul>
-  <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>{session.datasetClass ?? 'unknown'} data</span> <span class="safe">Changes nothing</span></p>
+  <p class="foot"><span class="data" class:warn={session.datasetClass === 'personal'}>Files: {FILES_SHOWN[session.datasetClass ?? 'unknown']}</span> <span class="safe">Only looks</span></p>
 </nav>
 
 <style>

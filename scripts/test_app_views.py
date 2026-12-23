@@ -722,7 +722,7 @@ def open_fresh_explorer(page: Page, engine: FakeEngine) -> None:
 
 def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     expect(rows(page)).to_have_count(50)
 
     # a slow answer for an old search never overwrites a newer one
@@ -843,7 +843,7 @@ def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
     notice = page.locator('#explorer-notice')
     engine.nested = True
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     for n in (1, 2, 3):
         page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True).click()
         expect(crumbs).to_contain_text(f'dir-{n}')
@@ -983,7 +983,7 @@ def check_explorer_starts(page: Page, engine: FakeEngine) -> None:
     # the first tree.slice is slow and a tree.invalidated starts a second, fast one: the old answer must not win
     engine.slice_queue = [(1.5, 'Old Root'), (0.0, 'Fake Root')]
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     page.wait_for_timeout(300)
     engine.invalidate()
     expect(page.locator('main nav[aria-label="Location"]')).to_contain_text('Fake Root')
@@ -1433,7 +1433,7 @@ def check_backups_update(page: Page, engine: FakeEngine, *, baseline: bool = Fal
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.evaluate("location.hash = '#/backups'")
         expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
 
     def unchanged(message: str) -> None:
         ok(engine.backups == original, message)
@@ -1505,7 +1505,7 @@ def check_backups_update(page: Page, engine: FakeEngine, *, baseline: bool = Fal
             route_call(page, fail_import)
             try:
                 choose.click()
-                expect(page.get_by_role('status', name='Session status')).to_contain_text('unavailable', ignore_case=True)
+                expect(page.get_by_role('status', name='Session status')).to_contain_text('No answer')
                 ok(engine.backups == original, 'pre-dispatch transport error keeps stored evidence')
             finally:
                 unroute_call(page, fail_import)
@@ -2280,7 +2280,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.reload()
         page.evaluate("location.hash = '#/health'")
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         expect(page.get_by_role('heading', name='Grants & health', level=1)).to_be_visible()
 
         reads = page.locator('.caps li').filter(has_text='Content read: duplicates only, on request')
