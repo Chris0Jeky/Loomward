@@ -200,6 +200,11 @@ export function outlook(r: GoneReport): Outlook {
   if (v.tone === 'lost') return { tone: 'lost', text: `${formatCount(r.folders.reduce((a, f) => a + f.only_here.files, 0))}${v.before.includes('at least') ? ' or more' : ''} only here` };
   return v.tone === 'safe' ? { tone: 'safe', text: 'nothing lost' } : { tone: 'unknown', text: r.reasons.some((x) => x.reason === 'waiting') ? 'not known yet' : 'not known' };
 }
+/** A pressed folder's fresh answer beside what was said of it before. When they differ the disk changed, so the others are asked again too. */
+export function heard(own: ReadonlyMap<NodeId, Outlook>, asked: NodeId[], r: GoneReport): ReadonlyMap<NodeId, Outlook> {
+  const before = asked.length === 1 ? own.get(asked[0]!) : undefined, fresh = outlook(r);
+  return !before || (before.tone === fresh.tone && before.text === fresh.text) ? own : new Map([[asked[0]!, fresh]]);
+}
 /** Before a folder is chosen: what is already certain, or null when nothing is. */
 export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook>): { head: string; note: string } | null {
   if (!s || !tiles.length) return null;
@@ -212,14 +217,16 @@ export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<
   if (n < 2 || (open && !waits)) return null;
   if (open) return { head: `At least ${formatCount(lose)} of these ${formatCount(n)} folders ${is(lose, 'holds', 'hold')} files that are only there.`, note: 'More is known once the files that share a size are compared.' };
   // The good news first: somebody short of space looks for the folder that nothing would be lost without.
-  const safe = tiles.filter((t) => own.get(t.id)?.tone === 'safe').map((t) => escapedName(t.name));
-  if (lose && safe.length === 1) return {
+  // By name only when no other folder in the picture answers to it: a "Photos" that is safe is not the other "Photos".
+  const called = (t: Tile) => `${escapedName(t.name)}${t.within ? ` in ${escapedName(t.within)}` : ''}`, names = tiles.map(called);
+  const safe = tiles.filter((t) => own.get(t.id)?.tone === 'safe').map(called), clear = safe.every((x) => names.indexOf(x) === names.lastIndexOf(x));
+  if (lose && safe.length === 1 && clear) return {
     head: `Without ${safe[0]}, you would lose nothing.`,
-    note: `${n === 2 ? 'The other folder holds' : `The other ${formatCount(n - 1)} folders hold`} files that are only there. Each was looked at alone, among what Loomward has read. Press one to pull it out.`,
+    note: `${n === 2 ? 'The other folder in the picture holds' : 'All the other folders in the picture hold'} files that are only there. Each was looked at alone, among what Loomward has read. Press one to pull it out.`,
   };
   if (lose && safe.length) return {
-    head: `${formatCount(safe.length)} of these ${formatCount(n)} folders hold nothing that is only there.`,
-    note: `${safe.slice(0, 3).join(', ')}${safe.length > 3 ? ` and ${formatCount(safe.length - 3)} more` : ''}. Each was looked at alone, among what Loomward has read. Two that hold the same files keep each other safe, so pull them out together to see.`,
+    head: `${formatCount(safe.length)} of these ${formatCount(n)} folders ${is(safe.length, 'holds', 'hold')} nothing that is only there.`,
+    note: `${clear ? `${safe.slice(0, 3).join(', ')}${safe.length > 3 ? ` and ${formatCount(safe.length - 3)} more` : ''}` : 'Look for “nothing lost” in the picture'}. Each was looked at alone, among what Loomward has read. ${safe.length > 1 ? 'Two that hold the same files keep each other safe, so pull them out together to see.' : 'Press one to pull it out.'}`,
   };
   return {
     head: lose === n ? `Each of these ${formatCount(n)} folders holds files that are only there.` : 'None of these folders holds a file that is only there.',

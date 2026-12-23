@@ -14,7 +14,7 @@
   import { volumes } from '../../lib/stores/volumes.svelte';
   import { LoomwardError } from '../../lib/transport/client';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import { addBytes, atRest, comparing, driveNotes, drives, fromWeb, MOST_CHOSEN, outlook, pieces, progress, timeLeft, verdict, type Outlook, type Pieces, type Tile } from './model';
+  import { addBytes, atRest, comparing, driveNotes, drives, fromWeb, heard, MOST_CHOSEN, outlook, pieces, progress, timeLeft, verdict, type Outlook, type Pieces, type Tile } from './model';
   import Stage from './Stage.svelte';
   import Welcome from './Welcome.svelte';
 
@@ -130,6 +130,7 @@
       const { result } = await c.call('gone.answer', { node_ids: [...ids] }, { deadlineMs: 60_000, signal: mine.signal });
       if (!stands()) return;
       report = result; answered = ids; every = false; problem = '';
+      own = heard(own, ids, result);
     } catch (e) {
       if (!stands()) return;
       report = null; answered = [];
@@ -281,7 +282,7 @@
       {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} {own} />
       {:else if reading}<p class="empty">The picture comes when the folder has been read.</p>
       {:else if inScope.length && inScope.every((r) => r.scan.state === 'never_scanned')}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
-      {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still pretend everything here is gone.</p>
+      {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still press “{allOfIt}”.</p>
       {:else if !problem}<p class="empty" role="status">Reading the folders.</p>{/if}
     </div>
 
@@ -361,7 +362,7 @@
   em.safe { color: var(--accent); }
   em.unknown { text-decoration: underline dotted 1px; text-underline-offset: 0.14em; }
   h3 { margin: 0 0 var(--sp-2); font-size: 1rem; }
-  .say > p, .say > div > p { margin: var(--sp-3) 0 0; }
+  .say > p, .say > div > p { margin: var(--sp-3) 0 0; overflow-wrap: anywhere; }
   .compared { margin-top: var(--sp-5); }
   .more .compared { margin: 0; }
   .compared p { margin: 0 0 var(--sp-2); }
