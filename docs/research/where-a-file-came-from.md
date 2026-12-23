@@ -6,7 +6,7 @@ asked. Decided 2026-12-23.
 ## The note beside a downloaded file
 
 A browser writes a small stream, `:Zone.Identifier`, beside the file it saves. Its `HostUrl` is the address the file
-came from. Measured in a clean Windows 11 virtual machine with Edge, on NTFS:
+came from. Measured in a clean virtual machine (Windows Server 2025, build 26100) with Edge, on NTFS:
 
 | What was done | What is left |
 |---|---|
