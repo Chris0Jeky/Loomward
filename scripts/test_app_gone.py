@@ -175,7 +175,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
         page.goto(f'{base}/?transport=mock&folders=none#/today')
         expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
         example = page.get_by_role('figure')
-        expect(example).to_contain_text('Example')
+        expect(example).to_contain_text('Made-up example')
         expect(example).to_contain_text('These folders are invented')
         expect(example.get_by_role('status')).to_have_text('Without Old laptop, you would lose 214 files.')
         example.get_by_role('button', name=re.compile(r'^Photos 2019 \(copy\),')).click()

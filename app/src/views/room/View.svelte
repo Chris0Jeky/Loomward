@@ -54,16 +54,6 @@
     return ([['go', 'Could move', moved], ['stay', 'Stays, read by Loomward', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
       .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
   });
-  const paths = $derived.by(() => {
-    const out = new Map<NodeId, string>(), base = disk?.roots.length === 1 ? `${disk.roots[0]!.display_path.text.replace(/\\+$/, '')}\\` : '';
-    for (const p of what?.pieces ?? []) {
-      const at = base ? base + p.name : disk?.roots.find((r) => r.display_path.text.endsWith(p.name))?.display_path.text ?? p.name;
-      out.set(p.id, at);
-      for (const k of p.kids) out.set(k.id, `${at}\\${k.name}`);
-    }
-    return out;
-  });
-
   async function load(): Promise<void> {
     const c = session.client, mine = ++ticket;
     if (!c) return;
@@ -123,7 +113,7 @@
   }
   function show(id: string): void { scope = id; touched = false; what = null; copied = ''; every = false; void load(); }
   async function copy(): Promise<void> {
-    try { await navigator.clipboard.writeText(planText(name, space, list, paths)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
+    try { await navigator.clipboard.writeText(planText(name, space, list)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
   onMount(() => () => { ticket++; });
@@ -174,11 +164,13 @@
     <ul class="parts" aria-label="What fills the drive">{#each parts as p (p.key)}<li><i class={p.key} aria-hidden="true"></i>{p.label} <strong class="num">{p.text}</strong></li>{/each}</ul>
   {/if}
 
+  {#if disk}<div class="more"><p>Loomward sees only the folders you choose.</p><AddFolder {roots} reload={load} label="Add another folder…" /></div>{/if}
+
   {#if what}
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
-        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound. Change it as you like.' : 'Tick what you want on another drive.'}</p>
+        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound, enough to bring the drive to 80% full or less. Change it as you like.' : 'Tick what you want on another drive.'}</p>
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
           {#each shown as p (p.id)}
@@ -195,10 +187,10 @@
       <section class="plan" aria-labelledby="room-plan">
         <h3 id="room-plan">Your plan</h3>
         {#if list.length}
-          <p class="sum" role="status">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{list.some((p) => p.atLeast) ? 'at least ' : ''}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>
-          <ul class="list">{#each list as p (p.id)}<li><VisibleName name={paths.get(p.id) ?? p.name} /> <span class="num">{size(p)}</span></li>{/each}</ul>
+          <p class="sum" role="status">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{list.some((p) => p.atLeast) ? 'at least ' : ''}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>
+          <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
-          <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">Which files exist only here?</a></p>
+          <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
           {#if what.linked}<p class="muted">Some files here go by two names and share their room, so less may come free.</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>
@@ -210,11 +202,6 @@
   {:else if reading}<p role="status">Names, sizes and dates only. The list comes when it has been read.</p>
   {:else if disk && !problem}<p class="empty">{disk.roots.every((r) => r.scan.state === 'never_scanned') ? 'This folder has not been read yet.' : 'Looking at the folders.'} <a href="#/health">Folders and when they were read</a></p>{/if}
 
-  <section class="more" aria-labelledby="room-more">
-    <h3 id="room-more">Something missing?</h3>
-    <p>Loomward sees only the folders you choose. The rest of the drive is Windows, programs and folders you have not added.</p>
-    <AddFolder {roots} reload={load} label="Add another folder…" />
-  </section>
 {/if}
 
 <style>
@@ -252,7 +239,9 @@
   .plan .list .num { flex: none; }
   .plan ol { margin: var(--sp-3) 0; padding-left: 20px; }
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
-  .more { margin-top: 28px; }
+  .more { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0 0 var(--sp-4); color: var(--muted); }
+  .more p { margin: 0; }
+  .more :global(.add) { margin: 0; }
   @media (max-width: 900px) { .two { grid-template-columns: minmax(0, 1fr); } .plan { position: static; } }
   @media (forced-colors: active) { i.go, .track i { background: Highlight; } i.stay { background: CanvasText; } }
 </style>

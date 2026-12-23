@@ -22,7 +22,7 @@
     <p class="muted">It only reads. Nothing is moved, changed or deleted, and nothing leaves this PC. It starts with names, sizes and dates, and opens files only when you ask it to compare them.</p>
   </div>
   <figure>
-    <figcaption><strong>Example</strong> <span role="status">{#if said}Without {name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}Press a folder to pull it out.{/if}</span></figcaption>
+    <figcaption><strong>Made-up example</strong> <span role="status">{#if said}Without {name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}Press a folder to pull it out.{/if}</span></figcaption>
     <div class="picture"><Stage plan={EXAMPLE} out={new Set(id ? [id] : [])} all={false} {report} answered={id ? [id] : []} {own} name="Example with invented folders. Press one to pull it out." press={(t) => { id = id === t.id ? null : t.id; }} /></div>
     <p class="muted">These folders are invented. Press another one.</p>
   </figure>

@@ -19,6 +19,7 @@ describe('what fills the drive', () => {
     const f = filling([{ root: root(), slice: slice(['My stuff', null, 10], ['Small', 0, 1], ['Large', 0, 6], ['In large', 2, 5]) }]);
     expect(names(f.pieces)).toEqual(['Large', 'Small']);
     expect(names(f.pieces[0]!.kids)).toEqual(['In large']);
+    expect(f.pieces[0]!.kids[0]!.path).toBe('C:\\Users\\Sam\\My stuff\\Large\\In large');
     expect([f.read, f.loose]).toEqual([BigInt(10 * GiB), BigInt(3 * GiB)]);
   });
   it('lists several granted folders themselves', () => {
@@ -66,7 +67,7 @@ describe('what is known about moving a folder', () => {
 });
 
 describe('the plan', () => {
-  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, stays: false, kids: [], ...over });
+  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, path: `C:\\My\\${name}`, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, stays: false, kids: [], ...over });
   const easy: Kind = { move: 'easy', text: '' }, space = { capacity_bytes: String(100 * GiB), free_bytes: String(5 * GiB) };
   const all = [piece('Film', 12), piece('Game', 11), piece('Trip', 9), piece('Songs', 8), piece('Shut', null)];
   const kinds = new Map([['nd_Film', easy], ['nd_Game', { move: 'ask', text: '' } as Kind], ['nd_Trip', easy], ['nd_Songs', easy], ['nd_Shut', easy]]);
@@ -88,11 +89,11 @@ describe('the plan', () => {
     expect(usedAfter({ ...space, free_bytes: null }, 1n)).toBeNull();
   });
   it('as text names every folder by its path and says when the room is free', () => {
-    const text = planText('C:', space, [all[0]!, all[2]!], new Map([['nd_Film', 'C:\\My\\Film']]));
+    const text = planText('C:', space, [all[0]!, all[2]!]);
     expect(text).toContain('- C:\\My\\Film: 12.0 GiB');
-    expect(text).toContain('- Trip: 9.00 GiB');
+    expect(text).toContain('- C:\\My\\Trip: 9.00 GiB');
     expect(text).toContain('Together 21.0 GiB. C: goes from 95% to 74% full.');
     expect(text).toMatch(/3\. Then delete the folders on C: and empty the Recycle Bin\./);
-    expect(planText('C:', { capacity_bytes: null, free_bytes: null }, [all[0]!], new Map())).not.toContain('goes from');
+    expect(planText('C:', { capacity_bytes: null, free_bytes: null }, [all[0]!])).not.toContain('goes from');
   });
 });

@@ -7,6 +7,8 @@ import { percentFull, usedFraction } from '../today/model';
 export interface Piece {
   id: NodeId;
   name: string;
+  /** Where it is, for the plan. */
+  path: string;
   /** Room it takes on the drive; null: Loomward could not look inside. */
   bytes: bigint | null;
   files: number | null;
@@ -50,18 +52,19 @@ export function filling(read: { root: Root; slice: TreeSlice }[]): Filling {
       for (let p: number | null = i; p !== null; p = nodes[p]!.parent) holed.add(p);
     });
     const placed = root.scan.state === 'partial' && !!root.totals && gaps > 0 && root.totals.failed + root.totals.skipped === gaps;
-    const piece = (i: number, deep: number): Piece => {
+    const base = root.display_path.text.replace(/\\+$/, '');
+    const piece = (i: number, deep: number, path: string): Piece => {
       const n = nodes[i]!;
       return {
-        id: n.node_id, name: n.name, bytes: size(n), files: n.files,
+        id: n.node_id, name: n.name, path, bytes: size(n), files: n.files,
         atLeast: n.size_unknown_files > 0 || (n.coverage !== 'complete' && (!placed || holed.has(i))),
         stays,
-        kids: deep ? kids[i]!.map((k) => piece(k, deep - 1)).sort(large) : [],
+        kids: deep ? kids[i]!.map((k) => piece(k, deep - 1, `${path}\\${nodes[k]!.name}`)).sort(large) : [],
       };
     };
     all += size(nodes[0]!) ?? 0n;
-    if (one) tops.push(...kids[0]!.map((k) => piece(k, 1)));
-    else tops.push(piece(0, 1));
+    if (one) tops.push(...kids[0]!.map((k) => piece(k, 1, `${base}\\${nodes[k]!.name}`)));
+    else tops.push(piece(0, 1, base));
   }
   tops.sort(large);
   const loose = one ? all - tops.reduce((n, p) => n + (p.bytes ?? 0n), 0n) : 0n;
@@ -92,7 +95,7 @@ export function kindOf(name: string, b: Breakdown | undefined): Kind {
   if (share(PROGRAMS, 'bytes') >= 0.05 || share(PROGRAMS, 'files') >= 0.2) return { move: 'ask', text: 'Has program files in it. A program can stop working when its folder moves.' };
   if (share(Object.keys(MEDIA), 'bytes') >= 0.9) {
     const most = Object.keys(MEDIA).sort((a, z) => share([z], 'bytes') - share([a], 'bytes'))[0]!;
-    return { move: 'easy', text: `Mostly ${MEDIA[most]}. Such files open from any drive.` };
+    return { move: 'easy', text: `Mostly ${MEDIA[most]}. They open just as well from another drive.` };
   }
   if (share(PAPERS, 'bytes') >= 0.9) return { move: 'yours', text: 'Mostly documents.' };
   return MIXED;
@@ -101,7 +104,7 @@ export function kindOf(name: string, b: Breakdown | undefined): Kind {
 /** Folders Windows and installed programs are looked for in: they do not move by hand. */
 export const programsLiveHere = (path: string): boolean => /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/i.test(path) || /\\appdata(\\|$)/i.test(path);
 
-export const ROOMY = 0.8;
+export const ROOMY = 0.8; // said in words on the page
 export interface Space { capacity_bytes: string | null; free_bytes: string | null }
 
 /** The large folders of pictures, video and sound, until the drive is at most 80% full. Nothing where the drive has room. */
@@ -133,11 +136,11 @@ export function usedAfter(space: Space, moved: bigint): number | null {
 }
 
 /** The plan as text, to keep or to work through. */
-export function planText(drive: string, space: Space | null, list: Piece[], paths: ReadonlyMap<NodeId, string>): string {
+export function planText(drive: string, space: Space | null, list: Piece[]): string {
   const moved = total(list), now = space && usedAfter(space, 0n), then = space && usedAfter(space, moved);
   return [
     `Make room on ${escapedName(drive)}`,
-    ...list.map((p) => `- ${escapedName(paths.get(p.id) ?? p.name)}: ${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes!.toString())}`),
+    ...list.map((p) => `- ${escapedName(p.path)}: ${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes!.toString())}`),
     `Together ${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
     ...STEPS(escapedName(drive)).map((s, i) => `${i + 1}. ${s}`),
   ].join('\r\n');
