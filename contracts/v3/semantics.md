@@ -22,7 +22,7 @@ clients (`app/`). The shapes are in `view-service.schema.json`; the command and 
 
 ## 2. Deadlines
 
-- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms and `gone.answer` 60,000 ms;
+- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms, `gone.answer` and `gone.web_notes` 60,000 ms;
   mutations 5,000 ms. Maximum 60,000 ms; larger values are `invalid_request`.
 - A deadline bounds **how long the caller waits**, not whether a mutation commits. For reads, the server stops
   work at the deadline and returns `deadline_exceeded` (or a partial page with `budget_hit: true` where the
@@ -1426,6 +1426,25 @@ means in none of the folders Loomward has read: a copy on a disk or in a cloud i
 default data streams were compared. `lost` names the folders with `only_here` files, largest first, at most 200;
 `lost_folders` is how many there are. `kept` names the folders
 whose files vouched for the `elsewhere` files, at most 50 of `kept_folders`. The answer is synchronous and describes the moment in `looked_at`.
+
+### Saved from the web
+
+`gone.web_notes { node_ids }` takes the same request as `gone.answer` and looks at the files it counts as `only_here`:
+an `again` file is a copy of one of them. For each that is still exactly what the scan saw (same check as `gone.answer`'s look) it reads
+the alternate stream `:Zone.Identifier` that a browser writes when it saves a file, at most 4 KiB, and keeps the host of
+an `http` or `https` `HostUrl`, nothing else: no scheme, user, port, path or query; lowercase; letters, digits, dots,
+hyphens and underscores only (punycode as written). The full address can
+hold private tokens, so it is never returned, stored or logged, and nothing is written to the catalogue. The command is
+owner-only, read-only and not an MCP tool; no file with an offline or recall attribute, no link and no data stream is
+opened. `looked` counts files whose stream was read or found absent, `noted` those with an address, `sites` the hosts
+(at most 20, most files first, then by name; `more_sites` is the rest), `folders` the folders of `gone.answer`'s `lost`
+that hold noted files, and `not_looked` every other file: changed, unreadable, a placeholder, with an address whose
+host could not be told (bracketed IPv6, a malformed host, or beyond the 4 KiB), or beyond the bounds of 20,000 files and
+30 seconds. Windows keeps the note when a file is copied between NTFS disks, renamed or edited; a
+file made inside a web page has the zone but the address `about:internet`, an unzipped file has no address, and zipping,
+PowerShell or curl downloads leave no note at all. So the only true reading is "Windows noted a web address when this
+file was saved". It never means the file can be fetched again, that the address still serves it, or that the file is
+unchanged since.
 
 ## Coverage check (#1106)
 

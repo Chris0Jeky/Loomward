@@ -5,7 +5,7 @@ use loomward_catalog::DuplicateCandidate;
 use loomward_windows::duplicate_reader::{
     self, Budget, Entry, Placed, Reason, SameSize, SmallReader, LANES, SMALL,
 };
-pub use loomward_windows::look::{Kind, LookAt, Looked};
+pub use loomward_windows::look::{Kind, LookAt, Looked, WebNote};
 use std::{
     collections::HashSet,
     sync::{
@@ -88,14 +88,28 @@ impl Engine {
         root: &GrantedRoot,
         folders: &[LookAt],
         until: std::time::Instant,
+        each: impl FnMut(usize, Option<Looked>) -> bool,
+    ) -> EngineResult<()> {
+        self.look_notes(root, folders, until, |_, _, _| false, each)
+    }
+
+    /// As `look_again`; a file `keep` accepts (folder index, file index, what it is now) has its web note read too
+    /// (`look::look_notes`).
+    pub fn look_notes(
+        &self,
+        root: &GrantedRoot,
+        folders: &[LookAt],
+        until: std::time::Instant,
+        keep: impl FnMut(usize, usize, &loomward_windows::identity::ObservedIdentity) -> bool,
         mut each: impl FnMut(usize, Option<Looked>) -> bool,
     ) -> EngineResult<()> {
         let revoked = self.duplicate_read_admission_worker(root)?;
-        loomward_windows::look::look_again(
+        loomward_windows::look::look_notes(
             root.path(),
             root.expected.as_ref().unwrap(),
             folders,
             until,
+            keep,
             |index, looked| !revoked.load(Ordering::Acquire) && each(index, looked),
         )
         .map_err(|_| EngineError::PermissionDenied {

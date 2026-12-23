@@ -488,6 +488,7 @@ impl Inner {
             CompareStart => self.compare_start(),
             CompareStatus => self.compare_status(work),
             GoneAnswer => self.gone_answer(&req.decode_payload()?, work),
+            GoneWebNotes => self.gone_web_notes(&req.decode_payload()?, work),
             ScanStart => self.scan_start(req.decode_payload()?, work),
             ScanCancel => engine(
                 self.engine

@@ -1,4 +1,4 @@
-import type { CompareStatus, CompareTally, GoneReport, GoneUnknown, Job, NodeId, NullableBytes, Root, SliceNode, TreeSlice, Volume } from '../../lib/contracts.gen';
+import type { CompareStatus, CompareTally, GoneReport, GoneUnknown, Job, NodeId, NullableBytes, Root, SliceNode, TreeSlice, Volume, WebNotesReport } from '../../lib/contracts.gen';
 import { bytesToNumber, formatBytes, parseBytes } from '../../lib/format/bytes';
 import { formatCount } from '../../lib/format/time';
 import { driveName } from '../today/model';
@@ -238,4 +238,16 @@ export function driveNotes(d: Drive, plan: Pieces, r: GoneReport): string[] {
     `Loomward has read ${folders(plan.whole.length)} on it, holding ${known ? read : `at least ${read}`}. ${d.used === null ? 'How much else is on the drive is not known' : `${formatBytes(d.used)} are used on the drive`}; what was not read is not in this answer.`,
     ...(r.folders.some((f) => f.elsewhere.files) ? ['Another drive letter can be a part of the same disk. A copy there would go with it.'] : []),
   ];
+}
+
+/** Which of the files that are only here came from the web, by the note Windows keeps beside them. Never that they could be had again. */
+export function fromWeb(r: WebNotesReport): { line: string; notes: string[] } {
+  const files = (n: number) => `${formatCount(n)} ${n === 1 ? 'file' : 'files'}`;
+  const missed = r.not_looked.files ? [`${files(r.not_looked.files)} could not be looked at: changed since the last reading, kept online only, out of reach, or too many at once.`] : [];
+  if (!r.looked.files) return { line: 'None of these files could be looked at now.', notes: [] };
+  if (!r.noted.files) return { line: `Windows noted no web address for ${r.looked.files === 1 ? 'the one file' : `any of the ${files(r.looked.files)}`} it was asked about.`, notes: ['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.', ...missed] };
+  return {
+    line: `For ${formatCount(r.noted.files)} of ${files(r.looked.files)}, ${formatBytes(r.noted.bytes)}, Windows noted a web address when ${is(r.noted.files, 'it was', 'they were')} saved.`,
+    notes: [`It says where ${is(r.noted.files, 'it', 'they')} came from. Nobody has checked that ${is(r.noted.files, 'it is', 'they are')} still there, and you may have changed ${is(r.noted.files, 'it', 'them')} since.`, ...missed],
+  };
 }

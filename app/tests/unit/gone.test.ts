@@ -5,7 +5,7 @@ import { session } from '../../src/lib/stores/session.svelte';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import { EXAMPLE, exampleAnswer } from '../../src/views/gone/example';
-import { atRest, boxes, comparing, driveNotes, drives, fates, outlook, pieces, progress, timeLeft, verdict, type Outlook } from '../../src/views/gone/model';
+import { atRest, boxes, comparing, driveNotes, drives, fates, fromWeb, outlook, pieces, progress, timeLeft, verdict, type Outlook } from '../../src/views/gone/model';
 
 const t = (files: number, bytes = files * 10) => ({ files, bytes: String(bytes) });
 const folder = (patch: Partial<GoneFolder> = {}): GoneFolder => ({
@@ -210,6 +210,33 @@ describe('on the mock', () => {
       const f = r.folders[0]!;
       expect(f.elsewhere.files + f.only_here.files + f.again.files + f.not_known.files + f.other_name.files + f.empty_files).toBe(all[i]!.files);
     }
+  });
+  it('web notes cover the files gone.answer calls only here, from two example hosts', async () => {
+    const p = await plan(), ids = [...p.tiles, ...p.small].map((x) => x.id);
+    const answer = await ask(...ids), notes = (await client.call('gone.web_notes', { node_ids: ids })).result;
+    const alone = answer.folders.reduce((n, f) => n + f.only_here.files, 0);
+    expect(alone).toBeGreaterThan(30);
+    expect(notes.looked.files + notes.not_looked.files).toBe(alone);
+    expect(notes.noted.files).toBeGreaterThan(alone / 4);
+    expect(notes.noted.files).toBeLessThan(alone / 2);
+    expect(notes.sites.map((s) => s.host).sort()).toEqual(['downloads.example.net', 'example.org']);
+    expect(notes.sites.reduce((n, s) => n + s.files, 0)).toBe(notes.noted.files);
+    expect(notes.more_sites).toBe(0);
+    for (const f of notes.folders) expect(answer.lost.find((l) => l.node_id === f.node_id)?.files).toBeGreaterThanOrEqual(f.files);
+    await expect(client.call('gone.web_notes', { node_ids: [] })).rejects.toMatchObject({ code: 'invalid_request' });
+  });
+  it('a web address is where a file came from, never a promise', () => {
+    const t = (files: number, bytes = '0') => ({ files, bytes }), base = { sites: [], more_sites: 0, folders: [], looked_at: '2026-12-23T00:00:00Z' };
+    const some = fromWeb({ ...base, looked: t(10), noted: t(4, '2048'), not_looked: t(2) });
+    expect(some.line).toBe('For 4 of 10 files, 2.00 KiB, Windows noted a web address when they were saved.');
+    expect(some.notes[0]).toContain('Nobody has checked that they are still there');
+    expect(some.notes[1]).toContain('2 files could not be looked at');
+    expect(fromWeb({ ...base, looked: t(29), noted: t(1), not_looked: t(0) })).toMatchObject({ line: expect.stringContaining('when it was saved.'), notes: [expect.stringContaining('It says where it came from.')] });
+    const none = fromWeb({ ...base, looked: t(10), noted: t(0), not_looked: t(0) });
+    expect(none.line).toBe('Windows noted no web address for any of the 10 files it was asked about.');
+    expect(none.notes).toEqual(['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.']);
+    expect(fromWeb({ ...base, looked: t(0), noted: t(0), not_looked: t(7) }).line).toBe('None of these files could be looked at now.');
+    for (const r of [some, none]) expect([r.line, ...r.notes].join(' ')).not.toMatch(/again|safe|download/i);
   });
   it('the counts of one connection are never shown on the next', async () => {
     const compare = new Compare();

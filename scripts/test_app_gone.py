@@ -85,11 +85,24 @@ def run_gone(browser: Browser, base: str, check) -> None:
     expect(said).to_have_text(re.compile(r'^\d'))
     number = said.inner_text()
 
+    # which of them came from the web: only when asked, as where they came from, and gone with the next answer
+    lost = page.get_by_role('region', name='Only here')
+    ask = lost.get_by_role('button', name='Which came from the web?')
+    ask.focus()
+    page.keyboard.press('Enter')
+    expect(lost.get_by_role('status')).to_be_focused()
+    expect(lost.get_by_role('status')).to_contain_text(re.compile(r'For [\d,]+ of [\d,]+ files, .+, Windows noted a web address when they were saved\.'))
+    expect(lost).to_contain_text('Nobody has checked that they are still there')
+    expect(lost).to_contain_text('example.org')
+    expect(ask).to_have_count(0)
+
     # a copy is a note: it changes no number and says that nothing was copied
     page.get_by_role('button', name=re.compile('^Keep a copy: ')).first.click()
     notes = page.get_by_role('region', name='You want a copy of')
     expect(notes).to_contain_text('Loomward copies nothing here')
     check(said.inner_text() == number, 'gone: a noted copy does not change the answer')
+    page.locator('.stage button').first.click()
+    expect(ask).to_be_visible()
     page.get_by_role('button', name='Put it all back').click()
     expect(page.locator('.stage button[aria-pressed="true"]')).to_have_count(0)
     expect(notes).to_be_visible()

@@ -3,8 +3,8 @@
 </script>
 
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
-  import type { GoneLost, GoneReport, NodeId, Root, TreeSlice } from '../../lib/contracts.gen';
+  import { onMount, tick, untrack } from 'svelte';
+  import type { GoneLost, GoneReport, NodeId, Root, TreeSlice, WebNotesReport } from '../../lib/contracts.gen';
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
@@ -14,7 +14,7 @@
   import { volumes } from '../../lib/stores/volumes.svelte';
   import { LoomwardError } from '../../lib/transport/client';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import { addBytes, atRest, comparing, driveNotes, drives, MOST_CHOSEN, outlook, pieces, progress, timeLeft, verdict, type Outlook, type Pieces, type Tile } from './model';
+  import { addBytes, atRest, comparing, driveNotes, drives, fromWeb, MOST_CHOSEN, outlook, pieces, progress, timeLeft, verdict, type Outlook, type Pieces, type Tile } from './model';
   import Stage from './Stage.svelte';
   import Welcome from './Welcome.svelte';
 
@@ -30,6 +30,11 @@
   let asking = $state(false);
   let problem = $state('');
   let every = $state(false);
+  /** Which of the lost files came from the web: asked for by hand, and about `report` only. */
+  let web = $state.raw<WebNotesReport | null>(null);
+  let webAsking = $state(false);
+  let webProblem = $state('');
+  let webBox = $state<HTMLElement>();
   /** What each folder comes to by itself, as far as it was looked at. */
   let own = $state.raw<ReadonlyMap<NodeId, Outlook>>(new Map());
   let now = $state(Date.now());
@@ -66,6 +71,8 @@
   const first = $derived(unfinished && comparable && !out.length); // comparing comes before pulling out
   const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
   const run = $derived(compare.job?.compare_progress ?? null);
+  const webSaid = $derived(web && fromWeb(web));
+  const noted = $derived(new Map(web?.folders.map((f) => [f.node_id, f.files]) ?? []));
   const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
   const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${what}${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.${all && disk ? ' What was not read on the drive is not in this answer.' : ''}` : '');
 
@@ -135,6 +142,23 @@
       problem = code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
     } finally { if (stop === mine) asking = false; }
   }
+  /** Opens the small note Windows keeps beside a downloaded file, so only on request. A newer answer drops it. */
+  async function askWeb(): Promise<void> {
+    const c = session.client, about = report;
+    if (!c || !about || webAsking) return;
+    webAsking = true;
+    webProblem = '';
+    try {
+      const { result } = await c.call('gone.web_notes', { node_ids: [...answered] }, { deadlineMs: 45_000 });
+      if (report !== about) return;
+      web = result;
+      await tick();
+      if (document.activeElement === document.body) webBox?.focus({ preventScroll: true }); // the button is gone
+    } catch (e) {
+      const text = session.handle(e);
+      if (report === about) webProblem = text;
+    } finally { if (report === about) webAsking = false; }
+  }
   function choose(ids: NodeId[]): void {
     if (ids.length !== out.length || ids.some((x, i) => x !== out[i])) { report = null; answered = []; }
     out = ids;
@@ -165,6 +189,7 @@
   $effect(() => { void scopeKey; untrack(() => { if (roots && planKey !== scopeKey) { settle(); void loadPlan(); } }); });
   $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
   $effect(() => { if (compare.settled) untrack(() => void ask()); });
+  $effect(() => { void report; web = null; webAsking = false; webProblem = ''; });
   // A drive came or went: the last answer looked at files that may not be there now, so it does not stay up meanwhile.
   let wasAway: string | null = null;
   $effect(() => { const key = awayKey; if (wasAway !== null && wasAway !== key) untrack(() => { report = null; answered = []; void ask(); }); wasAway = key; });
@@ -283,10 +308,19 @@
       {#if lost.length && report}
         <section aria-labelledby="gone-lost">
           <h3 id="gone-lost">Only here</h3>
+          <div role="status" tabindex="-1" bind:this={webBox}>
+            {#if web && webSaid}
+              <p>{webSaid.line}</p>
+              {#if web.sites.length}<ul class="sites">{#each web.sites as s (s.host)}<li><strong>{s.host}</strong> {formatCount(s.files)}</li>{/each}{#if web.more_sites}<li>and {formatCount(web.more_sites)} more</li>{/if}</ul>{/if}
+              {#each webSaid.notes as n (n)}<p class="muted">{n}</p>{/each}
+            {:else if webAsking}<p class="muted">Looking at the notes beside these files.</p>{/if}
+          </div>
+          {#if !web}<p><button class="btn" type="button" aria-disabled={webAsking ? 'true' : undefined} onclick={() => void askWeb()}>Which came from the web?</button></p>{/if}
+          {#if webProblem}<p class="bad" role="alert">{webProblem}</p>{/if}
           <ul class="list">
             {#each lost as l (l.node_id)}
               <li><strong><VisibleName name={l.path.text} /></strong>
-                <span>{formatCount(l.files)} {l.files === 1 ? 'file' : 'files'}, {formatBytes(l.bytes)}: {#each l.names as n, i (i)}{i ? ', ' : ''}<VisibleName name={n} />{/each}{l.files > l.names.length ? ' and more' : ''}</span>
+                <span>{formatCount(l.files)} {l.files === 1 ? 'file' : 'files'}, {formatBytes(l.bytes)}: {#each l.names as n, i (i)}{i ? ', ' : ''}<VisibleName name={n} />{/each}{l.files > l.names.length ? ' and more' : ''}{noted.has(l.node_id) ? `. With a web address: ${formatCount(noted.get(l.node_id)!)}` : ''}</span>
                 <button class="btn" type="button" aria-pressed={notes.has(l.node_id)} aria-label={`Keep a copy: ${escapedName(l.path.text)}`} onclick={() => note(l)}>Keep a copy</button></li>
             {/each}
           </ul>
@@ -345,6 +379,10 @@
   .list strong { font-weight: 600; overflow-wrap: anywhere; }
   .list span { grid-column: 1; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
   .list .btn { grid-area: 1 / 2 / 3 / 3; }
+  .more [role='status']:focus:not(:focus-visible) { outline: none; }
+  .sites { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0 0 var(--sp-2); padding: 0; }
+  .sites li { min-width: 0; color: var(--muted); font-size: 0.92rem; overflow-wrap: anywhere; }
+  .sites strong { color: var(--text); font-weight: 600; }
   .lw-field, select { min-width: 0; max-width: 100%; }
   summary { min-height: 24px; cursor: pointer; }
   .foot { font-size: 0.85rem; }

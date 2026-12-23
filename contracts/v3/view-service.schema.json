@@ -937,6 +937,46 @@
         "looked_at": { "$ref": "#/$defs/Timestamp" }
       }
     },
+    "WebNotesRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_ids"],
+      "properties": { "node_ids": { "type": "array", "minItems": 1, "maxItems": 64, "uniqueItems": true, "items": { "$ref": "#/$defs/NodeId" }, "$comment": "Folders, as for gone.answer." } }
+    },
+    "WebNotesSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["host", "files", "bytes"],
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[a-z0-9.-]+$", "$comment": "Host only, lowercase: no scheme, user, port or path. Punycode stays as written." },
+        "files": { "$ref": "#/$defs/Count" },
+        "bytes": { "$ref": "#/$defs/ByteCount" }
+      }
+    },
+    "WebNotesFolder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node_id", "files"],
+      "properties": {
+        "node_id": { "$ref": "#/$defs/NodeId", "$comment": "One of the folders gone.answer lists in lost." },
+        "files": { "$ref": "#/$defs/Count", "$comment": "Files with a note among those only here, never more than lost says." }
+      }
+    },
+    "WebNotesReport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["looked", "noted", "sites", "more_sites", "folders", "not_looked", "looked_at"],
+      "properties": {
+        "looked": { "$ref": "#/$defs/CompareTally", "$comment": "Files whose stream was read, or found to be absent, just now." },
+        "noted": { "$ref": "#/$defs/CompareTally", "$comment": "Of those, the files with an http or https address." },
+        "sites": { "type": "array", "maxItems": 20, "items": { "$ref": "#/$defs/WebNotesSite" }, "$comment": "Hosts, most files first, then by name." },
+        "more_sites": { "$ref": "#/$defs/Count", "$comment": "Hosts beyond sites." },
+        "folders": { "type": "array", "maxItems": 200, "items": { "$ref": "#/$defs/WebNotesFolder" }, "$comment": "The folders of gone.answer's lost, in its order, that hold noted files." },
+        "not_looked": { "$ref": "#/$defs/CompareTally", "$comment": "Changed since the scan, unreadable, a placeholder, or beyond the time or the number, or with an address that could not be told." },
+        "looked_at": { "$ref": "#/$defs/Timestamp" }
+      },
+      "$comment": "looked and not_looked together are every file gone.answer counts as only_here. A note says where a file came from, never that it can be fetched again or that it is unchanged since."
+    },
     "JobRefRequest": {
       "type": "object",
       "additionalProperties": false,

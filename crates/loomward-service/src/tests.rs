@@ -48,6 +48,8 @@ pub(crate) struct Hooks {
     pub runs: Mutex<HashMap<Command, usize>>,
     pub order: Mutex<Vec<Command>>,
     pub fail_spawn: std::sync::atomic::AtomicBool,
+    /// The most files `gone.web_notes` looks at.
+    pub web_notes_most: Mutex<Option<usize>>,
     pub fail_job_list: std::sync::atomic::AtomicBool,
     pub before_generation_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// #912: one-shot, runs after a scan or inspection passed the root gate, before the engine
