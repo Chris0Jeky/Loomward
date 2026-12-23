@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { CompareStatus, GoneFolder, GoneReport, Root, SliceNode, TreeSlice, Volume } from '../../src/lib/contracts.gen';
+import type { CompareStatus, GoneFolder, GoneReport, Job, Root, SliceNode, TreeSlice, Volume } from '../../src/lib/contracts.gen';
 import { Compare } from '../../src/lib/stores/compare.svelte';
 import { session } from '../../src/lib/stores/session.svelte';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
-import { boxes, comparing, driveNotes, drives, fates, pieces, progress, verdict } from '../../src/views/gone/model';
+import { EXAMPLE, exampleAnswer } from '../../src/views/gone/example';
+import { atRest, boxes, comparing, driveNotes, drives, fates, outlook, pieces, progress, timeLeft, verdict, type Outlook } from '../../src/views/gone/model';
 
 const t = (files: number, bytes = files * 10) => ({ files, bytes: String(bytes) });
 const folder = (patch: Partial<GoneFolder> = {}): GoneFolder => ({
@@ -14,6 +15,46 @@ const report = (verdict: GoneReport['verdict'], folders: GoneFolder[], patch: Pa
   verdict, folders, reasons: [], lost: [], lost_folders: 0, kept: [], kept_folders: 0, looked_at: '2026-12-22T10:00:00Z', ...patch,
 });
 const words = (r: GoneReport) => { const v = verdict(r); return `${v.before}${v.strong}. ${v.notes.join(' ')}`; };
+
+describe('before a folder is pulled out', () => {
+  const status = (patch: Partial<CompareStatus>): CompareStatus => ({ lone: t(0), compared: t(0), refused: t(0), waiting: t(0), left_out: t(0), empty_files: 0, refusals: [], listed: true, compared_at: null, ...patch });
+  const tiles = ['a', 'b', 'c'].map((id) => ({ id, name: id, within: '', files: 1, bytes: '1' }));
+  const own = (...tones: (Outlook['tone'] | null)[]) => new Map(tones.map((tone, i) => [tiles[i]!.id, tone && { tone, text: '' }] as const));
+
+  it('a folder is called safe only by the word of the engine', () => {
+    expect(outlook(report('nothing_lost', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'safe', text: 'nothing lost' });
+    expect(outlook(report('some_lost', [folder({ only_here: t(1200) })]))).toEqual({ tone: 'lost', text: '1,200 only here' });
+    expect(outlook(report('some_lost', [folder({ only_here: t(3), not_known: t(1) })])).text).toBe('3 or more only here');
+    expect(outlook(report('not_known', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'unknown', text: 'not known yet' });
+  });
+  it('says at once what no comparison is needed for, and counts folders only when each has its answer', () => {
+    expect(atRest(status({ lone: t(464), waiting: t(9) }), tiles, own('safe'))!.head).toBe('At least 464 files exist only once.');
+    expect(atRest(status({ waiting: t(9) }), tiles, own())).toBeNull();
+    for (const some of [own('safe', 'lost'), own('safe', 'lost', null), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
+    expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('2 of these 3 folders hold files that are only there.');
+    expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '1 of these 3 folders holds files that are only there.', note: expect.stringContaining('keep each other safe') });
+    expect(atRest(status({}), tiles.slice(0, 1), own('lost'))).toBeNull();
+  });
+  it('counts the files in the progress, and gives a time only when there is a pace', () => {
+    const job = (files_done: number, bytes_done: string, patch = {}) => ({ started_at: '2026-12-22T10:00:00Z', compare_progress: { files_done, files_total: 1000, bytes_done, bytes_total: '2000000000' }, ...patch }) as unknown as Job;
+    const at = (s: number) => Date.parse('2026-12-22T10:00:00Z') + s * 1000;
+    expect(progress(job(0, '2000000000'))).toBe(0.5); // every large file read, every small one still to find
+    expect(progress(job(1000, '2000000000'))).toBe(1);
+    expect(progress({ ...job(0, '0'), compare_progress: undefined } as unknown as Job)).toBeNull();
+    expect(timeLeft(job(500, '1000000000'), at(180))).toBe('About 3 minutes left.');
+    expect(timeLeft(job(500, '1000000000'), at(60))).toBe('About 1 minute left.');
+    expect(timeLeft(job(990, '2000000000'), at(60))).toBe('Less than a minute left.');
+    for (const none of [timeLeft(job(500, '1000000000'), at(2)), timeLeft(job(0, '0'), at(60)), timeLeft(job(1000, '2000000000'), at(60)), timeLeft(null, 0), timeLeft(job(500, '1', { started_at: null }), at(60))]) expect(none).toBe('');
+  });
+  it('the example adds up', () => {
+    for (const x of EXAMPLE.tiles) {
+      const r = exampleAnswer(x.id), f = r.folders[0]!;
+      expect(f.only_here.files + f.elsewhere.files).toBe(x.files);
+      expect(r.verdict).toBe(f.only_here.files ? 'some_lost' : 'nothing_lost');
+      for (const k of r.kept) expect(EXAMPLE.tileOf.has(k.node_id)).toBe(true);
+    }
+  });
+});
 
 describe('the answer in words', () => {
   it('says nothing only when the engine does', () => {
