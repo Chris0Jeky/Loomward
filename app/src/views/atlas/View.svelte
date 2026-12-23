@@ -226,7 +226,7 @@
     <button type="button" role="radio" data-basis="logical" aria-checked={nav.basis === 'logical'} tabindex={nav.basis === 'logical' ? 0 : -1} onclick={() => void nav.setBasis('logical')}>Size</button>
     <button type="button" role="radio" data-basis="allocated" aria-checked={nav.basis === 'allocated'} tabindex={nav.basis === 'allocated' ? 0 : -1} onclick={() => void nav.setBasis('allocated')}>Size on disk</button>
   </div>
-  <span id="basis-means">{nav.basis === 'logical' ? 'How much the files hold.' : 'The room they take on the drive, which can be more or less than their size.'}</span>
+  <span id="basis-means">Size is how much the files hold; size on disk is the room they take on the drive.</span>
   <p class="status num" aria-live="polite">
     {#if nav.slice}
       {formatCount(nav.slice.nodes.length)} files and folders{#if nav.slice.truncated}, <span class="warn">and there are more</span>{/if}
@@ -242,7 +242,7 @@
   <div>
     <label><input type="checkbox" bind:checked={show.meaning} /><i class="sign meaning" aria-hidden="true"></i>{MARKS.meaning}</label>
     <p>Colour: a label you gave, or Loomward’s guess.</p>
-    {#if show.meaning}<p class="now"><span role="status">{meaning.busy ? 'Looking at what things are.' : meaning.message}</span>{#if !meaning.busy && meaning.untaught}{' '}<a href="#/review">Label some files</a>{/if}</p>{/if}
+    {#if show.meaning}<p class:now={meaning.busy || meaning.message}><span role="status">{meaning.busy ? 'Looking at what things are.' : meaning.message}</span>{#if !meaning.busy && meaning.untaught}{' '}<a href="#/review">Label some files</a>{/if}</p>{/if}
   </div>
   <div>
     <label><input type="checkbox" bind:checked={show.residency} /><i class="sign residency" aria-hidden="true"></i>{MARKS.residency}</label>
