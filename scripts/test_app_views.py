@@ -1723,8 +1723,8 @@ def check_resource_trends(browser) -> None:
         expect(panel.locator('.samples')).to_contain_text('3.00 MiB')
         page.get_by_role('button', name='Pause updates').click()
         expect(panel.get_by_text('Paused; retained observation window.', exact=False)).to_be_visible()
-        for theme in ('Observatory', 'Woven atlas'):
-            page.get_by_role('group', name='Theme').get_by_role('button', name=theme).click()
+        for theme in ('Cool', 'Warm'):
+            page.get_by_role('group', name='Colours').get_by_role('button', name=theme).click()
             expect(panel.locator('svg path')).to_have_count(1)
         page.set_viewport_size({'width': 320, 'height': 844})
         ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'resource trends: fits 320 px')
@@ -1881,8 +1881,8 @@ def check_process_strip(browser, base: str, shots: Path | None) -> None:
     expect(page.get_by_label('Process lens')).to_be_enabled()
 
     if shots:
-        for theme, label in (('woven-atlas', 'Woven atlas'), ('observatory', 'Observatory')):
-            page.get_by_role('group', name='Theme').get_by_role('button', name=label).click()
+        for theme, label in (('woven-atlas', 'Warm'), ('observatory', 'Cool')):
+            page.get_by_role('group', name='Colours').get_by_role('button', name=label).click()
             strip.screenshot(path=str(shots / f'process-strip-{theme}.png'))
         page.set_viewport_size({'width': 320, 'height': 844})
         strip.screenshot(path=str(shots / 'process-strip-320.png'))

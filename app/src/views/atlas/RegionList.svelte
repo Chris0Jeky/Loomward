@@ -61,7 +61,7 @@
 </script>
 
 <details class="as-text">
-  <summary>The boxes as a list ({formatCount(rows.length)})</summary>
+  <summary>This map as a list ({formatCount(rows.length)})</summary>
   <ol>
     {#each rows as r (r.n.node_id)}
       <li>

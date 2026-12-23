@@ -21,7 +21,7 @@ export const driveSpeed = (tier: number): string => ['fast drive', 'slower drive
 
 /** Whether Loomward read this, from the permission state of a node. */
 export const READ: Record<string, string> = {
-  granted: 'Read', partial: 'May be incomplete', excluded: 'Left out by a rule', denied: 'Loomward was not allowed to look inside', revoked: 'You took permission back', unknown: 'Not known',
+  granted: 'Read', partial: 'May be incomplete', excluded: 'Left out on purpose', denied: 'Loomward was not allowed to look inside', revoked: 'You no longer let Loomward read this', unknown: 'Not known',
 };
 
 const REASON: Record<string, string> = {
@@ -34,4 +34,4 @@ export const readReason = (reason: string | null): string =>
 
 /** A coverage state as a short remark; nothing for a complete one. */
 export const coverageNote = (state: string): string =>
-  ({ complete: '', partial: 'may be incomplete', excluded: 'left out by a rule', denied: 'could not be read', unscanned: 'not scanned yet', unknown: 'not measured', stale: 'from an older scan', cancelled: 'the scan was stopped' })[state] ?? state.replaceAll('_', ' ');
+  ({ complete: '', partial: 'may be incomplete', excluded: 'left out on purpose', denied: 'could not be read', unscanned: 'not scanned yet', unknown: 'not measured', stale: 'from an older scan', cancelled: 'the scan was stopped' })[state] ?? state.replaceAll('_', ' ');

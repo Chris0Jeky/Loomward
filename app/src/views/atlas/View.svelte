@@ -164,13 +164,13 @@
   // Legend swatches, drawn by the same renderer as the cloth.
   const legend = {
     meaning: [
-      { label: 'Labelled', threads: { meaning: { state: 'labelled', label: 'Projects' } } },
+      { label: 'Labelled, for example by you', threads: { meaning: { state: 'labelled', label: 'Projects' } } },
       { label: 'Loomward’s guess', threads: { meaning: { state: 'suggested', label: 'Projects' } } },
-      { label: 'Several kinds', threads: { meaning: { state: 'mixed', label: 'Media' } } },
+      { label: 'Several kinds in one folder', threads: { meaning: { state: 'mixed', label: 'Media' } } },
       { label: 'No label', threads: { meaning: { state: 'none', label: null } } },
       { label: 'Not looked at yet, or not known', threads: { meaning: { state: 'pending', label: null } } },
       { label: 'Guessing is not set up', threads: { meaning: { state: 'no_model', label: null } } },
-      { label: 'Looked, but not sure', threads: { meaning: { state: 'abstained', label: null } } },
+      { label: 'Loomward looked, but was not sure', threads: { meaning: { state: 'abstained', label: null } } },
       { label: 'No guess is made: folders, some files', threads: { meaning: { state: 'not_eligible', label: null } } },
     ],
     residency: [
@@ -178,13 +178,13 @@
       { label: 'Slower drive (tier 1)', threads: { residency: { volume_id: 'v', tier: 1, tier_basis: 'declared' } } },
       { label: 'Slowest drive (tier 2 and up)', threads: { residency: { volume_id: 'v', tier: 2, tier_basis: 'declared' } } },
       { label: 'Only online, not on this computer', threads: { residency: { volume_id: 'v', tier: 0, tier_basis: 'declared' }, permission: { state: 'granted', reason: 'cloud_placeholder' } } },
-      { label: 'Not known: no stripes', threads: { residency: { volume_id: null, tier: null, tier_basis: 'unknown' } } },
+      { label: 'Not known', threads: { residency: { volume_id: null, tier: null, tier_basis: 'unknown' } } },
     ],
     selvedge: [
       { label: 'Loomward was not allowed in', stitch: 'band' },
       { label: 'May be incomplete', stitch: 'running' },
-      { label: 'Left out by a rule', stitch: 'cross' },
-      { label: 'You took permission back', stitch: 'double' },
+      { label: 'Left out on purpose: private or protected', stitch: 'cross' },
+      { label: 'You no longer let Loomward read it', stitch: 'double' },
       { label: 'Not known', stitch: 'dotted' },
     ],
   } as const;
@@ -222,10 +222,11 @@
 
 <div class="bar">
   <span id="basis">Size of a box</span>
-  <div class="seg" role="radiogroup" aria-labelledby="basis" tabindex="-1" onkeydown={basisKey}>
-    <button type="button" role="radio" data-basis="logical" aria-checked={nav.basis === 'logical'} tabindex={nav.basis === 'logical' ? 0 : -1} title="How long the files are" onclick={() => void nav.setBasis('logical')}>Size</button>
-    <button type="button" role="radio" data-basis="allocated" aria-checked={nav.basis === 'allocated'} tabindex={nav.basis === 'allocated' ? 0 : -1} title="How much of the drive they take up" onclick={() => void nav.setBasis('allocated')}>Size on disk</button>
+  <div class="seg" role="radiogroup" aria-labelledby="basis" aria-describedby="basis-means" tabindex="-1" onkeydown={basisKey}>
+    <button type="button" role="radio" data-basis="logical" aria-checked={nav.basis === 'logical'} tabindex={nav.basis === 'logical' ? 0 : -1} onclick={() => void nav.setBasis('logical')}>Size</button>
+    <button type="button" role="radio" data-basis="allocated" aria-checked={nav.basis === 'allocated'} tabindex={nav.basis === 'allocated' ? 0 : -1} onclick={() => void nav.setBasis('allocated')}>Size on disk</button>
   </div>
+  <span id="basis-means">{nav.basis === 'logical' ? 'How much the files hold.' : 'The room they take on the drive, which can be more or less than their size.'}</span>
   <p class="status num" aria-live="polite">
     {#if nav.slice}
       {formatCount(nav.slice.nodes.length)} files and folders{#if nav.slice.truncated}, <span class="warn">and there are more</span>{/if}
@@ -246,12 +247,12 @@
   <div>
     <label><input type="checkbox" bind:checked={show.residency} /><i class="sign residency" aria-hidden="true"></i>{MARKS.residency}</label>
     <p>Stripes: bright on a fast drive, dark on a slow one.</p>
-    {#if show.residency && nav.slice}<p class="now">{#if speeds.known.length}Here: {speeds.known.join(', ')}.{/if}{#if speeds.missing}{speeds.known.length ? ' For some boxes it is not known.' : 'No stripes: which drive is fast is not known.'}{' '}<a href="#/tiers">Say which is fast</a>{/if}</p>{/if}
+    {#if show.residency && nav.slice}<p class="now">{#if speeds.known.length}Here: {speeds.known.join(', ')}.{/if}{#if speeds.missing}{speeds.known.length ? ' For some boxes it is not known.' : 'Not known yet.'}{' '}<a href="#/tiers">Say which drive is fast</a>{/if}</p>{/if}
   </div>
   <div>
     <label><input type="checkbox" bind:checked={show.permission} /><i class="sign permission" aria-hidden="true"></i>{MARKS.permission}</label>
     <p>Dashed edge: Loomward could not see all of it.</p>
-    {#if show.permission && nav.slice}<p class="now">{#if unread.length}Not allowed into: {#each unread.slice(0, 3) as n, i (n.node_id)}{#if i > 0}{', '}{/if}<b><VisibleName name={n.name} /></b>{/each}{#if unread.length > 3}{' '}and {nav.slice.truncated ? 'at least ' : ''}{formatCount(unread.length - 3)} more{/if}.{:else if nav.slice.nodes[0]?.coverage === 'complete'}Everything here was read.{:else}The last scan could not read everything here.{/if}</p>{/if}
+    {#if show.permission && nav.slice}<p class="now">{#if unread.length}{unread.length === 1 ? 'Not allowed into the folder' : 'Not allowed into the folders'} {#each unread.slice(0, 3) as n, i (n.node_id)}{#if i > 0}{', '}{/if}<b>“<VisibleName name={n.name} />”</b>{/each}{#if unread.length > 3}{' '}and {nav.slice.truncated ? 'at least ' : ''}{formatCount(unread.length - 3)} more{/if}.{:else if nav.slice.nodes[0]?.coverage === 'complete'}Everything here was read.{:else}The last scan could not read everything here.{/if}</p>{/if}
   </div>
 </fieldset>
 
@@ -275,7 +276,7 @@
     <p class="help">Press a box to look inside · point at it for details · <kbd>Arrows</kbd> move · <kbd>Enter</kbd> opens · <kbd>Esc</kbd> goes back</p>
     {#if show.meaning && clothSlice}
       <details class="meaning-list" bind:open={meaningTextOpen}>
-        <summary>What each box is, as a list ({visibleIds.length})</summary>
+        <summary>What each box is, in words ({visibleIds.length})</summary>
         {#if meaningTextOpen}<ul aria-label="What each box is">
           {#each visibleNodes as n (n.node_id)}
             <li><b><VisibleName name={n.name} /></b><MeaningThread meaning={n.threads.meaning} /></li>
@@ -294,7 +295,7 @@
   <div class="groups">
     <div>
       <h3><i class="sign meaning" aria-hidden="true"></i>{MARKS.meaning}</h3>
-      <p>Every label has a colour. A guess has a stronger colour the higher its score. A score only ranks the guesses; it is not a percentage, and nothing is done to your files because of it.</p>
+      <p>Each label has a colour; with many labels, two can share one. A guess can be wrong: the stronger its colour, the higher Loomward ranked it. Nothing is done to your files because of a guess.</p>
       {#if show.meaning && labels.length}
         <p>Colours on this map now:</p>
         <ul class="labels">{#each labels as l, i (l)}<li><canvas bind:this={dyed[i]} aria-hidden="true"></canvas><VisibleName name={l} /></li>{/each}</ul>
@@ -304,7 +305,7 @@
     </div>
     <div>
       <h3><i class="sign residency" aria-hidden="true"></i>{MARKS.residency}</h3>
-      <p>The brighter the stripes, the faster the drive. You say which drive is fast in <a href="#/tiers">Tiers</a>, where the fastest is tier 0. Press a box to see the name of its drive.</p>
+      <p>The brighter the stripes, the faster the drive. You say which drive is fast on the <a href="#/tiers">Tiers page</a>: tier 0 is the fastest, and a higher number is slower. Press a box to see which drive it is on.</p>
       <ul class="states">{#each legend.residency as l, i (l.label)}<li><canvas bind:this={swatches[legend.meaning.length + i]} aria-hidden="true"></canvas>{l.label}</li>{/each}</ul>
     </div>
     <div>
@@ -333,13 +334,15 @@
   .seg button { font: inherit; font-size: 0.85rem; border: 0; background: none; color: var(--muted); padding: 4px 12px; border-radius: 999px; cursor: pointer; }
   .seg button[aria-checked='true'] { background: var(--raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--control-line); }
   .top + .lede { margin: 6px 0 0; max-width: none; }
-  .bar > span { font-size: 0.85rem; color: var(--muted); margin-right: -8px; }
+  .bar > span { font-size: 0.85rem; color: var(--muted); }
+  .bar { column-gap: 12px; }
   .lede strong { color: var(--text); font-weight: 600; }
   .marks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 24px; margin: 0 0 14px; padding: 0; border: 0; font-size: 0.85rem; }
   .marks label { display: flex; align-items: center; gap: 8px; min-height: 24px; font-weight: 600; font-size: 0.92rem; cursor: pointer; }
   .marks input { accent-color: var(--accent); margin: 0; }
   .marks p { margin: 2px 0 0; color: var(--muted); overflow-wrap: anywhere; }
-  .marks .now { color: var(--text); }
+  .marks a, .groups a { display: inline-block; min-height: 24px; line-height: 24px; }
+  .marks .now { min-height: 2lh; color: var(--text); }
   .status { margin: 0 0 0 auto; font-size: 0.85rem; color: var(--muted); }
   .warn { color: var(--warn); }
   .stage { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 24px; }
@@ -368,5 +371,5 @@
   .groups canvas { flex: none; width: 28px; height: 18px; border-radius: 1.5px; }
   .small { font-size: 0.82rem; margin-top: 10px; }
   @media (max-width: 1100px) { .stage { grid-template-columns: 1fr; } .groups { grid-template-columns: 1fr; gap: 14px; } }
-  @media (max-width: 760px) { .well { height: 420px; } .status { margin-left: 0; } .marks { grid-template-columns: 1fr; } .marks p:has(+ .now) { display: none; } }
+  @media (max-width: 760px) { .well { height: 420px; } .status { margin-left: 0; } .marks { grid-template-columns: 1fr; } .marks p:has(+ .now) { display: none; } .marks .now { min-height: 0; } }
 </style>

@@ -63,7 +63,7 @@ export class Meaning {
       this.items = Object.fromEntries(result.items.map(i => [i.node_id, i.meaning]));
       this.untaught = result.model_id === null;
       this.message = result.budget_hit || visible.length > 1000 ? 'Too many boxes to look at in one go: the rest stay not known. Open a folder to see its own.'
-        : result.model_id === null ? 'Loomward has not learned to guess yet, so only what you labelled has a colour.' : '';
+        : result.model_id === null ? 'Grey: Loomward has not learned to guess yet. Only what you labelled has a colour.' : '';
     } catch (e) {
       if (!ctl.signal.aborted) {
         this.items = {};

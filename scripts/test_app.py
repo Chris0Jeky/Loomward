@@ -206,30 +206,30 @@ def live_call(page: Page, token: str, command: str, payload: dict, expected_stat
 
 def meaning_weft(page: Page, base: str) -> None:
     page.goto(f'{base}/?transport=mock#/atlas')
-    expect(page.get_by_role('heading', name='Atlas', level=1)).to_be_visible()
-    toggle = page.get_by_role('checkbox', name='Meaning', exact=True)
+    expect(page.get_by_role('heading', name='Folder map', level=1)).to_be_visible()
+    toggle = page.get_by_role('checkbox', name='What it is', exact=True)
     expect(toggle).to_be_checked()
-    expect(page.locator('main .legend')).to_contain_text('Suggestions, relative scores, not probabilities, never actions.')
+    expect(page.locator('main .legend')).to_contain_text('Nothing is done to your files because of a guess.')
     # The undyed states are told apart on the canvas itself (swatches share one renderer with the cloth), and the legend says what each means.
-    expect(page.locator('main .legend')).to_contain_text('with no model, nothing has looked')
+    expect(page.locator('main .legend')).to_contain_text('A guess can be wrong')
     swatch = page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('main .legend li')].map(li => [li.textContent.trim(), li.querySelector('canvas').toDataURL()]))""")
-    undyed = ['None', 'Pending', 'No model', 'Abstained', 'Not eligible']
+    undyed = ['No label', 'Not looked at yet, or not known', 'Guessing is not set up', 'Loomward looked, but was not sure', 'No guess is made: folders, some files']
     check(all(k in swatch for k in undyed) and len({swatch[k] for k in undyed}) == len(undyed), 'meaning: none, pending, no model, abstained and not eligible draw five different swatches')
-    page.get_by_text('Meaning as text', exact=False).click()
-    expect(page.locator('[aria-label="Visible meaning threads"] [data-meaning-state="abstained"]').first).to_contain_text('Abstained: neutral')
-    neutral = page.locator('[aria-label="Visible meaning threads"] [data-meaning-state="abstained"]').first
+    page.get_by_text('What each box is, in words', exact=False).click()
+    expect(page.locator('[aria-label="What each box is"] [data-meaning-state="abstained"]').first).to_contain_text('No guess: looked, but not sure')
+    neutral = page.locator('[aria-label="What each box is"] [data-meaning-state="abstained"]').first
     expect(neutral).to_contain_text('unfamiliar features')
-    expect(neutral).to_contain_text('relative score')
-    for theme_name in ['Observatory', 'Woven atlas']:
+    expect(neutral).to_contain_text('not a percentage')
+    for theme_name in ['Cool', 'Warm']:
         page.get_by_role('button', name=theme_name, exact=True).click()
         expect(neutral).to_be_visible()
     page.emulate_media(forced_colors='active')
     expect(neutral).to_be_visible()
     toggle.uncheck()
-    check(page.locator('[aria-label="Visible meaning threads"]').count() == 0, 'meaning: toggle hides the weft text projection')
+    check(page.locator('[aria-label="What each box is"]').count() == 0, 'meaning: toggle hides the weft text projection')
     toggle.check()
-    page.get_by_text('Meaning as text', exact=False).click()
-    expect(page.locator('[aria-label="Visible meaning threads"] [data-meaning-state="suggested"]').first).to_contain_text('relative score')
+    page.get_by_text('What each box is, in words', exact=False).click()
+    expect(page.locator('[aria-label="What each box is"] [data-meaning-state="suggested"]').first).to_contain_text('not a percentage')
     page.emulate_media(forced_colors='none')
     shots = ROOT / '.loomward'
     shots.mkdir(exist_ok=True)
@@ -241,8 +241,8 @@ def meaning_weft(page: Page, base: str) -> None:
     page.evaluate("location.hash = '#/explorer'")
     expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
     page.get_by_role('button', name=re.compile('^Inspect ')).first.click()
-    expect(page.get_by_role('region', name='Node inspector')).to_contain_text('Meaning thread')
-    expect(page.get_by_role('region', name='Node inspector')).to_contain_text('Suggestions, relative scores, not probabilities, never actions.')
+    expect(page.get_by_role('region', name='Node inspector')).to_contain_text('What it is')
+    expect(page.get_by_role('region', name='Node inspector').locator('.meaning-thread .state')).not_to_be_empty()
 
 
 def live_learning_isolated(browser, exe: Path) -> None:
@@ -1426,7 +1426,7 @@ def main() -> None:
 
         # --- themes ----------------------------------------------------------------------------
         atlas = theme_snapshot(page)
-        page.get_by_role('button', name='Observatory').click()
+        page.get_by_role('button', name='Cool', exact=True).click()
         expect(page.locator('html')).to_have_attribute('data-theme', 'observatory')
         obs = theme_snapshot(page)
         check(atlas['theme'] == 'woven-atlas' and obs['theme'] == 'observatory', 'theme toggle switches data-theme')
@@ -1439,7 +1439,7 @@ def main() -> None:
         page.reload()
         expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_visible()
         check(theme_snapshot(page)['theme'] == 'observatory', 'theme choice survives a reload')
-        page.get_by_role('button', name='Woven atlas').click()
+        page.get_by_role('button', name='Warm', exact=True).click()
         expect(page.locator('html')).to_have_attribute('data-theme', 'woven-atlas')
         check(theme_snapshot(page)['theme'] == 'woven-atlas', 'back to woven atlas')
 

@@ -193,7 +193,7 @@ export function createWovenTreemap(canvas, options) {
         const parts = [];
         if (z.denied) parts.push(`${z.denied} could not be read`);
         if (z.unmeasured) parts.push(`${z.unmeasured} not measured`);
-        if (basis === 'allocated' && src && src.size_unknown_files > 0) parts.push(`${src.size_unknown_files} not known`);
+        if (basis === 'allocated' && src && src.size_unknown_files > 0) parts.push(`${src.size_unknown_files} sizes not known`);
         labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 ? 'head0' : 'head', name: v.label, size, note: parts.join(' · '), text: null, sizeText: null });
       } else if (c.leaf && w > 54 && h > 26) {
         labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 && w > 190 && h > 110 ? 'display' : 'leaf', name: v.label, size, note: '', text: null, sizeText: null });
