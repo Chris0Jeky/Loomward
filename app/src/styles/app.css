@@ -9,10 +9,7 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    repeating-linear-gradient(0deg, transparent 0 11px, color-mix(in srgb, var(--line) 22%, transparent) 11px 12px),
-    repeating-linear-gradient(90deg, transparent 0 11px, color-mix(in srgb, var(--line) 16%, transparent) 11px 12px),
-    var(--bg);
+  background: var(--bg);
   color: var(--text);
   font: 15px/1.5 var(--font-ui);
   -webkit-font-smoothing: antialiased;
@@ -24,10 +21,16 @@ h1, h2, h3 {
   line-height: 1.2;
   margin: 0 0 0.5em;
 }
-h1 { font-size: 1.7rem; }
-h2 { font-size: 1.15rem; }
+h1 { font-size: clamp(1.9rem, 1.5rem + 1.3vw, 2.6rem); line-height: 1.1; }
+h2 { font-size: 1.3rem; }
 p { margin: 0 0 0.75em; }
 a { color: var(--accent); }
+/* Something that hangs by a thread and was touched: it swings once and rests. With reduced motion --dur is 0 and it never moves. */
+@keyframes sway {
+  20% { rotate: var(--sway, 5deg); }
+  45% { rotate: calc(var(--sway, 5deg) * -0.6); }
+  70% { rotate: calc(var(--sway, 5deg) * 0.28); }
+}
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -63,9 +66,11 @@ code, .mono { font-family: var(--font-mono); font-size: 0.92em; }
   border-radius: var(--radius);
   padding: 6px 12px;
   cursor: pointer;
-  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
 }
 .btn:hover:not(:disabled) { border-color: var(--accent); }
+/* Pressed in, not smaller: a press at the edge must still land when it is let go. */
+.btn:active:not(:disabled):not([aria-disabled='true']) { box-shadow: inset 0 2px 7px rgb(0 0 0 / 0.4); }
 .btn:disabled, .btn[aria-disabled='true'] { opacity: 0.5; cursor: default; }
 .btn[aria-pressed='true'], .btn[aria-current='true'] {
   background: var(--accent);

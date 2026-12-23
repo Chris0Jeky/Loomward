@@ -17,6 +17,7 @@
 
 pub mod alerts;
 pub mod budgets;
+pub mod compare;
 mod duplicates;
 pub mod error;
 pub mod events;

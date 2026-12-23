@@ -1,0 +1,288 @@
+<script module lang="ts">
+  export const meta = { title: 'If it were gone', order: 34, group: 'decisions', hint: 'Pull a folder out; see what would be lost' };
+</script>
+
+<script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import type { GoneLost, GoneReport, NodeId, Root, TreeSlice } from '../../lib/contracts.gen';
+  import { formatBytes } from '../../lib/format/bytes';
+  import { escapedName } from '../../lib/format/names';
+  import { formatCount, formatTime } from '../../lib/format/time';
+  import { Compare } from '../../lib/stores/compare.svelte';
+  import { scans } from '../../lib/stores/scan.svelte';
+  import { session } from '../../lib/stores/session.svelte';
+  import { volumes } from '../../lib/stores/volumes.svelte';
+  import { LoomwardError } from '../../lib/transport/client';
+  import AddFolder from '../../lib/ui/AddFolder.svelte';
+  import VisibleName from '../../lib/ui/VisibleName.svelte';
+  import { addBytes, comparing, driveNotes, drives, MOST_CHOSEN, pieces, progress, verdict, type Pieces, type Tile } from './model';
+  import Stage from './Stage.svelte';
+
+  const FIRST = 8; // of the lost folders; the rest on request
+  const compare = new Compare();
+  let roots = $state<Root[] | null>(null);
+  let scope = $state(''); // the granted folder in the picture, or a drive with all of them
+  let plan = $state.raw<Pieces | null>(null);
+  let out = $state.raw<NodeId[]>([]);
+  let report = $state.raw<GoneReport | null>(null);
+  let answered = $state.raw<NodeId[]>([]); // what `report` is about
+  let asking = $state(false);
+  let problem = $state('');
+  let every = $state(false);
+  /** What the owner wants to keep a copy of. A note on this page: nothing is copied. */
+  let notes = $state.raw(new Map<NodeId, GoneLost>());
+  let planKey = ''; // the scope and folders `plan` was made for
+  let rootsTicket = 0, planTicket = 0;
+  let stop: AbortController | undefined;
+
+  const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
+  const disks = $derived(drives(volumes.items, usable));
+  const disk = $derived(disks.find((d) => d.id === scope) ?? null);
+  const inScope = $derived(disk ? disk.roots : usable.filter((r) => r.root_id === scope));
+  const scopeKey = $derived([scope, ...inScope.map((r) => r.root_id)].join('\n'));
+  const all = $derived(!!plan && plan.whole.every((t) => out.includes(t.id)));
+  const chosen = $derived(new Set(out));
+  const pick = $derived(plan ? [...plan.tiles, ...plan.small] : []);
+  const one = $derived(all && disk ? disk.name : out.length === 1 ? (all ? plan!.whole[0]!.name : pick.find((t) => t.id === out[0])?.name) ?? null : null);
+  const what = $derived(all && disk ? 'what was read on ' : ''); // never the drive itself: only granted folders were read
+  const said = $derived.by(() => {
+    if (!report || !plan) return null;
+    const v = verdict(report);
+    return all && disk ? { ...v, notes: [...v.notes.slice(0, 1), ...driveNotes(disk, plan, report), ...v.notes.slice(1)] } : v;
+  });
+  const panel = $derived(compare.status ? comparing(compare.status, compare.job) : null);
+  const run = $derived(compare.job?.compare_progress ?? null);
+  const lost = $derived(report ? (every ? report.lost : report.lost.slice(0, FIRST)) : []);
+  const spoken = $derived(!out.length ? '' : asking ? 'Looking.' : said ? `${one ? `Without ${what}${escapedName(one)}, ` : `Without these ${out.length} folders, `}${said.before}${said.strong}.${all && disk ? ' What was not read on the drive is not in this answer.' : ''}` : '');
+
+  async function loadRoots(): Promise<void> {
+    const c = session.client, mine = ++rootsTicket;
+    if (!c) return;
+    try {
+      const { result } = await c.call('roots.list', {});
+      if (mine !== rootsTicket) return;
+      roots = result.roots;
+      void compare.sync();
+      settle();
+      await loadPlan();
+    } catch (e) { const text = session.handle(e); if (mine === rootsTicket) problem = text; }
+  }
+  /** A scope that ended gives way to a folder; a plan for other folders than the scope has now is no plan. */
+  function settle(): void {
+    if (!inScope.length) scope = (usable.find((r) => r.totals) ?? usable[0])?.root_id ?? '';
+    if (planKey !== scopeKey) { plan = null; choose([]); }
+  }
+  async function loadPlan(): Promise<void> {
+    const c = session.client, ids = inScope.map((r) => r.root_id), mine = ++planTicket;
+    planKey = scopeKey;
+    if (!c || !ids.length) { plan = null; choose([]); return; }
+    try {
+      const slices: TreeSlice[] = [];
+      for (const root_id of ids) {
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / ids.length)), min_share: 0, basis: 'logical', include_files: false }, { deadlineMs: 15_000 });
+        if (mine !== planTicket) return;
+        slices.push(result);
+      }
+      const next = pieces(slices), here = new Set(next ? [...next.whole, ...next.tiles, ...next.small].map((t) => t.id) : []);
+      plan = next;
+      problem = '';
+      choose(out.filter((x) => here.has(x)));
+    } catch (e) {
+      const text = session.handle(e);
+      if (mine !== planTicket) return;
+      plan = null;
+      choose([]);
+      problem = text;
+    }
+  }
+  /** Asks about what is out now; a newer question ends the one before it. The last answer never stands for a new choice. */
+  async function ask(): Promise<void> {
+    stop?.abort();
+    stop = undefined;
+    const c = session.client, ids = out;
+    if (!c || !ids.length) { report = null; answered = []; asking = false; return; }
+    const mine = (stop = new AbortController()), at = session.connectionEpoch;
+    const stands = () => stop === mine && at === session.connectionEpoch; // another connection may be another engine
+    asking = true;
+    try {
+      const { result } = await c.call('gone.answer', { node_ids: [...ids] }, { deadlineMs: 60_000, signal: mine.signal });
+      if (!stands()) return;
+      report = result; answered = ids; every = false; problem = '';
+    } catch (e) {
+      if (!stands()) return;
+      report = null; answered = [];
+      problem = e instanceof LoomwardError && e.code === 'deadline_exceeded' ? 'Looking at every file again took longer than a minute, so there is no answer. Try a smaller folder.' : session.handle(e);
+    } finally { if (stop === mine) asking = false; }
+  }
+  function choose(ids: NodeId[]): void {
+    if (ids.length !== out.length || ids.some((x, i) => x !== out[i])) { report = null; answered = []; }
+    out = ids;
+    void ask();
+  }
+  function press(t: Tile): void {
+    if (all) choose(pick.filter((x) => x.id !== t.id).map((x) => x.id).slice(0, MOST_CHOSEN));
+    else if (chosen.has(t.id)) choose(out.filter((x) => x !== t.id));
+    else if (out.length < MOST_CHOSEN) choose([...out, t.id]);
+  }
+  function note(l: GoneLost): void {
+    const next = new Map(notes);
+    if (!next.delete(l.node_id)) next.set(l.node_id, l);
+    notes = next;
+  }
+
+  onMount(() => () => { stop?.abort(); stop = undefined; rootsTicket++; planTicket++; });
+  $effect(() => { void session.connectionEpoch; untrack(() => { stop?.abort(); stop = undefined; asking = false; report = null; answered = []; }); });
+  $effect(() => { void session.connectionEpoch; void scans.settled; untrack(() => void loadRoots()); });
+  // The scope was changed by hand, or a drive gained or lost a folder, or is gone itself.
+  $effect(() => { void scopeKey; untrack(() => { if (roots && planKey !== scopeKey) { settle(); void loadPlan(); } }); });
+  $effect(() => session.listen((e) => { compare.onEvent(e); if (e.event === 'roots.changed') void loadRoots(); }));
+  $effect(() => { if (compare.settled) untrack(() => void ask()); });
+  $effect(() => {
+    if (!compare.active) return;
+    const timer = setInterval(() => void compare.refresh(), 2000);
+    return () => clearInterval(timer);
+  });
+</script>
+
+{#snippet named()}{#if one}{what}<VisibleName name={one} />{:else}these {formatCount(out.length)} folders{/if}{/snippet}
+
+<div class="gone">
+  <div class="say">
+    <h1>If it were gone</h1>
+    {#if roots && !usable.length}
+      <h2>Choose a folder to begin</h2>
+      <p>Loomward can say only what it has read. Add a folder, and it reads names, sizes and dates.</p>
+      <AddFolder {roots} reload={loadRoots} />
+    {:else}
+      <h2>
+        {#if !out.length}Pull a folder out and see what you would lose.
+        {:else if said}Without {@render named()}, {said.before}<em class={said.tone}>{said.strong}</em>.
+        {:else if asking}Without {@render named()}…
+        {:else}There is no answer for {@render named()}.{/if}
+      </h2>
+      <p class="sr-only" role="status">{spoken}</p>
+      {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
+      {#if said}
+        <ul class="notes" class:old={asking}>{#each said.notes as n (n)}<li>{n}</li>{/each}</ul>
+      {:else if asking}<p class="muted">Looking at its files again.</p>
+      {:else if !out.length}<p class="muted">Press a folder in the picture. Nothing on your disk moves.</p>{/if}
+      <div class="row">
+        <button class="btn primary" type="button" disabled={!plan || all || plan.whole.length > MOST_CHOSEN} onclick={() => choose(plan!.whole.map((t) => t.id))}>{disk ? 'Lose the whole drive' : 'Lose all of it'}</button>
+        <button class="btn" type="button" disabled={!out.length} onclick={() => choose([])}>Put it all back</button>
+        {#if panel?.start && !compare.active && report?.reasons.some((r) => r.reason === 'waiting')}<button class="btn" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start === 'Go on' ? 'Go on comparing' : 'Compare its files'}</button>{/if}
+      </div>
+    {/if}
+  </div>
+
+  {#if usable.length}
+    <div class="picture">
+      {#if plan?.tiles.length}<Stage {plan} out={chosen} {all} {report} {answered} {press} />
+      {:else if inScope.length && inScope.every((r) => r.scan.state === 'never_scanned')}<p class="empty">This folder has not been read yet. <a href="#/health">Read it in Grants &amp; health</a>.</p>
+      {:else if plan}<p class="empty">This folder has no folders in it to pull out. You can still lose all of it.</p>
+      {:else if !problem}<p class="empty" role="status">Reading the folders.</p>{/if}
+    </div>
+
+    <div class="more">
+      {#if plan?.tiles.length}
+        <p class="key" aria-hidden="true"><span><i></i>your files</span><span><i class="lost"></i>only here</span><span><i class="again"></i>a copy of one of those</span><span><i class="safe"></i>an equal one stays</span><span><i class="unknown"></i>not known</span></p>
+      {/if}
+      {#if usable.length + disks.length > 1}
+        <div class="lw-field"><label class="lbl" for="gone-scope">In the picture</label>
+          <select id="gone-scope" value={scope} onchange={(e) => { scope = e.currentTarget.value; }}>
+            <optgroup label="One folder">{#each usable as r (r.root_id)}<option value={r.root_id}>{escapedName(r.display_path.text)}</option>{/each}</optgroup>
+            {#if disks.length}<optgroup label="All that was read on a drive">{#each disks as d (d.id)}<option value={d.id}>{escapedName(d.name.replace(/^the /, 'The '))}, {d.roots.length === 1 ? '1 folder' : `${d.roots.length} folders`}</option>{/each}</optgroup>{/if}
+          </select></div>
+      {/if}
+      {#if plan && plan.whole.length > MOST_CHOSEN}<p class="muted">{formatCount(plan.whole.length)} folders were read on this drive, and one answer takes {MOST_CHOSEN} at most, so it cannot be asked about as a whole.</p>{/if}
+      {#if plan && (plan.small.length || plan.loose)}
+        <details><summary>{plan.small.length ? 'Smaller folders, and files beside them' : 'Files beside these folders'}</summary>
+          {#if plan.small.length}<div class="row">{#each plan.small as t (t.id)}<button class="btn" type="button" aria-pressed={all || chosen.has(t.id)} onclick={() => press(t)}><VisibleName name={t.name} /></button>{/each}</div>{/if}
+          {#if plan.more}<p class="muted">{formatCount(plan.more)} more folders are not listed here.</p>{/if}
+          {#if plan.loose}<p class="muted">{formatCount(plan.loose)} {plan.loose === 1 ? 'file is' : 'files are'} in none of the folders shown. “{disk ? 'Lose the whole drive' : 'Lose all of it'}” counts {plan.loose === 1 ? 'it' : 'them'} too.</p>{/if}
+        </details>
+      {/if}
+
+      <section aria-labelledby="gone-compare">
+        <h3 id="gone-compare">What was compared</h3>
+        {#if compare.active}
+          <p>Comparing files of the same size, byte by byte{#if run}: {formatCount(run.files_done)} of {formatCount(run.files_total)} files, {formatBytes(run.bytes_done)} of {formatBytes(run.bytes_total)}{/if}.</p>
+          <progress aria-label="Comparing" max="1" value={progress(compare.job) ?? undefined}></progress>
+          <button class="btn" type="button" disabled={compare.pending || compare.job?.state === 'cancel_requested'} onclick={() => compare.pause()}>{compare.job?.state === 'cancel_requested' ? 'Pausing' : 'Pause'}</button>
+        {:else if panel}
+          <p>{panel.line}</p>
+          {#each panel.notes as n (n)}<p class="muted">{n}</p>{/each}
+          {#if panel.start}<p><button class="btn primary" type="button" disabled={compare.pending} onclick={() => compare.start()}>{panel.start}</button></p><p class="muted">It reads these files on your disk and changes nothing. You can pause.</p>{/if}
+        {:else if !compare.problem}<p class="muted">Counting the files that share a size.</p>{/if}
+        {#if compare.job?.error}<p class="bad" role="alert">{compare.job.error.message}</p>{/if}
+        {#if compare.problem}<p class="bad" role="alert">{compare.problem}</p>{/if}
+      </section>
+
+      {#if lost.length && report}
+        <section aria-labelledby="gone-lost">
+          <h3 id="gone-lost">Only here</h3>
+          <ul class="list">
+            {#each lost as l (l.node_id)}
+              <li><strong><VisibleName name={l.path.text} /></strong>
+                <span>{formatCount(l.files)} {l.files === 1 ? 'file' : 'files'}, {formatBytes(l.bytes)}: {#each l.names as n, i (i)}{i ? ', ' : ''}<VisibleName name={n} />{/each}{l.files > l.names.length ? ' and more' : ''}</span>
+                <button class="btn" type="button" aria-pressed={notes.has(l.node_id)} aria-label={`Keep a copy: ${escapedName(l.path.text)}`} onclick={() => note(l)}>Keep a copy</button></li>
+            {/each}
+          </ul>
+          {#if report.lost.length > lost.length}<button class="btn" type="button" onclick={() => { every = true; }}>Show {formatCount(report.lost.length - lost.length)} more</button>{/if}
+          {#if report.lost_folders > report.lost.length}<p class="muted">{formatCount(report.lost_folders - report.lost.length)} more folders are not listed.</p>{/if}
+        </section>
+      {/if}
+      {#if notes.size}
+        <section aria-labelledby="gone-notes">
+          <h3 id="gone-notes">You want a copy of</h3>
+          <p>Files from {formatCount(notes.size)} {notes.size === 1 ? 'folder' : 'folders'}, {formatBytes(addBytes([...notes.values()]))} in all. This is a note until you leave the page: Loomward copies nothing here.</p>
+          <ul class="list">{#each [...notes.values()] as l (l.node_id)}<li><strong><VisibleName name={l.path.text} /></strong><span>{formatBytes(l.bytes)}</span><button class="btn" type="button" aria-label={`Take off the list: ${escapedName(l.path.text)}`} onclick={() => note(l)}>Take off</button></li>{/each}</ul>
+        </section>
+      {/if}
+      {#if report?.kept.length}
+        <details><summary>Where the equal files are</summary>
+          <ul class="list">{#each report.kept as k (k.node_id)}<li><strong><VisibleName name={k.path.text} /></strong><span>{formatCount(k.files)} {k.files === 1 ? 'file' : 'files'}, {formatBytes(k.bytes)}</span></li>{/each}</ul>
+          {#if report.kept_folders > report.kept.length}<p class="muted">{formatCount(report.kept_folders - report.kept.length)} more folders are not listed.</p>{/if}
+        </details>
+      {/if}
+      <p class="muted foot">A rehearsal: nothing is moved, copied or deleted, and nothing here is advice to delete.{#if report}{' '}Looked at {formatTime(report.looked_at)}.{/if}</p>
+    </div>
+  {/if}
+</div>
+
+<style>
+  .gone { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); grid-template-areas: 'say picture' 'more picture'; grid-template-rows: auto 1fr; gap: 0 clamp(16px, 2.5vw, 40px); }
+  .say { grid-area: say; min-width: 0; }
+  .more { grid-area: more; min-width: 0; display: grid; gap: var(--sp-5); align-content: start; margin-top: var(--sp-5); }
+  .picture { grid-area: picture; position: sticky; top: 12px; height: calc(100dvh - 120px); min-height: 420px; }
+  h1 { margin: 0 0 var(--sp-2); font-size: 1.15rem; }
+  h2 { margin: 0; min-height: 2.2em; font-size: clamp(1.75rem, 1.2rem + 1.9vw, 2.75rem); line-height: 1.1; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+  h2 em { font-style: normal; }
+  em.lost { color: var(--danger); }
+  em.safe { color: var(--accent); }
+  em.unknown { text-decoration: underline dotted 1px; text-underline-offset: 0.14em; }
+  h3 { margin: 0 0 var(--sp-2); font-size: 1rem; }
+  .say p { margin: var(--sp-3) 0 0; }
+  .notes { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: grid; gap: 6px; color: var(--muted); }
+  .notes.old { opacity: 0.6; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: var(--sp-4) 0 0; }
+  .more p { margin: 0 0 var(--sp-2); }
+  .key { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.82rem; color: var(--muted); }
+  .key i { display: inline-block; width: 14px; height: 7px; margin-right: 6px; vertical-align: 1px; background: var(--undyed); }
+  .key .lost { background: var(--danger); }
+  .key .safe { background: var(--accent); }
+  .key .again { background: none; border: 1px solid var(--undyed); }
+  .key .unknown { background: none; border: 1px dotted var(--unknown); }
+  progress { display: block; width: 100%; height: 8px; margin: 0 0 var(--sp-3); accent-color: var(--accent); }
+  .list { list-style: none; margin: 0 0 var(--sp-2); padding: 0; }
+  .list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+  .list strong { font-weight: 600; overflow-wrap: anywhere; }
+  .list span { grid-column: 1; color: var(--muted); font-size: 0.88rem; overflow-wrap: anywhere; }
+  .list .btn { grid-area: 1 / 2 / 3 / 3; }
+  .lw-field, select { min-width: 0; max-width: 100%; }
+  summary { min-height: 24px; cursor: pointer; }
+  .foot { font-size: 0.85rem; }
+  @media (max-width: 900px) {
+    .gone { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'say' 'picture' 'more'; grid-template-rows: none; }
+    .picture { position: static; height: 460px; margin-top: var(--sp-4); }
+  }
+</style>

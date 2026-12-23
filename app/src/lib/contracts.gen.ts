@@ -638,7 +638,7 @@ export interface DuplicateReport {
 }
 
 /** placement.simulate is synchronous and bounded, never a job (semantics.md section 2). */
-export type JobKind = "scan" | "refit" | "teacher" | "duplicates" | "reclaim" | "coverage";
+export type JobKind = "scan" | "refit" | "teacher" | "duplicates" | "reclaim" | "coverage" | "compare";
 
 export type JobState = "queued" | "running" | "cancel_requested" | "cancelled" | "failed" | "completed";
 
@@ -697,6 +697,118 @@ export interface Job {
   reclaim?: ReclaimObserveProgress;
   /** Present only on Coverage jobs once a read pass starts; older services omit it. */
   coverage_progress?: CoverageProgress;
+  /** Present only on Compare jobs, from their start; a paused job keeps the last figure. */
+  compare_progress?: CompareProgress;
+}
+
+/** Files sharing a size that this run settled, out of those it found unsettled. bytes are file sizes, not bytes read: files that differ early are settled without being read to the end. */
+export interface CompareProgress {
+  files_done: Count;
+  files_total: Count;
+  bytes_done: ByteCount;
+  bytes_total: ByteCount;
+}
+
+export interface CompareTally {
+  files: Count;
+  bytes: ByteCount;
+}
+
+export interface CompareRefusal {
+  reason: string;
+  files: Count;
+}
+
+/** Every catalogued file of the folders granted now, in exactly one of the five tallies or empty_files. */
+export interface CompareStatus {
+  /** No other catalogued file has this size. */
+  lone: CompareTally;
+  /** Read against the other files of its size, and unchanged in the catalogue since. */
+  compared: CompareTally;
+  /** Shares its size and could not be read; refusals says why. */
+  refused: CompareTally;
+  /** Shares its size and was not compared yet, or changed since it was. */
+  waiting: CompareTally;
+  /** Not read by Loomward: private names, links, cloud placeholders, files without a lasting identity. Or every other file of its size is one of these. */
+  left_out: CompareTally;
+  empty_files: Count;
+  refusals: CompareRefusal[];
+  /** False when some folder was not fully listed: there may be files nobody has counted. */
+  listed: boolean;
+  compared_at: NullableTimestamp;
+}
+
+export interface GoneRequest {
+  /** Folders. One inside another adds nothing. */
+  node_ids: NodeId[];
+}
+
+/** nothing_lost: every file has an equal one outside, read against it byte by byte, and both were still there just now. */
+export type GoneVerdict = "some_lost" | "nothing_lost" | "not_known";
+
+/** waiting, refused and left_out are about the file itself or one of its size outside; changed: it, or every equal file outside, is no longer what was compared; not_looked: no time to look again. */
+export type GoneUnknown = "waiting" | "refused" | "left_out" | "changed" | "not_looked";
+
+export interface GoneReason {
+  reason: GoneUnknown;
+  files: Count;
+  bytes: ByteCount;
+}
+
+/** Every catalogued file of the folder, in exactly one of the five tallies or empty_files. A folder inside another chosen one counts nothing of its own. */
+export interface GoneFolder {
+  node_id: NodeId;
+  /** An equal file stays outside: compared byte by byte, both looked at again for this answer. */
+  elsewhere: CompareTally;
+  /** Only another name of the same file stays outside. It survives the folder, not the disk. */
+  other_name: CompareTally;
+  /** In none of the other folders Loomward has read. Equal files are counted once. */
+  only_here: CompareTally;
+  /** Equal to one counted in only_here, here or in another chosen folder. */
+  again: CompareTally;
+  /** reasons says why, over all chosen folders. */
+  not_known: CompareTally;
+  empty_files: Count;
+  /** Junctions and symbolic links: they go, what they point at stays. */
+  links: Count;
+  folders: Count;
+  /** Folders the last scan did not list to the end. */
+  not_listed: Count;
+  /** Folders that hold something the last scan did not see, or could not be looked at again. */
+  changed_folders: Count;
+}
+
+export interface GoneLost {
+  node_id: NodeId;
+  /** From the granted folder down. */
+  path: DisplayPath;
+  files: Count;
+  bytes: ByteCount;
+  /** The largest of them. */
+  names: string[];
+}
+
+export interface GoneKept {
+  node_id: NodeId;
+  /** From the granted folder down. */
+  path: DisplayPath;
+  /** Chosen files that have an equal one here. Each is counted at one place, though it may have more. */
+  files: Count;
+  bytes: ByteCount;
+}
+
+export interface GoneReport {
+  verdict: GoneVerdict;
+  folders: GoneFolder[];
+  reasons: GoneReason[];
+  /** Folders holding files found nowhere else, largest first. */
+  lost: GoneLost[];
+  /** How many such folders there are; more than lost lists when it is cut short. */
+  lost_folders: Count;
+  /** Where the equal files are, most first. */
+  kept: GoneKept[];
+  kept_folders: Count;
+  looked_at: Timestamp;
 }
 
 export interface JobRefRequest {
@@ -2963,6 +3075,9 @@ export interface CommandMap {
   "duplicates.cancel": { request: JobRefRequest; result: JobResult };
   "coverage.start": { request: CoverageStartRequest; result: JobResult };
   "coverage.result": { request: JobRefRequest; result: CoverageReport };
+  "compare.start": { request: EmptyRequest; result: JobResult };
+  "compare.status": { request: EmptyRequest; result: CompareStatus };
+  "gone.answer": { request: GoneRequest; result: GoneReport };
   "scan.cancel": { request: JobRefRequest; result: JobResult };
   "jobs.get": { request: JobRefRequest; result: JobResult };
   "jobs.list": { request: JobListRequest; result: JobList };
@@ -3068,6 +3183,9 @@ export const COMMANDS = {
   "duplicates.cancel": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "coverage.start": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "coverage.result": { adapters: ["tauri", "http"], wave: 2, events: [] },
+  "compare.start": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
+  "compare.status": { adapters: ["tauri", "http"], wave: 2, events: [] },
+  "gone.answer": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "scan.cancel": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "jobs.get": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "jobs.list": { adapters: ["tauri", "http"], wave: 2, events: [] },

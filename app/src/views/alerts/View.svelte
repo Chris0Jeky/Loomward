@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Alerts', order: 66 };
+  export const meta = { title: 'Alerts', order: 66, group: 'system', hint: 'Limits on space, and which were crossed' };
 </script>
 <script lang="ts">
   import { untrack } from 'svelte';

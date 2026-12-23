@@ -66,7 +66,7 @@ def run_reclaim_visible_selection(browser):
             for choice in page.get_by_role('checkbox').all():
                 choice.focus()
                 page.keyboard.press('Space')
-            page.get_by_label('Space target (bytes)', exact=True).fill('1')
+            page.get_by_label('Space target', exact=True).fill('1')
             expect(page.get_by_text('2 of 12 selected.', exact=False)).to_be_visible()
             engine.keep_nested = False
             page.get_by_role('button', name='Look again', exact=True).click()
@@ -141,11 +141,11 @@ def live_reclaim(browser, exe, dist, check, live_call):
             for checkbox in page.get_by_role('checkbox').all():
                 checkbox.focus()
                 page.keyboard.press('Space')
-            page.get_by_label('Space target (bytes)', exact=True).fill('20480')
+            page.get_by_label('Space target', exact=True).fill('20480')
             page.get_by_role('button', name='Observe selection', exact=True).click()
             result = page.get_by_label('Selection estimate', exact=True)
             expect(result).to_contain_text('20480 bytes')
-            expect(result).to_contain_text('covers the target, with 0 bytes above')
+            expect(result).to_contain_text('covers the target, with 0 B above')
             selection = [c['node_id'] for c in candidates]
             recorded = live_call(page, token, 'reclaim.plan', {'volume_id': volume, 'limit': 50, 'selection': selection})['result']['selection']
             check(recorded['status'] == 'recorded' and recorded['reclaimable_bytes'] == '20480', 'native selection: joint set counts the shared NTFS object once')

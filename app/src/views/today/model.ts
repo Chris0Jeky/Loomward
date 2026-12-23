@@ -43,7 +43,16 @@ export function usedFraction(v: Pick<Volume, 'capacity_bytes' | 'free_bytes'>): 
   const cap = parseBytes(v.capacity_bytes);
   const free = parseBytes(v.free_bytes);
   if (cap === null || free === null || cap === 0n || free > cap) return null;
-  return Number(((cap - free) * 10000n) / cap) / 10000;
+  const used = Number(((cap - free) * 10000n) / cap) / 10000;
+  return used || (free < cap ? 0.0001 : 0); // a disk with something on it is never empty
+}
+
+/** "91%" of a disk. Neither end is reached by rounding: only a disk with no free byte reads 100%, only an empty one 0%. */
+export function percentFull(used: number): string {
+  const p = Math.round(used * 100);
+  if (p === 100 && used < 1) return '99%';
+  if (p === 0 && used > 0) return 'under 1%';
+  return `${p}%`;
 }
 
 export interface VolumeRow {
@@ -120,6 +129,25 @@ export function volumeRows(volumes: Volume[], roots: Root[] | null, now: number)
   });
 }
 
+const ENGINE_NAME_MAX = 64; // characters the engine keeps of a volume's name
+const leaf = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
+
+/**
+ * The engine names a volume after the first folder granted on it, so "My stuff is 94% full" would be said of the drive.
+ * Such a name becomes "The drive with My stuff" (with the whole path when folders of that name sit on two drives); any other
+ * name is kept. Only roots in the current list are matched, so this never brings back the name of a forgotten folder.
+ */
+export function driveName(name: string, volumeId: string | null, roots: Root[] | null): string {
+  if (volumeId === null || !roots) return name;
+  const named = (text: string) => text === name || ([...name].length === ENGINE_NAME_MAX && text.startsWith(name));
+  const path = roots.filter((r) => r.volume_id === volumeId && !r.display_path.truncated).map((r) => r.display_path.text).find((p) => named(p) || named(leaf(p)));
+  if (path === undefined) return name;
+  const shared = roots.some((r) => r.volume_id !== volumeId && leaf(r.display_path.text) === leaf(path));
+  return `The drive with ${shared ? path : leaf(path)}`;
+}
+export const nameDrives = (volumes: Volume[], roots: Root[] | null): Volume[] =>
+  volumes.map((v) => ({ ...v, display_name: driveName(v.display_name, v.volume_id, roots) }));
+
 /** Granted folders that sit on no listed volume: their space cannot be placed, and that is said. */
 export function unplacedRoots(volumes: Volume[], roots: Root[]): number {
   return activeRoots(roots).filter((r) => r.volume_id === null || !volumes.some((v) => v.volume_id === r.volume_id)).length;
@@ -140,6 +168,33 @@ export function reclaimTargets(volumes: Volume[], roots: Root[], alerts: AlertRe
   return volumes.filter((v) => nearlyFull(v, alerts.settings) && activeRoots(roots).some((r) => r.volume_id === v.volume_id)).map((v) => v.volume_id);
 }
 
+/** The volume Today opens on: one below its low-space limit first, then the fullest whose fill level is known, then the first listed. */
+export function leadVolume(volumes: Volume[], alerts: AlertReport | null): string | null {
+  const level = (v: Volume): number => {
+    const used = v.online ? usedFraction(v) : null;
+    return used === null ? -1 : used + (alerts && nearlyFull(v, alerts.settings) ? 1 : 0);
+  };
+  return volumes.reduce<Volume | null>((best, v) => (!best || level(v) > level(best) ? v : best), null)?.volume_id ?? null;
+}
+
+/** What the large line says after the volume's name. */
+export function statement(row: Pick<VolumeRow, 'online' | 'used'>): string {
+  if (!row.online) return ' is offline';
+  return row.used === null ? ' did not say how full it is' : ` is ${percentFull(row.used)} full`;
+}
+
+/** Where the open volume leads: at most two, the most useful first. Every one is a page that only reads. */
+export function nextSteps(id: string, roots: Root[] | null, plans: Sources['reclaim'], news: NewSinceLine[]): { href: string; text: string }[] {
+  const out: { href: string; text: string }[] = [];
+  if (plans.get(id)) out.push({ href: `#/reclaim?volume=${encodeURIComponent(id)}`, text: 'See what could go' });
+  const grew = news.find((n) => n.volumeId === id)?.href;
+  if (grew) out.push({ href: grew, text: 'See what is new' });
+  const here = roots && activeRoots(roots).filter((r) => r.volume_id === id);
+  if (!out.length && here?.some((r) => r.scan.generation !== null)) out.push({ href: '#/explorer', text: 'Look inside' });
+  if (!out.length && here && !here.length) out.push({ href: '#/health', text: 'Grant a folder' });
+  return out.length ? out : [{ href: '#/tiers', text: 'Open Tiers' }];
+}
+
 export type Section = 'alerts' | 'roots' | 'jobs' | 'reclaim';
 
 export interface Need {
@@ -147,6 +202,8 @@ export interface Need {
   section: Section;
   /** A file or volume name from the machine: always rendered through VisibleName. */
   name: string | null;
+  /** The volume it is about, or null when that is not known. */
+  volume: string | null;
   text: string;
   view: string;
   linkText: string;
@@ -169,7 +226,7 @@ export function moreViews(items: Need[], shown: number): string[] {
 
 export function rootNeed(r: Root): Need | null {
   if (r.grant_state === 'identity_changed') {
-    return { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, text: 'now looks like a different folder, so its grant no longer applies. Grant it again to use it.', view: 'health', linkText: 'Open Grants & health' };
+    return { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, volume: r.volume_id, text: 'now looks like a different folder, so its grant no longer applies. Grant it again to use it.', view: 'health', linkText: 'Open Grants & health' };
   }
   if (r.grant_state !== 'active') return null;
   const why: Partial<Record<Root['scan']['state'], string>> = {
@@ -182,7 +239,7 @@ export function rootNeed(r: Root): Need | null {
   const incompleteCoverage = r.scan.state === 'complete' && r.scan.coverage !== 'complete'
     ? `finished, but its coverage is ${r.scan.coverage}, so its numbers may be incomplete.` : undefined;
   const text = why[r.scan.state] ?? incompleteCoverage;
-  return text ? { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, text, view: 'health', linkText: 'Rescan in Grants & health' } : null;
+  return text ? { key: `root-${r.root_id}`, section: 'roots', name: r.display_path.text, volume: r.volume_id, text, view: 'health', linkText: 'Rescan in Grants & health' } : null;
 }
 
 const JOB_WORDS: Record<JobKind, { what: string; view: string; link: string }> = {
@@ -190,6 +247,7 @@ const JOB_WORDS: Record<JobKind, { what: string; view: string; link: string }> =
   duplicates: { what: 'Duplicate inspection', view: 'duplicates', link: 'Open Duplicates' },
   reclaim: { what: 'Reclaim observation', view: 'reclaim', link: 'Open Reclaim' },
   coverage: { what: 'Coverage check', view: 'duplicates', link: 'Open Duplicates' },
+  compare: { what: 'Comparison of same-size files', view: 'gone', link: 'Open If it were gone' },
   refit: { what: 'Model refit', view: 'review', link: 'Open Learning review' },
   teacher: { what: 'Teacher request', view: 'review', link: 'Open Learning review' },
 };
@@ -202,7 +260,7 @@ export function jobNeed(j: Job, roots: Root[] | null, now: number): Need | null 
   const root = j.root_id ? roots?.find((r) => r.root_id === j.root_id) : undefined;
   const since = j.started_at ? `, started ${ageText(j.started_at, now)}` : '';
   const what = root ? w.what.toLowerCase() : w.what; // a named folder comes first: "<folder> scan is running"
-  return { key: `job-${j.job_id}`, section: 'jobs', name: root ? root.display_path.text : null, text: `${what} ${STATE_WORDS[j.state]}${since}.`, view: w.view, linkText: w.link };
+  return { key: `job-${j.job_id}`, section: 'jobs', name: root ? root.display_path.text : null, volume: root?.volume_id ?? null, text: `${what} ${STATE_WORDS[j.state]}${since}.`, view: w.view, linkText: w.link };
 }
 
 const GROUP_WORDS: Record<GroupKind, string> = {
@@ -242,9 +300,14 @@ export function largestGroup(plan: ReclaimPlan): { name: string; text: string } 
 /** The "needs you" items, grouped by section in display order. Sections with nothing in them are left out. */
 export function needsYou(src: Sources, now: number): { section: Section; items: Need[] }[] {
   const items: Need[] = [];
-  for (const [n, i] of (src.alerts?.items ?? []).entries()) {
+  const seen = new Map<string, number>();
+  for (const i of src.alerts?.items ?? []) {
     if (i.status === 'alert') {
-      items.push({ key: `alert-${n}`, section: 'alerts', name: i.label, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      // The key names what the alert is about, not its place in the list: a refresh that adds one must not turn this one into another.
+      const about = `alert-${i.kind}-${i.volume_id ?? ''}-${i.root_id ?? ''}`;
+      const n = (seen.get(about) ?? 0) + 1;
+      seen.set(about, n);
+      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.root_id ? i.label : driveName(i.label, i.volume_id, src.roots), volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);
@@ -254,9 +317,9 @@ export function needsYou(src: Sources, now: number): { section: Section; items: 
   for (const [id, plan] of src.reclaim) {
     const g = plan ? largestGroup(plan) : null;
     const vol = src.volumes?.find((v) => v.volume_id === id);
-    if (g) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, text: `largest group is ${g.name.toLowerCase()}, ${g.text}`, view: 'reclaim', linkText: 'Open Reclaim' });
+    if (g) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: `largest group is ${g.name.toLowerCase()}, ${g.text}`, view: 'reclaim', linkText: 'Open Reclaim' });
     // An incomplete plan with no candidates is not a clean volume: keep its uncertainty visible.
-    else if (plan && (plan.partial || plan.budget_hit || plan.truncated)) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, text: 'reclaim plan is incomplete and found no candidates yet; that is not a clean result.', view: 'reclaim', linkText: 'Open Reclaim' });
+    else if (plan && (plan.partial || plan.budget_hit || plan.truncated)) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: 'reclaim plan is incomplete and found no candidates yet; that is not a clean result.', view: 'reclaim', linkText: 'Open Reclaim' });
   }
   const order: Section[] = ['alerts', 'roots', 'jobs', 'reclaim'];
   return order.map((section) => ({ section, items: items.filter((i) => i.section === section) })).filter((s) => s.items.length);

@@ -485,6 +485,9 @@ impl Inner {
             DuplicatesCancel => self.duplicates_cancel(req.decode_payload()?),
             CoverageStart => self.coverage_start(req),
             CoverageResult => self.coverage_result(req.decode_payload()?),
+            CompareStart => self.compare_start(),
+            CompareStatus => self.compare_status(work),
+            GoneAnswer => self.gone_answer(&req.decode_payload()?, work),
             ScanStart => self.scan_start(req.decode_payload()?, work),
             ScanCancel => engine(
                 self.engine
@@ -1606,7 +1609,7 @@ impl Inner {
         Ok(())
     }
 
-    fn sealed(&self, value: Value, revs: (i64, i64)) -> Handled {
+    pub(crate) fn sealed(&self, value: Value, revs: (i64, i64)) -> Handled {
         let mut value = value;
         self.seal(&mut value)?;
         Ok(out(value, Some(revs)))

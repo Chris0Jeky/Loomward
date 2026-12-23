@@ -1,0 +1,190 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CompareStatus, GoneFolder, GoneReport, Root, SliceNode, TreeSlice, Volume } from '../../src/lib/contracts.gen';
+import { Compare } from '../../src/lib/stores/compare.svelte';
+import { session } from '../../src/lib/stores/session.svelte';
+import { Client } from '../../src/lib/transport/client';
+import { createMockTransport } from '../../src/lib/transport/mock';
+import { boxes, comparing, driveNotes, drives, fates, pieces, progress, verdict } from '../../src/views/gone/model';
+
+const t = (files: number, bytes = files * 10) => ({ files, bytes: String(bytes) });
+const folder = (patch: Partial<GoneFolder> = {}): GoneFolder => ({
+  node_id: 'nd_dir_1', elsewhere: t(0), other_name: t(0), only_here: t(0), again: t(0), not_known: t(0), empty_files: 0, links: 0, folders: 1, not_listed: 0, changed_folders: 0, ...patch,
+});
+const report = (verdict: GoneReport['verdict'], folders: GoneFolder[], patch: Partial<GoneReport> = {}): GoneReport => ({
+  verdict, folders, reasons: [], lost: [], lost_folders: 0, kept: [], kept_folders: 0, looked_at: '2026-12-22T10:00:00Z', ...patch,
+});
+const words = (r: GoneReport) => { const v = verdict(r); return `${v.before}${v.strong}. ${v.notes.join(' ')}`; };
+
+describe('the answer in words', () => {
+  it('says nothing only when the engine does', () => {
+    expect(words(report('nothing_lost', [folder({ elsewhere: t(300) })]))).toBe(
+      'you would lose nothing. All 300 files have an equal one elsewhere: compared byte by byte, and still there just now.');
+    for (const f of [folder({ elsewhere: t(300) }), folder({ not_known: t(1) }), folder({ other_name: t(2) }), folder({ not_listed: 1 }), folder({ changed_folders: 1 }), folder()]) {
+      expect(verdict(report('not_known', [f])).strong).toBe('not known what you would lose');
+      expect(verdict(report('some_lost', [f])).strong).not.toContain('nothing');
+    }
+  });
+  it('says how much was not looked at, and why', () => {
+    const said = words(report('not_known', [folder({ elsewhere: t(5), not_known: t(9), not_listed: 2, changed_folders: 1 })], {
+      reasons: [{ reason: 'waiting', ...t(4) }, { reason: 'refused', ...t(1) }, { reason: 'left_out', ...t(2) }, { reason: 'changed', ...t(1) }, { reason: 'not_looked', ...t(1) }],
+    }));
+    for (const part of ['4 files wait to be compared', '1 file could not be compared: it, or a file of the same size, could not be read', '2 files were not compared: they, or', 'never reads', '1 file changed after the comparison', '1 file could not be looked at again in time', '2 folders were not read to the end', '1 folder changed since the last reading']) expect(said).toContain(part);
+    expect(said).not.toContain('All 5');
+  });
+  it('a loss with open questions is a lower bound', () => {
+    expect(verdict(report('some_lost', [folder({ only_here: t(60) })])).before).toBe('you would lose ');
+    for (const f of [{ not_known: t(1) }, { not_listed: 1 }, { changed_folders: 1 }]) expect(verdict(report('some_lost', [folder({ only_here: t(60), ...f })])).before).toBe('you would lose at least ');
+  });
+  it('another name of one file is not called a copy', () => {
+    expect(words(report('not_known', [folder({ other_name: t(2) })]))).toContain('2 files have another name outside. That is the same file, not a copy');
+  });
+  it('adds up several folders', () => {
+    const v = verdict(report('some_lost', [folder({ only_here: t(60), again: t(0) }), folder({ only_here: t(1), again: t(300) })]));
+    expect(v.strong).toBe('61 files');
+    expect(v.notes[0]).toBe('They are in none of the other folders Loomward has read; 300 more files are copies of them.');
+  });
+});
+
+describe('the comparison in words', () => {
+  const status = (patch: Partial<CompareStatus> = {}): CompareStatus => ({ lone: t(5), compared: t(0), refused: t(0), waiting: t(0), left_out: t(0), empty_files: 0, refusals: [], listed: true, compared_at: null, ...patch });
+  it('offers a start only while something waits', () => {
+    expect(comparing(status({ waiting: t(9) }), null).start).toBe('Compare them');
+    expect(comparing(status({ waiting: t(9), compared: t(4) }), null).start).toBe('Go on');
+    expect(comparing(status({ compared: t(13) }), null)).toEqual({ line: '13 files (130 B) of the same size were compared byte by byte.', notes: [], start: null });
+    expect(comparing(status(), null).line).toBe('No two files share a size, so there is nothing to compare.');
+  });
+  it('names what was refused, left out and never listed', () => {
+    const said = comparing(status({ compared: t(1), refused: t(3), left_out: t(2), listed: false, refusals: [{ reason: 'access_denied', files: 2 }, { reason: 'something_new', files: 1 }] }), null).notes.join(' ');
+    expect(said).toContain('3 files could not be read: 2 Windows did not allow it, 1 for another reason.');
+    expect(said).toContain('2 files are of a kind Loomward never reads, or share their size only with such files.');
+    expect(said).toContain('Some folders were not read to the end');
+  });
+});
+
+describe('the pieces', () => {
+  const node = (i: number, parent: number | null, files: number | null, bytes: number, patch: Partial<SliceNode> = {}) =>
+    ({ node_id: `nd_dir_${i}`, parent, kind: parent === null ? 'root' : 'dir', name: `f${i}`, depth: 0, files, logical_bytes: files === null ? null : String(bytes), coverage: 'complete', ...patch }) as SliceNode;
+  const slice = (nodes: SliceNode[]) => [{ nodes } as TreeSlice];
+  it('opens a folder that only holds folders, and keeps one with files of its own whole', () => {
+    const p = pieces(slice([node(0, null, 100, 1000), node(1, 0, 60, 600), node(2, 0, 38, 380), node(3, 1, 30, 300), node(4, 1, 30, 300), node(5, 2, 5, 50), node(6, 2, 5, 50)]))!;
+    expect(p.tiles.map((x) => [x.name, x.within])).toEqual([['f2', ''], ['f3', 'f1'], ['f4', 'f1']]);
+    expect(p.loose).toBe(2);
+    expect(p.tileOf.get('nd_dir_5')).toBe('nd_dir_2');
+    expect(p.tileOf.has('nd_dir_1')).toBe(false);
+  });
+  it('draws 24, lists 40 and counts the rest', () => {
+    const p = pieces(slice([node(0, null, 300, 3000), ...Array.from({ length: 100 }, (_, i) => node(i + 1, 0, 3, 30))]))!;
+    expect([p.tiles.length, p.small.length, p.more, p.loose]).toEqual([24, 40, 36, 108]);
+  });
+  it('several granted folders are cut together, and none of their names is lost', () => {
+    const p = pieces([...slice([node(0, null, 100, 1000), node(1, 0, 60, 600), node(2, 0, 40, 400)]), ...slice([node(10, null, 9, 90), node(11, 0, 4, 40)])])!;
+    expect(p.whole.map((x) => x.name)).toEqual(['f0', 'f10']);
+    expect(p.tiles.map((x) => [x.name, x.within])).toEqual([['f1', 'f0'], ['f2', 'f0'], ['f10', '']]);
+    expect(p.loose).toBe(0);
+    expect(p.tileOf.get('nd_dir_11')).toBe('nd_dir_10');
+  });
+  it('an answer about a drive says what was not read', () => {
+    const roots = [{ root_id: 'rt_1', volume_id: 'vo_1', grant_state: 'active', display_path: { text: 'D:\\My stuff', truncated: false } }, { root_id: 'rt_2', volume_id: 'vo_1', grant_state: 'revoked', display_path: { text: 'D:\\Old', truncated: false } }] as Root[];
+    const volume = { volume_id: 'vo_1', display_name: 'My stuff', online: true, capacity_bytes: '4000', free_bytes: '1000' } as Volume;
+    const [d] = drives([volume, { ...volume, volume_id: 'vo_2' }], roots);
+    expect([d!.name, d!.roots.length, d!.used]).toEqual(['the drive with My stuff', 1, '3000']);
+    const p = pieces(slice([node(0, null, 10, 1024)]))!;
+    expect(driveNotes(d!, p, report('nothing_lost', [folder({ elsewhere: t(10) })]))).toEqual([
+      'Loomward has read 1 folder on it, holding 1.00 KiB. 2.93 KiB are used on the drive; what was not read is not in this answer.',
+      'Another drive letter can be a part of the same disk. A copy there would go with it.',
+    ]);
+    const inner = { ...roots[0]!, root_id: 'rt_3', display_path: { text: 'd:\\my stuff\\Photos', truncated: false } };
+    const both = pieces([...slice([node(0, null, 10, 1024)]), ...slice([node(3, null, 5, 512)])])!;
+    expect(driveNotes({ ...d!, roots: [roots[0]!, inner] }, both, report('some_lost', [folder()]))[0]).toContain('has read 2 folders on it, holding 1.00 KiB.');
+    const [away] = drives([{ ...volume, online: false }], roots);
+    expect(driveNotes(away!, p, report('some_lost', [folder({ only_here: t(10) })]))).toEqual([expect.stringContaining('How much else is on the drive is not known')]);
+  });
+  it('an uncounted folder leaves the loose files unknown, not zero', () => {
+    expect(pieces(slice([node(0, null, 10, 100), node(1, 0, null, 0), node(2, 0, 4, 40)]))!.loose).toBeNull();
+  });
+  it('every tile is large enough for a finger, and they do not overlap', () => {
+    const tiles = Array.from({ length: 24 }, (_, i) => ({ id: `t${i}`, name: '', within: '', files: 1, bytes: i % 5 ? String(10 ** (i % 11)) : null }));
+    const b = boxes(tiles, 0, 4, 358, 331);
+    expect(b).toHaveLength(24);
+    for (const x of b) expect(Math.min(x.w, x.h)).toBeGreaterThan(30);
+    expect(b.reduce((a, x) => a + x.w * x.h, 0)).toBeCloseTo(358 * 331, 0);
+  });
+});
+
+describe('the threads of a folder', () => {
+  it('fill the tile and never hide the smallest part', () => {
+    const f = fates([folder({ elsewhere: t(9999), only_here: t(1) })], 50);
+    expect(f).toHaveLength(50);
+    expect(f.filter((x) => x === 'lost')).toHaveLength(1);
+    expect(fates([folder({ elsewhere: t(5), only_here: t(5), again: t(5), not_known: t(5), other_name: t(5) })], 3)).toHaveLength(3);
+    expect(fates([folder()], 50)).toEqual([]);
+  });
+});
+
+describe('on the mock', () => {
+  let client: Client;
+  beforeEach(() => { vi.useFakeTimers(); client = new Client(createMockTransport({ count: 1500 })); session.client = client; });
+  afterEach(() => { session.client = null; vi.useRealTimers(); });
+  const plan = async () => {
+    const root = (await client.call('roots.list', {})).result.roots[0]!;
+    return pieces([(await client.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: 4000, min_share: 0, basis: 'logical', include_files: false })).result])!;
+  };
+  const ask = async (...ids: string[]) => (await client.call('gone.answer', { node_ids: ids })).result;
+  it('a comparison can be paused, goes on, and only then something is called safe', async () => {
+    const p = await plan(), compare = new Compare(), all = [...p.tiles, ...p.small];
+    const before = await Promise.all(all.map((x) => ask(x.id)));
+    expect(before.some((r) => r.verdict === 'nothing_lost')).toBe(false);
+    await compare.sync();
+    const waiting = compare.status!.waiting.files;
+    expect(waiting).toBeGreaterThan(0);
+    await compare.start();
+    expect(compare.active).toBe(true);
+    await vi.advanceTimersByTimeAsync(400);
+    await compare.pause();
+    await vi.advanceTimersByTimeAsync(400);
+    await compare.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(compare.job!.state).toBe('cancelled');
+    expect(compare.settled).toBe(1);
+    expect(compare.status!.waiting.files).toBeLessThan(waiting);
+    expect(comparing(compare.status!, compare.job).start).toBe('Go on');
+    await compare.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    await compare.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(compare.job!.state).toBe('completed');
+    expect(progress(compare.job)).toBe(1);
+    expect(compare.status!.waiting.files).toBe(0);
+    const after = await Promise.all(all.map((x) => ask(x.id)));
+    expect(after.filter((r) => r.verdict === 'nothing_lost').length).toBeGreaterThan(0);
+    for (const [i, r] of after.entries()) {
+      const f = r.folders[0]!;
+      expect(f.elsewhere.files + f.only_here.files + f.again.files + f.not_known.files + f.other_name.files + f.empty_files).toBe(all[i]!.files);
+    }
+  });
+  it('the counts of one connection are never shown on the next', async () => {
+    const compare = new Compare();
+    await compare.sync();
+    expect(compare.status).not.toBeNull();
+    const counts = (await client.call('compare.status', {})).result;
+    let answer!: (r: unknown) => void;
+    const late = new Promise((done) => { answer = done; });
+    session.client = { call: async (command: string) => (command === 'compare.status' ? late : { result: { jobs: [] } }) } as unknown as Client;
+    session.connectionEpoch++;
+    const again = compare.sync();
+    expect(compare.status).toBeNull();
+    await vi.advanceTimersByTimeAsync(0);
+    session.connectionEpoch++;
+    answer({ result: counts });
+    await again;
+    expect(compare.status).toBeNull();
+    session.client = client;
+    await compare.sync();
+    expect(compare.status).not.toBeNull();
+  });
+  it('a folder inside another chosen one adds nothing', async () => {
+    const p = await plan(), whole = await ask(p.whole[0]!.id), both = await ask(p.whole[0]!.id, p.tiles[0]!.id);
+    expect(both.folders[0]).toEqual(whole.folders[0]);
+    expect(both.folders[1]!.only_here.files + both.folders[1]!.not_known.files).toBe(0);
+  });
+});

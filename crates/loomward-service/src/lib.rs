@@ -26,6 +26,7 @@ mod client_refs;
 mod clients;
 mod clutter;
 mod collections;
+mod compare;
 mod copy;
 mod covers;
 mod cursors;
@@ -35,6 +36,7 @@ mod diagnostics;
 mod duplicates;
 mod feedback_history;
 mod freshness;
+mod gone;
 mod handlers;
 #[cfg(feature = "test-support")]
 pub mod hostile;
@@ -498,6 +500,7 @@ pub(crate) fn is_mutation(c: Command) -> bool {
             | DuplicatesInspect
             | DuplicatesCancel
             | CoverageStart
+            | CompareStart
             | ReclaimObserve
             | ReclaimSample
             | FeedbackRecord
@@ -617,6 +620,10 @@ fn default_deadline(c: Command) -> u64 {
     match c {
         Command::TreeSlice => 5_000,
         Command::SearchQuery => 3_000,
+        // One pass over every catalogued file.
+        Command::CompareStatus => 15_000,
+        // The same pass, then every file that has a copy is looked at again.
+        Command::GoneAnswer => 60_000,
         Command::PlacementSimulate | Command::AskSummary => 10_000,
         // Live git under a time budget (worktrees.rs); the app asks for a minute.
         Command::WorktreesReport => 30_000,

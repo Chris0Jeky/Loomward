@@ -3,7 +3,7 @@ mod pipeline;
 pub mod sink;
 pub mod source;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod tree_gate_tests;
 #[cfg(any(windows, test))]
@@ -317,7 +317,7 @@ impl Engine {
             Some(selected) => loomward_operations::tree::compare_selected(&left, &right, selected),
             None => loomward_operations::tree::compare(&left, &right),
         };
-        self.finish_tree_reads(source, destination, left_cancel, right_cancel)?;
+        self.finish_tree_reads(&[(source, left_cancel), (destination, right_cancel)])?;
         Ok((report, right))
     }
 
@@ -459,23 +459,20 @@ impl Engine {
         check_cancel()?;
         loomward_operations::containment::recheck_source(&mut a_tree, &a_again);
         let bytes = budget.bytes - remaining_bytes;
-        self.finish_tree_reads(a, b, a_cancel.clone(), b_cancel)?;
+        self.finish_tree_reads(&[(a, a_cancel.clone()), (b, b_cancel)])?;
         check_cancel()?;
         Ok((a_tree, b_tree, bytes))
     }
 
-    /// The final q-10 gate after a two-root tree read: both durable grants and cancellations are
-    /// rechecked, then both root gates are taken in one order and must be neither revoked nor
-    /// cancelled.
-    fn finish_tree_reads(
+    /// The final q-10 gate after content was read under several roots: every durable grant and
+    /// cancellation is rechecked, then every root gate is taken in one order and must be neither
+    /// revoked nor cancelled.
+    pub(crate) fn finish_tree_reads(
         &self,
-        source: &GrantedRoot,
-        destination: &GrantedRoot,
-        left_cancel: Arc<AtomicBool>,
-        right_cancel: Arc<AtomicBool>,
+        reads: &[(&GrantedRoot, Arc<AtomicBool>)],
     ) -> EngineResult<()> {
-        // Recheck both durable grants and cancellation after both observations, as in q-10.
-        for (root, cancel) in [(source, left_cancel), (destination, right_cancel)] {
+        // Recheck the durable grants and cancellation after all observations, as in q-10.
+        for (root, cancel) in reads {
             self.duplicate_read_admission(root)?;
             if cancel.load(Ordering::Acquire) {
                 return Err(EngineError::PermissionDenied {
@@ -485,11 +482,11 @@ impl Engine {
         }
         #[cfg(test)]
         tree_gate_tests::point(tree_gate_tests::TreePoint::BeforeGuard);
-        let mut gates = vec![
-            self.scan_root_gate(source.key()),
-            self.scan_root_gate(destination.key()),
-        ];
-        // The same root may appear twice; crossed pairs must take locks in the same order.
+        let mut gates: Vec<_> = reads
+            .iter()
+            .map(|(root, _)| self.scan_root_gate(root.key()))
+            .collect();
+        // The same root may appear twice; crossed reads must take locks in the same order.
         gates.sort_by_key(Arc::as_ptr);
         gates.dedup_by(|a, b| Arc::ptr_eq(a, b));
         let guards: Vec<_> = gates

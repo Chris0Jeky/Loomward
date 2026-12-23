@@ -9596,6 +9596,8 @@ fn followup_inspect_uses_the_roots_actual_grant() {
     assert_eq!(result["display_path"]["text"], "Synthetic root");
 }
 
+#[path = "compare_tests.rs"]
+mod compare_tests;
 #[path = "covers_tests.rs"]
 mod covers_tests;
 #[path = "crash_sweep_tests.rs"]
@@ -9604,6 +9606,8 @@ mod crash_sweep_tests;
 mod duplicates_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
+#[path = "gone_tests.rs"]
+mod gone_tests;
 #[path = "learning_tests.rs"]
 mod learning_tests;
 #[path = "worktrees_tests.rs"]

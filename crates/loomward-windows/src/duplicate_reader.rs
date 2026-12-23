@@ -134,6 +134,114 @@ pub fn inspect(
         Err(Reason::Unsupported)
     }
 }
+/// One file of a same-size group and the granted root it is read through.
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub root: usize,
+    pub entry: Entry,
+}
+/// What reading one same-size group settled. Every input index is in exactly one of the three.
+#[derive(Debug, Default)]
+pub struct SameSize {
+    /// Members of a class have equal bytes; two classes differ. The only member of the only class had nothing
+    /// beside it and was not read.
+    pub classes: Vec<Vec<usize>>,
+    /// (a further name, the index read for it): one file with several names. Never a second copy.
+    pub names: Vec<(usize, usize)>,
+    /// Files that say nothing: not read, or changed while they were.
+    pub skipped: Vec<Skip>,
+    pub bytes_read: u64,
+}
+/// Compare every file of one exact size, byte by byte, across granted roots. `Err` is a stop: the group is
+/// unfinished and settles nothing. Files are opened denying writers, so nothing changes unseen while it is read;
+/// `on_read` hears the bytes read so far. Callers must use Engine, which admits every root first.
+#[cfg(any(feature = "content-read", test))]
+#[doc(hidden)]
+pub fn compare_same_size(
+    roots: &[(&Path, &OpenedIdentity)],
+    files: &[Placed],
+    budget: Budget,
+    cancels: &[Arc<AtomicBool>],
+    on_read: impl FnMut(u64),
+) -> Result<SameSize, Reason> {
+    #[cfg(windows)]
+    {
+        native::non_elevated()?;
+        let mut meter = Meter::new(budget);
+        meter.other_cancels = cancels.to_vec();
+        meter.check()?;
+        let mut lanes = native::lanes::Group {
+            readers: roots
+                .iter()
+                .map(|(path, expected)| native::Reader::new(path, expected, (|_, _| {}) as _))
+                .collect(),
+            entries: files,
+            on_read,
+        };
+        settle(files, &mut lanes, &mut meter)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (roots, files, budget, cancels, on_read);
+        Err(Reason::Unsupported)
+    }
+}
+#[cfg(windows)]
+fn settle(
+    files: &[Placed],
+    lanes: &mut impl same_size::Lanes,
+    meter: &mut Meter,
+) -> Result<SameSize, Reason> {
+    let mut done = SameSize::default();
+    let mut first: BTreeMap<_, usize> = BTreeMap::new();
+    let mut size = None;
+    for (index, file) in files.iter().enumerate() {
+        let seen = &file.entry.expected;
+        let bytes = seen.size.parse::<u64>().ok().filter(|&bytes| bytes > 0);
+        let refused = attributes(seen.attributes).err().or_else(|| {
+            (seen.object.quality != crate::identity::IdentityQuality::FileId128
+                || bytes.is_none()
+                || *size.get_or_insert(bytes) != bytes)
+                .then_some(Reason::Unsupported)
+        });
+        if let Some(reason) = refused {
+            done.skipped.push(Skip {
+                entry: index,
+                reason,
+            });
+            continue;
+        }
+        match first.entry((seen.object.volume_serial.clone(), seen.object.file_id)) {
+            std::collections::btree_map::Entry::Occupied(read) => {
+                done.names.push((index, *read.get()))
+            }
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(index);
+            }
+        }
+    }
+    let mut read: Vec<usize> = first.into_values().collect();
+    read.sort_unstable(); // the answer never depends on the numbers files have on the disk
+    if let Some(Some(size)) = size {
+        done.classes = same_size::partition(&read, size, lanes, meter, &mut done.skipped)?;
+    }
+    // A name whose file could not be read settles nothing either.
+    let unread: BTreeMap<usize, Reason> =
+        done.skipped.iter().map(|s| (s.entry, s.reason)).collect();
+    let (names, lost) = done
+        .names
+        .drain(..)
+        .partition::<Vec<_>, _>(|(_, read)| !unread.contains_key(read));
+    done.names = names;
+    done.skipped
+        .extend(lost.into_iter().map(|(entry, read)| Skip {
+            entry,
+            reason: unread[&read],
+        }));
+    done.bytes_read = meter.read;
+    Ok(done)
+}
+
 /// Metadata-only hydration through the same pinned, non-reparse root-relative handles.
 /// Engine callers must first admit the durable grant.
 #[cfg(feature = "content-read")]
@@ -548,6 +656,8 @@ fn group(entries: &[Entry], reader: &mut impl ContentReader, meter: &mut Meter) 
 }
 #[cfg(windows)]
 mod native;
+#[cfg(any(windows, test))]
+mod same_size;
 #[cfg(test)]
 impl Budget {
     fn test() -> Self {

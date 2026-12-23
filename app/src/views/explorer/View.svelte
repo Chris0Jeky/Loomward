@@ -1,6 +1,6 @@
 <script module lang="ts">
   import type { ExplorerContext } from './context';
-  export const meta = { title: 'Explorer', order: 30 };
+  export const meta = { title: 'Explorer', order: 30, group: 'workspace', hint: 'Browse and search the folders you granted' };
   let savedContext: ExplorerContext | null = null;
   // Remember only that a disconnected scoped search needs a new choice, never a session-sealed ID.
   let scopedSearchOpen = false;
@@ -8,11 +8,11 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte';
-  import { formatBytes } from '../../lib/format/bytes';
+  import { entryBytes, uncounted } from '../../lib/format/bytes';
   import { hasHiddenCharacters, escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { LoomwardError } from '../../lib/transport/client';
-  import { fallbackStep, onRefetchError, resolveTrail, type Crumb } from './refetch';
+  import { fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf, type Crumb } from './refetch';
   import { contextToSave, restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
@@ -193,6 +193,21 @@
     return p && !p.truncated && typeof p.text === 'string' ? p.text : null;
   }
 
+  /** Called just before the rows change. The row in use may go away with its listing: the place to go on from is then the folder on show. */
+  function handOver(mine: number): void {
+    const at = document.activeElement;
+    if (at instanceof HTMLElement && at.matches('button.crumb') && tableEl?.contains(at)) void tick().then(() => { if (!at.isConnected) void restoreLocationFocus(at, mine); });
+  }
+
+  /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then, of the same generation; best effort. */
+  async function whyEmpty(node_id: NodeId, mine: number, listing: Page): Promise<void> {
+    try {
+      const { result } = await session.client!.call('node.inspect', { node_id }, { signal: abort?.signal, expectedGeneration: listing.generation ?? undefined });
+      if (mine !== gen || result.row.coverage === 'complete') return;
+      notice = `${notice} The coverage of this folder is ${result.row.coverage}, so it may not be empty.`.trimStart();
+    } catch { /* the plain message claims nothing */ }
+  }
+
   /** Remember which granted root this trail starts in while its node ID is live: IDs change on an engine restart, the granted path does not (#198). Best effort. */
   async function bindRoot(crumb: Crumb): Promise<void> {
     try {
@@ -235,6 +250,7 @@
       if (!append) pageGen = page.generation;
       // The fallback's notice is true only once the ancestor has listed: a failed one shows just its error.
       if (recovery && here) gone = { lost: recovery.lost, now: here.name };
+      if (!append && !recovery) handOver(mine);
       rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
       if (page.collection) {
         collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
@@ -254,6 +270,7 @@
       next = page.next_cursor;
       budgetHit = page.budget_hit;
       if (!searching && here) seenIds.add(here.id);
+      if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
       if (hadFocus) {
@@ -293,6 +310,7 @@
       error = session.handle(e);
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
+        handOver(mine);
         rows = [];
         total = null;
         next = null;
@@ -375,9 +393,9 @@
     const ctl = (startsAbort = new AbortController());
     if (!refreshOnly) abort = ctl;
     try {
-      const { result } = await c.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 1, max_nodes: 16, min_share: 0, basis: 'logical', include_files: false }, { signal: ctl.signal });
+      const { result } = await c.call('tree.slice', { anchor: { kind: 'atlas' }, ...STARTS_SLICE }, { signal: ctl.signal });
       if (starting !== startsRequest) return false;
-      const fresh = result.nodes.filter((n) => n.parent === 0).map((n) => ({ id: n.node_id, name: n.name }));
+      const fresh = startsOf(result.nodes);
       starts = fresh;
       if (refreshOnly) return true;
       if (mine !== gen) return false;
@@ -394,6 +412,7 @@
         total = null;
         next = null;
         if (recovery) {
+          notice = '';
           gone = { lost: recovery.lost, now: null };
           await restoreLocationFocus(recovery.focus, mine);
         }
@@ -668,7 +687,7 @@
   {#if error}
     <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={reload}>Try again</button></p>
   {/if}
-  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{:else}{notice}{/if}</p>
+  <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{/if}{notice ? (gone ? ` ${notice}` : notice) : ''}</p>
 
   <div class="bar" role="group" aria-label="Selected rows">
     <CopyTo items={selected} />
@@ -703,9 +722,9 @@
               {#if r.location_hint}<div class="muted small">in <VisibleName name={r.location_hint.text} />{#if r.location_hint.truncated} <span class="tag warn">truncated</span>{/if}</div>{/if}
             </th>
             <td>{r.kind}</td>
-            <td class="r num">{formatBytes(r.logical_bytes)}</td>
-            <td class="r num">{#if r.allocated_bytes === null}<span class="unknown">unknown</span>{:else}{formatBytes(r.allocated_bytes)}{/if}</td>
-            <td class="r num">{r.kind === 'file' ? '–' : formatCount(r.files)}</td>
+            <td class="r num">{entryBytes(r, r.logical_bytes)}</td>
+            <td class="r num">{#if r.allocated_bytes === null}<span class="unknown">unknown</span>{:else}{entryBytes(r, r.allocated_bytes)}{/if}</td>
+            <td class="r num">{r.kind === 'file' ? '–' : uncounted(r) && r.files === 0 ? 'not counted' : formatCount(r.files)}</td>
             <td class="nowrap">{formatTime(r.modified_at)}</td>
             <td>
               {#if found.get(r.node_id)}<span class="tag">{found.get(r.node_id)?.match_kind}</span>{/if}
@@ -732,7 +751,7 @@
 {#if detail}
   <section class="panel" aria-label="Node inspector">
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
-    <p class="muted">Logical size {formatBytes(detail.row.logical_bytes)} · {detail.row.kind}</p>
+    <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
     <h3>Meaning thread</h3>
     <NodeMeaning nodeId={detail.row.node_id} />

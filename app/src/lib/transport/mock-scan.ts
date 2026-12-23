@@ -253,7 +253,7 @@ export function createScanMock(o: ScanMockOptions): ScanMock {
       'jobs.get': (p) => ({ job: { ...find(p.job_id) } }),
       'jobs.list': (p): JobList => {
         const kinds = Array.isArray(p.kinds) ? p.kinds : null;
-        const limit = Number.isInteger(p.limit) && (p.limit as number) >= 1 && (p.limit as number) <= 200 ? (p.limit as number) : o.fail('invalid_request', 'limit must be 1..200');
+        const limit = Number.isInteger(p.limit) && (p.limit as number) >= 1 && (p.limit as number) <= 50 ? (p.limit as number) : o.fail('invalid_request', 'integer outside 1..=50');
         return { jobs: jobs.filter((j) => !kinds || kinds.includes(j.kind)).slice(0, limit).map((j) => ({ ...j })) };
       },
     },

@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Observatory', order: 45 };
+  export const meta = { title: 'Observatory', order: 45, group: 'system', hint: 'Live gauges for this computer' };
 </script>
 
 <script lang="ts">

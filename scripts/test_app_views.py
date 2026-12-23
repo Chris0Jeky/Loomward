@@ -19,6 +19,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from playwright.sync_api import Page, expect
+from test_app_nav import open_view
 from test_app_server import ThreadingHTTPServer, route_call, unroute_call
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -73,6 +74,9 @@ class FakeEngine:
 
     def __init__(self) -> None:
         self.fail_children = False
+        self.left_out_coverage = 'excluded'
+        self.left_out_asked: list = []
+        self.left_out = False  # the first listed entry is an excluded folder, which carries 0 for "nothing counted"
         self.stale_once = False
         self.nested = False  # tree.children lists one sub-folder (nd_dir_N+1, down to nd_dir_3) beside a file
         self.node_prefix = ''  # a rebuild reissues IDs without changing folder names
@@ -116,6 +120,8 @@ class FakeEngine:
         self.grant_mode = 'granted'  # deadline lands before the reply; deadline_late is delivered explicitly by the test
         self.grant_delay = 0.0
         self.grant_calls: list[dict] = []
+        self.scan_calls: list[dict] = []  # scan.start payloads
+        self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
 
     @property
@@ -193,7 +199,12 @@ class FakeEngine:
         if cmd == 'grants.list':
             return {'grants': []}
         if cmd == 'jobs.list':
-            return {'jobs': []}
+            return {'jobs': self.jobs}
+        if cmd == 'scan.start':
+            self.scan_calls.append(p)
+            job = json.loads((ROOT / 'contracts/v3/examples/commands/scan.start.result.json').read_text())['job']
+            self.jobs.append({**job, 'job_id': f'jb_picked_{len(self.jobs) + 1}', 'root_id': p['root_id']})
+            return {'job': self.jobs[-1]}
         if cmd == 'health.get':
             return json.loads((ROOT / 'contracts/v3/examples/commands/health.get.result.json').read_text())
         if cmd == 'roots.request_grant':
@@ -254,7 +265,15 @@ class FakeEngine:
             delay, root = self.slice_queue.pop(0) if self.slice_queue else (0.0, 'Fake Root')
             time.sleep(delay)
             return {'anchor_node_id': 'nd_atlas', 'basis': 'logical', 'root_generations': [], 'complete': True, 'live': False, 'ordering': 'exact', 'truncated': False,
-                    'nodes': [{'node_id': 'nd_atlas', 'parent': None, 'name': 'Atlas'}, {'node_id': 'nd_' + self.node_prefix + root.replace(' ', '_'), 'parent': 0, 'name': root}]}
+                    'nodes': [{'node_id': 'nd_atlas', 'kind': 'atlas', 'parent': None, 'name': 'Atlas'}, {'node_id': 'nd_volume', 'kind': 'volume', 'parent': 0, 'name': root},
+                              {'node_id': 'nd_' + self.node_prefix + root.replace(' ', '_'), 'kind': 'root', 'parent': 1, 'name': root}][:1 + p['depth']]}  # one level per depth, as the engine answers
+        if cmd == 'node.inspect' and self.left_out and p['node_id'] == 'nd_item-000.txt':
+            self.left_out_asked.append(req.get('expected_generation'))
+            result = json.loads((ROOT / 'contracts/v3/examples/commands/node.inspect.result.json').read_text(encoding='utf-8'))
+            result['row'].update({'node_id': p['node_id'], 'coverage': self.left_out_coverage})
+            return result
+        if cmd == 'tree.children' and self.left_out and p['node_id'] == 'nd_item-000.txt' and not self.children_gate and not self.broken:
+            return {'anchor': p['node_id'], 'generation': '7', 'items': [], 'next_cursor': None, 'total': 0, 'budget_hit': False}
         if cmd == 'tree.children':
             if p['node_id'] in self.gone:
                 return ('not_found', 'fake engine: no such node')
@@ -266,6 +285,8 @@ class FakeEngine:
                 arrived.set()
                 if not release.wait(9):
                     return ('deadline_exceeded', 'synthetic children gate expired')
+                if self.left_out:
+                    return {'anchor': p['node_id'], 'generation': '7', 'items': [], 'next_cursor': None, 'total': 0, 'budget_hit': False}
             if self.nested:
                 prefix = f'nd_{self.node_prefix}dir_'
                 depth = int(p['node_id'].removeprefix(prefix)) if p['node_id'].startswith(prefix) else 0
@@ -278,7 +299,10 @@ class FakeEngine:
                 self.stale_once = False
                 return ('stale_generation', 'fake engine: the folder changed under the cursor')
             end = min(start + p['limit'], 120)
-            return {'anchor': p['node_id'], 'generation': '7', 'items': [row(f'item-{i:03d}.txt', i) for i in range(start, end)], 'next_cursor': f'c_{end}' if end < 120 else None, 'total': 120, 'budget_hit': False}
+            items = [row(f'item-{i:03d}.txt', i) for i in range(start, end)]
+            if self.left_out and start == 0:
+                items[0].update({'kind': 'dir', 'name': 'left-out', 'extension': None, 'ext_family': None, 'logical_bytes': '0', 'allocated_bytes': '0', 'files': 0, 'dirs': 0, 'coverage': 'excluded'})
+            return {'anchor': p['node_id'], 'generation': '7', 'items': items, 'next_cursor': f'c_{end}' if end < 120 else None, 'total': 120, 'budget_hit': False}
         if cmd == 'tiers.model':
             tier = {'tier': 1, 'basis': 'device_hint', 'declared_tier': None, 'hint_tier': 1, 'note': 'hint'}
             return {'volumes': self.tier_volumes if self.tier_volumes is not None else [{'volume_id': 'vo_x', 'display_name': 'X:', 'tier': tier, 'online': True, 'writable': True, 'capacity_bytes': '1000000000000', 'free_bytes': '90000000000', 'reserve_bytes': '1', 'free_fraction': 0.09, 'pressure': 'pressure', 'source_eligible': True}],
@@ -541,11 +565,11 @@ def check_explorer_context(browser, shots: Path | None = None) -> None:
     release = None
 
     def away():
-        page.locator('nav[aria-label="Views"] a[href="#/health"]').click()
+        open_view(page, 'Grants & health')
         expect(page.locator('main h1')).not_to_have_text('Explorer')
 
     def back():
-        page.locator('nav[aria-label="Views"] a[href="#/explorer"]').click()
+        open_view(page, 'Explorer')
         expect(page.locator('main h1')).to_have_text('Explorer')
         expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
 
@@ -751,6 +775,66 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     expect(page.get_by_text('item-000.txt')).to_be_visible()
     expect(page.get_by_role('alert').filter(has_text='refresh failed')).to_have_count(0)
     print('PASS the next successful refresh brings the rows back and clears the error')
+
+    # an excluded folder was not counted, which is not the same as empty (invariant 4)
+    engine.left_out = True
+    engine.invalidate()
+    left_out = rows(page).filter(has_text='left-out')
+    expect(left_out).to_contain_text('excluded')
+    ok(left_out.locator('td.num').all_inner_texts() == ['not counted'] * 3, f"an excluded folder's sizes and file count read not counted, never 0: {left_out.locator('td.num').all_inner_texts()}")
+    # opened, it lists nothing, and that does not show it to be empty either; a folder that was fully read says no more than that
+    row_button = left_out.get_by_role('button', name='left-out', exact=True)
+    row_button.focus()
+    engine.invalidate()
+    page.wait_for_timeout(500)
+    expect(row_button).to_be_focused()  # a refresh of the same list leaves the focus alone
+    # a refresh that arrives while the folder opens must not lose the keyboard's place either
+    arrived, release = threading.Event(), threading.Event()
+    engine.children_gate = ('nd_item-000.txt', arrived, release)
+    page.keyboard.press('Enter')
+    wait_until(page, arrived.is_set)
+    again = threading.Event()
+    engine.children_gate = ('nd_item-000.txt', again, release)
+    engine.invalidate()
+    wait_until(page, again.is_set)  # the refresh has asked anew, and the first answer no longer counts
+    release.set()
+    here = page.locator('button.crumb[aria-current="location"]')
+    expect(here).to_have_text('left-out')
+    expect(here).to_be_focused()
+    expect(page.locator('#explorer-notice')).to_have_text('The coverage of this folder is excluded, so it may not be empty.')  # the region that is read out
+    expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
+    ok(engine.left_out_asked == ['7'], f'the coverage is asked for once, of the generation that was listed: {engine.left_out_asked}')
+    engine.left_out_asked.clear()
+    engine.left_out_coverage = 'complete'
+    engine.invalidate()
+    wait_until(page, lambda: len(engine.left_out_asked) == 1)
+    page.wait_for_timeout(300)
+    expect(page.locator('#explorer-notice')).to_have_text('')
+    print('PASS an opened folder that was not fully read says so instead of looking empty')
+    # a folder that is gone when it is pressed: the error shows, and the keyboard goes on from the path above the list
+    page.locator('nav.crumbs button.crumb, button.crumb').filter(has_text='Fake Root').first.click()
+    expect(rows(page)).to_have_count(50)
+    engine.broken['nd_item-000.txt'] = 'internal_error'
+    row_button.focus()
+    page.keyboard.press('Enter')
+    expect(page.get_by_role('alert').filter(has_text='ancestor failed')).to_be_visible()
+    expect(here).to_be_focused()
+    engine.broken.clear()
+    page.locator('button.crumb').filter(has_text='Fake Root').first.click()
+    expect(rows(page)).to_have_count(50)
+    # a reader who left the row while the list was refreshed is not called back when the row goes away
+    arrived, release = threading.Event(), threading.Event()
+    row_button.focus()
+    engine.left_out = False
+    engine.children_gate = ('nd_Fake_Root', arrived, release)
+    engine.invalidate()
+    wait_until(page, arrived.is_set)
+    page.evaluate('document.activeElement.blur()')
+    release.set()
+    expect(left_out).to_have_count(0)
+    page.wait_for_timeout(200)
+    ok(page.evaluate('document.activeElement === document.body'), 'a refresh does not take the focus from a reader who left the row')
+    expect(rows(page)).to_have_count(50)
 
 
 def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
@@ -2192,7 +2276,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     page.set_viewport_size({'width': 1360, 'height': 900})
 
     def fresh() -> None:
-        engine.roots, engine.grant_calls = [], []
+        engine.roots, engine.grant_calls, engine.scan_calls, engine.jobs = [], [], [], []
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.reload()
         page.evaluate("location.hash = '#/health'")
@@ -2227,8 +2311,11 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(table).to_contain_text('Picked Folder')
     expect(add).not_to_have_attribute('aria-disabled', 'true')
     expect(add).to_be_focused()
+    # choosing the folder is the request to read it: one full metadata scan starts, and the page says what it reads
+    expect(status).to_contain_text('Reading its names, sizes and dates now.')
+    ok(engine.scan_calls == [{'root_id': 'rt_picked_1', 'mode': 'full'}], f'one scan starts by itself for the added folder: {engine.scan_calls}')
     card = cards.filter(has_text='Picked Folder')
-    expect(card.get_by_role('button', name=re.compile('^Scan ')).first).to_be_visible()
+    expect(card.get_by_role('button', name=re.compile('^Cancel scan of '))).to_be_visible()
     expect(card).to_contain_text('just added')
     ok(error.inner_text() == '', 'a granted folder shows no error')
     page.evaluate("location.hash = '#/explorer'")
@@ -2256,6 +2343,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(status).to_have_text('No folder was added.')
     expect(add).to_be_focused()
     ok('Picked' not in table.inner_text() and error.inner_text() == '', 'cancelling adds nothing and raises no error')
+    ok(engine.scan_calls == [], 'and nothing is read')
 
     # refused (the unverified-identity refusal): the reason as plain text
     engine.grant_mode = 'refused'
@@ -2288,6 +2376,20 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(table).to_contain_text('Picked After The Deadline', timeout=5000)
     expect(status).to_contain_text('Added E:\\Picked After The Deadline')  # the late grant is worded as added, not left at the deadline text
     ok(len(engine.grant_calls) == 1, 'a grant that lands after the deadline shows up from roots.changed without a second request')
+
+    # Today, the first screen: it asks for the folder itself, and reading starts from there too
+    engine.grant_mode, engine.grant_delay = 'granted', 0.3
+    fresh()
+    page.evaluate("location.hash = '#/today'")
+    expect(page.get_by_role('heading', name='Choose a folder to begin')).to_be_visible()
+    expect(page.locator('main')).to_contain_text('Loomward reads nothing until you choose a folder')
+    first = page.locator('main .say .add p.live')
+    box = add.bounding_box()
+    ok(box is not None and box['y'] + box['height'] <= 900, f'the button is on the first screen, without scrolling: {box}')
+    add.click()
+    expect(first).to_contain_text('Added E:\\Picked Folder. Reading its names, sizes and dates now.', timeout=5000)
+    ok(len(engine.scan_calls) == 1, 'reading starts once from Today')
+    expect(add).to_be_focused()
 
     # no picker: the button is gone and the page says where folders are added
     engine.grant_picker = False
@@ -2382,7 +2484,7 @@ def check_covers_result_retry(browser) -> None:
     page = browser.new_page()
     try:
         page.goto(f'{engine.base}/#token={TOKEN}')
-        page.get_by_role('link', name='Duplicates', exact=True).click()
+        open_view(page, 'Duplicates')
         retry = page.get_by_role('button', name='Retry result', exact=True)
         expect(retry).to_be_visible()
         expect(page.get_by_role('status').filter(has_text='Synthetic result read failed')).to_be_visible()

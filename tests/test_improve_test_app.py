@@ -19,7 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 _STUB_NAMES = ('playwright', 'playwright.sync_api', 'test_app_collections',
-               'test_app_a11y', 'test_app_views', 'test_app_inventory', 'test_app_copy', 'test_app_ask', 'test_app_clutter', 'test_app_reclaim', 'test_app_projects', 'test_app_agent_access', 'test_app_reserve', 'test_app_new_since')
+               'test_app_a11y', 'test_app_views', 'test_app_inventory', 'test_app_copy', 'test_app_ask', 'test_app_clutter', 'test_app_reclaim', 'test_app_projects', 'test_app_agent_access', 'test_app_reserve', 'test_app_new_since', 'test_app_nav', 'test_app_gone', 'test_app_today')
 _ISOLATED_NAMES = (*_STUB_NAMES, 'test_app_server')
 
 
@@ -43,6 +43,9 @@ def _load_test_app():
         stub('test_app_a11y', run_a11y=lambda *a, **k: None)
         stub('test_app_views', run_views=lambda *a, **k: None,
              wait_until=lambda *a, **k: None)
+        stub('test_app_nav', open_view=lambda *a, **k: None, current_view=lambda *a, **k: None, run_nav=lambda *a, **k: None)
+        stub('test_app_today', run_today=lambda *a, **k: None, run_thread=lambda *a, **k: None)
+        stub('test_app_gone', run_gone=lambda *a, **k: None)
         stub('test_app_inventory', run_inventory=lambda *a, **k: None)
         stub('test_app_copy', run_copy=lambda *a, **k: None)
         stub('test_app_ask', run_ask=lambda *a, **k: None, live_ask_isolated=lambda *a, **k: None)

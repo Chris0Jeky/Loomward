@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Atlas', order: 40 };
+  export const meta = { title: 'Atlas', order: 40, group: 'workspace', hint: 'Your folders as one woven map' };
 </script>
 
 <script lang="ts">

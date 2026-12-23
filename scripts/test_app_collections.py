@@ -5,6 +5,7 @@ from contextlib import closing
 import re
 from pathlib import Path
 from playwright.sync_api import expect
+from test_app_nav import open_view
 from test_app_server import route_call, unroute_call
 
 
@@ -24,7 +25,7 @@ def run_collections(page, base: str) -> None:
     page.get_by_label('Collection name', exact=True).fill('Projects')
     page.get_by_role('button', name='Create collection', exact=True).click()
     expect(page.get_by_role('alert', name='Collection error')).to_contain_text('already exists')
-    page.get_by_role('link', name='Explorer', exact=True).click()
+    open_view(page, 'Explorer')
     expect(page.get_by_role('heading', name='Explorer', level=1)).to_be_focused()
     page.get_by_role('button', name='Inspect ', exact=False).first.click()
     inspector = page.get_by_role('region', name='Node inspector')
@@ -36,17 +37,17 @@ def run_collections(page, base: str) -> None:
     page.get_by_role('button', name='Add to collection', exact=True).click()
     expect(membership).to_contain_text('Added to collection')
     assert membership_node.evaluate("el => el.isConnected && el.textContent.includes('Added to collection')")
-    page.get_by_role('link', name='Collections', exact=True).click()
+    open_view(page, 'Collections')
     expect(page.get_by_role('heading', name='Collections', level=1)).to_be_focused()
     expect(page.locator('main table tbody th[scope=row]')).to_have_count(1)
     expect(page.locator('main table tbody')).to_contain_text('Resolved')
     expect(page.get_by_text('Showing 1 of 1 members', exact=True)).to_be_visible()
     # A revoked object keeps its row with explicit unknowns.
-    page.get_by_role('link', name='Grants & health', exact=True).click()
+    open_view(page, 'Grants & health')
     page.get_by_role('button', name=re.compile('^Revoke')).first.click()
     page.get_by_role('group', name=re.compile('Revoke root access')).get_by_role('button', name='Revoke', exact=True).click()
     expect(page.get_by_role('status').filter(has_text='Revoked')).to_be_visible()
-    page.get_by_role('link', name='Collections', exact=True).click()
+    open_view(page, 'Collections')
     expect(page.locator('main table tbody')).to_contain_text('Root revoked')
     expect(page.locator('main table tbody')).to_contain_text('unknown')
     remove = page.get_by_role('button', name=re.compile('^Remove member '))
@@ -61,13 +62,13 @@ def run_collections(page, base: str) -> None:
     page.get_by_label('Collection name', exact=True).fill('Batch papers')
     page.get_by_role('button', name='Create collection', exact=True).click()
     expect(result).to_contain_text('Collection created')
-    page.get_by_role('link', name='Explorer', exact=True).click()
+    open_view(page, 'Explorer')
     choices = page.locator('main table tbody').get_by_role('checkbox')
     choices.nth(0).check()
     choices.nth(1).check()
     page.get_by_role('button', name='Add selected to collection', exact=True).click()
     expect(page.get_by_role('status', name='Selected rows result', exact=True)).to_contain_text('Saved selection of 2 rows')
-    page.get_by_role('link', name='Collections', exact=True).click()
+    open_view(page, 'Collections')
     choices = page.locator('main table tbody').get_by_role('checkbox')
     expect(choices).to_have_count(2)
     for index in [0, 1]:
@@ -124,7 +125,7 @@ def run_live_collections(page, token: str, state: Path, check) -> None:
     check(added['ok'] and added['result']['member_count'] == 1, 'live collections: add with expected_state_rev')
     page_result = call('collections.members', {'collection_id': collection_id, 'limit': 200, 'cursor': None}, 'collections_live_members')
     check(page_result['ok'] and page_result['result']['items'][0]['status'] == 'resolved' and page_result['result']['items'][0]['entry']['name'] == 'report.txt', 'live collections: list durable members through the real HTTP service')
-    page.get_by_role('link', name='Collections', exact=True).click()
+    open_view(page, 'Collections')
     expect(page.locator('main table tbody')).to_contain_text('report.txt')
     expect(page.locator('main table tbody')).to_contain_text('Resolved')
     with closing(sqlite3.connect(state / 'catalog.db')) as db:
@@ -277,7 +278,7 @@ def run_live_collection_search(page, state: Path, check, call, collection_id: st
     check(not changed['ok'] and changed['error']['code'] == 'invalid_request', 'collection search: cursor refuses another query')
     # Empty and paused views render a placeholder row; count actual search hits only.
     rows = page.locator('main table tbody tr:has(button[data-inspect])')
-    page.get_by_role('link', name='Explorer', exact=True).click()
+    open_view(page, 'Explorer')
     scope = page.get_by_role('combobox', name='Search scope', exact=True)
     scope.select_option(value=collection_id)
     search = page.get_by_role('searchbox', name='Search names', exact=True)
@@ -309,7 +310,7 @@ def run_live_collection_search(page, state: Path, check, call, collection_id: st
     saved = call('collections.members', {'collection_id': subset, 'limit': 100, 'cursor': None}, 'collection_search_saved')
     check(saved['ok'] and sorted(m['entry']['node_id'] for m in saved['result']['items']) == sorted(selected_ids),
           'collection search: explicit cross-page subset retained through existing revision-fenced action')
-    page.get_by_role('link', name='Collections', exact=True).click()
+    open_view(page, 'Collections')
     page.get_by_role('combobox', name='Collection', exact=True).select_option(value=subset)
     page.get_by_role('link', name='Search direct members', exact=True).click()
     expect(page.get_by_label('Applied search scope', exact=True)).to_contain_text('Retained search subset')
@@ -386,7 +387,7 @@ def run_live_collection_search(page, state: Path, check, call, collection_id: st
         expect(scope).to_be_visible()
         expect(scope.locator('optgroup')).to_have_count(0)
         expect(page.get_by_label('Applied search scope', exact=True)).to_contain_text('Search paused')
-        page.get_by_role('link', name='Collections', exact=True).click()
+        open_view(page, 'Collections')
         expect(page.get_by_role('link', name='Search direct members', exact=True)).to_have_count(0)
     finally:
         unroute_call(page, old_engine)

@@ -27,3 +27,10 @@ export function formatBytes(v: NullableBytes | undefined): string {
   const scaled = Number(b) / 1024 ** i;
   return `${scaled >= 100 ? scaled.toFixed(0) : scaled >= 10 ? scaled.toFixed(1) : scaled.toFixed(2)} ${UNITS[i]}`;
 }
+
+/** An excluded folder carries 0 because nothing in it was counted (contracts/v3/semantics.md). Shown as 0 it would read as empty. */
+export const uncounted = (e: { kind: string; coverage: string }): boolean => e.kind !== 'file' && e.coverage === 'excluded';
+
+/** Display string for one of an entry's sizes. */
+export const entryBytes = (e: { kind: string; coverage: string }, v: NullableBytes | undefined): string =>
+  uncounted(e) && parseBytes(v) === 0n ? 'not counted' : formatBytes(v);

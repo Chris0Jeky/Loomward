@@ -16,6 +16,7 @@ import { createChangesMock } from './mock-changes';
 import { createAskMock } from './mock-ask';
 import { createClientMock } from './mock-clients';
 import { createBackupMock } from './mock-backups';
+import { createGoneMock } from './mock-gone';
 import diagnosticsFixture from '../../../../contracts/v3/examples/commands/diagnostics.preview.result.json';
 import { generateTree, prng, type SynthNode } from './synth';
 import type { Transport } from './transport';
@@ -36,7 +37,7 @@ const GENERATION = '1';
 const EPOCH = 'e_mock_epoch';
 /** Which revision scopes (semantics.md section 5) a command's response is read at: catalogue, state.db, both, or neither. */
 const REVS: Partial<Record<string, 'c' | 's' | 'cs'>> = {
-  'reclaim.plan': 'cs',
+  'reclaim.plan': 'cs', 'compare.status': 'c', 'gone.answer': 'c',
   'collections.search': 'cs', 'collections.list': 'cs', 'collections.create': 'cs', 'collections.members': 'cs', 'collections.update_members': 'cs',
   'node.inspect': 'cs', 'threads.meaning': 'cs',
   'health.get': 'c', 'tree.children': 'c', 'search.query': 'c', 'stats.breakdown': 'c',
@@ -475,6 +476,10 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
       .map((n) => ({ node_id: n.id, name: n.name, allocated_bytes: n.allocated === null ? null : n.allocated.toString(), coverage: n.coverage })),
   }));
   Object.assign(handlers, createClientMock(now, fail, () => handlers['roots.list']!({}) as RootList));
+  Object.assign(handlers, createGoneMock({
+    now, fail: failWith, emit, folder: nodeFor, chain: topOf, node: (i) => tree.nodes[i]!, jobs: { ...scan.handlers },
+    files: () => tree.nodes.filter((n) => n.kind === 'file' && active(n)),
+  }));
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
     (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,

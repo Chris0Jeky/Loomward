@@ -4,10 +4,18 @@
 // node the user just clicked, keeps today's error behaviour.
 import { describe, expect, it } from 'vitest';
 import { LoomwardError } from '../../src/lib/transport/client';
-import { fallbackStep, onRefetchError, resolveTrail } from '../../src/views/explorer/refetch';
+import { fallbackStep, onRefetchError, resolveTrail, startsOf } from '../../src/views/explorer/refetch';
 
 const boom = (code: 'not_found' | 'stale_generation' | 'invalid_request' | 'internal_error', detail: Record<string, unknown> | null = null) =>
   new LoomwardError({ code, message: `fake engine: ${code}`, retryable: false, detail });
+
+describe('startsOf', () => {
+  it('opens the granted roots under a volume, never the volume or a folder', () => {
+    const node = (node_id: string, kind: string, name = node_id) => ({ node_id, kind, name });
+    expect(startsOf([node('a', 'atlas'), node('v', 'volume', 'Files'), node('r1', 'root', 'Files'), node('r2', 'root'), node('d', 'dir')]))
+      .toEqual([{ id: 'r1', name: 'Files' }, { id: 'r2', name: 'r2' }]);
+  });
+});
 
 describe('onRefetchError', () => {
   it('falls back on not_found for a saved breadcrumb, whatever the reason', () => {

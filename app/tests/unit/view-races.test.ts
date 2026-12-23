@@ -3,7 +3,7 @@ import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { LoomwardError } from '../../src/lib/transport/client';
 import { ReviewQueue } from '../../src/views/review/queue.svelte';
-import { fallbackStep, onRefetchError, resolveTrail } from '../../src/views/explorer/refetch';
+import { fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf } from '../../src/views/explorer/refetch';
 import searchExample from '../../../contracts/v3/examples/commands/search.query.result.json';
 import learningStatus from '../../../contracts/v3/examples/commands/learning.status.result.json';
 import learningQueue from '../../../contracts/v3/examples/commands/learning.queue.result.json';
@@ -880,7 +880,7 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     route: { search: '' },
     session: { client: { call }, epoch: 0, connectionEpoch: 0, state: 'connected', handle: (e: Error) => e.message },
     untrack, tick: async () => {}, document: { activeElement: null }, HTMLElement: class {},
-    LoomwardError, fallbackStep, onRefetchError, resolveTrail, planFind, contextToSave, collectionCoverage, searchableCollections,
+    LoomwardError, fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf, planFind, contextToSave, collectionCoverage, searchableCollections,
     PAGE: 50, gen: 0, startsRequest: 0, inspection: 0, abort: null, inspectAbort: null, pageGen: null,
     starts: [] as { id: string; name: string }[], trail: [] as { id: string; name: string }[],
     get here() { return this.trail.at(-1); },
@@ -936,7 +936,7 @@ describe('Explorer applied Find plan', () => {
 
   it('retains a rejected query-link notice after its initial folder listing', async () => {
     const call = vi.fn(async (command: string) => ({ result: command === 'roots.list' ? rootList
-      : command === 'tree.slice' ? { nodes: [{ parent: 0, node_id: 'nd_start', name: 'Synthetic start' }] }
+      : command === 'tree.slice' ? { nodes: [{ kind: 'volume', parent: 0, node_id: 'nd_volume', name: 'Synthetic start' }, { kind: 'root', parent: 1, node_id: 'nd_start', name: 'Synthetic start' }] }
       : { generation: '1', items: [], next_cursor: null, total: 0, budget_hit: false } }));
     const { state, code } = explorer(call);
     state.route.search = 'q=in%3ATax'; code.effect();
@@ -1170,7 +1170,7 @@ describe('Explorer submitted root scope', () => {
 });
 
 const rootA = { id: 'root_a', name: 'Synthetic A' }, rootB = { id: 'root_b', name: 'Synthetic B' };
-const roots = (...items: typeof rootA[]) => ({ nodes: items.map(r => ({ node_id: r.id, name: r.name, parent: 0 })) });
+const roots = (...items: typeof rootA[]) => ({ nodes: [{ node_id: 'volume_a', name: 'Synthetic A', kind: 'volume' }, ...items.map(r => ({ node_id: r.id, name: r.name, kind: 'root' }))] });
 const children = { generation: 'g1', items: [], next_cursor: null, total: 0, budget_hit: false };
 
 describe('Explorer starting points after invalidation', () => {

@@ -22,7 +22,7 @@ clients (`app/`). The shapes are in `view-service.schema.json`; the command and 
 
 ## 2. Deadlines
 
-- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms and `search.query` 3,000 ms;
+- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms and `gone.answer` 60,000 ms;
   mutations 5,000 ms. Maximum 60,000 ms; larger values are `invalid_request`.
 - A deadline bounds **how long the caller waits**, not whether a mutation commits. For reads, the server stops
   work at the deadline and returns `deadline_exceeded` (or a partial page with `budget_hit: true` where the
@@ -78,6 +78,7 @@ re-send as stated.
 | `teacher.run` | Yes, and disclosure may already have happened | `grant_id`: returns the existing job, never a second request | `teacher.results`, `jobs.list` | MUST NOT create a new preview or grant to retry |
 | `scan.start` | Yes | One active scan per root: a second start is `busy` with `detail.job_id` | `jobs.list` for the root | Re-send is safe |
 | `scan.cancel` | Yes | Idempotent | `jobs.get` | Re-send is safe |
+| `compare.start` | Yes | One comparison at a time: a second start is `busy` with `detail.job_id` | `jobs.get`, `compare.status` | Re-send is safe: it goes on with what is left |
 | `learning.refit` | Yes | One refit at a time: `busy` with `detail.job_id` | `jobs.list` | Re-send is safe |
 | `jobs.cancel` | Yes | Re-cancelling a terminal job returns its unchanged state | `jobs.get` | Re-send is safe |
 
@@ -1361,6 +1362,70 @@ every status but `not_checked`. `capacity_changed` is `true` when the two compar
 unreadable in either sample. The change is the volume's whole change between the two samples and is never attributed
 to a cleanup. `reclaim.plan` returns the
 stored check as its optional `relief` block, absent until a before sample exists.
+
+## Comparing files of one size
+
+`compare.start {}` reads, in one background job, the catalogued files of every granted folder that share their
+size with another, and settles for each size which of them are byte for byte equal. It answers a `JobResult`
+(`compare` job, `job.root_id` null) and is owner-only on Tauri and HTTP, like `compare.status`: client principals
+are refused, and neither command is in any client allowlist. Folders are admitted as for a duplicates inspection;
+one that is away or was replaced is left for another time, and with none left the start is refused with the first
+folder's reason. One comparison runs at a time: a start while one is live is `busy` with `detail.job_id`.
+
+Files are read side by side and compared as bytes; a digest only sorts a group too large to hold open at once, and
+its members are still compared. Several names of one file are one file, never copies of each other. Loomward opens
+files for reading only, and never opens private names, links, cloud placeholders or files without a lasting
+identity. Nothing on the disk is written, moved or deleted.
+
+`jobs.cancel` pauses: finished groups are kept, and the next start goes on with what is left. While it runs,
+`job.compare_progress` counts the files and bytes this run settled out of those it found unsettled. Bytes are file
+sizes, not bytes read. The job completes with coverage `complete` only when every folder was fully listed and no
+file is waiting or refused; otherwise `partial`.
+
+What a comparison settled is kept per file with its size and both file times. It counts only while the catalogue
+still holds the same three, so a file a later scan finds changed is waiting again. A file changed since the last
+scan is not known to have changed: a reader that needs the answer now must look at the file first. Results from
+different comparisons of one size are never set against each other. Revoked folders are not counted, and purging or
+forgetting a folder deletes what was kept about it.
+
+`compare.status {}` counts every catalogued file of the folders granted now in exactly one place: `lone` (no other
+file has its size), `compared`, `refused` (with `refusals` naming each reason; `others_not_read` is a file that could
+be opened when no other of its size could, so nothing was read against it), `waiting`, `left_out` (never
+read, or every other file of its size is never read) or `empty_files`. `listed` is false when some folder was not fully listed, a junction included: there may be files
+nobody has counted. The counts say how much was compared. They are not a verdict on any folder and never permission
+to delete.
+
+## If it were gone
+
+`gone.answer { node_ids }` says what would be lost without the chosen folders (1 to 64 folder nodes; a granted folder
+counts as one, so choosing every granted folder of a drive is losing the drive). It is a rehearsal: it reads metadata
+only, writes nothing, and is never permission to delete. Owner-only like `compare.start`. A file node is
+`invalid_request`; a node of a revoked folder is `not_found`.
+
+Every catalogued file in a chosen folder is counted in exactly one place:
+
+- `elsewhere`: a file outside the chosen folders was read against it byte by byte in the same comparison and is equal,
+  and is another file on the disk. For this answer both were looked at again: number, size, times and attributes are
+  still what was compared. Up to four equal files are tried.
+- `other_name`: only another name of the same file stays outside. It survives the folder, not the disk.
+- `only_here`: no catalogued file outside has its size, or every one that has was read against it and differs. Equal
+  files are counted once; the rest are `again`.
+- `not_known`, with `reasons`: `waiting` (it or a file of its size outside was not compared yet), `refused` (could not
+  be read), `left_out` (never read), `changed` (it, or every equal file outside, is no longer what was compared) and
+  `not_looked` (the deadline came first, or the folder with the copy is away).
+- `empty_files`: still empty just now.
+
+`links` counts junctions and symbolic links: they are never followed, so a file seen through one is neither a copy nor
+a loss. Each chosen folder is listed again on the disk. `not_listed` counts folders the last scan did not finish;
+`changed_folders` counts folders that now hold a name the scan did not see, or one that stands for another kind of
+thing (a real folder where a link was), or that could not be looked at.
+
+`verdict` is `some_lost` when any file is `only_here`. It is `nothing_lost` only when no file is `only_here`,
+`other_name` or `not_known`, and no chosen folder is unlisted or changed. Everything else is `not_known`. "Only here"
+means in none of the folders Loomward has read: a copy on a disk or in a cloud it was never shown is not seen. Only
+default data streams were compared. `lost` names the folders with `only_here` files, largest first, at most 200;
+`lost_folders` is how many there are. `kept` names the folders
+whose files vouched for the `elsewhere` files, at most 50 of `kept_folders`. The answer is synchronous and describes the moment in `looked_at`.
 
 ## Coverage check (#1106)
 
