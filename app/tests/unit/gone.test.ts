@@ -5,7 +5,7 @@ import { session } from '../../src/lib/stores/session.svelte';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import { EXAMPLE, exampleAnswer } from '../../src/views/gone/example';
-import { atRest, boxes, comparing, driveNotes, drives, fates, outlook, pieces, progress, timeLeft, verdict, type Outlook } from '../../src/views/gone/model';
+import { atRest, boxes, comparing, driveNotes, drives, fates, fromWeb, outlook, pieces, progress, timeLeft, verdict, type Outlook } from '../../src/views/gone/model';
 
 const t = (files: number, bytes = files * 10) => ({ files, bytes: String(bytes) });
 const folder = (patch: Partial<GoneFolder> = {}): GoneFolder => ({
@@ -19,18 +19,19 @@ const words = (r: GoneReport) => { const v = verdict(r); return `${v.before}${v.
 describe('before a folder is pulled out', () => {
   const status = (patch: Partial<CompareStatus>): CompareStatus => ({ lone: t(0), compared: t(0), refused: t(0), waiting: t(0), left_out: t(0), empty_files: 0, refusals: [], listed: true, compared_at: null, ...patch });
   const tiles = ['a', 'b', 'c'].map((id) => ({ id, name: id, within: '', files: 1, bytes: '1' }));
-  const own = (...tones: (Outlook['tone'] | null)[]) => new Map(tones.map((tone, i) => [tiles[i]!.id, tone && { tone, text: '' }] as const));
+  const own = (...tones: Outlook['tone'][]) => new Map(tones.map((tone, i) => [tiles[i]!.id, { tone, text: '' }] as const));
 
   it('a folder is called safe only by the word of the engine', () => {
     expect(outlook(report('nothing_lost', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'safe', text: 'nothing lost' });
     expect(outlook(report('some_lost', [folder({ only_here: t(1200) })]))).toEqual({ tone: 'lost', text: '1,200 only here' });
     expect(outlook(report('some_lost', [folder({ only_here: t(3), not_known: t(1) })])).text).toBe('3 or more only here');
-    expect(outlook(report('not_known', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'unknown', text: 'not known yet' });
+    expect(outlook(report('not_known', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'unknown', text: 'not known' });
+    expect(outlook(report('not_known', [folder({ not_known: t(3) })], { reasons: [{ reason: 'waiting', ...t(3) }] })).text).toBe('not known yet');
   });
   it('says at once what no comparison is needed for, and counts folders only when each has its answer', () => {
     expect(atRest(status({ lone: t(464), waiting: t(9) }), tiles, own('safe'))!.head).toBe('At least 464 files exist only once.');
     expect(atRest(status({ waiting: t(9) }), tiles, own())).toBeNull();
-    for (const some of [own('safe', 'lost'), own('safe', 'lost', null), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
+    for (const some of [own('safe', 'lost'), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
     expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('2 of these 3 folders hold files that are only there.');
     expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '1 of these 3 folders holds files that are only there.', note: expect.stringContaining('keep each other safe') });
     expect(atRest(status({}), tiles.slice(0, 1), own('lost'))).toBeNull();
@@ -216,6 +217,18 @@ describe('on the mock', () => {
     expect(notes.more_sites).toBe(0);
     for (const f of notes.folders) expect(answer.lost.map((l) => l.node_id)).toContain(f.node_id);
     await expect(client.call('gone.web_notes', { node_ids: [] })).rejects.toMatchObject({ code: 'invalid_request' });
+  });
+  it('a web address is where a file came from, never a promise', () => {
+    const t = (files: number, bytes = '0') => ({ files, bytes }), base = { sites: [], more_sites: 0, folders: [], looked_at: '2026-12-23T00:00:00Z' };
+    const some = fromWeb({ ...base, looked: t(10), noted: t(4, '2048'), not_looked: t(2) });
+    expect(some.line).toBe('For 4 of 10 files, 2.00 KiB, Windows noted a web address when they were saved.');
+    expect(some.notes[0]).toContain('Nobody has checked that they are still there');
+    expect(some.notes[1]).toContain('2 files could not be looked at');
+    const none = fromWeb({ ...base, looked: t(10), noted: t(0), not_looked: t(0) });
+    expect(none.line).toBe('Windows noted no web address for any of the 10 files it was asked about.');
+    expect(none.notes).toEqual(['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.']);
+    expect(fromWeb({ ...base, looked: t(0), noted: t(0), not_looked: t(7) }).line).toBe('None of these files could be looked at now.');
+    for (const r of [some, none]) expect([r.line, ...r.notes].join(' ')).not.toMatch(/again|safe|download/i);
   });
   it('the counts of one connection are never shown on the next', async () => {
     const compare = new Compare();

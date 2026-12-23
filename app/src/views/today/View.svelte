@@ -233,7 +233,7 @@
 
 {#if !settled}
   <p class="empty" role="status">Reading volumes, granted folders and alerts.</p>
-{:else if noGrant}
+{:else if noGrant && !roots!.some((r) => r.grant_state === 'identity_changed')}
   <p class="muted small">Your disks, and anything that needs you, appear here once there is a folder.</p>
 {:else if nothingRead}
   <section class="panel" role="alert" aria-labelledby="today-down">

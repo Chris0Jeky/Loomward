@@ -147,16 +147,20 @@ pub fn start_directory() -> Option<PathBuf> {
 }
 
 /// Letters and printable ASCII stay readable; anything else (controls, bidi overrides, zero-width
-/// marks, the Hangul fillers) is written as `\u{..}`. A backslash is doubled only where the text itself says
-/// `\u{`, so that a name can never pass for an escape and a path still reads as a path.
+/// marks, the Hangul fillers) is written as `\u{..}`. Backslashes are doubled only where they stand before
+/// `u{` or before such an escape: a name can never pass for an escape, and a path still reads as a path.
 pub fn readable(text: &str) -> String {
+    // The Hangul fillers are letters that draw nothing: they stay hidden (LW-145).
+    let plain = |c: char| {
+        let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+        (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~')
+    };
     text.char_indices()
         .map(|(at, c)| {
-            // The Hangul fillers are letters that draw nothing: they stay hidden (LW-145).
-            let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
-            if c == '\\' && text[at..].starts_with("\\u{") {
+            let next = text[at..].trim_start_matches('\\');
+            if c == '\\' && (next.starts_with("u{") || next.starts_with(|n| !plain(n))) {
                 "\\\\".to_string()
-            } else if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
+            } else if plain(c) {
                 c.to_string()
             } else {
                 format!("\\u{{{:04X}}}", c as u32)

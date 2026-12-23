@@ -30,6 +30,8 @@ export interface MockOptions {
   now?: () => Date;
   /** Starts as a new person does: no folder is granted. */
   noFolders?: boolean;
+  /** Asked at every read: every drive is unplugged for as long as it says so. */
+  drivesAway?: () => boolean;
 }
 
 const DATASET: DatasetClass = 'synthetic';
@@ -483,6 +485,12 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     now, fail: failWith, emit, folder: nodeFor, chain: topOf, node: (i) => tree.nodes[i]!, jobs: { ...scan.handlers },
     files: () => tree.nodes.filter((n) => n.kind === 'file' && active(n)),
   }));
+  const { 'volumes.list': drives, 'gone.answer': gone } = handlers;
+  handlers['volumes.list'] = (p) => {
+    const list = drives!(p) as import('../contracts.gen').VolumeList;
+    return opts.drivesAway?.() ? { ...list, volumes: list.volumes.map((v) => ({ ...v, online: false })) } : list;
+  };
+  handlers['gone.answer'] = (p) => (opts.drivesAway?.() ? fail('device_offline', 'the granted root is offline') : gone!(p));
 
   const collections = createCollectionMock(now, failWith, rawNodeFor, entryRow,
     (n) => topOf(n).some((a) => views.revokedRoots.has(rootId(a))), views.stateRev, views.catalogRev,
