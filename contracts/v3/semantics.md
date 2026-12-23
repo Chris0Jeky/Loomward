@@ -261,7 +261,7 @@ Stored canonical row references and input digests survive restart and never conf
 
 In a `volumes.list` row, `mount_points` holds the drive letter (`C:\`) when the space was read through an active grant and
 Windows named a letter for it. It is empty otherwise: a volume mounted in a folder is a path outside the grant and is not
-reported. `volumes.changed` leaves it empty.
+reported. It is empty too for a client without the `path` scope, and in `volumes.changed`.
 
 `volumes.list` rows may carry an optional `storage_path` (LW-137): the bus type, bridge, BOT/UAS,
 sector geometry, removal policy and write-cache facts the Windows storage query observed through

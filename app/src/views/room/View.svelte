@@ -8,7 +8,7 @@
   import type { NodeId, Root, TreeSlice } from '../../lib/contracts.gen';
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
-  import { formatCount } from '../../lib/format/time';
+  import { formatCount, formatTime } from '../../lib/format/time';
   import { route } from '../../lib/stores/route.svelte';
   import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
@@ -17,7 +17,7 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
   import { percentFull } from '../today/model';
-  import { filling, going, kindOf, planText, STEPS, suggest, total, usedAfter, type Filling, type Kind, type Piece } from './model';
+  import { approx, filling, going, kindOf, planText, ROOMY, STEPS, suggest, total, usedAfter, within, type Filling, type Kind, type Piece } from './model';
 
   const SHOWN = 10;
   let roots = $state<Root[] | null>(null);
@@ -31,6 +31,8 @@
   let every = $state(false);
   /** Folders on this drive the list leaves out, by name. */
   let missed = $state.raw<string[]>([]);
+  /** When the oldest of these folders was read. */
+  let since = $state('');
   let ticket = 0;
 
   const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
@@ -65,13 +67,14 @@
       if (!disks.some((d) => d.id === scope)) {
         const asked = new URLSearchParams(route.search).get('volume');
         scope = (disks.find((d) => d.id === asked) ?? [...disks].sort((a, b) => full(b.id) - full(a.id))[0])?.id ?? '';
+        touched = false;
         await tick();
       }
-      if (!disk || !disk.roots.some((r) => r.totals)) { what = null; return; }
-      const read: { root: Root; slice: TreeSlice }[] = [], without: string[] = [], here = disk.roots;
+      if (!disk || !disk.roots.some((r) => r.totals)) { what = null; problem = ''; return; }
+      const read: { root: Root; slice: TreeSlice }[] = [], without: Root[] = [], here = disk.roots;
       let last: unknown;
       for (const root of here) try {
-        if (!root.totals) { without.push(root.display_path.text); continue; }
+        if (!root.totals) { without.push(root); continue; }
         const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
         if (mine !== ticket) return;
         read.push({ root, slice: result });
@@ -79,16 +82,18 @@
         if (mine !== ticket) return;
         session.handle(e);
         last = e;
-        without.push(root.display_path.text);
+        without.push(root);
       }
-      missed = without;
       if (!read.length) throw last;
+      const got = read.map((r) => r.root);
+      missed = without.filter((r) => !within(r, [...got, r])).map((r) => r.display_path.text);
+      since = got.map((r) => r.scan.finished_at).filter((t) => t !== null).sort()[0] ?? '';
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
       const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 })));
       if (mine !== ticket) return;
-      largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p.name, t.status === 'fulfilled' ? t.value.result : undefined)); });
+      largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p, t.status === 'fulfilled' ? t.value.result : undefined)); });
       const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));
       const before = (touched ? [...chosen] : kept.get(scope))?.filter((id) => ids.has(id));
       what = next;
@@ -111,7 +116,7 @@
     kept.set(scope, [...next]);
     copied = '';
   }
-  function show(id: string): void { scope = id; touched = false; what = null; copied = ''; every = false; void load(); }
+  function show(id: string): void { scope = id; touched = false; what = null; problem = ''; copied = ''; every = false; void load(); }
   async function copy(): Promise<void> {
     try { await navigator.clipboard.writeText(planText(name, space, list)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
@@ -121,7 +126,7 @@
   let asked = route.search;
   $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open
   $effect(() => session.listen((e) => { if (e.event === 'roots.changed') void load(); }));
-  const size = (p: Piece) => (p.bytes === null ? 'not known' : `${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes.toString())}`);
+  const size = (p: Piece) => (p.bytes === null ? 'not known' : `${approx([p])}${formatBytes(p.bytes.toString())}`);
   const start = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 </script>
 
@@ -134,7 +139,7 @@
     <span class="name"><VisibleName name={p.name} /></span>
     <span class="num size" class:unknown={p.bytes === null}>{size(p)}</span>
     {#if !inside}<span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / largest) * 100}%`}></i></span>{/if}
-    {#if p.bytes === null}<span class="why">Loomward was not allowed to look inside.</span>
+    {#if p.bytes === null}<span class="why">{p.unread === 'rule' ? 'Left out by a rule, so it was not read.' : p.unread === 'later' ? 'Not read yet, or not to the end.' : 'Loomward was not allowed to look inside.'}</span>
     {:else if p.stays}{#if !inside}<span class="why">Windows or installed programs are looked for here. Do not move it by hand: use “Installed apps” in the Windows settings.</span>{/if}
     {:else if !inside && kind?.text}<span class="why" class:warn={kind.move === 'ask'}>{kind.text}</span>{/if}
   </label>
@@ -170,7 +175,8 @@
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
-        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? 'A first proposal is ticked: large folders of pictures, video or sound, enough to bring the drive to 80% full or less. Change it as you like.' : 'Tick what you want on another drive.'}</p>
+        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${then !== null && then <= ROOMY ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
+        {#if reading}<p class="warn">Reading now. These sizes may still change.</p>{:else if since}<p class="muted">Read {formatTime(since)}. What changed since is not in it.</p>{/if}
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
           {#each shown as p (p.id)}
@@ -186,16 +192,14 @@
 
       <section class="plan" aria-labelledby="room-plan">
         <h3 id="room-plan">Your plan</h3>
+        <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
         {#if list.length}
-          <p class="sum" role="status">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{list.some((p) => p.atLeast) ? 'at least ' : ''}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>
           <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
           <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
-          {#if what.linked}<p class="muted">Some files here go by two names and share their room, so less may come free.</p>{/if}
+          {#if what.linked}<p class="muted">A file can go by two names and take its room only once, so less may come free.</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>
-        {:else}
-          <p role="status">Nothing is ticked, so everything stays where it is.</p>
         {/if}
       </section>
     </div>

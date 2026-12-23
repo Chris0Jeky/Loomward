@@ -12,10 +12,16 @@ export interface Piece {
   /** Room it takes on the drive; null: Loomward could not look inside. */
   bytes: bigint | null;
   files: number | null;
+  /** Why it has no size. */
+  unread: 'denied' | 'rule' | 'later' | null;
   /** Something inside was not read, so it may be larger. */
   atLeast: boolean;
-  /** Windows or installed programs are looked for here: it does not move by hand. */
+  /** The room on the drive is not known, only how much the files hold: it can take less. */
+  about: boolean;
+  /** Windows or installed programs are looked for here or inside: it does not move by hand. */
   stays: boolean;
+  /** Another program may keep it, or a folder inside, in step with the internet. */
+  synced: boolean;
   kids: Piece[];
 }
 export interface Filling {
@@ -25,46 +31,57 @@ export interface Filling {
   loose: bigint;
   /** All that was read. */
   read: bigint;
-  /** Some files have a second name, so a folder can take less room than its files add up to. */
+  /** Some files have, or may have, a second name, so a folder can take less room than its files add up to. */
   linked: boolean;
 }
 
 const GAPS: CoverageState[] = ['denied', 'excluded', 'unscanned'];
-const size = (n: SliceNode) => (n.files === null || n.coverage === 'denied' ? null : parseBytes(n.allocated_bytes) ?? parseBytes(n.logical_bytes));
+const unread = (n: SliceNode): Piece['unread'] => (n.coverage === 'denied' ? 'denied' : n.coverage === 'excluded' ? 'rule' : n.files === null ? 'later' : null);
+const size = (n: SliceNode) => (unread(n) ? null : parseBytes(n.allocated_bytes) ?? parseBytes(n.logical_bytes));
+const bare = (r: Root) => r.display_path.text.replace(/\\+$/, '');
+/** A folder granted inside another one is a part of it, and counted there. */
+export const within = (r: Root, others: Root[]): boolean => others.some((o) => o !== r && !o.display_path.truncated && `${bare(r)}\\`.toLowerCase().startsWith(`${bare(o)}\\`.toLowerCase()) && (bare(o).length < bare(r).length || others.indexOf(o) < others.indexOf(r)));
 
 /**
  * The granted folders of one drive, cut into what could move: the folders inside a single granted one, or the granted ones themselves.
  * The engine calls every folder partial as soon as one was refused. Where each refusal is in view, only the folders around it are.
  */
-export function filling(read: { root: Root; slice: TreeSlice }[]): Filling {
+export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
+  const read = answers.filter((a) => !within(a.root, answers.map((x) => x.root)));
   const tops: Piece[] = [], one = read.length === 1;
   let all = 0n, linked = false;
-  for (const { root, slice: { nodes } } of read) {
+  for (const { root, slice: { nodes, live } } of read) {
     if (!nodes.length) continue;
     const kids = nodes.map(() => [] as number[]), holed = new Set<number>();
     nodes.forEach((n, i) => { if (n.parent !== null && n.kind === 'dir') kids[n.parent]!.push(i); });
-    linked ||= !!root.totals?.multi_link_entries;
-    let gaps = 0;
-    const stays = programsLiveHere(root.display_path.text);
+    linked ||= root.totals?.multi_link_entries !== 0;
+    const base = bare(root) + (root.display_path.truncated ? '…' : ''), paths: string[] = [], system = new Set<number>(), synced = new Set<number>();
+    const mark = (i: number, on: Set<number>) => { for (let p: number | null = i; p !== null; p = nodes[p]!.parent) on.add(p); };
+    let gaps = 0, others = 0;
     nodes.forEach((n, i) => {
+      paths[i] = n.parent === null ? base : `${paths[n.parent]}\\${n.name}`;
+      if (n.kind !== 'dir' && n.parent !== null) return;
+      if (programsLiveHere(paths[i])) mark(i, system);
+      if (SYNCED.test(paths[i])) mark(i, synced);
       if (n.kind !== 'dir' || !(GAPS.includes(n.coverage) || n.files === null)) return;
-      gaps++;
-      for (let p: number | null = i; p !== null; p = nodes[p]!.parent) holed.add(p);
+      if (n.coverage === 'denied') gaps++; else others++;
+      mark(i, holed);
     });
-    const placed = root.scan.state === 'partial' && !!root.totals && gaps > 0 && root.totals.failed + root.totals.skipped === gaps;
-    const base = root.display_path.text.replace(/\\+$/, '');
-    const piece = (i: number, deep: number, path: string): Piece => {
+    const placed = root.scan.state === 'partial' && !!root.totals && gaps > 0 && !others && root.totals.failed === gaps && !root.totals.skipped;
+    const piece = (i: number, deep: number): Piece => {
       const n = nodes[i]!;
       return {
-        id: n.node_id, name: n.name, path, bytes: size(n), files: n.files,
-        atLeast: n.size_unknown_files > 0 || (n.coverage !== 'complete' && (!placed || holed.has(i))),
-        stays,
-        kids: deep ? kids[i]!.map((k) => piece(k, deep - 1, `${path}\\${nodes[k]!.name}`)).sort(large) : [],
+        id: n.node_id, name: n.name, path: paths[i]!, bytes: size(n), files: n.files, unread: unread(n),
+        atLeast: live || n.size_unknown_files > 0 || (n.coverage !== 'complete' && (!placed || holed.has(i))),
+        about: n.allocated_bytes === null,
+        stays: system.has(i),
+        synced: synced.has(i),
+        kids: deep ? kids[i]!.map((k) => piece(k, deep - 1)).sort(large) : [],
       };
     };
     all += size(nodes[0]!) ?? 0n;
-    if (one) tops.push(...kids[0]!.map((k) => piece(k, 1, `${base}\\${nodes[k]!.name}`)));
-    else tops.push(piece(0, 1, base));
+    if (one) tops.push(...kids[0]!.map((k) => piece(k, 1)));
+    else tops.push(piece(0, 1));
   }
   tops.sort(large);
   const loose = one ? all - tops.reduce((n, p) => n + (p.bytes ?? 0n), 0n) : 0n;
@@ -85,9 +102,9 @@ const PROGRAMS = ['executable', 'system', 'code', 'model'], PAPERS = ['document'
 const SYNCED = /\b(onedrive|dropbox|icloud ?drive|icloud|google drive|my drive|nextcloud)\b/i;
 const MIXED: Kind = { move: 'yours', text: 'Different kinds of files.' };
 
-/** What is known about moving a folder, from its name and the kinds of file in it. Never that it is safe. */
-export function kindOf(name: string, b: Breakdown | undefined): Kind {
-  if (SYNCED.test(name)) return { move: 'ask', text: 'Another program may keep this in step with the internet. Move it in that program.' };
+/** What is known about moving a folder, from where it is and the kinds of file in it. Never that it is safe. */
+export function kindOf({ synced }: Pick<Piece, 'synced'>, b: Breakdown | undefined): Kind {
+  if (synced) return { move: 'ask', text: 'Another program may keep files in it in step with the internet: what you delete here can go there too. Move it in that program.' };
   if (!b) return { move: 'yours', text: '' };
   const all = [...b.buckets, { key: 'other', ...b.other }, { key: 'unknown', ...b.unknown }].map((x) => ({ key: x.key, bytes: Number(x.bytes), files: x.files }));
   const share = (keys: string[], of: 'bytes' | 'files') => { const total = all.reduce((n, x) => n + x[of], 0); return total ? all.reduce((n, x) => n + (keys.includes(x.key) ? x[of] : 0), 0) / total : 0; };
@@ -95,14 +112,14 @@ export function kindOf(name: string, b: Breakdown | undefined): Kind {
   if (share(PROGRAMS, 'bytes') >= 0.05 || share(PROGRAMS, 'files') >= 0.2) return { move: 'ask', text: 'Has program files in it. A program can stop working when its folder moves.' };
   if (share(Object.keys(MEDIA), 'bytes') >= 0.9) {
     const most = Object.keys(MEDIA).sort((a, z) => share([z], 'bytes') - share([a], 'bytes'))[0]!;
-    return { move: 'easy', text: `Mostly ${MEDIA[most]}. They open just as well from another drive.` };
+    return { move: 'easy', text: `Mostly ${MEDIA[most]}. They usually open from any drive.` };
   }
   if (share(PAPERS, 'bytes') >= 0.9) return { move: 'yours', text: 'Mostly documents.' };
   return MIXED;
 }
 
 /** Folders Windows and installed programs are looked for in: they do not move by hand. */
-export const programsLiveHere = (path: string): boolean => /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\|$)/i.test(path) || /\\appdata(\\|$)/i.test(path);
+export const programsLiveHere = (path: string): boolean => /^[a-z]:\\(windows|windows\.old|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery)(\\|$)/i.test(path) || /\\appdata(\\|$)/i.test(path);
 
 export const ROOMY = 0.8; // said in words on the page
 export interface Space { capacity_bytes: string | null; free_bytes: string | null }
@@ -114,7 +131,7 @@ export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space
   for (const p of pieces) {
     const used = space && usedAfter(space, moved);
     if (used === null || used <= ROOMY) break;
-    if (!p.bytes || p.atLeast || p.stays || kinds.get(p.id)?.move !== 'easy') continue;
+    if (!p.bytes || p.atLeast || p.about || p.stays || kinds.get(p.id)?.move !== 'easy') continue;
     out.push(p.id);
     moved += p.bytes;
   }
@@ -135,18 +152,23 @@ export function usedAfter(space: Space, moved: bigint): number | null {
   return usedFraction({ capacity_bytes: space.capacity_bytes, free_bytes: (then > all ? all : then).toString() });
 }
 
+/** What to say before a size that is not exact. */
+export const approx = (of: Pick<Piece, 'about' | 'atLeast'>[]): string => (of.some((p) => p.about) ? 'about ' : of.some((p) => p.atLeast) ? 'at least ' : '');
+
 /** The plan as text, to keep or to work through. */
 export function planText(drive: string, space: Space | null, list: Piece[]): string {
   const moved = total(list), now = space && usedAfter(space, 0n), then = space && usedAfter(space, moved);
   return [
     `Make room on ${escapedName(drive)}`,
-    ...list.map((p) => `- ${escapedName(p.path)}: ${p.atLeast ? 'at least ' : ''}${formatBytes(p.bytes!.toString())}`),
-    `Together ${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
+    ...list.map((p) => `- ${escapedName(p.path)}: ${approx([p])}${formatBytes(p.bytes!.toString())}`),
+    `Together ${approx(list)}${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
     ...STEPS(escapedName(drive)).map((s, i) => `${i + 1}. ${s}`),
   ].join('\r\n');
 }
 export const STEPS = (drive: string): string[] => [
-  'In Windows, copy these folders to another drive with enough room.',
-  'Open a few files there to see that the copy works.',
-  `Then delete the folders on ${drive} and empty the Recycle Bin. Only then is the room free.`,
+  'In Windows, copy these folders to another drive with enough room. Copy, do not move.',
+  'Compare: right-click each folder and its copy, then Properties. The number of files and the size must be the same. Open a few files of the copy too.',
+  'If a photo, music or film program uses these files, show it the new place.',
+  'Keep one more copy of what you cannot lose. After the next step the other drive holds the only one.',
+  `Then delete the folders on ${drive}. The room is free once the Recycle Bin is emptied. Emptying deletes everything in it for good, so look into it first.`,
 ];

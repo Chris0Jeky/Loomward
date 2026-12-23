@@ -183,7 +183,7 @@ def run_gone(browser: Browser, base: str, check) -> None:
         expect(page.locator('.picks')).to_have_count(0)
         page.evaluate("location.hash = '#/gone'")
         expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_focused()
-        expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+        expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
         page.evaluate("location.hash = '#/today'")
         expect(page.get_by_role('heading', name='Today', level=1)).to_be_focused()
         expect(page.get_by_role('figure')).to_be_visible()

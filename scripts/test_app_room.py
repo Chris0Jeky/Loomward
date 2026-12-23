@@ -36,15 +36,15 @@ def run_room(browser: Browser, base: str, check) -> None:
     page.get_by_role('button', name='Copy the plan').click()
     expect(plan).to_contain_text('Copied.')
     text = page.evaluate('navigator.clipboard.readText()')
-    check(text.startswith('Make room on ') and 'empty the Recycle Bin' in text, 'room: the copied plan is whole')
+    check(text.startswith('Make room on ') and 'Recycle Bin is emptied' in text, 'room: the copied plan is whole')
     # a folder inside a ticked one goes along: it cannot be counted twice
     inside = page.locator('.rows > li').filter(has=page.locator('label input:checked')).locator('details')
-    if inside.count():
-        inside.first.locator('summary').click()
-        kid = inside.first.locator('input').first
-        expect(kid).to_be_checked()
-        expect(kid).to_be_disabled()
-        check(True, 'room: what lies inside a ticked folder goes along')
+    if not inside.count():
+        rows.evaluate_all('(all) => all.filter((e) => !e.checked && !e.disabled).forEach((e) => e.click())')
+    inside.first.locator('summary').click()
+    kid = inside.first.locator('input').first
+    expect(kid).to_be_checked()
+    expect(kid).to_be_disabled()
     # another drive, and the ticks of the first are still there on the way back
     drive = page.get_by_label('Drive', exact=True)
     here = drive.input_value()

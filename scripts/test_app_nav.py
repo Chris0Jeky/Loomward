@@ -442,7 +442,7 @@ def run_nav(browser: Browser, base: str, check) -> None:
             low.append(page.evaluate("document.querySelector('.group-btn').getBoundingClientRect().top - document.activeElement.getBoundingClientRect().bottom"))
             page.keyboard.press('ArrowDown')
         page.keyboard.press('Escape')
-    check(len(low) == 21 and min(low) >= 0, f'2.4.11 on a short phone no drawer link takes the focus under the bar ({len(low)} links, least {min(low):.0f}px above)')
+    check(len(low) == 22 and min(low) >= 0, f'2.4.11 on a short phone no drawer link takes the focus under the bar ({len(low)} links, least {min(low):.0f}px above)')
     page.context.close()
 
     # reduced motion: the drawer is there at once

@@ -214,7 +214,7 @@
   {#if !noGrant}<div class="cloth"><Cloth large used={open?.used ?? null} tier={volume?.tier.tier ?? null} tight={low} /></div>{/if}
   <div class="say">
     <h1>Today</h1><!-- one element in both shapes: it may hold the focus when the folders arrive -->
-    {#if noGrant}<Welcome {roots} reload={load} />
+    {#if noGrant}<Welcome {roots} reload={load} first />
     {:else if open}
       <h2 id="today-say"><VisibleName name={open.name} />{statement(open)}</h2>
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>

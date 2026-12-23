@@ -1434,6 +1434,7 @@ mod followup_tests {
                             free_bytes: "512".into(),
                             cluster_bytes: None,
                             read_only: Some(false),
+                            drive: None,
                         },
                         0,
                     ))
@@ -1484,6 +1485,7 @@ mod followup_tests {
                 free_bytes: "512".into(),
                 cluster_bytes: Some(64),
                 read_only: Some(false),
+                drive: None,
             },
             0,
         )))
