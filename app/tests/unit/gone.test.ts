@@ -224,6 +224,7 @@ describe('on the mock', () => {
     expect(some.line).toBe('For 4 of 10 files, 2.00 KiB, Windows noted a web address when they were saved.');
     expect(some.notes[0]).toContain('Nobody has checked that they are still there');
     expect(some.notes[1]).toContain('2 files could not be looked at');
+    expect(fromWeb({ ...base, looked: t(29), noted: t(1), not_looked: t(0) })).toMatchObject({ line: expect.stringContaining('when it was saved.'), notes: [expect.stringContaining('It says where it came from.')] });
     const none = fromWeb({ ...base, looked: t(10), noted: t(0), not_looked: t(0) });
     expect(none.line).toBe('Windows noted no web address for any of the 10 files it was asked about.');
     expect(none.notes).toEqual(['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.']);

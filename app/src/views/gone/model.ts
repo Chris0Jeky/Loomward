@@ -246,7 +246,7 @@ export function fromWeb(r: WebNotesReport): { line: string; notes: string[] } {
   if (!r.looked.files) return { line: 'None of these files could be looked at now.', notes: [] };
   if (!r.noted.files) return { line: `Windows noted no web address for ${r.looked.files === 1 ? 'the one file' : `any of the ${files(r.looked.files)}`} it was asked about.`, notes: ['That does not mean they came from elsewhere: files out of a zip, for one, have no such note.', ...missed] };
   return {
-    line: `For ${formatCount(r.noted.files)} of ${files(r.looked.files)}, ${formatBytes(r.noted.bytes)}, Windows noted a web address when they were saved.`,
-    notes: ['It says where they came from. Nobody has checked that they are still there, and you may have changed them since.', ...missed],
+    line: `For ${formatCount(r.noted.files)} of ${files(r.looked.files)}, ${formatBytes(r.noted.bytes)}, Windows noted a web address when ${is(r.noted.files, 'it was', 'they were')} saved.`,
+    notes: [`It says where ${is(r.noted.files, 'it', 'they')} came from. Nobody has checked that ${is(r.noted.files, 'it is', 'they are')} still there, and you may have changed ${is(r.noted.files, 'it', 'them')} since.`, ...missed],
   };
 }
