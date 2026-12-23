@@ -37,6 +37,7 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
                 &spec,
                 &plan_from_scan::Observe {
                     space: &volume_space,
+                    volume_of: &volume_identity,
                     summary: &scan_summary,
                     now_ns,
                 },
@@ -79,6 +80,20 @@ fn volume_space(path: &Path) -> Result<plan_from_scan::Space, String> {
         free_bytes: number(&space.free_bytes)?,
         read_only: space.read_only,
     })
+}
+
+/// Identity of the volume holding one declared path.
+#[cfg(windows)]
+fn volume_identity(path: &Path) -> Result<String, String> {
+    loomward_windows::identity::observe(path)
+        .map(|object| object.object.volume_serial)
+        .map_err(|e| e.to_string())
+}
+
+/// Identity of the volume holding one declared path.
+#[cfg(not(windows))]
+fn volume_identity(_: &Path) -> Result<String, String> {
+    Err("volume identity is unavailable on this platform".into())
 }
 
 /// Windows allocation and hard-link identity, one metadata-only open per file (no content read,

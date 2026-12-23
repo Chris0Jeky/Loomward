@@ -1,7 +1,8 @@
 //! `plan-from-scan SPEC.json` (#1189 item 1): builds the placement scenario that `plan` needs from
 //! observation instead of a hand script, then runs `plan`. Read-only: it sizes the named roots with
 //! the same name-free summary as `scan-summary`, reads space only for the volumes holding the
-//! declared paths (no enumeration), and changes nothing.
+//! declared paths (no enumeration), checks each root is on the volume it declares, and changes
+//! nothing.
 //!
 //! What stays owner input, because nothing measures it yet: each volume's tier and reserve, each
 //! root's pinned/active/protected flags, and `days_since_move` (#1189 item 4; left unknown when not
@@ -26,6 +27,8 @@ pub struct Space {
 /// The two observations, injected so tests do not need a Windows volume.
 pub struct Observe<'a> {
     pub space: &'a dyn Fn(&Path) -> Result<Space, String>,
+    /// Identity of the volume holding an existing absolute path.
+    pub volume_of: &'a dyn Fn(&Path) -> Result<String, String>,
     pub summary: &'a dyn Fn(&Path, usize) -> Result<Value, String>,
     pub now_ns: i128,
 }
@@ -300,6 +303,38 @@ pub fn run(spec: &Value, observe: &Observe<'_>) -> Result<Value, String> {
         ));
     }
     refuse_overlap(&roots)?;
+    let mut volume_identities = std::collections::BTreeMap::new();
+    for v in &volumes {
+        if !v.path.is_absolute() || !std::fs::metadata(&v.path).is_ok_and(|m| m.is_dir()) {
+            return Err(format!(
+                "volume `{}`: path must be an existing absolute folder",
+                v.id
+            ));
+        }
+        let identity = (observe.volume_of)(&v.path)
+            .map_err(|e| format!("volume `{}`: identity unavailable: {e}", v.id))?;
+        if let Some(previous) = volume_identities
+            .iter()
+            .find(|(_, existing)| **existing == identity)
+            .map(|(id, _)| id)
+        {
+            return Err(format!(
+                "volumes `{previous}` and `{}` are the same volume",
+                v.id
+            ));
+        }
+        volume_identities.insert(v.id.clone(), identity);
+    }
+    for r in &roots {
+        let identity = (observe.volume_of)(&r.path)
+            .map_err(|e| format!("root `{}`: volume unavailable: {e}", r.id))?;
+        if identity != volume_identities[&r.volume_id] {
+            return Err(format!(
+                "root `{}` is not on volume `{}`",
+                r.id, r.volume_id
+            ));
+        }
+    }
 
     let mut observed_volumes = Vec::new();
     for v in &volumes {
@@ -394,6 +429,24 @@ mod tests {
         })
     }
 
+    fn fake_volume_of(path: &Path) -> Result<String, String> {
+        if path.components().any(|c| c.as_os_str() == "volume-archive") {
+            Ok("archive".into())
+        } else {
+            Ok("hdd".into())
+        }
+    }
+
+    #[cfg(windows)]
+    fn skip_elevated() -> bool {
+        loomward_windows::enumerate::skip_elevated_test()
+    }
+
+    #[cfg(not(windows))]
+    fn skip_elevated() -> bool {
+        false
+    }
+
     fn real_summary(root: &Path, limit: usize) -> Result<Value, String> {
         crate::scan_summary(root, limit)
     }
@@ -401,6 +454,7 @@ mod tests {
     fn observe() -> Observe<'static> {
         Observe {
             space: &fake_space,
+            volume_of: &fake_volume_of,
             summary: &real_summary,
             now_ns: now_ns(),
         }
@@ -411,12 +465,14 @@ mod tests {
             "pinned": false, "active": false, "protected": false, "days_since_move": 400})
     }
 
-    fn spec(roots: Vec<Value>) -> Value {
+    fn spec(base: &Path, roots: Vec<Value>) -> Value {
+        let archive = base.join("volume-archive");
+        std::fs::create_dir_all(&archive).unwrap();
         json!({
             "source_id": "hdd", "target_free_bytes": 900_000_000, "max_transfer_bytes": 900_000_000,
             "volumes": [
-                {"id": "hdd", "path": "C:\\", "tier": 1, "reserve_bytes": 0},
-                {"id": "archive", "path": "E:\\", "tier": 2, "reserve_bytes": 1_000},
+                {"id": "hdd", "path": base.to_string_lossy(), "tier": 1, "reserve_bytes": 0},
+                {"id": "archive", "path": archive.to_string_lossy(), "tier": 2, "reserve_bytes": 1_000},
             ],
             "roots": roots,
         })
@@ -435,6 +491,9 @@ mod tests {
 
     #[test]
     fn cold_root_is_proposed_and_recent_root_is_not_cold() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let cold = t.path().join("cold-lab-data");
         let hot = t.path().join("current-work");
@@ -442,7 +501,7 @@ mod tests {
         write_aged(&cold, "older.bin", 1000, DAY * 900);
         write_aged(&hot, "draft.txt", 3000, DAY * 2);
         let out = run(
-            &spec(vec![root("cold", &cold), root("hot", &hot)]),
+            &spec(t.path(), vec![root("cold", &cold), root("hot", &hot)]),
             &observe(),
         )
         .unwrap();
@@ -477,12 +536,15 @@ mod tests {
 
     #[test]
     fn unknown_move_history_stays_unknown() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let cold = t.path().join("a");
         write_aged(&cold, "x.bin", 100, DAY * 400);
         let mut r = root("cold", &cold);
         r.as_object_mut().unwrap().remove("days_since_move");
-        let out = run(&spec(vec![r]), &observe()).unwrap();
+        let out = run(&spec(t.path(), vec![r]), &observe()).unwrap();
         assert!(out["groups"][0]["days_since_move"].is_null());
         assert_eq!(
             out["plan"]["rejected"],
@@ -492,6 +554,9 @@ mod tests {
 
     #[test]
     fn a_truncated_scan_is_left_out_not_undercounted() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let big = t.path().join("big");
         for i in 0..5 {
@@ -499,7 +564,7 @@ mod tests {
         }
         let mut r = root("big", &big);
         r["max_entries"] = 2.into();
-        let out = run(&spec(vec![r]), &observe()).unwrap();
+        let out = run(&spec(t.path(), vec![r]), &observe()).unwrap();
         assert_eq!(out["groups"][0]["included"], false);
         assert_eq!(out["groups"][0]["excluded_reason"], "scan_incomplete");
         assert_eq!(out["scenario"]["groups"], json!([]));
@@ -508,10 +573,13 @@ mod tests {
 
     #[test]
     fn an_empty_root_is_left_out() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let empty = t.path().join("empty");
         std::fs::create_dir(&empty).unwrap();
-        let out = run(&spec(vec![root("empty", &empty)]), &observe()).unwrap();
+        let out = run(&spec(t.path(), vec![root("empty", &empty)]), &observe()).unwrap();
         assert_eq!(out["groups"][0]["excluded_reason"], "no_bytes");
         assert!(out["groups"][0]["heat"].is_null());
     }
@@ -583,11 +651,14 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_real_hard_link_in_a_root_is_not_counted_as_relief() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let data = t.path().join("data");
         write_aged(&data, "a.bin", 100, DAY * 400);
         std::fs::hard_link(data.join("a.bin"), t.path().join("outside.bin")).unwrap();
-        let out = run(&spec(vec![root("data", &data)]), &observe()).unwrap();
+        let out = run(&spec(t.path(), vec![root("data", &data)]), &observe()).unwrap();
         assert_eq!(
             out["groups"][0]["excluded_reason"],
             "hardlink_relief_unknown"
@@ -602,7 +673,7 @@ mod tests {
         let inner = outer.join("inner");
         write_aged(&inner, "x", 10, DAY);
         let err = run(
-            &spec(vec![root("outer", &outer), root("inner", &inner)]),
+            &spec(t.path(), vec![root("outer", &outer), root("inner", &inner)]),
             &observe(),
         )
         .unwrap_err();
@@ -614,7 +685,7 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut r = root("a", t.path());
         r.as_object_mut().unwrap().remove("protected");
-        let err = run(&spec(vec![r]), &observe()).unwrap_err();
+        let err = run(&spec(t.path(), vec![r]), &observe()).unwrap_err();
         assert!(err.contains("protected"), "{err}");
     }
 
@@ -623,10 +694,10 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let mut r = root("a", t.path());
         r["volume_id"] = "nowhere".into();
-        assert!(run(&spec(vec![r]), &observe())
+        assert!(run(&spec(t.path(), vec![r]), &observe())
             .unwrap_err()
             .contains("unknown volume"));
-        let mut s = spec(vec![root("hdd", t.path())]);
+        let mut s = spec(t.path(), vec![root("hdd", t.path())]);
         assert!(run(&s, &observe()).unwrap_err().contains("duplicate id"));
         s["roots"] = json!([root("a", t.path())]);
         s["extra"] = true.into();
@@ -639,15 +710,19 @@ mod tests {
         let none = |_: &Path| -> Result<Space, String> { Err("unsupported".into()) };
         let obs = Observe {
             space: &none,
+            volume_of: &fake_volume_of,
             summary: &real_summary,
             now_ns: now_ns(),
         };
-        let err = run(&spec(vec![root("a", t.path())]), &obs).unwrap_err();
+        let err = run(&spec(t.path(), vec![root("a", t.path())]), &obs).unwrap_err();
         assert!(err.contains("volume `hdd`"), "{err}");
     }
 
     #[test]
     fn read_only_or_unknown_writability_is_passed_through() {
+        if skip_elevated() {
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let cold = t.path().join("c");
         write_aged(&cold, "x.bin", 100, DAY * 400);
@@ -660,14 +735,63 @@ mod tests {
         };
         let obs = Observe {
             space: &unknown,
+            volume_of: &fake_volume_of,
             summary: &real_summary,
             now_ns: now_ns(),
         };
-        let out = run(&spec(vec![root("c", &cold)]), &obs).unwrap();
+        let out = run(&spec(t.path(), vec![root("c", &cold)]), &obs).unwrap();
         assert!(out["scenario"]["volumes"][1]["writable"].is_null());
         assert_eq!(
             out["plan"]["rejected"],
             json!([{"group_id": "c", "reason": "source_offline_or_readonly"}])
         );
+    }
+
+    #[test]
+    fn a_root_on_another_volume_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let elsewhere = t.path().join("volume-archive").join("data");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let err = run(
+            &spec(t.path(), vec![root("misplaced", &elsewhere)]),
+            &observe(),
+        )
+        .unwrap_err();
+        assert_eq!(err, "root `misplaced` is not on volume `hdd`");
+    }
+
+    #[test]
+    fn two_entries_for_one_volume_are_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = spec(t.path(), vec![root("a", t.path())]);
+        s["volumes"].as_array_mut().unwrap().push(json!({
+            "id": "backup", "path": t.path().to_string_lossy(), "tier": 3, "reserve_bytes": 0
+        }));
+        let err = run(&s, &observe()).unwrap_err();
+        assert_eq!(err, "volumes `hdd` and `backup` are the same volume");
+    }
+
+    #[test]
+    fn a_volume_path_that_does_not_exist_is_refused() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = spec(t.path(), vec![root("a", t.path())]);
+        s["volumes"][0]["path"] = json!(t.path().join("missing-volume").to_string_lossy());
+        let err = run(&s, &observe()).unwrap_err();
+        assert_eq!(
+            err,
+            "volume `hdd`: path must be an existing absolute folder"
+        );
+    }
+
+    #[test]
+    fn a_group_relieves_what_its_files_occupy() {
+        let s = json!({"coverage": {"complete_under_policy": true, "skipped_count": 0}, "summary": {
+            "hardlinked_file_count": 0, "link_identity_unknown_count": 0,
+            "unique_logical_bytes": 100, "unique_allocated_bytes_known_sum": 40,
+            "allocated_unknown_count": 0, "newest_mtime_ns": "1", "mtime_unknown_count": 0}});
+        let g = group(&spec_root(), &s, now_ns());
+        assert_eq!(g["source_bytes"], 40);
+        assert_eq!(g["destination_bytes"], 100);
+        assert_eq!(g["bytes_basis"], "unique_allocated");
     }
 }
