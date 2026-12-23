@@ -197,10 +197,10 @@ export interface Outlook { text: string; tone: Verdict['tone'] }
 export function outlook(r: GoneReport): Outlook {
   const v = verdict(r);
   if (v.tone === 'lost') return { tone: 'lost', text: `${formatCount(r.folders.reduce((a, f) => a + f.only_here.files, 0))}${v.before.includes('at least') ? ' or more' : ''} only here` };
-  return v.tone === 'safe' ? { tone: 'safe', text: 'nothing lost' } : { tone: 'unknown', text: 'not known yet' };
+  return v.tone === 'safe' ? { tone: 'safe', text: 'nothing lost' } : { tone: 'unknown', text: r.reasons.some((x) => x.reason === 'waiting') ? 'not known yet' : 'not known' };
 }
 /** Before a folder is chosen: what is already certain, or null when nothing is. */
-export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook | null>): { head: string; note: string } | null {
+export function atRest(s: CompareStatus | null, tiles: Tile[], own: ReadonlyMap<NodeId, Outlook>): { head: string; note: string } | null {
   if (!s || !tiles.length) return null;
   if (s.waiting.files) {
     const n = s.lone.files;

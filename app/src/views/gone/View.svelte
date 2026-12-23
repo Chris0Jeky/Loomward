@@ -29,8 +29,8 @@
   let asking = $state(false);
   let problem = $state('');
   let every = $state(false);
-  /** What each folder comes to by itself; null: it could not be said. */
-  let own = $state.raw<ReadonlyMap<NodeId, Outlook | null>>(new Map());
+  /** What each folder comes to by itself, as far as it was looked at. */
+  let own = $state.raw<ReadonlyMap<NodeId, Outlook>>(new Map());
   let now = $state(Date.now());
   /** What the owner wants to keep a copy of. A note on this page: nothing is copied. */
   let notes = $state.raw(new Map<NodeId, GoneLost>());
@@ -168,10 +168,11 @@
       await Promise.resolve();
       for (const { id } of tiles) {
         if (own.has(id)) continue;
-        let said: Outlook | null = null;
-        try { said = outlook((await c.call('gone.answer', { node_ids: [id] }, { deadlineMs: 30_000, signal: end.signal })).result); } catch { /* it stays without a word */ }
-        if (end.signal.aborted) return;
-        own = new Map(own).set(id, said);
+        try {
+          const { result } = await c.call('gone.answer', { node_ids: [id] }, { deadlineMs: 30_000, signal: end.signal });
+          if (end.signal.aborted) return;
+          own = new Map(own).set(id, outlook(result));
+        } catch { return; } // too much to look at unasked, or no engine: the folders stay without a word
       }
     })();
     return () => end.abort();

@@ -12,7 +12,7 @@
   let { plan, out, all, report, answered, press, own, name = 'Folders. Press one to pull it out.' }: {
     plan: Pieces; out: ReadonlySet<NodeId>; all: boolean; report: GoneReport | null; answered: readonly NodeId[]; press: (t: Tile) => void;
     /** What each folder comes to by itself, as far as it is known. */
-    own?: ReadonlyMap<NodeId, Outlook | null>; name?: string;
+    own?: ReadonlyMap<NodeId, Outlook>; name?: string;
   } = $props();
 
   let stage = $state<HTMLElement>(), canvas = $state<HTMLCanvasElement>();

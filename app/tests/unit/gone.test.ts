@@ -19,18 +19,19 @@ const words = (r: GoneReport) => { const v = verdict(r); return `${v.before}${v.
 describe('before a folder is pulled out', () => {
   const status = (patch: Partial<CompareStatus>): CompareStatus => ({ lone: t(0), compared: t(0), refused: t(0), waiting: t(0), left_out: t(0), empty_files: 0, refusals: [], listed: true, compared_at: null, ...patch });
   const tiles = ['a', 'b', 'c'].map((id) => ({ id, name: id, within: '', files: 1, bytes: '1' }));
-  const own = (...tones: (Outlook['tone'] | null)[]) => new Map(tones.map((tone, i) => [tiles[i]!.id, tone && { tone, text: '' }] as const));
+  const own = (...tones: Outlook['tone'][]) => new Map(tones.map((tone, i) => [tiles[i]!.id, { tone, text: '' }] as const));
 
   it('a folder is called safe only by the word of the engine', () => {
     expect(outlook(report('nothing_lost', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'safe', text: 'nothing lost' });
     expect(outlook(report('some_lost', [folder({ only_here: t(1200) })]))).toEqual({ tone: 'lost', text: '1,200 only here' });
     expect(outlook(report('some_lost', [folder({ only_here: t(3), not_known: t(1) })])).text).toBe('3 or more only here');
-    expect(outlook(report('not_known', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'unknown', text: 'not known yet' });
+    expect(outlook(report('not_known', [folder({ elsewhere: t(3) })]))).toEqual({ tone: 'unknown', text: 'not known' });
+    expect(outlook(report('not_known', [folder({ not_known: t(3) })], { reasons: [{ reason: 'waiting', ...t(3) }] })).text).toBe('not known yet');
   });
   it('says at once what no comparison is needed for, and counts folders only when each has its answer', () => {
     expect(atRest(status({ lone: t(464), waiting: t(9) }), tiles, own('safe'))!.head).toBe('At least 464 files exist only once.');
     expect(atRest(status({ waiting: t(9) }), tiles, own())).toBeNull();
-    for (const some of [own('safe', 'lost'), own('safe', 'lost', null), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
+    for (const some of [own('safe', 'lost'), own('safe', 'lost', 'unknown')]) expect(atRest(status({}), tiles, some)).toBeNull();
     expect(atRest(status({}), tiles, own('safe', 'lost', 'lost'))!.head).toBe('2 of these 3 folders hold files that are only there.');
     expect(atRest(status({}), tiles, own('safe', 'safe', 'lost'))).toMatchObject({ head: '1 of these 3 folders holds files that are only there.', note: expect.stringContaining('keep each other safe') });
     expect(atRest(status({}), tiles.slice(0, 1), own('lost'))).toBeNull();
