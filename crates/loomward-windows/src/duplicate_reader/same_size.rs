@@ -1,11 +1,8 @@
 //! Files of one exact size, partitioned by their bytes: every block of every file still in doubt is read once and
 //! compared with the others at the same offset. Nothing here trusts a digest for equality.
-use super::{Meter, Reason, Skip};
+use super::{Meter, Reason, Skip, LANES};
 use std::collections::BTreeMap;
 
-/// Files read side by side. More than this and digests first split the group (a different digest proves a
-/// difference), then each bucket is still compared byte by byte.
-pub(super) const LANES: usize = 16;
 /// The largest single read, and the first turn of every file.
 #[cfg(not(test))]
 const BLOCK: u64 = 1024 * 1024;

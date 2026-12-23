@@ -1429,6 +1429,124 @@ mod native {
         );
         assert_eq!(stopped.unwrap_err(), Reason::Cancelled);
     }
+    /// The same files settled from bytes `SmallReader` kept: every file is opened, then read in the opposite
+    /// order to the one they are listed in.
+    fn kept(roots: &[&Path], files: &[(usize, Entry)], read: bool) -> SameSize {
+        let ids: Vec<_> = roots.iter().map(|root| root_id(root)).collect();
+        let roots: Vec<_> = roots.iter().copied().zip(&ids).collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|(root, entry)| Placed {
+                root: *root,
+                entry: entry.clone(),
+            })
+            .collect();
+        let mut reader = SmallReader::new(&roots, Budget::test(), &[]).unwrap();
+        let opened: Vec<_> = files.iter().map(|file| reader.open(file)).collect();
+        let mut held: Vec<_> = files.iter().map(|_| Ok(Vec::new())).collect();
+        for index in (0..files.len()).rev() {
+            held[index] = match opened[index].as_ref() {
+                Ok(opened) => reader.close(&files[index], opened, read),
+                Err(reason) => Err(*reason),
+            };
+        }
+        compare_read(&files, &held).unwrap()
+    }
+    fn same_answer(roots: &[&Path], files: &[(usize, Entry)]) -> SameSize {
+        let (a, b) = (same_size(roots, files), kept(roots, files, true));
+        assert_eq!(a.classes, b.classes);
+        assert_eq!(a.names, b.names);
+        let skipped =
+            |r: &SameSize| -> Vec<_> { r.skipped.iter().map(|s| (s.entry, s.reason)).collect() };
+        assert_eq!(skipped(&a), skipped(&b));
+        b
+    }
+    #[test]
+    fn native_files_kept_in_memory_settle_as_the_files_read_together_do() {
+        let (Some(one), Some(two)) = (fixture(), fixture()) else {
+            return;
+        };
+        let (one, two) = (one.path(), two.path());
+        for (path, bytes) in [
+            (one.join("a"), "same"),
+            (one.join("other"), "else"),
+            (one.join("changed"), "same"),
+            (two.join("copy"), "same"),
+            (one.join("empty"), ""),
+        ] {
+            fs::write(path, bytes).unwrap();
+        }
+        fs::hard_link(one.join("a"), two.join("second name")).unwrap();
+        let changed = entry(one, "changed");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        fs::write(one.join("changed"), b"diff").unwrap();
+        let r = same_answer(
+            &[one, two],
+            &[
+                (0, entry(one, "a")),
+                (0, entry(one, "other")),
+                (1, entry(two, "copy")),
+                (1, entry(two, "second name")),
+                (0, changed),
+                (0, entry(one, "empty")),
+            ],
+        );
+        assert_eq!(r.classes, vec![vec![0, 2], vec![1]]);
+        assert_eq!(r.names, vec![(3, 0)]);
+        let skipped: std::collections::BTreeSet<_> = r.skipped.iter().map(|s| s.entry).collect();
+        assert_eq!(skipped, [4, 5].into());
+    }
+    #[test]
+    fn native_a_file_kept_unread_is_alone_and_one_too_large_is_refused() {
+        let Some(temp) = fixture() else { return };
+        let root = temp.path();
+        fs::write(root.join("a"), b"same").unwrap();
+        fs::write(root.join("big"), vec![1; SMALL as usize + 1]).unwrap();
+        let r = kept(&[root], &[(0, entry(root, "a"))], false);
+        assert_eq!(r.classes, vec![vec![0]]);
+        let id = root_id(root);
+        let file = Placed {
+            root: 0,
+            entry: entry(root, "big"),
+        };
+        let mut reader = SmallReader::new(&[(root, &id)], Budget::test(), &[]).unwrap();
+        let opened = reader.open(&file).unwrap();
+        assert_eq!(
+            reader.close(&file, &opened, true).unwrap_err(),
+            Reason::Unsupported
+        );
+        assert!(reader.close(&file, &opened, false).is_ok());
+    }
+    #[test]
+    fn native_a_stop_reaches_a_small_reader_but_not_the_settling_of_what_it_read() {
+        let Some(temp) = fixture() else { return };
+        let root = temp.path();
+        for n in ["a", "b"] {
+            fs::write(root.join(n), b"same").unwrap();
+        }
+        let id = root_id(root);
+        let files = ["a", "b"].map(|n| Placed {
+            root: 0,
+            entry: entry(root, n),
+        });
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut reader = SmallReader::new(
+            &[(root, &id)],
+            Budget::test(),
+            std::slice::from_ref(&cancel),
+        )
+        .unwrap();
+        let opened: Vec<_> = files.iter().map(|f| reader.open(f).unwrap()).collect();
+        let first = reader.close(&files[0], &opened[0], true).unwrap();
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            reader.close(&files[1], &opened[1], true).unwrap_err(),
+            Reason::Cancelled
+        );
+        // What was read is still settled.
+        let r = compare_read(&files[..1], &[Ok(first)]).unwrap();
+        assert_eq!(r.classes, vec![vec![0]]);
+    }
     #[test]
     fn native_replacement_and_traversal_are_rejected() {
         let Some(temp) = fixture() else { return };
