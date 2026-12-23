@@ -66,7 +66,7 @@ def run(ctx) -> dict:
     page.evaluate(FILLTEXT_RECORDER)  # a hash-only goto does not rerun init scripts
     page.goto(f'{base}/?transport=mock#/observatory')
     expect(page.get_by_role('heading', name='Observatory', level=1)).to_be_visible()
-    page.get_by_role('group', name='Theme').get_by_role('button', name='Observatory').click()  # its own identity
+    page.get_by_role('group', name='Colours').get_by_role('button', name='Cool').click()  # its own identity
     canvas = page.locator('main .well canvas')
     expect(canvas).to_be_visible()
     expect(page.locator('main .res-note')).to_contain_text('Synthetic telemetry', timeout=5000)
@@ -131,7 +131,7 @@ def run(ctx) -> dict:
     check(page.locator('main img, main script, main iframe, main svg').count() == 0, 'observatory: hostile names created no elements')
     check('U+202E RLO' in badges(lst.locator('li', has_text='invoice')), 'observatory list: override badge')
     check('U+200B ZWSP' in badges(lst.locator('li', has_text='budget')), 'observatory list: zero-width badge')
-    lst.locator('li', has_text='invoice').get_by_role('button', name='Inspect').click()
+    lst.locator('li', has_text='invoice').get_by_role('button', name='Details').click()
     check('U+202E RLO' in badges(page.locator('main aside.inspector h2')), 'observatory inspector: override badge')
     drawn = drawn_texts(page)
     check(not any(h in t for t in drawn for h in HIDDEN), 'observatory canvas never draws a raw hidden character')
@@ -157,5 +157,5 @@ def run(ctx) -> dict:
     check(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'observatory: no horizontal scroll at 390 px')
     ctx.view_shot('observatory-390.png', full=False)
     page.set_viewport_size({'width': 1440, 'height': 900})
-    page.get_by_role('group', name='Theme').get_by_role('button', name='Woven atlas').click()
+    page.get_by_role('group', name='Colours').get_by_role('button', name='Warm').click()
     return {}

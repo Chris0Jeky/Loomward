@@ -44,10 +44,10 @@ it('lazy projection requests only supplied visible IDs and drops replies after n
   expect(pending[0]!.signal.aborted).toBe(true);
   pending[1]!.reply({ result: { model_id: null, items: [], budget_hit: false } });
   await fresh;
-  expect(meaning.message).toContain('No fitted model');
+  expect(meaning.message).toContain('not learned to guess');
   pending[0]!.reply({ result: { model_id: 'md_old', items: [], budget_hit: true } });
   await old;
-  expect(meaning.message).toContain('No fitted model');
+  expect(meaning.message).toContain('not learned to guess');
   expect(meaning.busy).toBe(false);
   meaning.clear();
   expect(pending[1]!.signal.aborted).toBe(true);
@@ -57,7 +57,7 @@ it('lazy projection requests only supplied visible IDs and drops replies after n
   expect(pending[2]!.ids).toHaveLength(1000);
   pending[2]!.reply({ result: { model_id: 'md_current', items: [], budget_hit: false } });
   await bounded;
-  expect(meaning.message).toContain('unreturned nodes remain unknown');
+  expect(meaning.message).toContain('the rest stay not known');
   meaning.clear();
 });
 
@@ -128,7 +128,7 @@ it('a store covers a node while a request is in flight or once it answered for i
 it('after any failure the inspector can fetch for itself', async () => {
   const failing = new Meaning();
   await failing.load({ call: () => Promise.reject(new Error('boom')) } as unknown as Client, ['nd_a']);
-  expect(failing.message).toBe('boom');
+  expect(failing.message).toBe('Could not find out what things are: boom.');
   expect(failing.covers('nd_a')).toBe(false);
   const other = new Meaning();
   await other.load({ call: () => Promise.reject(new LoomwardError({ code: 'capability_unavailable', message: 'x', retryable: false, detail: null })) } as unknown as Client, ['nd_a']);

@@ -95,7 +95,7 @@
           aria-label={`Deselect ${escapedName(item.name)}`} onclick={() => void deselect(item.node_id)}>Deselect</button></li>
       {/each}
     </ul>
-  {:else}<p>Select items in <a href="#/explorer">Explorer</a> or select a file or folder in <a href="#/atlas">Atlas</a>, then choose Copy to…</p>{/if}
+  {:else}<p>Select items in <a href="#/explorer">Explorer</a> or select a file or folder in the <a href="#/atlas">Folder map</a>, then choose Copy to…</p>{/if}
   <p>No space is freed on the source. This is not a move, sync or backup.</p>
 </section>
 

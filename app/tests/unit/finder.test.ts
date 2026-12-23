@@ -45,3 +45,7 @@ it('moves through the matches only, wraps, and starts again from the best when t
   f.move(1); expect(f.active).toBe('learning-review');
   f.type('r'); expect(f.hits.has('learning-review')).toBe(true); expect(f.active).toBe('reclaim');
 });
+
+it('a renamed page is still found by its address', () => {
+  expect(match('atlas', { name: 'atlas', title: 'Folder map', hint: 'What fills your drives, box by box' })).toEqual({ score: 3, marks: [] });
+});
