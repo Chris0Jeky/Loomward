@@ -154,6 +154,9 @@ class FakeEngine:
     def result(self, req: dict):
         cmd, p = req['command'], req.get('payload') or {}
         self.served[cmd] = self.served.get(cmd, 0) + 1
+        if self.too_slow.get(cmd) and not p.get('while_reading'):
+            self.too_slow[cmd] -= 1
+            return ('deadline_exceeded', 'fake engine: too busy to answer in time')
         row = lambda name, i: {'node_id': f'nd_{name}', 'kind': 'file', 'name': name, 'extension': 'txt', 'ext_family': 'document', 'logical_bytes': str(1000 + i), 'allocated_bytes': '4096', 'files': None, 'dirs': None, 'modified_at': '2026-01-01T00:00:00Z', 'attributes': [], 'flags': [], 'coverage': 'complete', 'location_hint': None}
         if cmd == 'session.hello':
             effects = {k: False for k in 'file_move file_delete file_rename file_write content_read process_kill process_suspend process_priority memory_trim uninstall elevation'.split()}
@@ -263,9 +266,6 @@ class FakeEngine:
                     for row in result['rows']:
                         row['observed_at'] = self.process_observed_at
                 return result
-        if self.too_slow.get(cmd) and not p.get('while_reading'):
-            self.too_slow[cmd] -= 1
-            return ('deadline_exceeded', 'fake engine: too busy to answer in time')
         if cmd == 'tree.slice' and self.found is not None:
             live = any(j['state'] == 'running' for j in self.jobs)
             if live and not p.get('while_reading'):
@@ -2410,6 +2410,11 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     # while it reads, the folders show with what was counted so far; nothing can be ticked and no plan is offered yet
     engine.jobs[-1].update(state='running', rev=2)
     said = lambda: engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'job.state', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'job': engine.jobs[-1]}})
+
+    def told() -> None:  # the folders changed; an event under a number already used is dropped by the page
+        engine.seq += 1
+        engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+
     engine.seq += 1
     said()
     engine.found = {'Small': 5000, 'Large': 90000}
@@ -2430,18 +2435,23 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.jobs[-1].update(state='completed', rev=3, coverage='complete', finished_at='2026-10-01T00:01:00Z')
     engine.roots[0].update(scan={**engine.roots[0]['scan'], 'state': 'complete', 'coverage': 'complete', 'finished_at': '2026-10-01T00:01:00Z'},
                            totals={'files': 290, 'dirs': 2, 'logical_bytes': '290000', 'allocated_bytes': '290000', 'skipped': 0, 'failed': 0, 'multi_link_entries': 0})
-    engine.too_slow = {'tree.slice': 1}  # the engine is busy just as the reading ends, and nothing else will ask again
+    engine.too_slow = {'tree.slice': 1000}  # the engine is busy just as the reading ends, for longer than the events that ask
     engine.seq += 1
     said()
+    page.wait_for_timeout(2000)
+    expect(early).to_be_visible()
+    ok(engine.too_slow['tree.slice'] < 1000, 'the plan was asked for and was too slow to make')
+    engine.too_slow = {}  # no event follows: only the page asking again brings the plan
     expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=12000)
     expect(early).to_have_count(0)
-    ok(engine.too_slow['tree.slice'] == 0, 'a plan that was too slow to make is asked for again')
-    engine.too_slow = {'roots.list': 1}
     held = page.locator('main [role=alert]').all_inner_texts()
-    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    engine.too_slow = {'roots.list': 1000}
+    told()
+    wait_until(page, lambda: engine.too_slow['roots.list'] < 1000)
     page.wait_for_timeout(800)
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
     ok(page.locator('main [role=alert]').all_inner_texts() == held, 'a slow answer takes nothing away and shows no error')
+    engine.too_slow = {}
     # the folder changed and is read again: its sums are refused meanwhile, and the plan stays
     again = engine.roots[0]['totals']
     alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
@@ -2449,7 +2459,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_again', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
     engine.seq += 1
     said()
-    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    told()
     expect(page.locator('main')).to_contain_text('It is being read again now.')
     page.wait_for_timeout(600)
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
@@ -2466,7 +2476,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_second', 'root_id': 'rt_second', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
     engine.seq += 1
     said()
-    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    told()
     expect(page.locator('main')).to_contain_text('A folder you added is being read now.')
     page.wait_for_timeout(600)
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
@@ -2475,7 +2485,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.seq += 1
     said()
     engine.roots.pop()
-    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    told()
     engine.found = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
