@@ -438,7 +438,7 @@ impl Inner {
             // docs/47: synthetic sessions, and the owner's trial desktop (others are refused in `call`).
             CopyPreview => self.copy_preview(req),
             CopyApprove => self.copy_approve(req, ctx, work),
-            CopyStart => self.copy_start(req),
+            CopyStart => self.copy_start(req, work),
             CopyCancel | CopyAbandon => self.copy_cancel(req),
             CopyStatus => self.copy_status(req),
             AlertsList => self.alerts_list(work),

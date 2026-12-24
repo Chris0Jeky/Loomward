@@ -1137,6 +1137,7 @@ impl Service {
                                     | Command::ScanStart
                                     | Command::DuplicatesInspect
                                     | Command::CopyApprove
+                                    | Command::CopyStart
                             );
                             settle.outcome = Some(inner.respond(
                                 &request,
@@ -1285,7 +1286,10 @@ impl Inner {
         let out = if work.is_some_and(|work| self.past(work.deadline))
             && !matches!(
                 command,
-                Command::ScanStart | Command::DuplicatesInspect | Command::CopyApprove
+                Command::ScanStart
+                    | Command::DuplicatesInspect
+                    | Command::CopyApprove
+                    | Command::CopyStart
             )
             && !(command == Command::PlacementSimulate
                 && request.payload.get("save").and_then(Value::as_bool) == Some(true))

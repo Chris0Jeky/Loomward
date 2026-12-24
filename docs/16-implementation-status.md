@@ -941,7 +941,7 @@ Not known to the page: whether another drive has room, and whether a program loo
 Copying personal files stays closed. One door is built and only the owner opens it: a desktop started with
 `--copy-trial` copies at most five things per copy to a new folder, after a Windows question that names every path
 (docs/47, C8 implementation seam). The app, the browser host and MCP do not offer it, and every other personal session
-is refused as before (`copy_effect_gated`).
+is refused as before (`copy_effect_gated`, or `copy_personal_approval_http` for an approval over HTTP).
 
 - The power-cut campaign found that "finished" and "cancelled" could be recorded before the folder change was on the
   disk. Repaired in #1287. G5's floor of 20 cuts and G9 then passed in the virtual machine; the numbers, the limits

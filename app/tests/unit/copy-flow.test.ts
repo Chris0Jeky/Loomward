@@ -185,6 +185,34 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     expect(f.select([{ node_id: 'nd_new', name: 'New choice' }])).toBe(true);
   });
 
+  it('never says that nothing was written after a start without an answer in time', async () => {
+    for (const state of ['approved', 'draft'] as const) {
+      const f = selected(), { client, call } = scripted();
+      await f.review(client); await f.approve(client);
+      call.mockRejectedValueOnce(refusedBy('deadline_exceeded')).mockResolvedValueOnce({ result: status(state) } as never);
+      await f.start(client);
+      expect(f.uncertain).toBe(true); expect(f.locked).toBe(true); expect(f.canApprove).toBe(false);
+      expect(f.notice).not.toMatch(/nothing was written/); expect(f.notice).toMatch(/Refresh status/);
+      call.mockResolvedValueOnce({ result: status('committed') } as never);
+      await f.refresh(client);
+      expect(f.status?.state).toBe('committed'); expect(f.uncertain).toBe(false);
+    }
+  });
+
+  it('shows what a copy came to when only the answer to its start was late', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('deadline_exceeded')).mockResolvedValueOnce({ result: status('committed') } as never);
+    await f.start(client);
+    expect(f.status?.state).toBe('committed'); expect(f.problem).toBe('');
+    expect(f.notice).not.toMatch(/nothing was written|did not start/);
+  });
+
+  it('never tells the owner to delete something Loomward did not create', () => {
+    expect(refusalReason('staging_name_taken')).toMatch(/keep it/);
+    expect(refusalReason('staging_name_taken')).not.toMatch(/remove|delete/i);
+  });
+
   it('keeps a refused start unknown when its status cannot be read', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client);

@@ -14,7 +14,7 @@ const REASONS: Record<CopyRefusalCode, string> = {
   too_many_streams: 'An item exceeds the limit of 64 named data streams.',
   special_file: 'This item is not an ordinary disk file.',
   source_changed: 'The source changed. Abandon this operation and make a new preview.',
-  staging_name_taken: 'An entry Loomward did not record occupies a staging name. It is left untouched; remove it outside Loomward, then make a new preview.',
+  staging_name_taken: 'Something Loomward did not create already has the name of the temporary folder. It is not part of this copy and is left untouched: keep it. Abandon this copy and make a new preview, which uses another name.',
   staging_in_use: 'Another program has a staged file open for writing. Close it, abandon this copy and make a new preview.',
   changed_after_verification: 'The published copy changed after verification. It is kept, but is not verified.',
   source_in_use: 'Another program is writing to the source. Close it, abandon this copy and make a new preview.',
@@ -39,6 +39,8 @@ const REASONS: Record<CopyRefusalCode, string> = {
 };
 export const refusalReason = (code: CopyRefusalCode): string => REASONS[code] ?? 'The engine refused this operation. No verified result is available.';
 const EDITABLE = new Set(['draft', 'approved', 'committed', 'cancelled', 'refused', 'expired']);
+/** States that prove nothing was started. */
+const NOT_STARTED = new Set(['draft', 'approved', 'refused', 'expired']);
 /** Every folder and file is looked at again, and approval may wait for the owner's Windows question. */
 const COPY_WAIT = { deadlineMs: 60_000 };
 
@@ -168,7 +170,10 @@ export class CopyFlow {
             const { result } = await client.call('copy.status', { operation_id: p.operation_id });
             if (generation === this.generation) {
               this.accept(result);
-              if (EDITABLE.has(result.state)) this.notice = 'The copy did not start and nothing was written. Build a new preview.';
+              const late = error.code === 'deadline_exceeded';
+              if (!NOT_STARTED.has(result.state)) { if (late) return; }
+              else if (late) { this.uncertain = true; this.notice = 'The engine did not answer in time, so whether the copy starts is not known yet. Refresh status before anything else.'; }
+              else this.notice = 'The copy did not start and nothing was written. Build a new preview.';
             }
           } catch { /* Still unknown: the start's own refusal is shown. */ }
         }
@@ -204,7 +209,7 @@ export class CopyFlow {
       this.invalidate(); this.notice = 'This copy was never started; nothing was written. Build a new preview.';
     } else if (!this.error && this.status?.state === 'needs_attention') {
       this.kept = true;
-      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Check it or delete it in Explorer. You can prepare another copy here.';
+      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Look inside in Explorer: delete it only if it holds nothing but copies. You can prepare another copy here.';
     }
   }
   private async stop(client: Client, command: 'copy.cancel' | 'copy.abandon'): Promise<void> {

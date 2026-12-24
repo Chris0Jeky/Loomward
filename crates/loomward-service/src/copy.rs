@@ -31,6 +31,8 @@ pub(crate) struct Pending {
     grants: Vec<i64>,
     preview: loomward_operations::Preview,
     approval: Option<loomward_operations::Approval>,
+    /// How often approval was asked for: only the latest request's answer may store an approval.
+    asked: u64,
     /// Unix ms after which the entry is evicted (#569): the preview's TTL, extended to the approval's
     /// own expiry once approved. A lapsed preview cannot be approved; `copy.start` also checks the
     /// approval's expiry after re-observing everything.
@@ -1495,6 +1497,7 @@ impl Inner {
                     grants: plan.grants,
                     preview,
                     approval: None,
+                    asked: 0,
                     starting: false,
                     expires_ms: now_ms.saturating_add(PREVIEW_TTL_MS),
                 },
@@ -1523,6 +1526,16 @@ impl Inner {
         let request: CopyConsentRequest = req.decode_payload()?;
         self.copies_store()?;
         let shown = parse_digest(request.digest.as_str())?;
+        // Asking again takes back an earlier yes: after a no, a late answer or a refusal nothing is approved.
+        let turn = {
+            let mut pending = self.copies.pending.lock().unwrap();
+            let p = pending
+                .get_mut(request.operation_id.as_str())
+                .ok_or_else(unknown)?;
+            p.approval = None;
+            p.asked += 1;
+            p.asked
+        };
         if self.dataset != DatasetClass::Synthetic {
             self.ask_owner(&request, shown, ctx)?;
         }
@@ -1532,6 +1545,15 @@ impl Inner {
         let p = pending
             .get_mut(request.operation_id.as_str())
             .ok_or_else(unknown)?;
+        if p.asked != turn {
+            return Err(with_reason(
+                fail(
+                    ErrorCode::PermissionDenied,
+                    "approval was asked for again; only the latest answer counts",
+                ),
+                "copy_asked_again",
+            ));
+        }
         let now_ms = now_ns() / 1_000_000;
         if now_ms >= p.expires_ms {
             return Err(with_reason(
@@ -1637,7 +1659,11 @@ impl Inner {
         Ok(())
     }
 
-    pub(crate) fn copy_start(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
+    pub(crate) fn copy_start(
+        &self,
+        req: &RequestEnvelope,
+        work: Option<&crate::ReadWork>,
+    ) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         let store = self.copies_store()?.clone();
         #[cfg(windows)]
@@ -1657,7 +1683,7 @@ impl Inner {
             self.copies.check_admission()?;
             let shown = parse_digest(request.digest.as_str())?;
             // The approval is consumed here whatever follows: single use.
-            let (sources, destination, approval) = {
+            let (sources, destination, approval, question) = {
                 let mut pending = self.copies.pending.lock().unwrap();
                 let p = pending.get_mut(&id).ok_or_else(unknown)?;
                 let approval = p.approval.take().ok_or_else(|| {
@@ -1669,8 +1695,20 @@ impl Inner {
                         "approval_required",
                     )
                 })?;
+                // A start that waited in the queue past its deadline was answered "outcome unknown". Its status
+                // says `approved` until here, so it must not run any more; from here on it says `preparing`.
+                if work.is_some_and(|w| self.past(w.deadline)) {
+                    return Err(with_reason(
+                        fail(
+                            ErrorCode::PermissionDenied,
+                            "the copy waited too long to start; nothing was written",
+                        ),
+                        "copy_start_too_late",
+                    ));
+                }
                 p.starting = true;
-                (p.sources.clone(), p.destination.clone(), approval)
+                let question = p.question.clone();
+                (p.sources.clone(), p.destination.clone(), approval, question)
             };
             // A refused start leaves the preview behind, so its status can say that nothing started.
             let _starting = Starting(&self.copies, &id);
@@ -1683,7 +1721,19 @@ impl Inner {
                     "digest_mismatch",
                 ));
             }
-            let (fresh, mut plan, _) = self.copy_prepare(&sources, &destination)?;
+            let (fresh, mut plan, from) = self.copy_prepare(&sources, &destination)?;
+            // The digest binds the folders' identities, not their paths: a folder renamed since the preview
+            // would lead to a path the owner was never shown.
+            let to = plain_path(&plan.destination).join(&fresh.manifest.destination.folder_name);
+            if from != question.from || to != question.to {
+                return Err(with_reason(
+                    fail(
+                        ErrorCode::PermissionDenied,
+                        "a folder was renamed or moved after the preview; nothing was written",
+                    ),
+                    "copy_paths_changed",
+                ));
+            }
             #[cfg(test)]
             self.copies.at("prepared");
             // Review of #544: the grant check above ran before the tree walk, and a revocation

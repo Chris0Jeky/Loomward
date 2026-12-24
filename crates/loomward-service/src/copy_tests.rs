@@ -829,14 +829,14 @@ mod lab_copy {
             // Exercise handler concurrency directly, without the adapter's idempotency lock.
             let waiting = scope.spawn(|| {
                 svc.inner
-                    .copy_start(&request("copy.start", consent.clone()))
+                    .copy_start(&request("copy.start", consent.clone()), None)
             });
             wait.recv_timeout(Duration::from_secs(60)).unwrap();
             // The first start consumed its approval but has not registered. A new approval lets
             // another caller pass the initial lookup and win the mutation lock.
             ok("copy.approve", call(svc, "copy.approve", consent.clone()));
             svc.inner
-                .copy_start(&request("copy.start", consent.clone()))
+                .copy_start(&request("copy.start", consent.clone()), None)
                 .unwrap();
             release.send(()).unwrap();
             let e = waiting
@@ -2268,6 +2268,126 @@ mod owner_trial {
                 std::fs::read(from.join("holiday").join(file)).unwrap()
             );
         }
+    }
+
+    /// A draft preview of `source` into `target`, or `None` where the temporary folder is cloud-synced.
+    fn draft(svc: &Service, source: &str, target: &str, ctx: &CallContext) -> Option<Value> {
+        let payload = json!({"sources": [source], "destination_node_id": target});
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(request("copy.preview", payload), ctx),
+        );
+        if p["state"] != "draft" {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            assert_eq!(p["refusals"][0]["code"], "destination_cloud_synced");
+            return None;
+        }
+        Some(json!({"operation_id": p["operation_id"], "digest": p["digest"]}))
+    }
+
+    #[test]
+    fn a_later_no_takes_back_an_earlier_yes() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((_, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::thread::sleep(Duration::from_millis(2100));
+        let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+        assert_eq!(reason(&e), Some("copy_not_confirmed"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// The caller of a start that is still queued at its deadline hears "outcome unknown" and reads
+    /// `approved`. That start must never run afterwards.
+    #[test]
+    fn a_start_that_waited_past_its_deadline_never_runs() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        // Another change holds the queue.
+        let ticket = {
+            let mut queue = svc.inner.turn.0.lock().unwrap();
+            queue.issued += 1;
+            queue.issued - 1
+        };
+        let mut late = request("copy.start", consent.clone());
+        late.deadline_ms = Some(serde_json::from_value(json!(300)).unwrap());
+        let e = err(svc.call(late.clone(), &yes));
+        assert_eq!(e.code, ErrorCode::DeadlineExceeded, "{e:?}");
+        crate::Settle::advance(&svc.inner, ticket);
+        // The same request again reports what became of it.
+        late.deadline_ms = Some(serde_json::from_value(json!(30_000)).unwrap());
+        let e = err(svc.call(late, &yes));
+        assert_eq!(reason(&e), Some("copy_start_too_late"), "{e:?}");
+        let status = request(
+            "copy.status",
+            json!({"operation_id": consent["operation_id"]}),
+        );
+        let (s, _) = ok("copy.status", svc.call(status, &yes));
+        assert_eq!(s["state"], "draft", "{s:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// The digest binds the destination's identity, so a renamed folder still matches it. The path the
+    /// owner read in the question no longer does.
+    #[test]
+    fn a_folder_renamed_after_the_yes_refuses_the_start() {
+        let tmp = temp_root();
+        std::fs::create_dir_all(tmp.path().join("to/box")).unwrap();
+        let Some((svc, _, to, holiday, _)) = session(tmp.path()) else {
+            return;
+        };
+        let find = |name: &str| {
+            let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+            let ids: Vec<String> = listed["roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["root_id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.into_iter().find_map(|id| {
+                settle(&svc, &start(&svc, &id, "full"));
+                f3_wait_live(&svc);
+                child_named(&lab_slice(&svc, &id), name)
+            })
+        };
+        let (_, yes) = owner(true);
+        let parent = find("box").unwrap();
+        let Some(consent) = draft(&svc, &holiday, &parent, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::fs::rename(to.join("box"), to.join("crate")).unwrap();
+        assert_eq!(
+            find("crate").as_deref(),
+            Some(parent.as_str()),
+            "the renamed folder keeps its node"
+        );
+        let e = err(svc.call(request("copy.start", consent), &yes));
+        assert_eq!(reason(&e), Some("copy_paths_changed"), "{e:?}");
+        assert_eq!(std::fs::read_dir(to.join("crate")).unwrap().count(), 0);
     }
 
     /// G8 review: what the question cannot name in full is refused before it is asked.

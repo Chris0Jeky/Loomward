@@ -772,7 +772,10 @@ says so in `features.owner_copy_trial`; `effects.file_write` stays false, becaus
 new folder, the counts and bytes, whether both are on one drive, and the last eight characters of the digest. Cancel
 is the default, and a "no" writes nothing (`copy_not_confirmed`). A yes after the request's own deadline counts as no
 answer (`copy_answer_too_late`), because the page has already said so. The lock is not held while the question waits;
-expiry, digest and grants are checked again after the answer. The question names every selected item in full: with more
+expiry, digest and grants are checked again after the answer. Asking again takes back an earlier yes. `copy.start`
+refuses when a folder was renamed or moved since the preview (`copy_paths_changed`), because the digest binds the
+folder's identity and not the path the owner read, and when it waited in the queue past its deadline
+(`copy_start_too_late`). The question names every selected item in full: with more
 than 5 items, or paths over 1,200 characters together, the approval is refused before anything is asked
 (`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
 when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
@@ -781,7 +784,8 @@ while `copy.start` reads the sources again), and Cancel or Abandon drops it with
 with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing` (`needs_attention`
 where the folder already has its final name, or nobody could look): nothing runs and
 nothing resumes. The page does not list copies from an earlier session; it says where to look for an unfinished one.
-Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
+Without the switch a personal session is refused as before (`copy_effect_gated`; an approval over HTTP by its own rule,
+`copy_personal_approval_http`). The switch is a trial, not
 the open gate: daily use waits for G7, G8 and the doc 45 bar.
 
 **Gate evidence (what C8 must show, beside doc 45's bar and HUMAN_TODO q-39).**
