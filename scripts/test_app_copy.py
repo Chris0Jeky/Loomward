@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from playwright.sync_api import Page, expect
@@ -26,6 +27,8 @@ class CopyEngine(FakeEngine):
         self.refused = True
         self.personal = False
         self.trial = False
+        self.answer_status = threading.Event()  # cleared: the next status read stays unanswered
+        self.answer_status.set()
 
     def result(self, req):
         command = req['command']
@@ -46,6 +49,8 @@ class CopyEngine(FakeEngine):
         if not command.startswith('copy.'):
             return super().result(req)
         self.calls.append(req)
+        if command == 'copy.status':
+            self.answer_status.wait(20)
         if command == 'copy.preview':
             self.state = 'refused' if self.refused else 'draft'
             return {'operation_id': 'cp_scripted', 'state': self.state, 'digest': DIGEST,
@@ -120,9 +125,15 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
         expect(refresh).to_be_focused()
         ok(True, 'copy: read-only progress polling never steals keyboard focus')
-        page.get_by_role('button', name='Cancel copy').click()
-        expect(page.get_by_role('heading', name='Receipt', exact=True)).to_be_visible()
-        ok(engine.calls[-1]['command'] == 'copy.cancel', 'copy: keyboard start and cancellation retain the engine outcome')
+        # Cancel pressed while a background read is unanswered: the press waits for it and still counts.
+        engine.answer_status.clear()
+        before = len(engine.calls)
+        wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
+        page.get_by_role('button', name='Cancel copy').click(timeout=5000)
+        ok(all(r['command'] == 'copy.status' for r in engine.calls[before:]), 'copy: nothing overtakes an unanswered status read')
+        engine.answer_status.set()
+        expect(page.get_by_role('heading', name='cancelled', exact=True)).to_be_focused()
+        ok(engine.calls[-1]['command'] == 'copy.cancel', 'copy: a cancel pressed during a status read is not lost')
         page.get_by_role('button', name='Build preview').click()
         page.get_by_role('button', name='Approve this preview').click()
         page.get_by_role('button', name='Start copying').click()

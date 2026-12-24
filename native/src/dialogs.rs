@@ -215,7 +215,7 @@ pub fn copy_text(c: &CopyConfirmation) -> String {
         "From:\n{}\n\nTo this new folder:\n  {}\n\n{}, {}, {}.\n{}\n\n\
          Loomward changes and deletes nothing you have. While it works, the copy is in a \
          temporary folder beside the new one, with a name that starts with ~lw-staging-; if the copy \
-         stops early, that folder stays. Look inside before you delete it.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
+         stops early, that folder stays. Look inside, with hidden items shown, and delete it only if it holds nothing but copies.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
         from.join("\n"),
         readable(&c.to.to_string_lossy()),
         count(c.files, "file", "files"),
