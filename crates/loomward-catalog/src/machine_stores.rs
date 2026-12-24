@@ -1,4 +1,4 @@
-use crate::{query, Error, NodeKey, Reader, Result, EXCLUDED_FLAGS};
+use crate::{query, Error, NodeKey, Reader, Result};
 use rusqlite::{params, Connection};
 use std::time::Instant;
 
@@ -69,6 +69,26 @@ impl Reader {
     }
 }
 
+/// A folder or file whose place and names match a rule, before the cap.
+struct Found {
+    id: i64,
+    file: bool,
+    rule: String,
+    logical: Option<i64>,
+    allocation_unknown: bool,
+}
+impl Found {
+    fn read(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            file: r.get(1)?,
+            rule: r.get(2)?,
+            logical: r.get(3)?,
+            allocation_unknown: r.get(4)?,
+        })
+    }
+}
+
 fn detect(
     conn: &Connection,
     root: i64,
@@ -77,7 +97,8 @@ fn detect(
     deadline: Option<Instant>,
     root_stale: bool,
 ) -> Result<MachineStores> {
-    let guard = query::WorkGuard::new(conn, steps, deadline)?;
+    // Soft: a walk cut at the deadline still lists the root advice and what it had found.
+    let guard = query::WorkGuard::with_soft_deadline(conn, steps, None, deadline, None)?;
     query::revisions(conn, Some(root))?;
     let root_dir = conn.query_row(
         "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",
@@ -87,91 +108,50 @@ fn detect(
     let observed = query::get(conn, NodeKey::Dir(root_dir))?;
     let sizes_uncertain = query::live(conn, root)? || root_stale;
     // Finish root advice before the walk can spend the remaining work budget.
-    let mut report = query_candidates(
-        conn,
-        include_str!("machine-stores-root.sql"),
-        root_dir,
-        cap,
-        sizes_uncertain,
-    )?;
-    report.partial |= observed.coverage() != "complete" || !observed.valid || sizes_uncertain;
-    match query_candidates(
-        conn,
-        include_str!("machine-stores.sql"),
-        root_dir,
-        cap,
-        sizes_uncertain,
-    ) {
-        Ok(walk) => {
-            report.partial |= walk.partial;
-            report.truncated |= walk.truncated;
-            report.candidates.extend(walk.candidates);
-            report.candidates.sort_by_key(|c| {
-                let key = match c.node {
-                    NodeKey::Dir(id) => (id, 0),
-                    NodeKey::File(id) => (id, 1),
-                    _ => unreachable!(),
-                };
-                (std::cmp::Reverse(c.logical_bytes), key)
-            });
-            report.truncated |= report.candidates.len() > cap;
-            report.candidates.truncate(cap);
-        }
-        Err(e) if query::is_budget_interrupt(&e) && guard.hit() => {
-            report.partial = true;
-            report.budget_hit = true;
-        }
-        Err(e) => return Err(e),
-    }
-    if deadline.is_some_and(|at| Instant::now() >= at) {
-        return Err(Error::Cancelled);
-    }
-    Ok(report)
-}
-
-fn query_candidates(
-    conn: &Connection,
-    sql: &str,
-    root_dir: i64,
-    cap: usize,
-    sizes_uncertain: bool,
-) -> Result<MachineStores> {
-    let mut report = MachineStores {
-        rules_version: 5,
-        ..MachineStores::default()
-    };
-    let mut stmt = conn.prepare(sql)?;
-    let rows = stmt
+    let mut found = conn
+        .prepare(include_str!("machine-stores-root.sql"))?
         .query_map(
-            params![
-                root_dir,
-                EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9),
-                cap as i64 + 1,
-                sizes_uncertain
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, u8>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, bool>(3)?,
-                ))
-            },
+            params![root_dir, query::SHIELDED, sizes_uncertain],
+            Found::read,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    report.truncated = rows.len() > cap;
-    // The window in SQL includes candidates beyond the cap in the unknown-size assessment.
-    report.partial |= rows.first().is_some_and(|r| r.3);
-    for (id, kind, rule, _) in rows.into_iter().take(cap) {
-        let key = if kind == 0 {
-            NodeKey::Dir(id)
+    let budget_hit = {
+        let mut stmt = conn.prepare(include_str!("machine-stores.sql"))?;
+        let rows = stmt.query_map(
+            params![root_dir, query::SHIELDED, sizes_uncertain],
+            Found::read,
+        )?;
+        let (walk, cut) = query::rows_until_cut(rows, &guard)?;
+        found.extend(walk);
+        cut
+    };
+    drop(guard);
+    let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
+    found.sort_by_key(|f| (std::cmp::Reverse(f.logical), f.id, f.file));
+    let mut report = MachineStores {
+        rules_version: 5,
+        // Rows beyond the cap count in the unknown-size assessment.
+        partial: budget_hit
+            || found
+                .iter()
+                .any(|f| f.logical.is_none() || f.allocation_unknown)
+            || observed.coverage() != "complete"
+            || !observed.valid
+            || sizes_uncertain,
+        truncated: found.len() > cap,
+        budget_hit,
+        candidates: Vec::new(),
+    };
+    for f in found.into_iter().take(cap) {
+        let key = if f.file {
+            NodeKey::File(f.id)
         } else {
-            NodeKey::File(id)
+            NodeKey::Dir(f.id)
         };
         let row = query::get(conn, key)?;
         report
             .candidates
-            .push(candidate(row, &rule, sizes_uncertain)?);
+            .push(candidate(row, &f.rule, sizes_uncertain)?);
     }
     Ok(report)
 }

@@ -1,4 +1,4 @@
-use crate::{query, Error, NodeKey, Reader, Result, EXCLUDED_FLAGS};
+use crate::{query, Error, NodeKey, Reader, Result};
 use rusqlite::params;
 
 /// Advice from recorded names only, never permission or a claim of safe disposability.
@@ -28,13 +28,33 @@ pub struct DeveloperClutter {
     pub candidates: Vec<DeveloperClutterCandidate>,
     pub partial: bool,
     pub truncated: bool,
+    /// The walk was cut: the candidates are those it had found, the largest folders first.
+    pub budget_hit: bool,
 }
 
 impl Reader {
     /// Catalogue-only advice for one active root. Largest known logical aggregates first,
     /// then unknown sizes, with at most 200 candidates. No manifest contents or live paths
     /// are read. Node keys are catalogue references, never effect operands.
+    /// A walk that does not finish is an error here; `developer_clutter_so_far` keeps what it found.
     pub fn developer_clutter(&mut self, root: i64, cap: usize) -> Result<DeveloperClutter> {
+        let deadline = self.deadline;
+        let report = self.developer_clutter_so_far(root, cap)?;
+        if report.budget_hit {
+            return Err(
+                if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
+                    Error::Cancelled
+                } else {
+                    Error::ResourceBudget
+                },
+            );
+        }
+        Ok(report)
+    }
+
+    /// As `developer_clutter`, but a walk cut by its work budget or the deadline answers with the candidates it had
+    /// found, `partial` and `budget_hit`.
+    pub fn developer_clutter_so_far(&mut self, root: i64, cap: usize) -> Result<DeveloperClutter> {
         if !(1..=200).contains(&cap) {
             return Err(Error::Invalid("developer clutter cap"));
         }
@@ -44,7 +64,7 @@ impl Reader {
             return Err(Error::Cancelled);
         }
         let result = self.read(|conn| {
-            let _guard = query::WorkGuard::new(conn, steps, deadline)?;
+            let guard = query::WorkGuard::with_soft_deadline(conn, steps, None, deadline, None)?;
             query::revisions(conn, Some(root))?;
             let root_dir = conn.query_row(
                 "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",
@@ -60,14 +80,18 @@ impl Reader {
             // Exact, case-sensitive names are conservative even on case-sensitive Windows roots.
             // Shields stop traversal; covered prevents double counting dependencies inside outputs.
             let mut stmt = conn.prepare(include_str!("developer-clutter.sql"))?;
-            let rows = stmt.query_map(params![root_dir,
-                EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9),
-                cap as i64 + 1, scanning], |r| Ok((
+            let rows = stmt.query_map(params![root_dir, query::SHIELDED, scanning], |r| Ok((
                     r.get::<_, i64>(0)?, r.get::<_, i64>(1)?,
-                    r.get::<_, String>(2)?, r.get::<_, String>(3)?,
-                )))?.collect::<rusqlite::Result<Vec<_>>>()?;
+                    r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<i64>>(4)?,
+                )))?;
+            let (mut rows, cut) = query::rows_until_cut(rows, &guard)?;
+            drop(guard);
+            let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
+            rows.sort_by_key(|r| (std::cmp::Reverse(r.4), r.0));
+            report.budget_hit = cut;
+            report.partial |= cut;
             report.truncated = rows.len() > cap;
-            for (id, anchor, anchor_name, provider) in rows.into_iter().take(cap) {
+            for (id, anchor, anchor_name, provider, _) in rows.into_iter().take(cap) {
                 if crate::projects::project_provider(&anchor_name) != Some(provider.as_str()) {
                     return Err(Error::Invalid("developer clutter marker"));
                 }

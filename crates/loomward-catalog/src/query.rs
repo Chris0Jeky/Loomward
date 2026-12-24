@@ -454,6 +454,26 @@ impl Drop for WorkGuard<'_> {
         let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
     }
 }
+/// Flags of a folder or file that no detector looks at or into.
+pub(crate) const SHIELDED: u32 =
+    crate::EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9);
+/// Reading the few rows a detector lists, after its walk: bounded by work, not by the deadline that may have cut the walk.
+pub(crate) const LISTING_STEPS: u64 = 1_000_000;
+/// The rows of a walk that sorts nothing, up to where its guard's work budget or soft deadline cut it. True when cut.
+pub(crate) fn rows_until_cut<T>(
+    rows: impl Iterator<Item = rusqlite::Result<T>>,
+    guard: &WorkGuard<'_>,
+) -> Result<(Vec<T>, bool)> {
+    let mut found = Vec::new();
+    for row in rows {
+        match row.map_err(Error::from) {
+            Ok(row) => found.push(row),
+            Err(e) if is_budget_interrupt(&e) && guard.hit() => return Ok((found, true)),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((found, false))
+}
 pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     matches!(
         e,
@@ -1004,6 +1024,21 @@ impl Reader {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    #[test]
+    fn a_cut_walk_keeps_its_rows_and_a_missed_deadline_does_not() {
+        let conn = Connection::open_in_memory().unwrap();
+        let count = |deadline, soft| {
+            let guard = WorkGuard::with_soft_deadline(&conn, u64::MAX, deadline, soft, None)?;
+            let mut stmt = conn.prepare("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000) SELECT i FROM n")?;
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+            rows_until_cut(rows, &guard).map(|(rows, cut)| (rows.len(), cut))
+        };
+        let past = Some(std::time::Instant::now());
+        assert_eq!(count(None, None).unwrap(), (100_000, false));
+        let (found, cut) = count(None, past).unwrap();
+        assert!(cut && (1..100_000).contains(&found), "{found}");
+        assert!(is_budget_interrupt(&count(past, None).unwrap_err()));
+    }
     #[test]
     fn generation_precondition_and_query_share_a_snapshot() {
         let tmp = tempfile::tempdir().unwrap();
