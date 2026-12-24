@@ -1,6 +1,6 @@
 use crate::{
     model::timestamp,
-    query::{direct, get, live, revisions, threads, Raw},
+    query::{counted, direct, get, live, revisions, threads, Raw},
     *,
 };
 use rusqlite::Connection;
@@ -105,11 +105,30 @@ impl Reader {
     pub fn slice(&mut self, req: &SliceRequest) -> Result<TreeSlice> {
         self.slice_with_overlay(req, &HashMap::new())
     }
+    /// [`Self::slice_with_overlay`] with the count of these runs, by their catalogue numbers. A run
+    /// that no longer runs in the snapshot read here takes the count with it: its finals, or the run
+    /// after it, say something else.
+    pub fn slice_while_running(
+        &mut self,
+        req: &SliceRequest,
+        overlay: &HashMap<i64, Totals>,
+        runs: &[i64],
+    ) -> Result<TreeSlice> {
+        self.sliced(req, overlay, runs)
+    }
     /// The engine supplies its live arena; stored observations remain usable without it.
     pub fn slice_with_overlay(
         &mut self,
         req: &SliceRequest,
         overlay: &HashMap<i64, Totals>,
+    ) -> Result<TreeSlice> {
+        self.sliced(req, overlay, &[])
+    }
+    fn sliced(
+        &mut self,
+        req: &SliceRequest,
+        overlay: &HashMap<i64, Totals>,
+        runs: &[i64],
     ) -> Result<TreeSlice> {
         if !(1..=8).contains(&req.depth)
             || !(16..=6000).contains(&req.max_nodes)
@@ -118,7 +137,19 @@ impl Reader {
         {
             return Err(Error::Invalid("slice bounds"));
         }
-        let (slice, clamps) = self.read(|conn| slice(conn, req, overlay))?;
+        let (slice, clamps) = self.read(|conn| {
+            for run in runs {
+                let running: bool = conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM scan_run WHERE id=?1 AND state='running')",
+                    [run],
+                    |r| r.get(0),
+                )?;
+                if !running {
+                    return slice(conn, req, &HashMap::new());
+                }
+            }
+            slice(conn, req, overlay)
+        })?;
         self.live_clamp_count = self.live_clamp_count.saturating_add(clamps);
         Ok(slice)
     }
@@ -279,6 +310,10 @@ fn slice(
         }
         let parent = &nodes[index];
         let mut children = match parent.row.key {
+            NodeKey::Dir(id) if first.contains(&parent.row.grant) => {
+                let building = building.contains(&parent.row.grant);
+                counted(conn, id, req.basis, remaining, building, overlay)?
+            }
             NodeKey::Dir(id) => direct(
                 conn,
                 id,
@@ -286,7 +321,6 @@ fn slice(
                 remaining,
                 req.include_files,
                 parent.live,
-                building.contains(&parent.row.grant),
             )?,
             key => virtual_children.get(&key).cloned().unwrap_or_default(),
         };

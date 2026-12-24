@@ -775,13 +775,13 @@ fn first_scan_answers(bulk: bool) {
     else {
         panic!()
     };
-    // The biggest folder is the first of forty: more than the answer has room for.
+    // The biggest folder is the first of 2,100: more than the answer has room for.
     w.call(WriteCommand::DirListing(DirListing {
         run_id: run,
         dir_id,
         files: vec![],
-        dirs: (0..40)
-            .map(|i| Observation::file(format!("f{i:02}"), 0, None))
+        dirs: (0..2100)
+            .map(|i| Observation::file(format!("f{i:04}"), 0, None))
             .collect(),
         state: "complete".into(),
         skipped: 0,
@@ -805,12 +805,12 @@ fn first_scan_answers(bulk: bool) {
             |r| r.get::<_, i64>(0),
         )
         .unwrap();
-    // f01 is stored but not in the copy yet.
+    // f0001 is stored but not in the copy yet.
     let mut overlay: std::collections::HashMap<_, _> =
-        (0..40).map(|i| (first + i, count(1, 10))).collect();
+        (0..2100).map(|i| (first + i, count(1, 10))).collect();
     overlay.remove(&(first + 1));
     overlay.insert(first, count(3, 5000));
-    overlay.insert(dir_id, count(41, 5380));
+    overlay.insert(dir_id, count(2101, 25_980));
     let req = |anchor, max_nodes| SliceRequest {
         anchor,
         depth: 1,
@@ -829,21 +829,30 @@ fn first_scan_answers(bulk: bool) {
     assert!(slice.live && !slice.complete);
     assert_eq!(slice.nodes[0].coverage, "partial");
     assert_eq!(
-        slice.nodes[1].name, "f00",
+        slice.nodes[1].name, "f0000",
         "the running count sets the order"
     );
     assert_eq!(slice.nodes[1].logical_bytes.as_deref(), Some("5000"));
     let slice = r
-        .slice_with_overlay(&req(NodeKey::Dir(dir_id), 100), &overlay)
+        .slice_with_overlay(&req(NodeKey::Dir(dir_id), 6000), &overlay)
         .unwrap();
-    let missing = slice.nodes.iter().find(|n| n.name == "f01").unwrap();
+    let missing = slice.nodes.iter().find(|n| n.name == "f0001").unwrap();
     assert_eq!(missing.logical_bytes, None);
     assert_eq!(missing.files, None);
     validate("TreeSlice", serde_json::to_value(&slice).unwrap());
     let atlas = r
         .slice_with_overlay(&req(NodeKey::Atlas, 100), &overlay)
         .unwrap();
-    assert_eq!(atlas.nodes[0].logical_bytes.as_deref(), Some("5380"));
+    assert_eq!(atlas.nodes[0].logical_bytes.as_deref(), Some("25980"));
+    // Named by its run, the copy counts only while that run is the one that runs.
+    let while_running = |r: &mut Reader, runs: &[i64]| {
+        r.slice_while_running(&req(NodeKey::Dir(dir_id), 100), &overlay, runs)
+    };
+    assert!(while_running(&mut r, &[run]).unwrap().live);
+    assert!(matches!(
+        while_running(&mut r, &[run + 1]),
+        Err(Error::RepairRequired)
+    ));
     // The run ends: the stored finals stand, whatever copy the caller still holds.
     w.call(WriteCommand::EndRun {
         run_id: run,
@@ -853,7 +862,24 @@ fn first_scan_answers(bulk: bool) {
     .unwrap();
     assert!(!r
         .slice_with_overlay(&req(NodeKey::Dir(dir_id), 100), &overlay)
-        .is_ok_and(|s| s.nodes[0].logical_bytes.as_deref() == Some("5380")));
+        .is_ok_and(|s| s.nodes[0].logical_bytes.as_deref() == Some("25980")));
+    // The scan is started again: the count of the run before it is not an answer.
+    let WriteReply::Run(next) = w
+        .call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 3,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_ne!(run, next);
+    assert!(matches!(
+        while_running(&mut r, &[run]),
+        Err(Error::RepairRequired)
+    ));
 }
 
 #[test]

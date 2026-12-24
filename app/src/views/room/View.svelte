@@ -90,6 +90,7 @@
       if (!disk || !disk.roots.some((r) => r.totals)) { what = null; problem = ''; if (!reading) early = null; return; }
       const read: { root: Root; slice: TreeSlice }[] = [], without: Root[] = [], here = disk.roots;
       let last: unknown;
+      const later = new Set(fresh.map((r) => r.root_id)); // these join when their first reading has ended
       for (const root of here) try {
         if (!root.totals) { without.push(root); continue; }
         const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 8, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
@@ -97,14 +98,13 @@
         read.push({ root, slice: result });
       } catch (e) {
         if (mine !== ticket) return;
-        if (midway(e)) { again(); if (what || here.length === 1) { problem = ''; return; } }
-        session.handle(e);
+        if (midway(e)) { again(); if (what || here.length === 1) { problem = ''; return; } } else session.handle(e);
         last = e;
         without.push(root);
       }
       if (!read.length) throw last;
       const got = read.map((r) => r.root);
-      missed = without.filter((r) => !within(r, [...got, r])).map((r) => r.display_path.text);
+      missed = without.filter((r) => !later.has(r.root_id) && !within(r, [...got, r])).map((r) => r.display_path.text);
       since = got.map((r) => r.scan.finished_at).filter((t) => t !== null).sort()[0] ?? '';
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
@@ -139,10 +139,10 @@
     if (!c || peeking || what || !roots.length || document.hidden) return;
     peeking = true;
     try {
-      const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 5000 })));
+      const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 })));
       const read = roots.flatMap((root, i) => { const t = told[i]!; return t.status === 'fulfilled' && t.value.result.nodes[0]?.files ? [{ root, slice: t.value.result }] : []; });
       if (!read.length || here !== scope || what || problem || c !== session.client) return;
-      early = { of: roots.map((r) => r.root_id), files: read.reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
+      early = { of: roots.map((r) => r.root_id), files: read.filter((r) => !within(r.root, read.map((x) => x.root))).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
     } finally { peeking = false; }
   }
   const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
@@ -212,12 +212,13 @@
 
   {#if disk}<div class="more"><p>Loomward sees only the folders you choose.</p><AddFolder {roots} reload={load} label="Add another folder…" /></div>{/if}
 
+  <p class="sr-only" role="status">{found && !what ? 'The largest folders found so far are listed now. Their sizes still grow.' : ''}</p>
   {#if what}
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
         <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${space && roomy(space, moved) ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
-        {#if since}<p class="muted">Read {formatTime(since)}. {reading ? 'It is being read again now. The new sizes come when that has ended.' : 'What changed since is not in it.'}</p>{:else if reading}<p class="warn">Reading now. These sizes may still change.</p>{/if}
+        {#if since}<p class="muted">Read {formatTime(since)}. {first ? 'A folder you added is being read now. It joins this list when that has ended.' : reading ? 'It is being read again now. The new sizes come when that has ended.' : 'What changed since is not in it.'}</p>{:else if reading}<p class="warn">Reading now. These sizes may still change.</p>{/if}
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
           {#each shown as p (p.id)}

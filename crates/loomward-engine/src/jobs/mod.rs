@@ -493,6 +493,7 @@ impl Registry {
                 }
                 r.job.finished_at = Some(timestamp());
                 r.terminal = Some(Instant::now());
+                r.live.end();
                 emit(&thread_events, &r.job);
                 let _ = Registry::prune(&mut records, &thread_events);
             }),

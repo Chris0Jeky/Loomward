@@ -14,6 +14,7 @@ use loomward_protocol::*;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 mod root_view;
 pub(crate) use root_view::{
@@ -1654,9 +1655,13 @@ impl Inner {
         if !matches!(r.anchor, Anchor::Atlas {}) {
             self.check_generation(req.expected_generation, anchor, &mut reader)?;
         }
-        let live = self.first_scans(&r.anchor)?;
+        let (live, runs) = if r.while_reading {
+            self.first_scans(&r.anchor)?
+        } else {
+            Default::default()
+        };
         let slice = reader
-            .slice_with_overlay(
+            .slice_while_running(
                 &SliceRequest {
                     anchor,
                     depth: r.depth.get() as usize,
@@ -1666,21 +1671,24 @@ impl Inner {
                     include_files: r.include_files,
                 },
                 &live,
+                &runs,
             )
             .map_err(catalog_error)?;
         self.sealed(encode(&slice)?, revs)
     }
 
-    /// The running counts of roots under `anchor` that no scan has finished yet. A later scan has an
-    /// earlier answer to keep on screen, so its half-made count is not offered.
+    /// The running counts of roots under `anchor` that no scan has finished yet, and the runs they
+    /// come from. A later scan has an earlier answer to keep on screen, so its half-made count is not
+    /// offered.
     pub(crate) fn first_scans(
         &self,
         anchor: &Anchor,
-    ) -> Result<loomward_engine::scan::LiveTotals, ErrorBody> {
+    ) -> Result<(HashMap<i64, loomward_catalog::Totals>, Vec<i64>), ErrorBody> {
         const WAIT: std::time::Duration = std::time::Duration::from_millis(600);
         let only = match anchor {
+            Anchor::Atlas {} => None,
             Anchor::Root { root_id } => Some(self.root_row(root_id)?),
-            _ => None,
+            Anchor::Node { .. } => return Ok(Default::default()),
         };
         let roots: Vec<i64> = {
             let db = self.db();
@@ -1694,23 +1702,20 @@ impl Inner {
             let rows = stmt.query_map([only], |r| r.get(0)).map_err(sql_error)?;
             rows.collect::<rusqlite::Result<_>>().map_err(sql_error)?
         };
-        let mut found: Vec<_> = roots
-            .into_iter()
-            .filter_map(|row| {
-                let root = RootId::new(self.root_id(row)).ok()?;
-                self.engine.live_totals(&root, WAIT)
-            })
-            .collect();
-        Ok(match found.len() {
-            0 => Default::default(),
-            1 => found.remove(0),
-            _ => std::sync::Arc::new(
-                found
-                    .iter()
-                    .flat_map(|one| one.iter().map(|(k, v)| (*k, v.clone())))
-                    .collect(),
-            ),
-        })
+        let (mut totals, mut runs) = (HashMap::new(), Vec::new());
+        for row in roots {
+            let Ok(root) = RootId::new(self.root_id(row)) else {
+                continue;
+            };
+            let Some(count) = self.engine.live_totals(&root, WAIT) else {
+                continue;
+            };
+            if let Some(run) = self.scan.catalogue_run(&root, count.run) {
+                totals.extend(count.totals.iter().map(|(k, v)| (*k, v.clone())));
+                runs.push(run);
+            }
+        }
+        Ok((totals, runs))
     }
 
     pub(crate) fn tree_children(

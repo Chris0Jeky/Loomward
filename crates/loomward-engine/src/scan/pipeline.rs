@@ -269,9 +269,20 @@ fn live_totals_add_up_what_was_read_and_call_only_a_finished_subtree_complete() 
     arena[0].own.allocated = None;
     let live = live_totals(&mut arena).unwrap();
     assert!(!live[&1].complete);
-    assert_eq!((live[&1].allocated, live[&1].allocation_unknown), (0, 7));
+    // One file without a known size takes nothing from what is known about the others.
+    assert_eq!((live[&1].allocated, live[&1].allocation_unknown), (96, 1));
     // Five directories are more than a test's copy holds whole: the second level is left out.
     assert!(live.contains_key(&3) && !live.contains_key(&4));
+    // And a level of its own can be too wide: never more than the copy may hold.
+    arena.push(slot(6, Some(0), 1, true, 1));
+    let live = live_totals(&mut arena).unwrap();
+    assert_eq!(live.len(), LIVE_DIRS);
+    assert_eq!(live[&1].files, 8);
+    // A folder that holds only what was left out is not an empty one.
+    let mut arena = vec![slot(1, None, 0, true, 0)];
+    assert!(live_totals(&mut arena).unwrap()[&1].complete);
+    arena[0].counts = [1, 1, 0];
+    assert!(!live_totals(&mut arena).unwrap()[&1].complete);
 }
 
 #[cfg(test)]
@@ -510,8 +521,9 @@ fn roll_up<D>(arena: &mut [Slot<D>]) -> EngineResult<()> {
     }
     Ok(())
 }
-/// Directories a copy holds whole. Above it only the first levels are copied, so that a reader costs
-/// a very large scan little memory; deeper folders stay unknown until the finals.
+/// The most directories one copy holds. Above it only the first levels are copied, and of those no
+/// more than this, so that a reader costs a very large scan little memory. A folder left out stays
+/// unknown until the finals; its parent still counts it.
 const LIVE_DIRS: usize = if cfg!(test) { 4 } else { 100_000 };
 const LIVE_LEVELS: usize = if cfg!(test) { 1 } else { 3 };
 /// The subtrees so far, for a reader that asks while the scan runs.
@@ -524,10 +536,35 @@ fn live_totals<D>(
     } else {
         usize::MAX
     };
+    // What the finals do not keep: the room known so far beside the files whose room is not, and
+    // whether an entry was left out, so that a folder of nothing else is not called empty.
+    let mut known: Vec<(u64, u64, bool)> = arena
+        .iter()
+        .map(|slot| {
+            let (room, unknown) = match slot.own.allocated {
+                Some(room) => (room, 0),
+                None => (0, slot.own.files),
+            };
+            (room, unknown, slot.counts[1] == 0)
+        })
+        .collect();
+    for index in (0..arena.len()).rev() {
+        if let Some(parent) = arena[index].parent {
+            let (room, unknown, whole) = known[index];
+            let p = &mut known[parent];
+            *p = (
+                p.0.saturating_add(room),
+                p.1.saturating_add(unknown),
+                p.2 && whole,
+            );
+        }
+    }
     Ok(arena
         .iter()
-        .filter(|slot| slot.depth <= deepest)
-        .filter_map(|slot| {
+        .zip(known)
+        .filter(|(slot, _)| slot.depth <= deepest)
+        .take(LIVE_DIRS)
+        .filter_map(|(slot, (allocated, allocation_unknown, whole))| {
             let sums = slot.sums;
             Some((
                 i64::try_from(slot.ticket.dir).ok()?,
@@ -535,13 +572,9 @@ fn live_totals<D>(
                     files: sums.files,
                     dirs: sums.dirs,
                     logical: sums.logical,
-                    allocated: sums.allocated.unwrap_or(0),
-                    allocation_unknown: if sums.allocated.is_some() {
-                        0
-                    } else {
-                        sums.files
-                    },
-                    complete: slot.complete,
+                    allocated,
+                    allocation_unknown,
+                    complete: slot.complete && whole,
                     ..Default::default()
                 },
             ))
@@ -711,7 +744,9 @@ impl<S: DirSource> Shared<'_, S> {
         if job.live.due() {
             let start = Instant::now();
             let totals = live_totals(&mut arena)?;
-            job.live.put(totals, start.elapsed());
+            let run = self.run;
+            job.live
+                .put(super::live::LiveCount { run, totals }, start.elapsed());
         }
         let tasks = self.tasks.lock().unwrap();
         let pending = tasks.queue.len() + tasks.active;

@@ -264,6 +264,8 @@ class FakeEngine:
                 return result
         if cmd == 'tree.slice' and self.found is not None:
             live = any(j['state'] == 'running' for j in self.jobs)
+            if live and not p.get('while_reading'):
+                return ('partial_coverage', 'fake engine: the sums still grow')
             rows = [('Picked Folder', None, sum(self.found.values()))] + [(n, 0, b) for n, b in self.found.items()]
             return {'anchor_node_id': 'nd_0', 'basis': 'allocated', 'root_generations': [], 'complete': not live, 'live': live, 'aggregate_state': 'provisional_live' if live else 'consistent',
                     'ordering': 'approximate_live' if live else 'exact', 'truncated': False,
@@ -2409,6 +2411,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.found = {'Small': 5000, 'Large': 90000}
     early = page.get_by_role('region', name='Found so far, the largest first')
     expect(early).to_contain_text('Still reading: 95 files so far.', timeout=8000)
+    expect(page.locator('main p[role=status]', has_text='The largest folders found so far are listed now.')).to_have_count(1)
     ok([t.split('\n')[0] for t in early.locator('.rows > li').all_inner_texts()] == ['Large', 'Small'], 'the largest folder found so far stands first')
     engine.found = {'Small': 200000, 'Large': 90000}
     expect(early).to_contain_text('290 files so far', timeout=8000)
@@ -2445,6 +2448,22 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.seq += 1
     said()
     expect(page.locator('main .rows > li').first).to_contain_text('New', timeout=9000)
+    # a second folder on the same drive is read for the first time: the list stays, and says what is coming
+    engine.roots.append({**engine.roots[0], 'root_id': 'rt_second', 'display_path': {**engine.roots[0]['display_path'], 'text': 'E:\\Second Folder'}, 'totals': None,
+                         'scan': {**engine.roots[0]['scan'], 'state': 'scanning', 'generation': None, 'finished_at': None}})
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_second', 'root_id': 'rt_second', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.seq += 1
+    said()
+    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    expect(page.locator('main')).to_contain_text('A folder you added is being read now.')
+    page.wait_for_timeout(600)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    expect(page.locator('main')).not_to_contain_text('Not in this list')
+    engine.jobs[-1].update(state='cancelled', rev=2, coverage='cancelled', finished_at='2026-10-01T00:04:00Z')
+    engine.seq += 1
+    said()
+    engine.roots.pop()
+    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
     engine.found = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said

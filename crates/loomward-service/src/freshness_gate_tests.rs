@@ -322,6 +322,34 @@ fn a_full_pass_rests_as_long_as_it_took_but_at_most_a_minute() {
     }
 }
 
+/// The same through the service: a first scan of 40 s, then a change in the folder.
+#[test]
+fn a_change_after_a_long_first_scan_waits_as_long_as_that_scan_took() {
+    let Some(lab) = lab() else { return };
+    let svc = &lab.svc;
+    svc.inner.freshness.pause_pump();
+    let clock = |at: Instant| *svc.inner.hooks.automatic_clock.lock().unwrap() = Some(at);
+    let begun = Instant::now() + Duration::from_secs(3600);
+    clock(begun);
+    svc.inner.scan.gate.arm();
+    let job = start(svc, &lab.root, "full");
+    svc.inner.scan.gate.wait_reached();
+    let ended = begun + Duration::from_secs(40);
+    clock(ended);
+    svc.inner.scan.gate.release();
+    assert_eq!(settle(svc, &job)["state"], "completed");
+
+    make_due(svc);
+    set_changed(svc, ended);
+    fail_next_start(svc);
+    clock(ended + Duration::from_secs(39));
+    refresh(&svc.inner);
+    assert!(!start_attempted(svc), "read again before anyone could look");
+    clock(ended + Duration::from_secs(40));
+    refresh(&svc.inner);
+    assert!(start_attempted(svc), "the change was forgotten");
+}
+
 #[test]
 fn f3_issue1158_refresh_max_wait_is_fixed_despite_newer_hints() {
     let origin = Instant::now();

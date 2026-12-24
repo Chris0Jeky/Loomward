@@ -9,8 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Subtree sums by catalogue directory. `complete` means everything below was listed.
-pub type LiveTotals = Arc<HashMap<i64, Totals>>;
+/// What one run has counted: subtree sums by catalogue directory. `complete` means everything below
+/// was listed and nothing in it left out.
+#[derive(Debug, Default)]
+pub struct LiveCount {
+    /// The engine's number of the run, as [`super::ScanSink::begin_run`] got it.
+    pub run: u64,
+    /// The sums, by the catalogue number of the directory.
+    pub totals: HashMap<i64, Totals>,
+}
+/// One copy, shared by the readers that ask before the next.
+pub type LiveTotals = Arc<LiveCount>;
 
 /// A reader that stopped asking this long ago gets no more copies made.
 const ASKED_WITHIN: Duration = Duration::from_secs(10);
@@ -23,6 +32,7 @@ struct State {
     taken: Option<Instant>,
     cost: Duration,
     latest: Option<LiveTotals>,
+    ended: bool,
 }
 
 /// One running scan's latest copy.
@@ -38,7 +48,7 @@ impl LiveSums {
         state.asked = Some(Instant::now());
         let (state, _) = self
             .fresh
-            .wait_timeout_while(state, wait, |s| s.latest.is_none())
+            .wait_timeout_while(state, wait, |s| s.latest.is_none() && !s.ended)
             .unwrap_or_else(PoisonError::into_inner);
         state.latest.clone()
     }
@@ -54,11 +64,19 @@ impl LiveSums {
             .is_none_or(|at| at.elapsed() >= APART.max(state.cost * 10))
             || state.latest.is_none()
     }
-    pub(super) fn put(&self, totals: HashMap<i64, Totals>, cost: Duration) {
+    pub(super) fn put(&self, count: LiveCount, cost: Duration) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.latest = Some(Arc::new(totals));
+        state.latest = Some(Arc::new(count));
         state.taken = Some(Instant::now());
         state.cost = cost;
+        drop(state);
+        self.fresh.notify_all();
+    }
+    /// The scan is over: its finals stand, and the job's record keeps no copy.
+    pub(crate) fn end(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.latest = None;
+        state.ended = true;
         drop(state);
         self.fresh.notify_all();
     }
@@ -70,11 +88,20 @@ fn a_copy_is_made_only_while_somebody_asks_and_is_kept_between_two() {
     assert!(!live.due());
     assert!(live.latest(Duration::ZERO).is_none());
     assert!(live.due());
-    live.put(HashMap::from([(1, Totals::default())]), Duration::ZERO);
+    let count = || LiveCount {
+        run: 7,
+        totals: HashMap::from([(1, Totals::default())]),
+    };
+    live.put(count(), Duration::ZERO);
     assert!(!live.due(), "two copies are apart");
-    assert_eq!(live.latest(Duration::ZERO).unwrap().len(), 1);
+    assert_eq!(live.latest(Duration::ZERO).unwrap().run, 7);
     live.state.lock().unwrap().asked =
         Instant::now().checked_sub(ASKED_WITHIN + Duration::from_secs(1));
     assert!(!live.due());
     assert!(live.latest(Duration::ZERO).is_none(), "nobody asked");
+    live.put(count(), Duration::ZERO);
+    live.end();
+    let start = Instant::now();
+    assert!(live.latest(Duration::from_secs(60)).is_none(), "it ended");
+    assert!(start.elapsed() < Duration::from_secs(30), "no wait for it");
 }

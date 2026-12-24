@@ -5023,11 +5023,11 @@ fn a_first_scan_answers_tree_slice_while_it_runs() {
         }
     }
     let all = walk(&lab.path);
-    let ask = || {
+    let ask = |while_reading: bool| {
         call(
             svc,
             "tree.slice",
-            json!({"anchor": {"kind": "root", "root_id": lab.root}, "depth": 2, "max_nodes": 256, "min_share": 0.0, "basis": "logical", "include_files": true}),
+            json!({"anchor": {"kind": "root", "root_id": lab.root}, "depth": 2, "max_nodes": 256, "min_share": 0.0, "basis": "logical", "include_files": true, "while_reading": while_reading}),
         )
     };
     let job = start(svc, &lab.root, "full");
@@ -5037,7 +5037,11 @@ fn a_first_scan_answers_tree_slice_while_it_runs() {
         if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
             break;
         }
-        if let ResponseEnvelope::Ok(o) = ask() {
+        // A caller that did not say it can show a growing count gets none.
+        if let ResponseEnvelope::Ok(o) = ask(false) {
+            assert_eq!(o.result["live"], json!(false));
+        }
+        if let ResponseEnvelope::Ok(o) = ask(true) {
             if o.result["live"] == json!(true) && o.result["nodes"][0]["files"].as_u64() > Some(0) {
                 during.push(o.result);
             }
@@ -5052,7 +5056,7 @@ fn a_first_scan_answers_tree_slice_while_it_runs() {
         let seen = slice["nodes"][0]["files"].as_u64().unwrap();
         assert!(seen <= all.0, "{seen} of {}", all.0);
     }
-    let done = ok("tree.slice", ask()).0;
+    let done = ok("tree.slice", ask(true)).0;
     assert_eq!(done["aggregate_state"], "consistent");
     assert_eq!(slice_totals(&done), all);
     let job = start(svc, &lab.root, "refresh");
@@ -5061,7 +5065,12 @@ fn a_first_scan_answers_tree_slice_while_it_runs() {
         if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
             break;
         }
-        assert!(svc.inner.first_scans(&Anchor::Atlas {}).unwrap().is_empty());
+        assert!(svc
+            .inner
+            .first_scans(&Anchor::Atlas {})
+            .unwrap()
+            .1
+            .is_empty());
     }
     assert_eq!(settle(svc, &job)["state"], "completed");
 }
