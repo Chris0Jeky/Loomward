@@ -64,7 +64,7 @@
     if (!what || !space || now === null) return null;
     const all = BigInt(space.capacity_bytes!), free = BigInt(space.free_bytes!), used = all - free, stays = what.read - moved, other = used - what.read;
     if (stays < 0n || other < 0n) return null; // measured at two moments, or files that share their room
-    return ([['go', 'Could move', moved], ['stay', 'Stays, read by Loomward', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
+    return ([['go', 'Could move', moved], ['stay', 'Stays: the rest of your folders', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
       .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
   });
   /** Loads not finished yet: the page's own second look waits for them, or it would throw away an answer on its way. */
