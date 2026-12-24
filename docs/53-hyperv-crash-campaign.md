@@ -67,8 +67,9 @@ launch session would kill the act before the hard-off.
 boundary (`after identities`, `after create_batch`, `after verified`, `staging metadata set`, `renamed`, `after transition:cancelling`),
 adds a random delay and cuts. The boundary only aims: the floor credit still comes from the last durable journal
 record. `--target commit` never earns credit, whatever that record is; it tests the promise a finished copy makes.
-`--target verified` cuts at most 300 ms after the first `verified` record. Aim a broken build that leaves out a flush
-there: later steps of the copy flush the same volume, and a cut after them can find the bytes saved by the way. On
+`--target verified` asks for the power-off at most 300 ms after the first `verified` record; the machine is off about 5 s
+later. Aim a broken build that leaves out a flush there: later steps of the copy flush the same volume, which probably
+saves the bytes by the way. On
 24 December the build without the explicit data flush passed 8 cuts aimed at publish and commit, and was caught in
 each of its first 3 cuts aimed here.
 

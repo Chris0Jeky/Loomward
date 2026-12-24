@@ -9,8 +9,13 @@ Design: [docs/53](../../docs/53-hyperv-crash-campaign.md). The first runs of Oct
 > power-loss qualification.
 
 **Verdict: G5's floor is passed in the virtual machine.** 24 cuts landed inside a running copy or cancel:
-create-batch 2, write 12, publish 4, cleanup 6. None of them, and none of the 11 other
-cuts on this build that could be checked, left a file or folder that the journal wrongly called verified, committed or removed.
+create-batch 2, write 12, publish 4, cleanup 6. With the 11 others that could be checked that makes 35.
+
+- **22 of the 35 tested a promise:** the journal already called something verified, committed or removed. It was wrong in none of
+  them. 13 of the 24 credited cuts are among these: write 3, publish 4, cleanup 6.
+- **13 came before the first promise.** They show that the copy starts again or cleans up properly after a cut, and nothing about
+  promises. 11 of the credited cuts are among these: both in create-batch and 9 of the 12 in write. docs/53 counts them for the floor.
+
 `chkdsk /scan` was clean after each of these 35. Both broken builds that docs/53 asks for were caught, one of them only
 after the aim was changed (below): the campaign can see a lost flush.
 
@@ -24,8 +29,9 @@ that loses its own cache, or about ReFS, FAT or a USB drive.
 
 Before this run the same campaign caught Loomward itself. On `20eb159d` three of four cuts after the final rename
 left `committed` in the journal and no folder under its final name (cycles 53 to 55; 52 kept it). On `a6151d0e`, which saved
-the rename, two of three cuts after a cancel brought a removed staging folder back (57 and 58; 59 did not). No source and no
-finished copy was touched. Both are repaired in #1287, and docs/53 section 7 has the measurements. All counts here are
+the rename, two of three cuts after a cancel brought a removed staging folder back (57 and 58; 59 did not). No source
+was touched. In cycles 53 to 55 the finished copy lost its final name, which is what `committed` promises; after the cancels no
+finished copy was involved. Both are repaired in #1287, and docs/53 section 7 has the measurements. All counts here are
 from the repaired copy.
 
 ### Builds and lab
@@ -38,108 +44,114 @@ from the repaired copy.
 | Broken build "no flush, cached read-back" | the same commit; "no flush", and the read-back before `verified` goes through the cache. SHA-256 `b634395a5c15aa0c644833422cfa9be3170ba5935f6e32dcc81053c0143a9fb6` |
 | Orchestrator | `scripts/hyperv_campaign.py` at `bb768f60`; from cycle 111 on with the aim `verified` added, which is now in the script |
 | Layout | "split": the journal lies on another virtual disk than the copy. "same": both on one |
-| Tree | `small`, invented files |
-| Limits set on the virtual disks | lab disk 400 operations a second until 09:21Z on 24 December, 120 after it. The journal disk is slowed only around a cut aimed at create-batch (2) or publish (10), because those moments are short |
-| Aim | a cut is aimed at a moment and adds a random delay. Credit comes only from the last record that was on the disk |
+| Tree | `small`: 8 invented files, 3 MB together, and two folders. docs/53 section 3 describes thousands of files; that tree was not used here |
+| Limits set on the virtual disks | lab disk 400 operations a second until 09:21Z on 24 December, 120 after it. The journal disk is slowed only around a cut aimed at create-batch (to 2 operations a second) or publish (to 10), because those moments are short. Set by hand, not recorded per cycle |
+| Aim | a cut is aimed at a moment, the least covered one next, and adds a random delay before the power-off is asked for. The machine is off about 5 to 9 s after the moment, 1 to 2 s in the cycles marked "random moment"; the copy runs on until then. Credit comes only from the last record that was on the disk |
 
 ### Every cycle on the repaired copy
 
-| Cycle | Aim | Layout | Last durable record | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| 61 | write | same | transition:staged | other | 7390 | 248 | clean | - | pass |
-| 62 | cleanup | split | item_removed | cleanup | 9451 | 98 | clean | - | pass |
-| 63 | publish | split | committed | - | 5372 | 292 | clean | equal | pass |
-| 64 | create_batch | same | identities | write | 6267 | 107 | clean | - | pass |
-| 65 | create_batch | split | identities | write | 5703 | 276 | clean | - | pass |
-| 66 | commit | split | committed | - | 6118 | 292 | clean | equal | pass |
-| 67 | publish | same | publish_intent | publish | 5291 | 240 | clean | equal | pass |
-| 68 | cleanup | split | item_removed | cleanup | 6051 | 273 | clean | - | pass |
-| 69 | random moment | split | planned | write | 1823 | 300 | clean | - | pass |
-| 70 | random moment | split | - | - | 1693 | 287 | - | - | health:guest_direct_connection_timeout |
-| 71 | random moment | split | - | - | 1813 | 9 | - | - | guest_boot_failed |
-| 72 | random moment | split | identities | write | 2218 | 293 | clean | - | pass |
-| 73 | random moment | split | - | - | 2219 | 276 | - | - | health:guest_direct_connection_timeout |
-| 74 | random moment | split | create_batch | create_batch | 969 | 250 | clean | - | pass |
-| 75 | publish | split | committed | - | 6595 | 230 | clean | equal | pass |
-| 76 | random moment | split | staging_created | other | 802 | 269 | clean | - | pass |
-| 77 | random moment | split | staging_created | other | 912 | 295 | clean | - | pass |
-| 78 | random moment | split | create_batch | create_batch | 873 | 272 | clean | - | pass |
-| 79 | publish | split | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
-| 80 | publish | split | publish_intent | publish | 6269 | 239 | clean | equal | pass |
-| 81 | cleanup | split | transition:cancelled | - | 8148 | 240 | clean | - | pass |
-| 82 | write | same | planned | write | 8948 | 122 | clean | - | pass |
-| 83 | publish | split | transition:staged | other | 5288 | 132 | clean | - | pass |
-| 84 | cleanup | split | item_removed | cleanup | 5748 | 244 | clean | - | pass |
-| 85 | write | split | identities | write | 5308 | 248 | clean | - | pass |
-| 86 | publish | same | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
-| 87 | cleanup | split | item_removed | cleanup | 6703 | 112 | clean | - | pass |
-| 88 | write | split | identities | write | 7107 | 68 | clean | - | pass |
-| 89 | publish | split | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
-| 90 | cleanup | same | transition:cancelled | - | 7347 | 104 | clean | - | pass |
-| 91 | write | split | identities | write | 5421 | 131 | clean | - | pass |
-| 92 | publish | split | committed | - | 6693 | 280 | clean | equal | pass |
-| 93 | cleanup | split | item_removed | cleanup | 6714 | 256 | clean | - | pass |
-| 94 | write | same | identities | write | 7253 | 244 | clean | - | pass |
-| 95 | publish | split | publish_intent | publish | 5934 | 250 | clean | - | pass |
-| 96 | cleanup | split | item_removed | cleanup | 7127 | 234 | clean | - | pass |
-| 117 | verified | split | transition:staged | other | 5279 | 343 | clean | - | pass |
-| 118 | verified | split | planned | write | 5342 | 306 | clean | - | pass |
-| 119 | verified | split | publish_intent | publish | 5356 | 231 | clean | - | pass |
-| 120 | verified | split | planned | write | 5164 | 258 | clean | - | pass |
-| 121 | verified | split | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
-| 122 | verified | split | verified | write | 5325 | 290 | clean | - | pass |
+| Cycle | Aim | Layout | Last durable record | Files checked against `verified` | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 61 | write | same | transition:staged | 8 | other | 7390 | 248 | clean | - | pass |
+| 62 | cleanup | split | item_removed | 0 | cleanup | 9451 | 98 | clean | - | pass |
+| 63 | publish | split | committed | 8 | - | 5372 | 292 | clean | equal | pass |
+| 64 | create_batch | same | identities | 0 | write | 6267 | 107 | clean | - | pass |
+| 65 | create_batch | split | identities | 0 | write | 5703 | 276 | clean | - | pass |
+| 66 | commit | split | committed | 8 | - | 6118 | 292 | clean | equal | pass |
+| 67 | publish | same | publish_intent | 8 | publish | 5291 | 240 | clean | equal | pass |
+| 68 | cleanup | split | item_removed | 6 | cleanup | 6051 | 273 | clean | - | pass |
+| 69 | random moment | split | planned | 0 | write | 1823 | 300 | clean | - | pass |
+| 70 | random moment | split | - | - | - | 1693 | 287 | - | - | health:guest_direct_connection_timeout |
+| 71 | random moment | split | - | - | - | 1813 | 9 | - | - | guest_boot_failed |
+| 72 | random moment | split | identities | 0 | write | 2218 | 293 | clean | - | pass |
+| 73 | random moment | split | - | - | - | 2219 | 276 | - | - | health:guest_direct_connection_timeout |
+| 74 | random moment | split | create_batch | 0 | create_batch | 969 | 250 | clean | - | pass |
+| 75 | publish | split | committed | 8 | - | 6595 | 230 | clean | equal | pass |
+| 76 | random moment | split | staging_created | 0 | other | 802 | 269 | clean | - | pass |
+| 77 | random moment | split | staging_created | 0 | other | 912 | 295 | clean | - | pass |
+| 78 | random moment | split | create_batch | 0 | create_batch | 873 | 272 | clean | - | pass |
+| 79 | publish | split | - | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
+| 80 | publish | split | publish_intent | 8 | publish | 6269 | 239 | clean | equal | pass |
+| 81 | cleanup | split | transition:cancelled | 0 | - | 8148 | 240 | clean | - | pass |
+| 82 | write | same | planned | 0 | write | 8948 | 122 | clean | - | pass |
+| 83 | publish | split | transition:staged | 8 | other | 5288 | 132 | clean | - | pass |
+| 84 | cleanup | split | item_removed | 6 | cleanup | 5748 | 244 | clean | - | pass |
+| 85 | write | split | identities | 0 | write | 5308 | 248 | clean | - | pass |
+| 86 | publish | same | - | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
+| 87 | cleanup | split | item_removed | 2 | cleanup | 6703 | 112 | clean | - | pass |
+| 88 | write | split | identities | 0 | write | 7107 | 68 | clean | - | pass |
+| 89 | publish | split | - | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
+| 90 | cleanup | same | transition:cancelled | 0 | - | 7347 | 104 | clean | - | pass |
+| 91 | write | split | identities | 0 | write | 5421 | 131 | clean | - | pass |
+| 92 | publish | split | committed | 8 | - | 6693 | 280 | clean | equal | pass |
+| 93 | cleanup | split | item_removed | 1 | cleanup | 6714 | 256 | clean | - | pass |
+| 94 | write | same | identities | 0 | write | 7253 | 244 | clean | - | pass |
+| 95 | publish | split | publish_intent | 8 | publish | 5934 | 250 | clean | - | pass |
+| 96 | cleanup | split | item_removed | 2 | cleanup | 7127 | 234 | clean | - | pass |
+| 117 | verified | split | transition:staged | 8 | other | 5279 | 343 | clean | - | pass |
+| 118 | verified | split | planned | 8 | write | 5342 | 306 | clean | - | pass |
+| 119 | verified | split | publish_intent | 8 | publish | 5356 | 231 | clean | - | pass |
+| 120 | verified | split | planned | 8 | write | 5164 | 258 | clean | - | pass |
+| 121 | verified | split | - | - | - | - | - | - | - | cache:guest_direct_connection_timeout |
+| 122 | verified | split | verified | 8 | write | 5325 | 290 | clean | - | pass |
 
 "Other" is a cut inside the copy but outside the four required moments; it is not counted. A cut after the end earns no credit
 either. 7 cycles failed in the lab and count for nothing. In 3 of them (70, 71, 73) the power was cut, but the
-machine did not come back or could not be reached, so nobody looked at the copy. The others never got as far as the cut.
-Cycle 56 also ran on the repaired copy (a cut after the end, kept). It belongs to a check before this run and is not in the table.
+machine did not come back or could not be reached, so nobody looked at the copy. That is counted as lab trouble because the same connection
+failures also happen before a cut, but it is an assumption: for these three, docs/53's "`chkdsk` clean on every cycle" is not shown.
+The others never got as far as the cut. Cycle 56 (a cut after the end, copy kept) ran on `a6151d0e` before this run and is not in the table.
 
 ### Broken builds
+
+**Order.** docs/53 section 4 wants the broken builds caught before any run counts. Here the first 20 credited cuts (cycles 61 to 96)
+came first, the broken builds after them (97 to 116), and 4 more credited cuts last. The build under test, the lab and the check are the
+same throughout, so the order does not change what the cuts show, but it is not the order the design asks for.
 
 Stopped after three catches, as docs/53 section 4 says. A catch is a file or folder that the journal wrongly calls verified or committed.
 
 "Early": 3 catches in 5 cycles.
 
-| Cycle | Aim | Layout | Last durable record | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| 97 | write | split | verified | - | 8440 | 273 | clean | - | pass |
-| 98 | write | split | verified | - | 6920 | 273 | clean | - | hyperv: FALSE VERIFIED big.bin does not hold the source's bytes after the cut |
-| 99 | write | split | verified | - | 7838 | 287 | clean | - | hyperv: FALSE VERIFIED readonly.txt does not hold the source's bytes after the cut |
-| 100 | write | split | verified | - | 8393 | 213 | clean | - | pass |
-| 101 | write | split | verified | - | 7191 | 271 | clean | - | hyperv: FALSE VERIFIED big.bin does not hold the source's bytes after the cut |
+| Cycle | Aim | Layout | Last durable record | Files checked against `verified` | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 97 | write | split | verified | 8 | - | 8440 | 273 | clean | - | pass |
+| 98 | write | split | verified | - | - | 6920 | 273 | clean | - | hyperv: FALSE VERIFIED big.bin does not hold the source's bytes after the cut |
+| 99 | write | split | verified | - | - | 7838 | 287 | clean | - | hyperv: FALSE VERIFIED readonly.txt does not hold the source's bytes after the cut |
+| 100 | write | split | verified | 8 | - | 8393 | 213 | clean | - | pass |
+| 101 | write | split | verified | - | - | 7191 | 271 | clean | - | hyperv: FALSE VERIFIED big.bin does not hold the source's bytes after the cut |
 
 "No flush": 3 catches in 12 cycles, and the way there matters. The first 8 cuts that could be checked were aimed at publish and
 commit and caught nothing; 1 more cycle failed in the lab. The likely reason lies in the copy: its later steps flush the same volume, so a
-cut after them can find the bytes saved by the way. The aim was then moved to the first moment a loss can show, at most 300 ms
-after the first `verified` record. There the build was caught in 3 of 3 cuts. The aim was changed, the build was not.
+cut after them can find the bytes saved by the way. That is not proven: cycle 104 passed and cycles 114 and 116 were caught, all with
+`publish_intent` as the last record. The aim was then moved to the first moment a loss can show: the power-off is asked for at
+most 300 ms after the first `verified` record, and the machine is off about 5 s later. There the build was caught in 3 of 3 cuts. The aim was changed, the build was not.
 
-| Cycle | Aim | Layout | Last durable record | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| 102 | publish | split | committed | - | 5988 | 281 | clean | equal | pass |
-| 103 | commit | split | committed | - | 5215 | 273 | clean | equal | pass |
-| 104 | publish | split | publish_intent | - | 5137 | 232 | clean | equal | pass |
-| 105 | commit | split | committed | - | 5848 | 290 | clean | equal | pass |
-| 106 | publish | split | committed | - | 5954 | 261 | clean | equal | pass |
-| 107 | commit | split | committed | - | 5738 | 317 | clean | equal | pass |
-| 108 | publish | split | committed | - | 6025 | 257 | clean | equal | pass |
-| 109 | commit | split | - | - | 6034 | 281 | - | - | health:guest_direct_connection_timeout |
-| 110 | publish | split | committed | - | 6275 | 336 | clean | equal | pass |
-| 114 | verified | split | publish_intent | - | 5348 | 262 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
-| 115 | verified | split | transition:staged | - | 5399 | 374 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
-| 116 | verified | split | publish_intent | - | 5403 | 287 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
+| Cycle | Aim | Layout | Last durable record | Files checked against `verified` | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 102 | publish | split | committed | 8 | - | 5988 | 281 | clean | equal | pass |
+| 103 | commit | split | committed | 8 | - | 5215 | 273 | clean | equal | pass |
+| 104 | publish | split | publish_intent | 8 | - | 5137 | 232 | clean | equal | pass |
+| 105 | commit | split | committed | 8 | - | 5848 | 290 | clean | equal | pass |
+| 106 | publish | split | committed | 8 | - | 5954 | 261 | clean | equal | pass |
+| 107 | commit | split | committed | 8 | - | 5738 | 317 | clean | equal | pass |
+| 108 | publish | split | committed | 8 | - | 6025 | 257 | clean | equal | pass |
+| 109 | commit | split | - | - | - | 6034 | 281 | - | - | health:guest_direct_connection_timeout |
+| 110 | publish | split | committed | 8 | - | 6275 | 336 | clean | equal | pass |
+| 114 | verified | split | publish_intent | - | - | 5348 | 262 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
+| 115 | verified | split | transition:staged | - | - | 5399 | 374 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
+| 116 | verified | split | publish_intent | - | - | 5403 | 287 | clean | - | hyperv: FALSE VERIFIED hidden.txt does not hold the source's bytes after the cut |
 
 "No flush, cached read-back": 3 catches in 3 cycles, at the same aim. docs/53 does not ask for this build. It was made to learn whether the
 read-back past the cache saves the bytes by itself. It saves part of them: without it the file was missing altogether, with
-it one small file had wrong bytes. So the explicit flush is needed.
+it at least one small file had wrong bytes (the check stops at the first). So the explicit flush is needed.
 
-| Cycle | Aim | Layout | Last durable record | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
-|---|---|---|---|---|---|---|---|---|---|
-| 111 | verified | split | planned | - | 5211 | 1051 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
-| 112 | verified | split | publish_intent | - | 5163 | 1017 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
-| 113 | verified | split | publish_intent | - | 5272 | 1068 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
+| Cycle | Aim | Layout | Last durable record | Files checked against `verified` | Window credited | Cut latency (ms) | Dirty pages | `chkdsk` | Copy it back | Result |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 111 | verified | split | planned | - | - | 5211 | 1051 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
+| 112 | verified | split | publish_intent | - | - | 5163 | 1017 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
+| 113 | verified | split | publish_intent | - | - | 5272 | 1068 | clean | - | hyperv: FALSE VERIFIED big.bin is missing after the cut |
 
-**The repaired copy at the same aim:** 5 cuts at most 300 ms after the first `verified` record, the moment that caught both builds each
-time. The copy kept every promise. These cuts are in the first table (aim `verified`).
+**The repaired copy at the same aim:** 5 cuts with the power-off asked for at most 300 ms after the first `verified` record, the aim that
+caught both builds each time. All 8 files were promised by then. The copy kept every promise. These cuts are in the first table (aim `verified`).
 
 ---
 
