@@ -729,7 +729,7 @@ foreach ($script in $scripts) {
         self.ps.responses["recover"] = response
 
     def test_window_anchor_aims_at_every_window_in_both_layouts(self):
-        c = self.make(command="campaign", cycles=10, anchor="window", tree="medium", layout="mixed")
+        c = self.make(command="campaign", cycles=2 * len(TARGETS), anchor="window", tree="medium", layout="mixed")
         with contextlib.redirect_stdout(io.StringIO()):
             c.run()
         records = self.ps.records
