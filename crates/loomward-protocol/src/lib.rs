@@ -33,8 +33,8 @@ pub use response_policy::{
     ResponseDeliveryPolicy, ResponseDeliveryStamp, ResponseDeliverySuspension,
 };
 pub use service::{
-    CallContext, CloseReason, EventStream, NativeDialogs, Principal, RecvOutcome, SaveDialog,
-    ViewService,
+    CallContext, CloseReason, CopyConfirmation, EventStream, NativeDialogs, Principal, RecvOutcome,
+    SaveDialog, ViewService,
 };
 pub use types::*;
 

@@ -1151,6 +1151,7 @@ fn launch_defaults_to_a_personal_engine_session_and_takes_no_root_argument() {
     let default = launch_args(&[]).unwrap();
     assert_eq!(default.dataset, DatasetClass::Personal);
     assert!(!default.fixtures && !default.self_test && default.state_dir.is_none());
+    assert!(!default.copy_trial && launch_args(&["--copy-trial"]).unwrap().copy_trial);
     let synthetic = launch_args(&["--dataset", "synthetic", "--state-dir", "s"]).unwrap();
     assert_eq!(synthetic.dataset, DatasetClass::Synthetic);
     assert_eq!(synthetic.state_dir, Some("s".into()));
@@ -1176,6 +1177,19 @@ fn launch_defaults_to_a_personal_engine_session_and_takes_no_root_argument() {
             "--dataset is synthetic or personal",
         ),
         (&["--state-dir"][..], "--state-dir needs a value"),
+        // docs/47 G7: a trial copy belongs to the owner's own session.
+        (
+            &["--copy-trial", "--dataset", "synthetic"][..],
+            "--copy-trial is for your own session only",
+        ),
+        (
+            &["--copy-trial", "--fixtures"][..],
+            "--copy-trial is for your own session only",
+        ),
+        (
+            &["--copy-trial", "--self-test"][..],
+            "--copy-trial is for your own session only",
+        ),
         // Roots come only from the owner's native picker.
         (
             &["--grant-root", "C:\\"][..],

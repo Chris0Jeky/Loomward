@@ -4,7 +4,8 @@
 //! call that passes the [`CallContext`]. The chosen path never crosses IPC.
 
 use loomward_protocol::{
-    DatasetClass, DisclosureSummary, ErrorBody, ErrorCode, NativeDialogs, SaveDialog,
+    CopyConfirmation, DatasetClass, DisclosureSummary, ErrorBody, ErrorCode, NativeDialogs,
+    SaveDialog,
 };
 use serde::Serialize;
 use std::fmt::Write;
@@ -198,6 +199,39 @@ pub fn replace_text(name: &str) -> String {
         visible(name)
     )
 }
+pub const COPY_TITLE: &str = "Loomward: copy these files?";
+/// At most this many selected items are named in the question; the rest are counted.
+const COPY_NAMED: usize = 5;
+
+/// docs/47 section 9: what is copied, where to, and what Cancel (the default) does.
+pub fn copy_text(c: &CopyConfirmation) -> String {
+    let mut from = c
+        .from
+        .iter()
+        .take(COPY_NAMED)
+        .map(|p| format!("  {}", readable(&p.to_string_lossy())))
+        .collect::<Vec<_>>();
+    if c.from.len() > COPY_NAMED {
+        from.push(format!("  and {} more", c.from.len() - COPY_NAMED));
+    }
+    let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "From:\n{}\n\nTo this new folder:\n  {}\n\n{}, {}, {}.\n{}\n\n\
+         Loomward writes only that new folder. It changes and deletes nothing you have. \
+         Check code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
+        from.join("\n"),
+        readable(&c.to.to_string_lossy()),
+        count(c.files, "file", "files"),
+        count(c.folders, "folder", "folders"),
+        count(c.bytes, "byte", "bytes"),
+        if c.same_volume {
+            "The copy is on the same drive: it does not protect you if that drive fails."
+        } else {
+            "The copy goes to another volume. Two volumes can still be one physical disk."
+        },
+        c.digest_suffix,
+    )
+}
 /// Conservative temporary MessageBox budget; personal use needs LW-111's scrolling dialog.
 pub const MAX_DISCLOSURE_CHARS: usize = 2048;
 pub const MAX_DISCLOSURE_ITEMS: usize = 4;
@@ -257,6 +291,17 @@ impl NativeDialogs for DesktopDialogs {
                 visible(filesystem)
             ),
         )
+    }
+
+    /// Personal sessions only: a synthetic one approves over its transport. Cancel is the default.
+    fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
+        if self.dataset != DatasetClass::Personal {
+            return false;
+        }
+        let Ok(_active) = self.active.try_lock() else {
+            return false;
+        };
+        (self.ask)(COPY_TITLE, &copy_text(copy))
     }
 
     /// Refuses a summary of another dataset class without asking.
@@ -488,6 +533,55 @@ mod tests {
             } else {
                 assert!(asked.is_empty());
             }
+        }
+    }
+
+    /// docs/47 G7: full paths, counts and the check code; only an explicit accept copies.
+    #[test]
+    fn copy_question_names_everything_and_is_personal_only() {
+        let copy = CopyConfirmation {
+            from: (1..=7)
+                .map(|n| PathBuf::from(format!("C:/synthetic/photo {n}\u{202E}.jpg")))
+                .collect(),
+            to: PathBuf::from("D:/synthetic/photos"),
+            files: 7,
+            folders: 1,
+            bytes: 1234,
+            same_volume: false,
+            digest_suffix: "0a1b2c3d".into(),
+        };
+        for (class, accept, expected) in [
+            (DatasetClass::Personal, true, true),
+            (DatasetClass::Personal, false, false),
+            (DatasetClass::Synthetic, true, false),
+        ] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let dialogs = DesktopDialogs::with_prompt(class, move |title, text| {
+                seen.lock()
+                    .unwrap()
+                    .push((title.to_owned(), text.to_owned()));
+                accept
+            });
+            assert_eq!(dialogs.confirm_copy(&copy), expected, "{class:?}");
+            let asked = asked.lock().unwrap();
+            if class == DatasetClass::Synthetic {
+                assert!(asked.is_empty());
+                continue;
+            }
+            assert_eq!(asked[0].0, COPY_TITLE);
+            for part in [
+                "C:/synthetic/photo 1\\u{202E}.jpg",
+                "and 2 more",
+                "D:/synthetic/photos",
+                "7 files, 1 folder, 1234 bytes",
+                "another volume",
+                "0a1b2c3d",
+                "Cancel (the default) writes nothing",
+            ] {
+                assert!(asked[0].1.contains(part), "{part}: {}", asked[0].1);
+            }
+            assert!(!asked[0].1.contains("photo 6"));
         }
     }
 

@@ -434,9 +434,9 @@ impl Inner {
             BackupsForget => self.backups_forget(req),
             DiagnosticsPreview => self.diagnostics_preview(ctx),
             DiagnosticsSave => self.diagnostics_save(req, ctx),
-            // docs/47 C5: only synthetic sessions reach here (personal ones are refused in `call`).
+            // docs/47: synthetic sessions, and the owner's trial desktop (others are refused in `call`).
             CopyPreview => self.copy_preview(req),
-            CopyApprove => self.copy_approve(req),
+            CopyApprove => self.copy_approve(req, ctx),
             CopyStart => self.copy_start(req),
             CopyCancel | CopyAbandon => self.copy_cancel(req),
             CopyStatus => self.copy_status(req),
@@ -793,7 +793,7 @@ impl Inner {
     pub(crate) fn hello(&self, ctx: &CallContext) -> Handled {
         let personal = self.dataset == DatasetClass::Personal;
         let f = false;
-        Ok(out(
+        let mut hello = out(
             json!({
                 "protocol": "loomward/3",
                 "engine_version": concat!("loomward-service/", env!("CARGO_PKG_VERSION")),
@@ -839,7 +839,11 @@ impl Inner {
                 },
             }),
             None,
-        ))
+        );
+        if self.copies_personal(ctx) {
+            hello.result["features"]["owner_copy_trial"] = json!(true);
+        }
+        Ok(hello)
     }
 
     /// `Health.engine` is read now from the process itself (#163), never a retained telemetry

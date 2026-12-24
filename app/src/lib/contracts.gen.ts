@@ -343,6 +343,8 @@ export interface SessionInfoFeatures {
   gpu_available: boolean;
   /** The desktop adapter's Rust-side save dialog for diagnostics.save (docs/42 ADR-V3-24). */
   diagnostics_save: boolean;
+  /** True only in the desktop the owner started with --copy-trial (docs/47 G7): copy commands are served to this personal session, each behind a native question. Absent means copying personal files is refused. effects.file_write stays false: it names a general write capability, which does not exist. */
+  owner_copy_trial?: boolean;
   /** Optional for older engines: absent means unsupported. Owner-local direct human collection member search; does not enable federated search. */
   collection_search?: boolean;
   /** The engine honours the federated search extension of search.query (docs/46 section 4, F1): sources, terms, extensions, collection_id, under_node_id and the per-hit source, freshness and score. False: search.query serves the v1 fields only and answers any extension field with capability_unavailable. */

@@ -1927,3 +1927,212 @@ fn every_effectful_command_is_a_mutation() {
     }
     assert_eq!(effectful, 4);
 }
+
+/// docs/47 G7: the owner's trial desktop. Invented folders only.
+#[cfg(windows)]
+mod owner_trial {
+    use super::*;
+
+    /// Answers every copy question as told and keeps what was asked.
+    struct Owner {
+        accept: bool,
+        asked: Mutex<Vec<CopyConfirmation>>,
+    }
+    impl NativeDialogs for Owner {
+        fn pick_folder(&self) -> Option<PathBuf> {
+            panic!("a copy command opened the folder picker")
+        }
+        fn confirm_disclosure(&self, _: &DisclosureSummary) -> Result<bool, ErrorBody> {
+            panic!("a copy command opened the disclosure dialog")
+        }
+        fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
+            self.asked.lock().unwrap().push(copy.clone());
+            self.accept
+        }
+    }
+    fn owner(accept: bool) -> (Arc<Owner>, CallContext) {
+        let owner = Arc::new(Owner {
+            accept,
+            asked: Mutex::default(),
+        });
+        (owner.clone(), CallContext::tauri(owner))
+    }
+
+    fn config(tmp: &Path, roots: Vec<PathBuf>) -> Config {
+        Config {
+            state_dir: tmp.join("state"),
+            dataset: DatasetClass::Personal,
+            allow_personal: true,
+            allow_identity_unverified: false,
+            grant_roots: roots,
+        }
+    }
+
+    /// Two granted, scanned folders: `from/holiday` with two files and a subfolder, and `to`.
+    fn session(tmp: &Path) -> Option<(Service, PathBuf, PathBuf, String, String)> {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            eprintln!("skipped: elevated token; copying refuses elevation");
+            return None;
+        }
+        let (from, to) = (tmp.join("from"), tmp.join("to"));
+        std::fs::create_dir_all(from.join("holiday/day one")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join("holiday/a.txt"), b"first").unwrap();
+        std::fs::write(from.join("holiday/day one/b.txt"), b"second!").unwrap();
+        let (from, to) = (from.canonicalize().unwrap(), to.canonicalize().unwrap());
+        let svc = Service::open_owner_trial(config(tmp, vec![from.clone(), to.clone()])).unwrap();
+        let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+        let mut nodes = Vec::new();
+        for root in listed["roots"].as_array().unwrap() {
+            let id = root["root_id"].as_str().unwrap();
+            let job = start(&svc, id, "full");
+            assert_eq!(settle(&svc, &job)["state"], "completed");
+            f3_wait_live(&svc);
+            let slice = lab_slice(&svc, id);
+            nodes.push((
+                child_named(&slice, "holiday"),
+                slice["nodes"][0]["node_id"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let holiday = nodes.iter().find_map(|(h, _)| h.clone()).unwrap();
+        let target = nodes.iter().find(|(h, _)| h.is_none()).unwrap().1.clone();
+        Some((svc, from, to, holiday, target))
+    }
+
+    fn drive(path: &Path) -> PathBuf {
+        PathBuf::from(path.to_str().unwrap().trim_start_matches(r"\\?\"))
+    }
+
+    #[test]
+    fn the_trial_copies_only_after_the_owner_accepts_the_native_question() {
+        let tmp = temp_root();
+        let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (declining, no) = owner(false);
+        let (accepting, yes) = owner(true);
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(
+                request(
+                    "copy.preview",
+                    json!({"sources": [holiday], "destination_node_id": target}),
+                ),
+                &yes,
+            ),
+        );
+        if p["refusals"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x["code"] == "destination_cloud_synced"))
+        {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            return;
+        }
+        assert_eq!(p["state"], "draft", "{p:?}");
+        let consent = json!({"operation_id": p["operation_id"], "digest": p["digest"]});
+
+        // The owner says no: nothing is approved, nothing is written.
+        let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+        assert_eq!(reason(&e), Some("copy_not_confirmed"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent.clone()), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        let suffix = p["digest"].as_str().unwrap();
+        let question = CopyConfirmation {
+            from: vec![drive(&from).join("holiday")],
+            to: drive(&to).join("holiday"),
+            files: 2,
+            folders: p["folders"].as_u64().unwrap(),
+            bytes: 12,
+            same_volume: true,
+            digest_suffix: suffix[suffix.len() - 8..].to_owned(),
+        };
+        assert_eq!(*declining.asked.lock().unwrap(), [question.clone()]);
+
+        // A digest the owner was not shown is refused before any question.
+        let mut other = suffix.to_owned();
+        let last = if other.ends_with('0') { '1' } else { '0' };
+        other.pop();
+        other.push(last);
+        let wrong = json!({"operation_id": p["operation_id"], "digest": other});
+        let e = err(svc.call(request("copy.approve", wrong), &yes));
+        assert_eq!(reason(&e), Some("digest_mismatch"), "{e:?}");
+        assert!(accepting.asked.lock().unwrap().is_empty());
+
+        // One native dialog in two seconds, as for the folder picker.
+        std::thread::sleep(Duration::from_millis(2100));
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        assert_eq!(*accepting.asked.lock().unwrap(), [question]);
+        ok("copy.start", svc.call(request("copy.start", consent), &yes));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let done = loop {
+            let status = request("copy.status", json!({"operation_id": p["operation_id"]}));
+            let (s, _) = ok("copy.status", svc.call(status, &yes));
+            if s["state"] == "committed" {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "{s:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(done["items_verified"], done["items_total"]);
+        for file in ["a.txt", "day one/b.txt"] {
+            assert_eq!(
+                std::fs::read(to.join("holiday").join(file)).unwrap(),
+                std::fs::read(from.join("holiday").join(file)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn the_trial_serves_copying_to_the_owner_on_the_desktop_only() {
+        let tmp = temp_root();
+        let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+        let (_, desktop) = owner(true);
+        let mut client = CallContext::client("mcp:probe");
+        client.adapter = loomward_protocol::Adapter::Tauri;
+        let hello = |svc: &Service, ctx: &CallContext| {
+            let (h, _) = ok(
+                "session.hello",
+                svc.call(request("session.hello", json!({})), ctx),
+            );
+            h["features"].get("owner_copy_trial").cloned()
+        };
+        assert_eq!(hello(&svc, &desktop), Some(json!(true)));
+        assert_eq!(hello(&svc, &CallContext::http()), None);
+        for c in Command::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.as_str().starts_with("copy."))
+        {
+            let e = err(svc.call(request(c.as_str(), example(c)), &CallContext::http()));
+            let want = if c == Command::CopyApprove {
+                "copy_personal_approval_http"
+            } else {
+                "copy_effect_gated"
+            };
+            assert_eq!(reason(&e), Some(want), "{} over HTTP", c.as_str());
+            let e = err(svc.call(request(c.as_str(), example(c)), &client));
+            assert_eq!(e.code, ErrorCode::PermissionDenied, "{} client", c.as_str());
+            let e = err(svc.call(request(c.as_str(), example(c)), &desktop));
+            assert_ne!(reason(&e), Some("copy_effect_gated"), "{}", c.as_str());
+        }
+        drop(svc);
+        // The next ordinary start is closed again, and says so.
+        let svc = Service::open(config(tmp.path(), vec![])).unwrap();
+        assert_eq!(hello(&svc, &desktop), None);
+        let e = err(svc.call(
+            request("copy.preview", example(Command::CopyPreview)),
+            &desktop,
+        ));
+        assert_eq!(reason(&e), Some("copy_effect_gated"));
+        assert!(svc.inner.copies.store.is_none());
+        drop(svc);
+        let mut lab = config(tmp.path(), vec![]);
+        lab.dataset = DatasetClass::Synthetic;
+        lab.state_dir = tmp.path().join("lab-state");
+        assert!(Service::open_owner_trial(lab).is_err());
+    }
+}

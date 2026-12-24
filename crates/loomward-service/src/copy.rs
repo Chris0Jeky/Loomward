@@ -1,6 +1,7 @@
 //! docs/47 lane C5 (LW-040 #46): copy-and-verify served for SYNTHETIC sessions on registered lab roots.
-//! Personal sessions never reach this module: `Service::call` answers them `copy_effect_gated` before
-//! dispatch (AGENTS.md invariant 1; the C8 gate stays closed until the G5 power-cut and G9 restore runs).
+//! Personal sessions reach it only in a desktop the owner started for a trial copy
+//! ([`crate::Service::open_owner_trial`], docs/47 G7), and each copy is approved in a native question.
+//! Every other personal session is answered `copy_effect_gated` before dispatch (AGENTS.md invariant 1).
 //! A synthetic session's grants exist only for registered lab roots (ADR-V3-15), and the session root
 //! gate is re-run here for every source and the destination. MCP has no copy command.
 // The executor is Windows-only; other targets build the module but never serve a copy.
@@ -34,6 +35,8 @@ pub(crate) struct Pending {
     /// own expiry once approved. A lapsed preview cannot be approved; `copy.start` also checks the
     /// approval's expiry after re-observing everything.
     pub(crate) expires_ms: i64,
+    /// What a personal session's native question shows, from the stored manifest and plan.
+    pub(crate) question: CopyConfirmation,
 }
 
 #[cfg(all(test, windows))]
@@ -51,7 +54,7 @@ impl Pending {
 const PREVIEW_TTL_MS: i64 = loomward_operations::manifest::APPROVAL_TTL_MS;
 
 pub(crate) struct Copies {
-    /// The journal in `state.db`; `None` for personal sessions and off Windows.
+    /// The journal in `state.db`; `None` off Windows and for personal sessions without the owner's trial.
     #[cfg(windows)]
     pub(crate) store: Option<Arc<Mutex<loomward_operations::Store>>>,
     pub(crate) pending: Mutex<HashMap<String, Pending>>,
@@ -856,6 +859,19 @@ fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown copy operation")
 }
 
+/// A canonical path as the owner knows it: `C:\\x`, `\\\\server\\share`, without the `\\\\?\\` prefix.
+#[cfg(windows)]
+fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+        (None, Some(rest)) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
+}
+
 #[cfg(windows)]
 fn fence_pending(code: ErrorCode, message: &str) -> ErrorBody {
     let mut error = with_reason(fail(code, message), "copy_fence_pending");
@@ -864,15 +880,15 @@ fn fence_pending(code: ErrorCode, message: &str) -> ErrorBody {
 }
 
 impl Copies {
-    /// Open the journal for a synthetic session and run recovery (docs/47 section 5): C3's reader
-    /// decides, and only its decisions run, through the C2 primitives. Client-only hosts keep
-    /// `recover` false: even synthetic recovery can write the journal or touch staging.
-    pub(crate) fn open(state_dir: &Path, dataset: DatasetClass, recover: bool) -> Copies {
+    /// Open the journal where copying is `served` (a synthetic session, or the owner's trial) and run
+    /// recovery (docs/47 section 5): C3's reader decides, and only its decisions run, through the C2
+    /// primitives. Client-only hosts pass false: even recovery can write the journal or touch staging.
+    pub(crate) fn open(state_dir: &Path, served: bool) -> Copies {
         let removal = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
         let shutdown_wait_ms = AtomicU64::new(30_000);
         #[cfg(windows)]
         {
-            let store = (dataset == DatasetClass::Synthetic && recover)
+            let store = served
                 .then(|| {
                     loomward_operations::Store::open(
                         &loomward_catalog::sqlite_dir(state_dir).join("state.db"),
@@ -908,7 +924,7 @@ impl Copies {
         }
         #[cfg(not(windows))]
         {
-            let _ = (state_dir, dataset, recover);
+            let _ = (state_dir, served);
             Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),
@@ -1145,6 +1161,7 @@ impl Inner {
         (
             loomward_operations::Preview,
             loomward_windows::effects::exec::Plan,
+            Vec<PathBuf>,
         ),
         ErrorBody,
     > {
@@ -1230,7 +1247,11 @@ impl Inner {
         }
         plan.operation_id.clear();
         plan.grants = vec![first.root.grant, dest.root.grant];
-        Ok((preview, plan))
+        let from = selected
+            .iter()
+            .map(|s| plain_path(&first.root_path.join(s)))
+            .collect();
+        Ok((preview, plan, from))
     }
 
     /// docs/47 section 5: called once a grant's revocation is durable. Every copy using the grant is
@@ -1371,7 +1392,7 @@ impl Inner {
         {
             let sources: Vec<String> = request.sources.iter().map(|s| s.to_string()).collect();
             let destination = request.destination_node_id.to_string();
-            let (preview, plan) = self.copy_prepare(&sources, &destination)?;
+            let (preview, plan, from) = self.copy_prepare(&sources, &destination)?;
             self.copies.reap();
             self.copies.evict_expired(now_ns() / 1_000_000);
             let mut id = [0u8; 9];
@@ -1418,9 +1439,20 @@ impl Inner {
                 "refusal_count": preview.refusals.len(),
             });
             let now_ms = now_ns() / 1_000_000;
+            let digest = digest_text(preview.manifest.digest());
+            let question = CopyConfirmation {
+                from,
+                to: plain_path(&plan.destination).join(&preview.manifest.destination.folder_name),
+                files: preview.files,
+                folders: preview.folders,
+                bytes: preview.bytes,
+                same_volume: preview.same_volume,
+                digest_suffix: digest[digest.len() - 8..].to_string(),
+            };
             self.copies.pending.lock().unwrap().insert(
                 operation_id,
                 Pending {
+                    question,
                     sources,
                     destination,
                     grants: plan.grants,
@@ -1442,11 +1474,19 @@ impl Inner {
         }
     }
 
-    /// Synthetic sessions only (personal approvals over HTTP are refused before dispatch, G6).
-    pub(crate) fn copy_approve(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
+    /// A synthetic session approves over its transport. A personal one asks the owner in a native
+    /// question first (personal approvals over HTTP are refused before dispatch, G6).
+    pub(crate) fn copy_approve(
+        &self,
+        req: &RequestEnvelope,
+        ctx: &CallContext,
+    ) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         self.copies_store()?;
         let shown = parse_digest(request.digest.as_str())?;
+        if self.dataset != DatasetClass::Synthetic {
+            self.ask_owner(&request, shown, ctx)?;
+        }
         // Serialize grant liveness and approval storage with revocation, in start's lock order.
         let _approving = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         let mut pending = self.copies.pending.lock().unwrap();
@@ -1500,6 +1540,46 @@ impl Inner {
         })
     }
 
+    /// The owner's question for one personal copy, from the stored manifest. No lock is held while it
+    /// waits: everything it does not freeze (expiry, digest, grants) is checked again after the answer.
+    fn ask_owner(
+        &self,
+        request: &CopyConsentRequest,
+        shown: [u8; 32],
+        ctx: &CallContext,
+    ) -> Result<(), ErrorBody> {
+        let refused = |message: &str, reason: &str| {
+            Err(with_reason(
+                fail(ErrorCode::PermissionDenied, message),
+                reason,
+            ))
+        };
+        let question = {
+            let pending = self.copies.pending.lock().unwrap();
+            let p = pending
+                .get(request.operation_id.as_str())
+                .ok_or_else(unknown)?;
+            if p.preview.manifest.digest() != shown || !p.preview.refusals.is_empty() {
+                return refused("the copy cannot be approved", "digest_mismatch");
+            }
+            p.question.clone()
+        };
+        let dialogs = ctx.dialogs.as_ref().ok_or_else(|| {
+            fail(
+                ErrorCode::CapabilityUnavailable,
+                "no native dialogs on this adapter",
+            )
+        })?;
+        let _dialog = self.dialog_turn()?;
+        if !dialogs.confirm_copy(&question) {
+            return refused(
+                "you did not confirm this copy; nothing was written",
+                "copy_not_confirmed",
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn copy_start(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         let store = self.copies_store()?.clone();
@@ -1543,7 +1623,7 @@ impl Inner {
                     "digest_mismatch",
                 ));
             }
-            let (fresh, mut plan) = self.copy_prepare(&sources, &destination)?;
+            let (fresh, mut plan, _) = self.copy_prepare(&sources, &destination)?;
             #[cfg(test)]
             self.copies.at("prepared");
             // Review of #544: the grant check above ran before the tree walk, and a revocation
