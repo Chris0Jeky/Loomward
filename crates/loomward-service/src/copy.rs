@@ -864,6 +864,16 @@ fn not_open() -> ErrorBody {
     )
 }
 
+fn asked_again() -> ErrorBody {
+    with_reason(
+        fail(
+            ErrorCode::PermissionDenied,
+            "approval was asked for again; only the latest answer counts",
+        ),
+        "copy_asked_again",
+    )
+}
+
 fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown copy operation")
 }
@@ -1550,7 +1560,9 @@ impl Inner {
             p.asked
         };
         if self.dataset != DatasetClass::Synthetic {
-            self.ask_owner(&request, shown, ctx)?;
+            #[cfg(all(test, windows))]
+            self.copies.at("asking");
+            self.ask_owner(&request, shown, ctx, turn)?;
         }
         // Serialize grant liveness and approval storage with revocation, in start's lock order.
         let _approving = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
@@ -1559,13 +1571,7 @@ impl Inner {
             .get_mut(request.operation_id.as_str())
             .ok_or_else(unknown)?;
         if p.asked != turn {
-            return Err(with_reason(
-                fail(
-                    ErrorCode::PermissionDenied,
-                    "approval was asked for again; only the latest answer counts",
-                ),
-                "copy_asked_again",
-            ));
+            return Err(asked_again());
         }
         let now_ms = now_ns() / 1_000_000;
         if now_ms >= p.expires_ms {
@@ -1633,6 +1639,7 @@ impl Inner {
         request: &CopyConsentRequest,
         shown: [u8; 32],
         ctx: &CallContext,
+        turn: u64,
     ) -> Result<(), ErrorBody> {
         let refused = |message: &str, reason: &str| {
             Err(with_reason(
@@ -1663,6 +1670,18 @@ impl Inner {
             )
         })?;
         let _dialog = self.dialog_turn()?;
+        // One question at a time, and only the latest request's: an older one shown last could be answered
+        // with a no that takes nothing back.
+        let latest = self
+            .copies
+            .pending
+            .lock()
+            .unwrap()
+            .get(request.operation_id.as_str())
+            .map(|p| p.asked);
+        if latest != Some(turn) {
+            return Err(asked_again());
+        }
         if !dialogs.confirm_copy(&question) {
             return refused(
                 "you did not confirm this copy; nothing was written",

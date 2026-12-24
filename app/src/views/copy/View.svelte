@@ -84,7 +84,7 @@
   <section class="panel" aria-label="Copy capability">
     <h2>Trial copy of your own files</h2>
     <p>You started Loomward for a trial copy. Each copy waits for your answer in a Windows question that names what you chose, the new folder and the check code. Loomward writes that one new folder and changes nothing else. Start with a small folder you also have elsewhere.</p>
-    <p>Until the copy is checked it sits in a temporary folder beside the new one, with a name that starts with <code>~lw-staging-</code>. If Loomward or the PC stops during a copy, look there in Explorer: a folder with that name, made when you copied, is unfinished. A new folder for which you never saw <strong>committed</strong> here is not confirmed: do not rely on it. Look inside before you delete either one, and delete it only if it holds nothing but copies of what you chose.</p>
+    <p>Until the copy is checked it sits in a temporary folder beside the new one, with a name that starts with <code>~lw-staging-</code>. If Loomward or the PC stops during a copy, look there in Explorer: a folder with that name, made when you copied, is unfinished. A new folder for which you never saw <strong>committed</strong> here is not confirmed: do not rely on it. Look inside, with hidden items shown, before you delete either one, and delete it only if it holds nothing but copies of what you chose.</p>
   </section>
 {:else if !session.info?.capabilities.effects.file_write}
   <section class="panel" aria-label="Copy capability">
@@ -169,10 +169,10 @@
       {:else if copy.status.state === 'cancelled'}<p>The source was not changed. No space was freed on the source.</p>
       {:else if ['blocked', 'needs_attention'].includes(copy.status.state)}<p>Not completed and verified. Sources stay untouched; staged or published entries may remain. A stopped copy does not continue: abandon it, then build a new preview.</p>{/if}
       {#if copy.status.staging_folder}
-        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />. Loomward does not delete it. Look inside in Explorer first: another program may have changed it or taken its name. Delete it only if it holds nothing but copies.</p>
+        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />. Loomward does not delete it. Look inside in Explorer first, with hidden items shown: another program may have changed it or taken its name. Delete it only if it holds nothing but copies.</p>
       {/if}
       {#if copy.status.leftover_staging_folders?.length}
-        <p class="unknown">Loomward intended to create these staging folders but never recorded them, so what has such a name now may be an empty leftover or belong to another program. Loomward does not adopt or remove them. Look inside in Explorer under the destination parent, and delete only what is empty or holds nothing but copies.</p>
+        <p class="unknown">Loomward intended to create these staging folders but never recorded them, so what has such a name now may be an empty leftover or belong to another program. Loomward does not adopt or remove them. Look inside in Explorer under the destination parent, with hidden items shown, and delete only what is empty or holds nothing but copies.</p>
         <ul class="folders" aria-label="Leftover staging folder names">{#each (copy.status.leftover_staging_folders ?? []) as name, i (i)}<li><VisibleName name={name} /></li>{/each}</ul>
       {/if}
       <p class="muted">Byte progress and transfer rate: unknown — the status contract reports verified item counts only.</p>

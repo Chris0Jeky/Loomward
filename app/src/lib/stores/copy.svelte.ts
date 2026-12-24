@@ -209,7 +209,7 @@ export class CopyFlow {
       this.invalidate(); this.notice = 'This copy was never started; nothing was written. Build a new preview.';
     } else if (!this.error && this.status?.state === 'needs_attention') {
       this.kept = true;
-      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Look inside in Explorer: delete it only if it holds nothing but copies. You can prepare another copy here.';
+      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Look inside in Explorer, with hidden items shown: delete it only if it holds nothing but copies. You can prepare another copy here.';
     }
   }
   private async stop(client: Client, command: 'copy.cancel' | 'copy.abandon'): Promise<void> {

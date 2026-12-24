@@ -2352,6 +2352,43 @@ mod owner_trial {
         });
     }
 
+    /// Two requests for one copy: the older one, held up before its question, must not ask any more once
+    /// the newer one has its answer.
+    #[test]
+    fn only_the_latest_request_may_ask() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((dialogs, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        let (reached, wait) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point| {
+            if point == "asking" && first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                reached.send(()).unwrap();
+                let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+        }));
+        std::thread::scope(|scope| {
+            let older = scope.spawn(|| svc.call(request("copy.approve", consent.clone()), &no));
+            wait.recv_timeout(Duration::from_secs(60)).unwrap();
+            ok(
+                "copy.approve",
+                svc.call(request("copy.approve", consent.clone()), &yes),
+            );
+            std::thread::sleep(Duration::from_millis(2100));
+            release.send(()).unwrap();
+            let e = err(older.join().unwrap());
+            assert_eq!(reason(&e), Some("copy_asked_again"), "{e:?}");
+            assert!(dialogs.asked.lock().unwrap().is_empty());
+        });
+    }
+
     /// The caller of a start that is still queued at its deadline hears "outcome unknown" and reads
     /// `approved`. That start must never run afterwards.
     #[test]
