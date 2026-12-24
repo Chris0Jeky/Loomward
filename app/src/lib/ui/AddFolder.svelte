@@ -6,7 +6,7 @@
   import { session } from '../stores/session.svelte';
 
   /** `roots`: what is on screen, or null before the first read. `reload` reads them again after the dialog closed. */
-  let { roots, reload }: { roots: Root[] | null; reload: () => Promise<void> } = $props();
+  let { roots, reload, label = 'Add a folder…' }: { roots: Root[] | null; reload: () => Promise<void>; label?: string } = $props();
   let button = $state<HTMLButtonElement>();
 
   untrack(() => picker.resume());
@@ -51,7 +51,7 @@
 
 {#if canPick}
   <div class="add">
-    <button class="btn primary" type="button" bind:this={button} aria-disabled={picker.phase === 'waiting' || !roots ? 'true' : undefined} onclick={() => void add()}>Add a folder…</button>
+    <button class="btn primary" type="button" bind:this={button} aria-disabled={picker.phase === 'waiting' || !roots ? 'true' : undefined} onclick={() => void add()}>{label}</button>
     <p class="live" class:has={!!picker.text} role="status">{picker.text}{reading && ` ${reading}`}</p>
   </div>
 {:else if note}<p class="note">{note}</p>{/if}

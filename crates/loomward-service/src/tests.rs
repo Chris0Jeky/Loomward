@@ -48,6 +48,8 @@ pub(crate) struct Hooks {
     pub runs: Mutex<HashMap<Command, usize>>,
     pub order: Mutex<Vec<Command>>,
     pub fail_spawn: std::sync::atomic::AtomicBool,
+    /// The most files `gone.web_notes` looks at.
+    pub web_notes_most: Mutex<Option<usize>>,
     pub fail_job_list: std::sync::atomic::AtomicBool,
     pub before_generation_read: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// #912: one-shot, runs after a scan or inspection passed the root gate, before the engine
@@ -136,6 +138,7 @@ impl SpaceFake {
                     free_bytes: free.to_string(),
                     read_only: Some(false),
                     cluster_bytes: None,
+                    drive: None,
                 },
                 crate::now_ns(),
             )),
@@ -1333,6 +1336,29 @@ fn volumes_list_observes_space_for_an_active_personal_grant() {
     let capacity: u64 = rows[0]["capacity_bytes"].as_str().unwrap().parse().unwrap();
     let free: u64 = rows[0]["free_bytes"].as_str().unwrap().parse().unwrap();
     assert!(capacity > 0 && free <= capacity, "{}", rows[0]);
+    let path = tmp.path().to_str().unwrap();
+    let drive = path.trim_start_matches(r"\\?\")[..3].to_ascii_uppercase();
+    assert_eq!(rows[0]["mount_points"], json!([drive]));
+    // Tiers and placement read the same figures: with a tier, the drive can be a source.
+    let volume = rows[0]["volume_id"].as_str().unwrap();
+    let model = || ok("tiers.model", call(&svc, "tiers.model", json!({}))).0["volumes"][0].clone();
+    let seen = model();
+    assert_eq!(seen["capacity_bytes"], rows[0]["capacity_bytes"]);
+    assert!(seen["free_bytes"].is_string(), "{seen}");
+    assert_eq!(seen["source_eligible"], false, "no tier yet");
+    ok(
+        "volumes.declare_tier",
+        call(
+            &svc,
+            "volumes.declare_tier",
+            json!({"volume_id": volume, "tier": 1}),
+        ),
+    );
+    assert_eq!(model()["source_eligible"], true);
+    ok(
+        "placement.simulate",
+        call(&svc, "placement.simulate", placement_request(volume, false)),
+    );
 }
 
 /// #519: revoking the grant ends the observation; the volume reports unknown, never zero.
@@ -1356,6 +1382,9 @@ fn volumes_list_space_is_unknown_once_the_personal_grant_is_revoked() {
     let (volumes, _) = ok("volumes.list", call(&svc, "volumes.list", json!({})));
     assert!(volumes["volumes"][0]["capacity_bytes"].is_null());
     assert!(volumes["volumes"][0]["free_bytes"].is_null());
+    let (model, _) = ok("tiers.model", call(&svc, "tiers.model", json!({})));
+    assert!(model["volumes"][0]["capacity_bytes"].is_null());
+    assert!(model["volumes"][0]["free_bytes"].is_null());
 }
 
 /// #519: a granted root that can no longer be observed stays unknown and the list still answers.
@@ -4998,6 +5027,75 @@ fn child_named(slice: &Payload, name: &str) -> Option<String> {
         .iter()
         .find(|n| n["parent"] == json!(0) && n["name"] == name)
         .map(|n| n["node_id"].as_str().unwrap().to_owned())
+}
+
+/// The first scan of a folder answers `tree.slice` while it runs: growing sums that never claim to be
+/// all of it. The next scan has an earlier answer, so its half-made count is not offered.
+#[cfg(windows)]
+#[test]
+fn a_first_scan_answers_tree_slice_while_it_runs() {
+    let Some(lab) = lab() else { return };
+    let svc = &lab.svc;
+    svc.inner.freshness.pause_pump();
+    // Enough folders that the scan outlasts a few looks at it.
+    for i in 0..60 {
+        for j in 0..40 {
+            let dir = lab.path.join(format!("p{i:02}")).join(format!("q{j:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("x.bin"), [0u8; 9]).unwrap();
+        }
+    }
+    let all = walk(&lab.path);
+    let ask = |while_reading: bool| {
+        call(
+            svc,
+            "tree.slice",
+            json!({"anchor": {"kind": "root", "root_id": lab.root}, "depth": 2, "max_nodes": 256, "min_share": 0.0, "basis": "logical", "include_files": true, "while_reading": while_reading}),
+        )
+    };
+    let job = start(svc, &lab.root, "full");
+    let mut during = Vec::new();
+    loop {
+        let (j, _) = ok("jobs.get", call(svc, "jobs.get", json!({"job_id": job})));
+        if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
+            break;
+        }
+        // A caller that did not say it can show a growing count gets none.
+        if let ResponseEnvelope::Ok(o) = ask(false) {
+            assert_eq!(o.result["live"], json!(false));
+        }
+        if let ResponseEnvelope::Ok(o) = ask(true) {
+            if o.result["live"] == json!(true) && o.result["nodes"][0]["files"].as_u64() > Some(0) {
+                during.push(o.result);
+            }
+        }
+    }
+    assert_eq!(settle(svc, &job)["state"], "completed");
+    let last = during.last().expect("no answer while the scan ran");
+    assert_eq!(last["aggregate_state"], "provisional_live");
+    assert_eq!(last["complete"], json!(false));
+    assert!(child_named(last, "p00").is_some(), "{last:?}");
+    for slice in &during {
+        let seen = slice["nodes"][0]["files"].as_u64().unwrap();
+        assert!(seen <= all.0, "{seen} of {}", all.0);
+    }
+    let done = ok("tree.slice", ask(true)).0;
+    assert_eq!(done["aggregate_state"], "consistent");
+    assert_eq!(slice_totals(&done), all);
+    let job = start(svc, &lab.root, "refresh");
+    loop {
+        let (j, _) = ok("jobs.get", call(svc, "jobs.get", json!({"job_id": job})));
+        if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
+            break;
+        }
+        assert!(svc
+            .inner
+            .first_scans(&Anchor::Atlas {})
+            .unwrap()
+            .1
+            .is_empty());
+    }
+    assert_eq!(settle(svc, &job)["state"], "completed");
 }
 
 #[cfg(windows)]

@@ -124,7 +124,7 @@ def live_reclaim(browser, exe, dist, check, live_call):
             page = context.new_page()
             page.set_default_timeout(15000)
             page.goto(url)
-            expect(page.get_by_role('status', name='Session status')).to_contain_text('Dataset synthetic')
+            expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: invented')
             page.evaluate("location.hash = '#/health'")
             expect(page.get_by_role('heading', name='Grants & health', level=1)).to_be_visible()
             expect(page.locator('ul.scans li')).to_have_count(1)

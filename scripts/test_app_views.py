@@ -123,6 +123,11 @@ class FakeEngine:
         self.scan_calls: list[dict] = []  # scan.start payloads
         self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
+        self.found: dict[str, int] | None = None  # set: tree.slice answers these folders and sizes, live while a scan runs
+        self.slow: dict[str, float] = {}  # command -> seconds before each answer
+        self.held: threading.Event | None = None  # while set, sums of a running reading are answered only once it is
+        self.drives: list[dict[str, Any]] | None = None  # answers volumes.list when set
+        self.too_slow: dict[str, int] = {}  # command -> how many of its next answers miss the deadline
 
     @property
     def base(self) -> str:
@@ -152,6 +157,13 @@ class FakeEngine:
     def result(self, req: dict):
         cmd, p = req['command'], req.get('payload') or {}
         self.served[cmd] = self.served.get(cmd, 0) + 1
+        time.sleep(self.slow.get(cmd, 0))
+        if self.held and p.get('while_reading'):
+            self.served['held'] = self.served.get('held', 0) + 1
+            self.held.wait(10)
+        if self.too_slow.get(cmd) and not p.get('while_reading'):
+            self.too_slow[cmd] -= 1
+            return ('deadline_exceeded', 'fake engine: too busy to answer in time')
         row = lambda name, i: {'node_id': f'nd_{name}', 'kind': 'file', 'name': name, 'extension': 'txt', 'ext_family': 'document', 'logical_bytes': str(1000 + i), 'allocated_bytes': '4096', 'files': None, 'dirs': None, 'modified_at': '2026-01-01T00:00:00Z', 'attributes': [], 'flags': [], 'coverage': 'complete', 'location_hint': None}
         if cmd == 'session.hello':
             effects = {k: False for k in 'file_move file_delete file_rename file_write content_read process_kill process_suspend process_priority memory_trim uninstall elevation'.split()}
@@ -194,6 +206,8 @@ class FakeEngine:
             if isinstance(answer, dict) and answer.get('delay'):
                 time.sleep(answer.pop('delay'))
             return answer
+        if cmd == 'volumes.list' and self.drives is not None:
+            return {'volumes': self.drives}
         if cmd == 'roots.list':
             return {'roots': self.roots}
         if cmd == 'grants.list':
@@ -265,6 +279,16 @@ class FakeEngine:
                     for row in result['rows']:
                         row['observed_at'] = self.process_observed_at
                 return result
+        if cmd == 'tree.slice' and self.found is not None:
+            live = any(j['state'] == 'running' for j in self.jobs)
+            if live and not p.get('while_reading'):
+                return ('partial_coverage', 'fake engine: the sums still grow')
+            rows = [('Picked Folder', None, sum(self.found.values()))] + [(n, 0, b) for n, b in self.found.items()]
+            return {'anchor_node_id': 'nd_0', 'basis': 'allocated', 'root_generations': [], 'complete': not live, 'live': live, 'aggregate_state': 'provisional_live' if live else 'consistent',
+                    'ordering': 'approximate_live' if live else 'exact', 'truncated': False,
+                    'nodes': [{'node_id': f'nd_{i}', 'parent': at, 'kind': 'root' if at is None else 'dir', 'name': n, 'depth': 0 if at is None else 1, 'size_bytes': str(b), 'size_unknown_files': 0, 'logical_bytes': str(b),
+                               'allocated_bytes': str(b), 'files': b // 1000, 'dirs': len(self.found) if at is None else 0, 'child_count': None, 'folded_count': None, 'coverage': 'partial' if live else 'complete', 'live': live,
+                               'ext_family': None, 'modified_at': None} for i, (n, at, b) in enumerate(rows)]}
         if cmd == 'tree.slice':
             delay, root = self.slice_queue.pop(0) if self.slice_queue else (0.0, 'Fake Root')
             time.sleep(delay)
@@ -726,7 +750,7 @@ def open_fresh_explorer(page: Page, engine: FakeEngine) -> None:
 
 def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     expect(rows(page)).to_have_count(50)
 
     # a slow answer for an old search never overwrites a newer one
@@ -847,7 +871,7 @@ def check_explorer_fallback(page: Page, engine: FakeEngine) -> None:
     notice = page.locator('#explorer-notice')
     engine.nested = True
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     for n in (1, 2, 3):
         page.locator('main table.tbl').get_by_role('button', name=f'dir-{n}', exact=True).click()
         expect(crumbs).to_contain_text(f'dir-{n}')
@@ -987,7 +1011,7 @@ def check_explorer_starts(page: Page, engine: FakeEngine) -> None:
     # the first tree.slice is slow and a tree.invalidated starts a second, fast one: the old answer must not win
     engine.slice_queue = [(1.5, 'Old Root'), (0.0, 'Fake Root')]
     open_fresh_explorer(page, engine)
-    expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     page.wait_for_timeout(300)
     engine.invalidate()
     expect(page.locator('main nav[aria-label="Location"]')).to_contain_text('Fake Root')
@@ -1437,7 +1461,7 @@ def check_backups_update(page: Page, engine: FakeEngine, *, baseline: bool = Fal
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.evaluate("location.hash = '#/backups'")
         expect(page.get_by_role('heading', name=label, exact=True)).to_be_visible()
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
 
     def unchanged(message: str) -> None:
         ok(engine.backups == original, message)
@@ -1509,7 +1533,7 @@ def check_backups_update(page: Page, engine: FakeEngine, *, baseline: bool = Fal
             route_call(page, fail_import)
             try:
                 choose.click()
-                expect(page.get_by_role('status', name='Session status')).to_contain_text('unavailable', ignore_case=True)
+                expect(page.get_by_role('status', name='Session status')).to_contain_text('No answer')
                 ok(engine.backups == original, 'pre-dispatch transport error keeps stored evidence')
             finally:
                 unroute_call(page, fail_import)
@@ -1727,8 +1751,8 @@ def check_resource_trends(browser) -> None:
         expect(panel.locator('.samples')).to_contain_text('3.00 MiB')
         page.get_by_role('button', name='Pause updates').click()
         expect(panel.get_by_text('Paused; retained observation window.', exact=False)).to_be_visible()
-        for theme in ('Observatory', 'Woven atlas'):
-            page.get_by_role('group', name='Theme').get_by_role('button', name=theme).click()
+        for theme in ('Cool', 'Warm'):
+            page.get_by_role('group', name='Colours').get_by_role('button', name=theme).click()
             expect(panel.locator('svg path')).to_have_count(1)
         page.set_viewport_size({'width': 320, 'height': 844})
         ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'resource trends: fits 320 px')
@@ -1885,8 +1909,8 @@ def check_process_strip(browser, base: str, shots: Path | None) -> None:
     expect(page.get_by_label('Process lens')).to_be_enabled()
 
     if shots:
-        for theme, label in (('woven-atlas', 'Woven atlas'), ('observatory', 'Observatory')):
-            page.get_by_role('group', name='Theme').get_by_role('button', name=label).click()
+        for theme, label in (('woven-atlas', 'Warm'), ('observatory', 'Cool')):
+            page.get_by_role('group', name='Colours').get_by_role('button', name=label).click()
             strip.screenshot(path=str(shots / f'process-strip-{theme}.png'))
         page.set_viewport_size({'width': 320, 'height': 844})
         strip.screenshot(path=str(shots / 'process-strip-320.png'))
@@ -2284,7 +2308,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
         page.goto(f'{engine.base}/#token={TOKEN}')
         page.reload()
         page.evaluate("location.hash = '#/health'")
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         expect(page.get_by_role('heading', name='Grants & health', level=1)).to_be_visible()
 
         reads = page.locator('.caps li').filter(has_text='Content read: duplicates only, on request')
@@ -2385,15 +2409,168 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.grant_mode, engine.grant_delay = 'granted', 0.3
     fresh()
     page.evaluate("location.hash = '#/today'")
-    expect(page.get_by_role('heading', name='Choose a folder to begin')).to_be_visible()
-    expect(page.locator('main')).to_contain_text('Loomward reads nothing until you choose a folder')
-    first = page.locator('main .say .add p.live')
-    box = add.bounding_box()
+    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.locator('main')).to_contain_text('It only reads.')
+    choose = page.get_by_role('button', name='Choose a folder…', exact=True)
+    box = choose.bounding_box()
     ok(box is not None and box['y'] + box['height'] <= 900, f'the button is on the first screen, without scrolling: {box}')
-    add.click()
-    expect(first).to_contain_text('Added E:\\Picked Folder. Reading its names, sizes and dates now.', timeout=5000)
-    ok(len(engine.scan_calls) == 1, 'reading starts once from Today')
-    expect(add).to_be_focused()
+    choose.click()
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible(timeout=5000)
+    expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
+    wait_until(page, lambda: len(engine.scan_calls) > 0)
+    ok(len(engine.scan_calls) == 1, 'the first folder leads to what it is for, and reading starts once')
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_focused()
+
+    # while it reads, the folders show with what was counted so far; nothing can be ticked and no plan is offered yet
+    engine.jobs[-1].update(state='running', rev=2)
+    said = lambda: engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'job.state', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'job': engine.jobs[-1]}})
+
+    def told() -> None:  # the folders changed; an event under a number already used is dropped by the page
+        engine.seq += 1
+        engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+
+    engine.seq += 1
+    said()
+    engine.found = {'Small': 5000, 'Large': 90000}
+    early = page.get_by_role('region', name='Found so far, the largest first')
+    expect(early).to_contain_text('Still reading: 95 files so far.', timeout=8000)
+    expect(page.locator('main p[role=status]', has_text='The largest folders found so far are listed now.')).to_have_count(1)
+    expect(early.locator('.rows > li .name')).to_have_text(['Large', 'Small'])  # the largest folder found so far stands first
+    engine.found = {'Small': 200000, 'Large': 90000}
+    expect(early).to_contain_text('290 files so far', timeout=8000)
+    ok(page.locator('main .rows input, main .plan').count() == 0, 'nothing to tick and no plan before everything is read')
+    expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
+    expect(page.locator('main .early [role=status]')).to_have_count(0)  # growing numbers are not read out again and again
+    asked = engine.served.get('volumes.list', 0)
+    for _ in range(10):
+        engine.invalidate()
+        page.wait_for_timeout(100)
+    ok(engine.served.get('volumes.list', 0) - asked <= 2, f"a scan's events do not read the drives again each time: {engine.served.get('volumes.list', 0) - asked}")
+    engine.jobs[-1].update(state='completed', rev=3, coverage='complete', finished_at='2026-10-01T00:01:00Z')
+    engine.roots[0].update(scan={**engine.roots[0]['scan'], 'state': 'complete', 'coverage': 'complete', 'finished_at': '2026-10-01T00:01:00Z'},
+                           totals={'files': 290, 'dirs': 2, 'logical_bytes': '290000', 'allocated_bytes': '290000', 'skipped': 0, 'failed': 0, 'multi_link_entries': 0})
+    engine.too_slow = {'tree.slice': 1000}  # the engine is busy just as the reading ends, for longer than the events that ask
+    engine.seq += 1
+    said()
+    page.wait_for_timeout(2000)
+    expect(early).to_be_visible()
+    ok(engine.too_slow['tree.slice'] < 1000, 'the plan was asked for and was too slow to make')
+    engine.too_slow = {}  # no event follows: only the page asking again brings the plan
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=12000)
+    expect(early).to_have_count(0)
+    held = page.locator('main [role=alert]').all_inner_texts()
+    engine.too_slow = {'roots.list': 1000}
+    told()
+    wait_until(page, lambda: engine.too_slow['roots.list'] < 1000)
+    page.wait_for_timeout(800)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    ok(page.locator('main [role=alert]').all_inner_texts() == held, 'a slow answer takes nothing away and shows no error')
+    engine.too_slow = {}
+    # the folder changed and is read again: its sums are refused meanwhile, and the plan stays
+    again = engine.roots[0]['totals']
+    alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
+    engine.roots[0].update(totals=None, scan={**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'})
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_again', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.seq += 1
+    said()
+    told()
+    expect(page.locator('main')).to_contain_text('It is being read again now.')
+    page.wait_for_timeout(600)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    ok(page.locator('main [role=alert]').all_inner_texts() == alerts, 'a second reading shows no error and takes nothing away')
+    engine.found = {'Small': 200000, 'Large': 90000, 'New': 900000}
+    engine.roots[0].update(totals=again)
+    engine.jobs[-1].update(state='completed', rev=2, coverage='complete', finished_at='2026-10-01T00:03:00Z')
+    engine.seq += 1
+    said()
+    expect(page.locator('main .rows > li').first).to_contain_text('New', timeout=9000)
+    # a second folder on the same drive is read for the first time: the list stays, and says what is coming
+    engine.roots.append({**engine.roots[0], 'root_id': 'rt_second', 'display_path': {**engine.roots[0]['display_path'], 'text': 'E:\\Second Folder'}, 'totals': None,
+                         'scan': {**engine.roots[0]['scan'], 'state': 'scanning', 'generation': None, 'finished_at': None}})
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_second', 'root_id': 'rt_second', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.seq += 1
+    said()
+    told()
+    expect(page.locator('main')).to_contain_text('A folder you added is being read now.')
+    page.wait_for_timeout(600)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    expect(page.locator('main')).not_to_contain_text('Not in this list')
+    engine.jobs[-1].update(state='cancelled', rev=2, coverage='cancelled', finished_at='2026-10-01T00:04:00Z')
+    engine.seq += 1
+    said()
+    engine.roots.pop()
+    told()
+
+    # one folder is read, the other is being read again, and the kinds of file come later than the page looks again
+    engine.roots.append({**engine.roots[0], 'root_id': 'rt_again', 'display_path': {**engine.roots[0]['display_path'], 'text': 'E:\\Read Again'}, 'totals': None,
+                         'scan': {**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'}})
+    engine.slow = {'stats.breakdown': 5.0}
+    page.evaluate("location.hash = '#/today'")
+    page.reload()
+    page.evaluate("location.hash = '#/room'")
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=11000)
+    engine.slow = {}
+    engine.roots.pop()
+
+    # a first reading is cancelled while its sums so far are on their way: they are not shown afterwards
+    kept = engine.roots[0]
+    engine.roots[0] = {**kept, 'totals': None, 'scan': {**kept['scan'], 'state': 'scanning', 'generation': None, 'finished_at': None}}
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_late', 'root_id': kept['root_id'], 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.held = threading.Event()
+    page.reload()
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible()
+    page.wait_for_timeout(500)
+    engine.seq += 1
+    said()
+    wait_until(page, lambda: engine.served.get('held', 0) > 0)
+    engine.jobs[-1].update(state='cancelled', rev=2, coverage='cancelled', finished_at='2026-10-01T00:05:00Z')
+    engine.seq += 1
+    said()
+    expect(page.locator('main h2.say')).not_to_have_text('Reading your folder.')
+    page.wait_for_timeout(500)
+    page.evaluate("() => { window.seen = 0; new MutationObserver(() => { if (document.querySelector('main .early')) window.seen++; }).observe(document.body, { childList: true, subtree: true }); }")
+    engine.held.set()
+    page.wait_for_timeout(1000)
+    ok(page.evaluate('window.seen') == 0, 'sums that arrive after a reading was cancelled are never shown')
+    engine.held = None
+    engine.roots[0] = kept
+    engine.found = None
+
+    # the drives were read before the folder's drive was measured: the page reads them again before it shows a list to tick
+    lab = json.loads((ROOT / 'contracts/v3/examples/commands/volumes.list.result.json').read_text(encoding='utf-8'))['volumes'][0]
+    engine.roots[0]['volume_id'], engine.drives, engine.found = lab['volume_id'], [], {'Small': 200000, 'Large': 90000}
+    page.evaluate("location.hash = '#/health'")
+    page.reload()
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
+    page.wait_for_timeout(500)
+    page.evaluate("() => { window.said = []; new MutationObserver(() => { const h = document.querySelector('main h2.say'); if (h) window.said.push(h.textContent); }).observe(document.body, { childList: true, subtree: true, characterData: true }); }")
+    engine.drives = [lab]
+    page.evaluate("location.hash = '#/room'")
+    expect(page.locator('main h2.say')).to_contain_text('% full', timeout=2500)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    said_so = page.evaluate('window.said')
+    ok(said_so and not any('not known' in s or 'No drive' in s for s in said_so), f'a drive that is measured is never called unknown on the way: {said_so}')
+    # a drive that cannot be measured at all: the plan still comes, and the page does not keep asking
+    engine.drives = [{**lab, 'capacity_bytes': None, 'free_bytes': None}]
+    page.evaluate("location.hash = '#/health'")
+    page.reload()
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
+    page.evaluate("location.hash = '#/room'")
+    page.wait_for_timeout(1500)
+    asked = engine.served.get('volumes.list', 0)
+    page.wait_for_timeout(1500)
+    ok(engine.served.get('volumes.list', 0) - asked <= 1, f"a drive that cannot be measured is not asked for again and again: {engine.served.get('volumes.list', 0) - asked}")
+    expect(page.locator('main h2.say')).to_contain_text('is not known')
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    engine.drives = engine.found = None
+    engine.roots[0]['volume_id'] = None
+
+    # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
+    engine.roots[0]['grant_state'] = 'identity_changed'
+    page.evaluate("location.hash = '#/today'")
+    page.reload()
+    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.locator('main')).to_contain_text('now looks like a different folder')
 
     # no picker: the button is gone and the page says where folders are added
     engine.grant_picker = False

@@ -44,7 +44,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 HEARTBEAT_S = 15
 PROFILES = ROOT / '.loomward/webview2-profiles'
-PICKER_TITLE = 'Loomward: choose a folder to observe (metadata only)'
+PICKER_TITLE = 'Loomward: choose a folder to read'
 GRANT_TITLE = 'Loomward: read this folder?'
 
 OPEN_CHANNEL = """async () => {

@@ -22,7 +22,7 @@ clients (`app/`). The shapes are in `view-service.schema.json`; the command and 
 
 ## 2. Deadlines
 
-- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms and `gone.answer` 60,000 ms;
+- `deadline_ms` is optional. Defaults: reads 2,000 ms, except `tree.slice` 5,000 ms, `search.query` 3,000 ms, `compare.status` 15,000 ms, `gone.answer` and `gone.web_notes` 60,000 ms;
   mutations 5,000 ms. Maximum 60,000 ms; larger values are `invalid_request`.
 - A deadline bounds **how long the caller waits**, not whether a mutation commits. For reads, the server stops
   work at the deadline and returns `deadline_exceeded` (or a partial page with `budget_hit: true` where the
@@ -225,8 +225,9 @@ cluster above the planner's safe integer range) excludes only that volume with `
 Excluded targets do not contribute cluster estimates. Selecting an unusable source refuses with
 `invalid_request`, `detail.reason = "source_physics_unusable"`; healthy sources remain usable.
 
-Personal placement reads catalogue metadata only. When source volume physics are not recorded,
-it refuses with `capability_unavailable`, `detail.reason = "personal_placement_physics_unobserved"`,
+Personal placement and `tiers.model` read the size and free space of a drive as `volumes.list` does: through
+an active owner grant on that drive, bounded, and never for another drive. When the source's could not be read,
+placement refuses with `capability_unavailable`, `detail.reason = "personal_placement_physics_unobserved"`,
 explaining the missing observation. It performs no per-file native opens or content reads. A
 synthetic registered lab root may supply scoped volume-space observations; no other volumes are
 enumerated. Unprovable ancestry across overlapping grants is `partial_coverage` with the named
@@ -258,6 +259,10 @@ the catalogue volume timestamp. Lab identity and space calls run under the call 
 releases the service read permit while at most eight unfinished observation helpers retain their
 own permits until the OS calls return.
 Stored canonical row references and input digests survive restart and never confer effect authority.
+
+In a `volumes.list` row, `mount_points` holds the drive letter (`C:\`) when the space was read through an active grant and
+Windows named a letter for it. It is empty otherwise: a volume mounted in a folder is a path outside the grant and is not
+reported. It is empty too for a client without the `path` scope, and in `volumes.changed`.
 
 `volumes.list` rows may carry an optional `storage_path` (LW-137): the bus type, bridge, BOT/UAS,
 sector geometry, removal policy and write-cache facts the Windows storage query observed through
@@ -369,6 +374,14 @@ Rules:
   bound revision changed, the next page is `stale_generation`; clients restart from the first page.
 - While a root is being scanned its `subtree_rev` changes continuously, so paging inside it will go stale. The UI
   SHOULD page from slices (which are snapshots) during scans and use cursors once the scan finishes.
+- While a root is being scanned, `tree.slice` refuses as `partial_coverage` until its sums are whole. A caller that
+  can show a count that still grows sends `while_reading: true` with an `atlas` or `root` anchor: while the first scan
+  of a root runs, it gets what that run has counted so far, with `live: true`, `complete: false`,
+  `aggregate_state: provisional_live` and no generation for that root. The count is a copy about a second old, older on
+  a very large tree; above 100,000 folders it holds only the first three levels, and never more than 100,000 folders.
+  Folders not in it are unknown, and files are summed, not listed. Other commands refuse the node IDs of that answer
+  as `not_found` until the scan ends. A later scan of the same root has an earlier answer behind it, so
+  `while_reading` changes nothing there.
 - A `tree.slice` row whose totals were never established (a folder not listed yet, or an interrupted traversal
   that counted no file under it) carries null `size_bytes`, `logical_bytes`, `allocated_bytes`, `files`, `dirs` and
   `child_count`: unknown, never zero. A completed traversal that found nothing is 0. Volume, atlas and `other`
@@ -1389,7 +1402,7 @@ different comparisons of one size are never set against each other. Revoked fold
 forgetting a folder deletes what was kept about it.
 
 `compare.status {}` counts every catalogued file of the folders granted now in exactly one place: `lone` (no other
-file has its size), `compared`, `refused` (with `refusals` naming each reason; `others_not_read` is a file that could
+file has its size; one with several names is one file), `compared`, `refused` (with `refusals` naming each reason; `others_not_read` is a file that could
 be opened when no other of its size could, so nothing was read against it), `waiting`, `left_out` (never
 read, or every other file of its size is never read) or `empty_files`. `listed` is false when some folder was not fully listed, a junction included: there may be files
 nobody has counted. The counts say how much was compared. They are not a verdict on any folder and never permission
@@ -1426,6 +1439,25 @@ means in none of the folders Loomward has read: a copy on a disk or in a cloud i
 default data streams were compared. `lost` names the folders with `only_here` files, largest first, at most 200;
 `lost_folders` is how many there are. `kept` names the folders
 whose files vouched for the `elsewhere` files, at most 50 of `kept_folders`. The answer is synchronous and describes the moment in `looked_at`.
+
+### Saved from the web
+
+`gone.web_notes { node_ids }` takes the same request as `gone.answer` and looks at the files it counts as `only_here`:
+an `again` file is a copy of one of them. For each that is still exactly what the scan saw (same check as `gone.answer`'s look) it reads
+the alternate stream `:Zone.Identifier` that a browser writes when it saves a file, at most 4 KiB, and keeps the host of
+an `http` or `https` `HostUrl`, nothing else: no scheme, user, port, path or query; lowercase; letters, digits, dots,
+hyphens and underscores only (punycode as written). The full address can
+hold private tokens, so it is never returned, stored or logged, and nothing is written to the catalogue. The command is
+owner-only, read-only and not an MCP tool; no file with an offline or recall attribute, no link and no data stream is
+opened. `looked` counts files whose stream was read or found absent, `noted` those with an address, `sites` the hosts
+(at most 20, most files first, then by name; `more_sites` is the rest), `folders` the folders of `gone.answer`'s `lost`
+that hold noted files, and `not_looked` every other file: changed, unreadable, a placeholder, with an address whose
+host could not be told (bracketed IPv6, a malformed host, or beyond the 4 KiB), or beyond the bounds of 20,000 files and
+30 seconds. Windows keeps the note when a file is copied between NTFS disks, renamed or edited; a
+file made inside a web page has the zone but the address `about:internet`, an unzipped file has no address, and zipping,
+PowerShell or curl downloads leave no note at all. So the only true reading is "Windows noted a web address when this
+file was saved". It never means the file can be fetched again, that the address still serves it, or that the file is
+unchanged since.
 
 ## Coverage check (#1106)
 

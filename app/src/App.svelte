@@ -3,6 +3,7 @@
   import { session } from './lib/stores/session.svelte';
   import { route } from './lib/stores/route.svelte';
   import { theme, THEMES, type Theme } from './lib/stores/theme.svelte';
+  import { MARKS, FILES_SHOWN } from './lib/format/marks';
   import { views } from './views';
   import Spine from './lib/shell/Spine.svelte';
   import Unreachable from './lib/shell/Unreachable.svelte';
@@ -10,17 +11,25 @@
   import { volumes } from './lib/stores/volumes.svelte';
   import type { VolumeList } from './lib/contracts.gen';
 
+  // Drives are read anew for a new connection. A scan bumps the epoch twice a second: then what is on screen stays, and is read again
+  // behind it, at most every three seconds.
+  let read = -1, later: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     void session.epoch;
-    if (session.state === 'connected') untrack(() => void volumes.refresh());
+    if (session.state !== 'connected') return;
+    untrack(() => {
+      if (read !== session.connectionEpoch) { read = session.connectionEpoch; void volumes.refresh(); }
+      else later ??= setTimeout(() => { later = undefined; if (session.state === 'connected') volumes.again(); }, 3000);
+    });
   });
   $effect(() => session.listen((ev) => {
+    if (ev.event === 'roots.changed') volumes.again(); // a new folder can bring a new drive
     if (ev.event === 'volumes.changed') volumes.changed((ev.data as unknown as VolumeList).volumes);
   }));
 
-  const themeLabel: Record<Theme, string> = { 'woven-atlas': 'Woven atlas', observatory: 'Observatory' };
-  const modeLabel = { mock: 'Mock transport (invented data)', http: 'Browser · loopback HTTP', tauri: 'Desktop · Tauri', none: 'No transport' };
-  const connLabel = { connecting: 'Connecting', connected: 'Connected', unavailable: 'Unavailable' };
+  const themeLabel: Record<Theme, string> = { 'woven-atlas': 'Warm', observatory: 'Cool' }; // a look, not a page: the names of the themes read like places
+  const modeLabel = { mock: 'Trial page, all made up', http: 'In your browser, on this PC only', tauri: 'Desktop app', none: 'No link to Loomward' };
+  const connLabel = { connecting: 'Waiting for an answer', connected: 'Ready', unavailable: 'No answer' };
 
   const current = $derived(views.find((v) => v.name === route.name));
   const Current = $derived(current?.component);
@@ -80,17 +89,18 @@
   <div role="status" aria-label="Session status">
     <ul class="status">
       <li class="chip dataset" data-class={session.datasetClass ?? 'unknown'}>
-        Dataset <strong>{session.datasetClass ?? 'unknown'}</strong>
+        Files shown: <strong>{FILES_SHOWN[session.datasetClass ?? 'unknown']}</strong>
       </li>
-      <li class="chip sim" title="Loomward v0.3 observes and simulates. It never moves, deletes or changes anything.">
-        <strong>Simulation</strong> · no file or process effects
+      <li class="chip sim" title="Loomward never moves or deletes your files. Besides its own records it writes only what you ask for: a copy, or a report you save.">
+        <strong>Moves and deletes nothing</strong> · stops no program
       </li>
       <li class="chip mode" data-mode={session.mode}>{modeLabel[session.mode]}</li>
       <li class="chip conn" data-state={session.state}>{connLabel[session.state]}</li>
     </ul>
   </div>
 
-  <div class="themes" role="group" aria-label="Theme">
+  <div class="themes" role="group" aria-labelledby="look">
+    <span id="look">Colours</span>
     {#each THEMES as t (t)}
       <button class="btn" type="button" aria-pressed={theme.current === t} onclick={() => theme.set(t)}>{themeLabel[t]}</button>
     {/each}
@@ -116,11 +126,11 @@
     {/if}
   </main>
 
-<footer class="legend" aria-label="Thread legend">
-  <span class="legend-title">Threads never blend</span>
-  <span class="thread meaning"><i></i><em>Meaning</em> · labels and suggestions</span>
-  <span class="thread residency"><i></i><em>Residency</em> · observed volume and tier</span>
-  <span class="thread permission"><i></i><em>Selvedge</em> · permission, a stitched edge</span>
+<footer class="legend" aria-label="What the marks mean">
+  <span class="legend-title">Three marks</span>
+  <span class="thread"><i class="sign meaning"></i><em>{MARKS.meaning}</em> · your label, or a guess</span>
+  <span class="thread"><i class="sign residency"></i><em>{MARKS.residency}</em> · which drive, fast or slow</span>
+  <span class="thread"><i class="sign permission"></i><em>{MARKS.permission}</em> · a dashed edge</span>
 </footer>
 </div>
 
@@ -155,7 +165,8 @@
   .conn[data-state='unavailable'] { color: var(--danger); }
   .conn[data-state='unavailable']::before { background: var(--danger); border-color: var(--danger); border-radius: 0; }
 
-  .themes { display: flex; gap: 4px; }
+  .themes { display: flex; align-items: center; gap: 4px; }
+  .themes span { margin-right: 4px; font-size: 0.82rem; color: var(--muted); }
   .themes .btn { padding: 4px 12px; font-size: 0.82rem; border-radius: 999px; }
   .bleed .masthead { position: absolute; z-index: 2; left: var(--spine); right: 0; max-width: none; }
   .bleed main { max-width: none; padding-top: 0; }
@@ -169,12 +180,7 @@
   }
   .legend-title { letter-spacing: 0.1em; text-transform: uppercase; }
   .thread { display: inline-flex; align-items: center; gap: 8px; }
-  /* the same structures the atlas weaves: horizontal weft for meaning, vertical warp for residency, a stitched selvedge */
-  .thread i { width: 22px; height: 14px; }
   .thread em { font-style: normal; color: var(--text); }
-  .thread.meaning i { background: repeating-linear-gradient(0deg, var(--meaning) 0 3px, transparent 3px 5px); }
-  .thread.residency i { background: repeating-linear-gradient(90deg, var(--residency) 0 3px, transparent 3px 5px); }
-  .thread.permission i { border: 2px dashed var(--permission); }
 
   @media (max-width: 760px) {
     .page { margin-left: 0; padding-bottom: var(--bar); }

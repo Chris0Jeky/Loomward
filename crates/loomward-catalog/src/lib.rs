@@ -17,7 +17,7 @@ pub use cloud::{cloud_state, CloudBytes, CloudState, CloudSummary};
 mod compared;
 mod gone;
 pub use compared::{CompareFile, CompareSummary, ComparedFile, Found, SizeGroup, Tally};
-pub use gone::{Claim, Entry, Gone, GoneFolder, Listed, LostIn, NotKnown};
+pub use gone::{Alone, Claim, Entry, Gone, GoneFolder, Listed, LostIn, NotKnown};
 mod developer_clutter;
 mod projects;
 pub use projects::{ProjectCandidate, ProjectPage};

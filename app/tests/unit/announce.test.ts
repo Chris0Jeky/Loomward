@@ -10,7 +10,7 @@ const slice = (over: Partial<SliceLike> = {}, n = 5) =>
 describe('announceSlice', () => {
   it('the first slice is announced, with the escaped name', () => {
     const r = announceSlice(null, slice(), 'rep\u202Eorts');
-    expect(r.text).toBe('Showing rep' + 'U+202E RLO' + 'orts: 5 nodes.');
+    expect(r.text).toBe('Showing rep' + 'U+202E RLO' + 'orts: 5 files and folders.');
   });
   it('a refetch of the same view is silent, even when the node count moved (a scan adds nodes all the time)', () => {
     const first = announceSlice(null, slice(), 'A');
@@ -24,8 +24,8 @@ describe('announceSlice', () => {
   });
   it('turning provisional or truncated says so', () => {
     const first = announceSlice(null, slice(), 'A');
-    expect(announceSlice(first.key, slice({ aggregate_state: 'provisional_live' }), 'A').text).toContain('provisional');
-    expect(announceSlice(first.key, slice({ truncated: true }), 'A').text).toContain('more exist');
+    expect(announceSlice(first.key, slice({ aggregate_state: 'provisional_live' }), 'A').text).toContain('still scanning');
+    expect(announceSlice(first.key, slice({ truncated: true }), 'A').text).toContain('there are more');
   });
   it('after a failed load (no key) the recovered slice is announced again', () => {
     expect(announceSlice(null, slice(), 'A').text).not.toBeNull();

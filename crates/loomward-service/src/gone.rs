@@ -4,7 +4,7 @@
 use crate::{fail, now, Inner, Out, ReadWork};
 use loomward_catalog::{Claim, CompareFile, Entry, Gone, Listed, NodeKey, NotKnown, Tally};
 use loomward_engine::{
-    compare::{still_the_same, Kind, LookAt},
+    compare::{still_the_same, Kind, LookAt, WebNote},
     scan::GrantedRoot,
 };
 use loomward_protocol::*;
@@ -15,24 +15,24 @@ use std::{
 };
 
 /// Catalogue rows fetched at once.
-const ROWS: usize = 5_000;
+pub(crate) const ROWS: usize = 5_000;
 /// Left of the deadline for putting the answer together.
-const CLOSING: Duration = Duration::from_secs(2);
-const LOST: usize = 200;
+pub(crate) const CLOSING: Duration = Duration::from_secs(2);
+pub(crate) const LOST: usize = 200;
 const KEPT: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Seen {
+pub(crate) enum Seen {
     Same,
     Changed,
     NotLooked,
 }
 
 /// Looking at files and folders on the disk, until `until`.
-struct Look<'a> {
-    inner: &'a Inner,
-    roots: HashMap<i64, GrantedRoot>,
-    until: Instant,
+pub(crate) struct Look<'a> {
+    pub(crate) inner: &'a Inner,
+    pub(crate) roots: HashMap<i64, GrantedRoot>,
+    pub(crate) until: Instant,
 }
 impl Look<'_> {
     /// `files`: what the catalogue holds, by file row. `folders`: chosen folders to be listed too.
@@ -42,6 +42,21 @@ impl Look<'_> {
         files: &HashMap<i64, CompareFile>,
         folders: &[Listed],
     ) -> (HashMap<i64, Seen>, HashMap<i64, bool>) {
+        let (seen, whole, _) = self.at_with_notes(files, folders, false);
+        (seen, whole)
+    }
+
+    /// As `at`; with `web`, also what the `:Zone.Identifier` of every file that is still what it was said, by file row.
+    pub(crate) fn at_with_notes(
+        &self,
+        files: &HashMap<i64, CompareFile>,
+        folders: &[Listed],
+        web: bool,
+    ) -> (
+        HashMap<i64, Seen>,
+        HashMap<i64, bool>,
+        HashMap<i64, WebNote>,
+    ) {
         // One visit per folder, parents first.
         type Visit<'v> = (Option<&'v Listed>, Vec<(i64, &'v CompareFile, String)>);
         let mut visits: BTreeMap<(i64, Vec<String>), Visit> = BTreeMap::new();
@@ -68,6 +83,7 @@ impl Look<'_> {
         let mut seen: HashMap<i64, Seen> =
             files.keys().map(|&row| (row, Seen::NotLooked)).collect();
         let mut whole: HashMap<i64, bool> = HashMap::new();
+        let mut notes: HashMap<i64, WebNote> = HashMap::new();
         let mut by_root: BTreeMap<i64, Vec<(Vec<String>, Visit)>> = BTreeMap::new();
         for ((root, path), visit) in visits {
             by_root.entry(root).or_default().push((path, visit));
@@ -84,38 +100,48 @@ impl Look<'_> {
                     files: files.iter().map(|(_, _, name)| name.clone()).collect(),
                 })
                 .collect();
-            let (mut root_seen, mut root_whole) = (Vec::new(), Vec::new());
-            let looked =
-                self.inner
-                    .engine
-                    .look_again(granted, &wanted, self.until, |index, looked| {
-                        let (listed, files) = &visits[index].1;
+            let (mut root_seen, mut root_whole, mut root_notes) =
+                (Vec::new(), Vec::new(), Vec::new());
+            let same = |visit: usize, n: usize, now: &_| {
+                web && still_the_same(&visits[visit].1 .1[n].1.candidate, now)
+            };
+            let looked = self.inner.engine.look_notes(
+                granted,
+                &wanted,
+                self.until,
+                same,
+                |index, looked| {
+                    let (listed, files) = &visits[index].1;
 
-                        if let Some(listed) = listed {
-                            let names = looked.as_ref().and_then(|looked| looked.names.as_ref());
-                            let same = names.is_some_and(|now| {
-                                now.iter().all(|(name, &kind)| known(listed, name, kind))
-                            });
-                            root_whole.push((listed.dir, same));
-                        }
-                        for (n, (row, file, _)) in files.iter().enumerate() {
-                            let now = match looked.as_ref().map(|looked| looked.files.get(n)) {
-                                Some(None) => continue, // no time left
-                                Some(Some(now)) => now.as_ref(),
-                                None => None,
-                            };
-                            let same = now.is_some_and(|now| still_the_same(&file.candidate, now));
-                            root_seen.push((*row, if same { Seen::Same } else { Seen::Changed }));
-                        }
-                        Instant::now() < self.until
-                    });
+                    if let Some(listed) = listed {
+                        let names = looked.as_ref().and_then(|looked| looked.names.as_ref());
+                        let same = names.is_some_and(|now| {
+                            now.iter().all(|(name, &kind)| known(listed, name, kind))
+                        });
+                        root_whole.push((listed.dir, same));
+                    }
+                    for (n, (row, file, _)) in files.iter().enumerate() {
+                        let now = match looked.as_ref().map(|looked| looked.files.get(n)) {
+                            Some(None) => continue, // no time left
+                            Some(Some(now)) => now.as_ref(),
+                            None => None,
+                        };
+                        let same = now.is_some_and(|now| still_the_same(&file.candidate, now));
+                        root_seen.push((*row, if same { Seen::Same } else { Seen::Changed }));
+                        let note = looked.as_ref().and_then(|l| l.notes.get(n)?.clone());
+                        root_notes.extend(note.map(|note| (*row, note)));
+                    }
+                    Instant::now() < self.until
+                },
+            );
             // A grant that ended while it was looked at says nothing.
             if looked.is_ok() {
                 seen.extend(root_seen);
                 whole.extend(root_whole);
+                notes.extend(root_notes);
             }
         }
-        (seen, whole)
+        (seen, whole, notes)
     }
 }
 
@@ -219,6 +245,25 @@ fn verdict(folders: &[GoneFolder]) -> GoneVerdict {
 }
 
 impl Inner {
+    /// The chosen folders, as catalogue rows: only folders can be chosen.
+    pub(crate) fn chosen_dirs(
+        &self,
+        ids: &[NodeId],
+        reader: &mut loomward_catalog::Reader,
+    ) -> Result<Vec<i64>, ErrorBody> {
+        let mut dirs = Vec::new();
+        for id in ids {
+            let NodeKey::Dir(dir) = self.node(id, reader)? else {
+                return Err(fail(
+                    ErrorCode::InvalidRequest,
+                    "only folders can be chosen",
+                ));
+            };
+            dirs.push(dir);
+        }
+        Ok(dirs)
+    }
+
     pub(crate) fn gone_answer(
         &self,
         request: &GoneRequest,
@@ -229,16 +274,7 @@ impl Inner {
         // What was compared, what is looked for and what is listed are of one moment: a scan or a comparison that
         // writes meanwhile must not vouch with facts newer than the claims. A change on the disk is seen by the look.
         reader.hold().map_err(crate::catalog_error)?;
-        let mut dirs = Vec::new();
-        for id in request.node_ids.iter() {
-            let NodeKey::Dir(dir) = self.node(id, &mut reader)? else {
-                return Err(fail(
-                    ErrorCode::InvalidRequest,
-                    "only folders can be chosen",
-                ));
-            };
-            dirs.push(dir);
-        }
+        let dirs = self.chosen_dirs(&request.node_ids, &mut reader)?;
         let gone = reader.gone(&dirs, LOST).map_err(crate::catalog_error)?;
         let until = work.map_or_else(
             || Instant::now() + CLOSING * 5,

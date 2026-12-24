@@ -54,10 +54,10 @@ impl Tally {
         self.bytes = self.bytes.saturating_add(size.saturating_mul(files as u64));
     }
 }
-/// Every visible file, in exactly one place.
+/// Every visible file, in exactly one place, but for the further names of one in `lone`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CompareSummary {
-    /// No other file that was read here has this size.
+    /// No other file that was read here has this size. One with several names is one file.
     pub lone: Tally,
     /// Read against every other settled file of its size.
     pub compared: Tally,
@@ -258,12 +258,16 @@ impl Reader {
                 }
                 let round = newest(rows);
                 let alone = objects(rows) == 1;
+                let mut named = false;
                 let comparable = comparable(rows);
                 for row in rows {
                     if !row.readable {
                         sum.left_out.add(1, size);
                     } else if alone {
-                        sum.lone.add(1, size);
+                        // Its further names are not further files.
+                        if !std::mem::replace(&mut named, true) {
+                            sum.lone.add(1, size);
+                        }
                     } else if row.round.is_none() || row.round != round {
                         let left = if comparable { &mut sum.waiting } else { &mut sum.left_out };
                         left.add(1, size);

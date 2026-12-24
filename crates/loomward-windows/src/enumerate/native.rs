@@ -556,6 +556,25 @@ pub(crate) fn open_data_stream(
     )
 }
 
+/// The `:Zone.Identifier` stream of one child, for reading only: shared, no recall, no follow. `None`: it has none.
+#[cfg(any(feature = "content-read", test))]
+pub(crate) fn open_zone_stream(parent: &File, name: &[u16]) -> Result<Option<File>, SourceError> {
+    non_elevated()?;
+    checked_child(name)?;
+    let stream = ":Zone.Identifier:$DATA".encode_utf16();
+    let combined: Vec<u16> = name.iter().copied().chain(stream).collect();
+    if combined.len() > 32767 {
+        return Err(SourceError::Refused);
+    }
+    let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    let access = FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    match open_relative_checked(parent, &combined, access, share, false, 0, 0) {
+        Ok(file) => Ok(Some(file)),
+        Err(SourceError::Io(STATUS_OBJECT_NAME_NOT_FOUND)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn open_relative_checked(
     parent: &File,
     name: &[u16],

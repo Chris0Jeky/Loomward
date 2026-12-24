@@ -570,7 +570,7 @@
 
 <h1>Explorer</h1>
 <p class="lede">
-  A paged table over the {session.datasetClass ?? 'unknown'} dataset: the text equivalent of the maps. Names are plain text and hidden characters
+  The folders as a table: the text equivalent of the maps. Names are plain text and hidden characters
   are shown as badges; an unknown size stays <span class="unknown">unknown</span>.
 </p>
 
@@ -753,7 +753,7 @@
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
     <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
-    <h3>Meaning thread</h3>
+    <h3>What it is</h3>
     <NodeMeaning nodeId={detail.row.node_id} />
     {#if detail.identity.durable_reference === 'available'}
       {#key detail.row.node_id}<AddToCollection nodeId={detail.row.node_id} expectedGeneration={detailGeneration} />{/key}

@@ -43,7 +43,7 @@ def run_inventory(page, base, check, *, live=False, shots=None):
         expect(page.locator('main table tbody tr').first).to_be_visible()
         expect(page.locator('main [role=status]')).to_contain_text('page 1 loaded')
         check(status.evaluate('e => e.isConnected'), f'{title}: refresh uses the persistent live region')
-        for theme in ['Woven atlas', 'Observatory']:
+        for theme in ['Warm', 'Cool']:
             page.get_by_role('button', name=theme, exact=True).click()
             for width, height in [(1440, 900), (390, 844)]:
                 page.set_viewport_size({'width': width, 'height': height})
