@@ -125,10 +125,14 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
         expect(refresh).to_be_focused()
         ok(True, 'copy: read-only progress polling never steals keyboard focus')
-        # Refresh, then Cancel, pressed while a background read is unanswered: Refresh joins that read, Cancel waits for it and still counts.
+        # Refresh, then Cancel, pressed while a background read is unanswered, even after leaving the view and coming back:
+        # Refresh joins that read, Cancel waits for it and still counts.
         engine.answer_status.clear()
         before = len(engine.calls)
         wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
+        page.evaluate("location.hash = '#/explorer'")
+        expect(page.get_by_role('heading', name='Copy & verify', level=1)).to_have_count(0)
+        page.evaluate("location.hash = '#/copy'")
         page.get_by_role('button', name='Refresh copy status').click(timeout=5000)
         page.get_by_role('button', name='Cancel copy').click(timeout=5000)
         ok([r['command'] for r in engine.calls[before:]] == ['copy.status'], 'copy: nothing overtakes an unanswered status read')

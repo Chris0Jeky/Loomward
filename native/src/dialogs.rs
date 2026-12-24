@@ -617,6 +617,9 @@ mod tests {
         assert!(widest.fits());
         assert_eq!(wrapped_lines(&copy_text(&widest)), MAX_COPY_LINES);
         assert!(!copy(vec!["b".repeat(159); 5], &"c".repeat(206)).fits());
+        // A folder named `u{..` has its backslash doubled: such names count as long as they are shown.
+        let codes = format!("C:{}{}", "\\u{a".repeat(10), "b".repeat(108));
+        assert!(!copy(vec![codes; 5], &"c".repeat(240)).fits());
         // Signs the question writes as codes count as long as they are shown.
         assert!(!copy(vec!["\u{1F600}".repeat(50); 5], "s").fits());
         assert!(!copy(vec!["\u{3164}".repeat(100); 5], "s").fits());

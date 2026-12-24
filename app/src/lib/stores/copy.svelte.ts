@@ -52,6 +52,8 @@ export class CopyFlow {
   approval = $state<CopyApproval | null>(null);
   status = $state<CopyStatus | null>(null);
   busy = $state(false);
+  /** The status read under way: a second refresh joins it and Cancel waits for it, so no press is swallowed. */
+  reading = $state.raw<Promise<void> | null>(null);
   problem = $state('');
   notice = $state('');
   gated = $state(false);
@@ -181,7 +183,11 @@ export class CopyFlow {
       }
     }, () => generation !== this.generation);
   }
-  async refresh(client: Client): Promise<void> {
+  refresh(client: Client): Promise<void> {
+    this.reading ??= this.readStatus(client).finally(() => { this.reading = null; });
+    return this.reading;
+  }
+  private async readStatus(client: Client): Promise<void> {
     if (!this.preview) return;
     const generation = this.generation;
     const restarted = this.engineRestarts !== session.engineRestarts;
@@ -194,7 +200,10 @@ export class CopyFlow {
       this.notice = 'The restarted engine has no record of this operation. Its outcome is not verified. Abandon operation to reset this selection locally; no files will be changed.';
     }
   }
-  async cancel(client: Client): Promise<void> { if (this.canCancel) await this.stop(client, 'copy.cancel'); }
+  async cancel(client: Client): Promise<void> {
+    if (this.reading) await this.reading;
+    if (this.canCancel) await this.stop(client, 'copy.cancel');
+  }
   async abandon(client: Client): Promise<void> {
     if (!this.canAbandon) return;
     if (this.missing) {

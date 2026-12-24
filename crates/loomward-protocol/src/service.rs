@@ -35,11 +35,13 @@ impl CopyConfirmation {
 
     /// Whether one native question can show every path of this copy. The question writes a sign that is
     /// neither a letter nor plain ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to
-    /// ten characters long.
+    /// ten characters long, and doubles a backslash that could be read as the start of one.
     pub fn fits(&self) -> bool {
         let shown = |c: char| {
             let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
-            if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
+            if c == '\\' {
+                2
+            } else if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
                 1
             } else {
                 10

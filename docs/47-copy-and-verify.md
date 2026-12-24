@@ -776,7 +776,7 @@ expiry, digest and grants are checked again after the answer. Asking again takes
 refuses when a folder was renamed or moved since the preview (`copy_paths_changed`), because the digest binds the
 folder's identity and not the path the owner read, and when it waited in the queue past its deadline
 (`copy_start_too_late`). The question names every selected item in full: with more
-than 5 items, or paths over 1,200 characters together, the approval is refused before anything is asked
+than 5 items, or paths over 1,000 characters together (as the question writes them, a backslash as two), the approval is refused before anything is asked
 (`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
 when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
 Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`

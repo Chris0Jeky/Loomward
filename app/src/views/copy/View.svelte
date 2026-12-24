@@ -24,7 +24,6 @@
   let budgetHit = $state(false);
   let now = $state(Date.now());
   let polling = $state(false);
-  let reading = $state.raw<Promise<void> | null>(null);
   let browseGeneration = 0;
   const here = $derived(trail.at(-1));
   const nativeConsent = $derived(session.datasetClass === 'synthetic' || session.mode === 'tauri');
@@ -40,19 +39,9 @@
 
   async function act(action: 'review' | 'approve' | 'start' | 'refresh' | 'cancel' | 'abandon', focus = true): Promise<void> {
     if (!session.client || (action === 'approve' && !nativeConsent)) return;
-    const client = session.client;
-    // One status read at a time: a refresh joins the one under way, and Cancel waits for it, so a press is never swallowed.
-    if (action !== 'refresh') {
-      if (reading) await reading;
-      await copy[action](client);
-    } else if (reading) {
-      await reading;
-    } else {
-      polling = !focus;
-      reading = copy.refresh(client);
-      await reading;
-      reading = null; polling = false;
-    }
+    if (!focus) polling = true;
+    await copy[action](session.client);
+    if (!focus) polling = false;
     if (copy.error instanceof TransportError) session.handle(copy.error);
     if (focus) { await tick(); heading?.focus(); }
   }
@@ -189,8 +178,8 @@
       <p class="muted">Byte progress and transfer rate: unknown — the status contract reports verified item counts only.</p>
     {/if}
     <div class="actions">
-      <button class="btn" type="button" aria-disabled={copy.busy && !reading} onclick={() => { if (!copy.busy || reading) void act('refresh'); }}>Refresh copy status</button>
-      {#if copy.canCancel}<button class="btn" type="button" aria-disabled={copy.busy && !reading} onclick={() => { if (!copy.busy || reading) void act('cancel'); }}>Cancel copy</button>{/if}
+      <button class="btn" type="button" aria-disabled={copy.busy && !copy.reading} onclick={() => { if (!copy.busy || copy.reading) void act('refresh'); }}>Refresh copy status</button>
+      {#if copy.canCancel}<button class="btn" type="button" aria-disabled={copy.busy && !copy.reading} onclick={() => { if (!copy.busy || copy.reading) void act('cancel'); }}>Cancel copy</button>{/if}
       {#if copy.canAbandon}<button class="btn" type="button" onclick={() => void act('abandon')}>Abandon operation</button>{/if}
     </div>
   {/if}
