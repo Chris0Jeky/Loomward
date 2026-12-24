@@ -2191,13 +2191,21 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
         attention(&log)?;
         return status(store, op);
     }
-    let Ok(staging) = Staging::attach(
-        &dest,
-        &token,
-        staging_id.file_id,
-        &creations(staging_id, r.staging_planned),
-    ) else {
-        attention(&log)?;
+    let made = creations(staging_id, r.staging_planned);
+    let Ok(staging) = Staging::attach(&dest, &token, staging_id.file_id, &made) else {
+        // Every item is recorded as removed and the folder is gone: an earlier cleanup removed it and
+        // stopped before the flush or the record. Finish that instead of asking the owner forever.
+        if r.disposition.is_some()
+            && r.held().next().is_none()
+            && dest
+                .save_removed_staging(&token, staging_id.file_id, &made)
+                .is_ok()
+        {
+            log(Record::StagingRemoved { id: staging_id })?;
+            journal.settle(control, cancelled).map_err(fault)?;
+        } else {
+            attention(&log)?;
+        }
         return status(store, op);
     };
     // Resolve every held entry top-down (names sort parents first), then remove bottom-up.
@@ -2252,6 +2260,16 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
     if r.disposition.is_none() {
         let facts = r.staging_disposition().expect("journaled staging identity");
         log(Record::StagingDisposition { facts })?;
+    }
+    // An entry already gone was removed before its record, perhaps before its flush. An entry whose
+    // folder is gone too needs none of its own: that folder could only go after it.
+    for h in &gone {
+        if let Ok((path, _)) = path_of(&h.name, &keys) {
+            if staging.save_removals(&path).is_err() {
+                attention(&log)?;
+                return status(store, op);
+            }
+        }
     }
     let remove = |effect: &mut dyn FnMut() -> bool| removal(&journal, r.state, control, effect);
     for (h, key, is_dir) in resolved.into_iter().rev() {

@@ -73,9 +73,12 @@ also writes the destination's pending NTFS log records, which hides a missing fl
 to another drive looks like.
 
 **More oracle checks.** After the reboot every file with a durable `verified` record must hold its bytes before
-recovery touches anything; once cleanup has begun, one file may be gone, because a removal precedes its record. The
-guest reports which layout the journal really used, and a cycle that did not use the one asked for fails. A copy found `committed` after the cut is copied back with the same operation to a new
-folder and compared with the original (the proven restore of docs/47 section 10).
+recovery touches anything; once cleanup with removal has begun, one file may be gone, because a removal precedes its
+record. The number checked is recorded. It is often 0 for a create-batch or write cut, whose batch is not verified
+yet: such a cycle is evidence for recovery, not for this check. The guest reports whether the journal and the
+destination had different volume serial numbers, and a cycle that did not use the layout asked for fails. A copy found
+`committed` after the cut is copied back with the same operation to a new folder and compared with the original (the
+proven restore of docs/47 section 10).
 
 **Coverage cycles (pause at boundary N; never counted toward the floor).** The runner sets
 `LOOMWARD_COPY_PAUSE_AT=N` (new, beside C6's `LOOMWARD_COPY_CRASH_AT`, test builds only), signals `armed N label` on the

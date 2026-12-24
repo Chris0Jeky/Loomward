@@ -395,6 +395,30 @@ impl Destination {
         }
         Err(last)
     }
+    /// An empty staging folder removed before its record could be written: neither its name nor its
+    /// identity is found any more. Force that to the disk so it can be recorded.
+    pub fn save_removed_staging(
+        &self,
+        name: &str,
+        file_id: [u8; 16],
+        creations: &[i64],
+    ) -> io::Result<()> {
+        if self.by_journaled_id(file_id, creations, true).is_ok() {
+            return Err(refused("the staging folder still exists"));
+        }
+        match relative(
+            self.parent(),
+            &component(name)?,
+            FILE_READ_ATTRIBUTES,
+            SHARE,
+            false,
+            0,
+        ) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => save_folder(self.parent()),
+            Err(error) => Err(error),
+            Ok(_) => Err(refused("the staging name is in use")),
+        }
+    }
     /// Create one new staging folder. Never adopt an existing name.
     pub fn stage(&self, name: &str) -> io::Result<Staging<'_>> {
         let name = component(name)?;
@@ -919,6 +943,11 @@ impl Staging<'_> {
         // The name goes when this handle closes.
         drop(named);
         save_folder(pins.last().unwrap())
+    }
+    /// Force a removal found already done in the folder `path` to the disk: whoever did it may have
+    /// stopped before its flush.
+    pub fn save_removals(&self, path: &[(&str, ObjectKey)]) -> io::Result<()> {
+        save_folder(self.parents(path)?.last().unwrap())
     }
     /// Remove only this original staging name, and only when the OS finds it empty.
     /// Pending publish intent must already have been withdrawn by the journal owner.

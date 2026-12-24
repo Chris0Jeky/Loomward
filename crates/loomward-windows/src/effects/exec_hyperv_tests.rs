@@ -461,7 +461,7 @@ fn verified_bytes_oracle(lab: &Lab, before: &Prepared) -> usize {
         let Some(copy) = folders.iter().map(|f| under(f)).find(|p| p.is_file()) else {
             missing += 1;
             assert!(
-                cleaning && missing == 1,
+                cleaning && before.removal && missing == 1,
                 "hyperv: FALSE VERIFIED {} is missing after the cut",
                 item.name
             );
@@ -562,7 +562,9 @@ fn clear_signals(signal: &Path) {
 fn recover_step(dir: &Path, signal: &Path, result: &mut Value) {
     let before = read_prepared(signal);
     // Where the journal really was: the host refuses a cycle that did not use the layout it asked for.
-    let same = before.state.starts_with(dir);
+    // Two folders of one volume are not split: a journal flush there also saves the destination.
+    let volume = |path: &Path| identity::observe(path).unwrap().object.volume_serial;
+    let same = volume(&before.state) == volume(dir);
     result["layout"] = json!(if same { "same" } else { "split" });
     // Read the post-boot destination before Lab::at can create or open anything on the lab.
     result["baseline_attempted"] = json!(true);
@@ -896,7 +898,8 @@ fn hyperv_split_journal_commits_and_restores() {
     assert!(state.join("state.db").is_file());
     assert!(!root.join("lab/state").exists());
     let receipt = result(root);
-    assert_eq!(receipt["layout"], "split", "{receipt}");
+    // Another folder of the same volume, so this run may not be called split.
+    assert_eq!(receipt["layout"], "same", "{receipt}");
     assert_eq!(receipt["recovered"], "committed", "{receipt}");
     assert_eq!(receipt["restored"], true, "{receipt}");
     assert!(receipt["verified_files"].as_u64().unwrap() > 0, "{receipt}");

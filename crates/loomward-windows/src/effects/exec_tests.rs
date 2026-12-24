@@ -1517,7 +1517,61 @@ fn a_cancel_whose_removals_cannot_be_saved_is_never_called_cancelled() {
     assert_ne!(state.state, OpState::Cancelled, "{ran:?} {after:?}");
     assert_ne!(state.state, OpState::Committed, "{ran:?} {after:?}");
     assert!(!state.staging_removed);
+    // The file went before its flush failed: the second cancel may not record that either.
+    assert!(state.held().next().is_some(), "{after:?}");
+    let last = cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    assert_eq!(last.state, OpState::Cancelled);
+    assert_eq!(staging_folders(&lab), 0);
     assert_eq!(fs::read(lab.src().join("top/f.bin")).unwrap(), b"payload");
+}
+
+fn staging_folders(lab: &Lab) -> usize {
+    fs::read_dir(lab.dest())
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().starts_with("~lw-staging")
+        })
+        .count()
+}
+
+/// The staging folder is gone but that could not be saved: not `cancelled` yet, and a later cancel
+/// finishes instead of asking the owner forever.
+#[test]
+fn a_cancel_whose_last_removal_cannot_be_saved_is_finished_later() {
+    let Some(lab) = Lab::new() else { return };
+    fs::create_dir(lab.src().join("top")).unwrap();
+    fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+    let op = lab.start(&["top"]);
+    let dest = lab.dest();
+    let control = Control::new(true).with_hook(move |p, c| {
+        if p == Point::BeforePublish {
+            c.cancel();
+        }
+        if p == Point::CheckedRemoval {
+            let staging = fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.to_string_lossy().contains("~lw-staging"))
+                .unwrap();
+            if fs::read_dir(staging).unwrap().next().is_none() {
+                SAVE_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
+            }
+        }
+        Flow::Continue
+    });
+    let ran = run(&lab.store, op, &control);
+    assert_eq!(staging_folders(&lab), 0, "{ran:?}");
+    for _ in 0..2 {
+        let state = replay(&lab.store, op).unwrap();
+        assert_eq!(state.state, OpState::NeedsAttention, "{ran:?}");
+        assert!(!state.staging_removed);
+        cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    }
+    SAVE_FAILS.set(None);
+    let last = cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    assert_eq!(last.state, OpState::Cancelled);
+    assert!(replay(&lab.store, op).unwrap().staging_removed);
 }
 
 /// The published folder cannot be renamed away between the last check and `committed`.
