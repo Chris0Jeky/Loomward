@@ -103,7 +103,9 @@ Any oracle failure, elevated token, or dirty `chkdsk` stops the campaign and kee
 ## 4. Negative control (before any run counts)
 
 The campaign must be shown able to fail, as C6's oracle was: a mutant test build with the data flush removed before
-the `verified` record, and one with the verified record written before the bytes, each run for 50 floor cycles. If the
+the `verified` record, and one with the verified record written before the bytes, each run for up to 50 aimed cuts
+in split layout, stopping after three catches (changed 2026-12-24 from a fixed 50: the question is
+whether the campaign can see the fault, and a miss still needs all 50). If the
 campaign catches them (a file or folder the journal wrongly calls verified or committed; any other failure is not a
 catch), G5 covers flush omission under guest-RAM loss; if it does not, the evidence says G5 covers only
 journal and staging consistency under guest-RAM loss, and docs/47's G5 text is revisited with the owner before C8.
