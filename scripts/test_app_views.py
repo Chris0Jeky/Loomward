@@ -124,6 +124,8 @@ class FakeEngine:
         self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
         self.found: dict[str, int] | None = None  # set: tree.slice answers these folders and sizes, live while a scan runs
+        self.slow: dict[str, float] = {}  # command -> seconds before each answer
+        self.held: threading.Event | None = None  # while set, sums of a running reading are answered only once it is
         self.too_slow: dict[str, int] = {}  # command -> how many of its next answers miss the deadline
 
     @property
@@ -154,6 +156,10 @@ class FakeEngine:
     def result(self, req: dict):
         cmd, p = req['command'], req.get('payload') or {}
         self.served[cmd] = self.served.get(cmd, 0) + 1
+        time.sleep(self.slow.get(cmd, 0))
+        if self.held and p.get('while_reading'):
+            self.served['held'] = self.served.get('held', 0) + 1
+            self.held.wait(10)
         if self.too_slow.get(cmd) and not p.get('while_reading'):
             self.too_slow[cmd] -= 1
             return ('deadline_exceeded', 'fake engine: too busy to answer in time')
@@ -2404,6 +2410,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     choose.click()
     expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible(timeout=5000)
     expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
+    wait_until(page, lambda: len(engine.scan_calls) > 0)
     ok(len(engine.scan_calls) == 1, 'the first folder leads to what it is for, and reading starts once')
     expect(page.get_by_role('heading', name='Make room', level=1)).to_be_focused()
 
@@ -2486,6 +2493,40 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     said()
     engine.roots.pop()
     told()
+
+    # one folder is read, the other is being read again, and the kinds of file come later than the page looks again
+    engine.roots.append({**engine.roots[0], 'root_id': 'rt_again', 'display_path': {**engine.roots[0]['display_path'], 'text': 'E:\\Read Again'}, 'totals': None,
+                         'scan': {**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'}})
+    engine.slow = {'stats.breakdown': 5.0}
+    page.evaluate("location.hash = '#/today'")
+    page.reload()
+    page.evaluate("location.hash = '#/room'")
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=11000)
+    engine.slow = {}
+    engine.roots.pop()
+
+    # a first reading is cancelled while its sums so far are on their way: they are not shown afterwards
+    kept = engine.roots[0]
+    engine.roots[0] = {**kept, 'totals': None, 'scan': {**kept['scan'], 'state': 'scanning', 'generation': None, 'finished_at': None}}
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_late', 'root_id': kept['root_id'], 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.held = threading.Event()
+    page.reload()
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible()
+    page.wait_for_timeout(500)
+    engine.seq += 1
+    said()
+    wait_until(page, lambda: engine.served.get('held', 0) > 0)
+    engine.jobs[-1].update(state='cancelled', rev=2, coverage='cancelled', finished_at='2026-10-01T00:05:00Z')
+    engine.seq += 1
+    said()
+    expect(page.locator('main h2.say')).not_to_have_text('Reading your folder.')
+    page.wait_for_timeout(500)
+    page.evaluate("() => { window.seen = 0; new MutationObserver(() => { if (document.querySelector('main .early')) window.seen++; }).observe(document.body, { childList: true, subtree: true }); }")
+    engine.held.set()
+    page.wait_for_timeout(1000)
+    ok(page.evaluate('window.seen') == 0, 'sums that arrive after a reading was cancelled are never shown')
+    engine.held = None
+    engine.roots[0] = kept
     engine.found = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said

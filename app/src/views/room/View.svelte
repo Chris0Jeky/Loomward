@@ -67,7 +67,13 @@
     return ([['go', 'Could move', moved], ['stay', 'Stays, read by Loomward', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
       .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
   });
+  /** Loads not finished yet: the page's own second look waits for them, or it would throw away an answer on its way. */
+  let loads = 0;
   async function load(): Promise<void> {
+    loads++;
+    try { await look(); } finally { loads--; }
+  }
+  async function look(): Promise<void> {
     const c = session.client, mine = ++ticket;
     if (!c) return;
     try {
@@ -104,8 +110,8 @@
       }
       if (!read.length) throw last;
       const got = read.map((r) => r.root);
-      missed = without.filter((r) => !later.has(r.root_id) && !within(r, [...got, r])).map((r) => r.display_path.text);
-      since = got.map((r) => r.scan.finished_at).filter((t) => t !== null).sort()[0] ?? '';
+      const left = without.filter((r) => !later.has(r.root_id) && !within(r, [...got, r])).map((r) => r.display_path.text);
+      const at = got.map((r) => r.scan.finished_at).filter((t) => t !== null).sort()[0] ?? '';
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
@@ -116,6 +122,8 @@
       const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));
       const before = (touched ? [...chosen] : kept.get(scope))?.filter((id) => ids.has(id));
       what = next;
+      missed = left;
+      since = at;
       of = here.map((r) => r.root_id);
       early = null;
       kinds = known;
@@ -133,7 +141,7 @@
   /** Nor is an engine too busy to answer: what is on screen stays, and this looks again. Nothing else may ask for it. */
   const passing = (e: unknown) => midway(e) || (e instanceof LoomwardError && (e.code === 'deadline_exceeded' || e.code === 'busy'));
   let soon: ReturnType<typeof setTimeout> | undefined;
-  const again = () => { clearTimeout(soon); soon = setTimeout(() => void load(), 4000); };
+  const again = () => { clearTimeout(soon); soon = setTimeout(() => (loads ? again() : void load()), 4000); };
   let peeking = false;
   /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
   async function peek(): Promise<void> {
@@ -143,7 +151,7 @@
     try {
       const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 })));
       const read = roots.flatMap((root, i) => { const t = told[i]!; return t.status === 'fulfilled' && t.value.result.nodes[0]?.files ? [{ root, slice: t.value.result }] : []; });
-      if (!read.length || here !== scope || what || problem || c !== session.client) return;
+      if (!read.length || here !== scope || what || problem || c !== session.client || !roots.every((r) => fresh.some((f) => f.root_id === r.root_id))) return; // a reading that ended meanwhile has no sums so far
       early = { of: roots.map((r) => r.root_id), files: read.filter((r) => !within(r.root, read.map((x) => x.root))).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
     } finally { peeking = false; }
   }
