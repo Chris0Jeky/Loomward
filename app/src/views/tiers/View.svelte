@@ -76,6 +76,7 @@
   let proposalsTicket = 0;
   let candTicket = 0;
   let simTicket = 0;
+  let rootsTicket = 0;
 
   const drives = $derived(namedDrives(model?.volumes ?? [], roots, volumes.items));
   const volume = (id: string): TierVolume | undefined => drives.find((v) => v.volume_id === id);
@@ -164,10 +165,12 @@
   async function loadRoots(): Promise<void> {
     const c = session.client;
     if (!c) return;
+    const t = ++rootsTicket;
+    const current = () => c === session.client && t === rootsTicket;
     try {
       const { result } = await c.call('roots.list', {});
-      if (c === session.client) roots = result.roots;
-    } catch { if (c === session.client) roots = null; }
+      if (current()) roots = result.roots;
+    } catch { if (current()) roots = null; }
   }
 
   async function declareTier(id: string, value: string) {
@@ -313,7 +316,7 @@
     untrack(() => void loadModel());
   });
   $effect(() => {
-    void session.connectionEpoch;
+    void session.epoch; // a folder was granted or withdrawn
     void scans.settled; // a finished reading changes what was never read
     untrack(() => void loadRoots());
   });

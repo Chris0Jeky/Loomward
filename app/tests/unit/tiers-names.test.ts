@@ -16,11 +16,13 @@ describe('Tiers drive names', () => {
 });
 
 describe('Tiers, a folder not read yet', () => {
-  const root = (totals: unknown) => ({ volume_id: 'vo_1', grant_state: 'active', totals }) as unknown as Root;
+  const root = (state: string) => ({ volume_id: 'vo_1', grant_state: 'active', totals: null, scan: { state } }) as unknown as Root;
   it('tells a never-read folder from an empty list', () => {
-    expect(unreadOn([root(null)], 'vo_1')).toBe('all');
-    expect(unreadOn([root(null), root({})], 'vo_1')).toBe('some');
-    expect(unreadOn([root({})], 'vo_1')).toBeNull();
+    expect(unreadOn([root('never_scanned')], 'vo_1')).toBe('all');
+    expect(unreadOn([root('never_scanned'), root('complete')], 'vo_1')).toBe('some');
+    expect(unreadOn([root('complete')], 'vo_1')).toBeNull();
+    expect(unreadOn([root('scanning')], 'vo_1')).toBeNull(); // read before, being read again
+    expect(unreadOn([root('failed')], 'vo_1')).toBe('all');
     expect(unreadOn(null, 'vo_1')).toBeNull();
   });
 });

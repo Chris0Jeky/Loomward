@@ -1382,6 +1382,9 @@ fn volumes_list_space_is_unknown_once_the_personal_grant_is_revoked() {
     let (volumes, _) = ok("volumes.list", call(&svc, "volumes.list", json!({})));
     assert!(volumes["volumes"][0]["capacity_bytes"].is_null());
     assert!(volumes["volumes"][0]["free_bytes"].is_null());
+    let (model, _) = ok("tiers.model", call(&svc, "tiers.model", json!({})));
+    assert!(model["volumes"][0]["capacity_bytes"].is_null());
+    assert!(model["volumes"][0]["free_bytes"].is_null());
 }
 
 /// #519: a granted root that can no longer be observed stays unknown and the list still answers.

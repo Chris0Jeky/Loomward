@@ -53,9 +53,9 @@ export function namedDrives<T extends { volume_id: string; display_name: string 
   return rows.map((v) => ({ ...v, display_name: driveName(v.display_name, v.volume_id, roots, volumes) }));
 }
 
-/** How much of what was chosen on a drive has never been read. An empty candidate list then says nothing about the drive. */
+/** How much of what was chosen on a drive has never been read (no totals can also mean "being read again"). An empty candidate list then says nothing about the drive. */
 export function unreadOn(roots: Root[] | null, volumeId: string): 'all' | 'some' | null {
   const here = (roots ?? []).filter((r) => r.volume_id === volumeId && r.grant_state === 'active');
-  const unread = here.filter((r) => !r.totals).length;
+  const unread = here.filter((r) => r.scan.state === 'never_scanned' || (r.scan.state === 'failed' && !r.totals)).length;
   return !unread ? null : unread === here.length ? 'all' : 'some';
 }

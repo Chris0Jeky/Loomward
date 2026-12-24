@@ -578,7 +578,7 @@ impl<'a> Input<'a> {
                 }
             };
             // Only an active grant's own root may supply fresh volume physics: a registered lab root
-            // in a synthetic session, or an owner grant for `volumes.list` in a personal session.
+            // in a synthetic session, or an owner grant in a personal session.
             let observed_origin = match self.inner.dataset {
                 DatasetClass::Synthetic => Some("lab_generated"),
                 DatasetClass::Personal => observe_personal_grants.then_some("owner_granted"),
