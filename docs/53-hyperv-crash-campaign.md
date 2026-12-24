@@ -35,6 +35,7 @@ qualification is LW-134). The evidence file states this scope verbatim (section 
 | Guest accounts | a **standard** local user runs the runner; a separate guest administrator PowerShell Direct session does only `chkdsk /scan` and the write-cache read-back, and is never used for the runner; the runner and the orchestrator treat an elevated token (the copy primitives skip under one, `exec_crash_tests.rs`) as a cycle **failure**, never a skip |
 | Guest tooling | the `loomward-windows` **cargo test executable** built with `copy-primitives` (the hooks are `#[cfg(test)]`), in release mode with a static C runtime (`-C target-feature=+crt-static`), copied in through PowerShell Direct and checked by SHA-256 on both sides |
 | Guest image | Windows Server 2025 Standard Evaluation, **Desktop Experience** (image index 2), from Microsoft's evaluation ISO downloaded to `E:` (owner go-ahead 2026-10-26, q-49); no published hash, so the observed SHA-256 is recorded. Server Core does not work: it lacks `cldapi.dll`, which the copy engine imports |
+| Guest passwords | set never to expire (Windows Server ends them after 42 days; from 6 December 2026 every session answered "The credential is invalid") |
 | Guest credentials | random passwords in `E:\loomward-lab\hyperv\state\guest.json` (outside Git, ACL limited to the owner's account and SYSTEM); never printed |
 | Cloud Files filter | Windows Server leaves `CldFlt` running but attached to no volume, and the copy engine's sync-root query then fails with `ERROR_INVALID_FUNCTION`; the admin session attaches it to `L:` after every boot (`fltmc attach CldFlt L:`) |
 | Lab folder ACL | `L:\lab` gets a protected, auto-inherited DACL (`icacls /inheritance:d`, SDDL `D:PAI`): under a fresh volume root's legacy DACL every child ACE reads as explicit and C1 reports a security-descriptor difference on every node (#899) |
@@ -61,6 +62,19 @@ launch session would kill the act before the hard-off.
    thousands of small files plus large ones, so the create-batch, write, publish and cleanup windows are seconds wide.
 4. The guest's dirty-cache size at the last progress report (`\Cache\Dirty Pages`) is recorded; a cycle with none
    is not credited to the floor.
+
+**Aimed cuts (`--anchor window --target ...`, 2026-12-24).** The host waits until the guest's trace shows one executor
+boundary (`after identities`, `after create_batch`, `staging metadata set`, `renamed`, `after transition:cancelling`),
+adds a random delay and cuts. The boundary only aims: the floor credit still comes from the last durable journal
+record. `--target commit` earns no credit; it tests the promise a finished copy makes.
+
+**Split layout (`--layout split`).** The journal lies on `S:`, the destination on `L:`. On one volume, a journal flush
+also writes the destination's pending NTFS log records, which hides a missing flush. Two volumes is also what a copy
+to another drive looks like.
+
+**More oracle checks.** After the reboot every file with a durable `verified` record must hold its bytes before
+recovery touches anything. A copy found `committed` after the cut is copied back with the same operation to a new
+folder and compared with the original (the proven restore of docs/47 section 10).
 
 **Coverage cycles (pause at boundary N; never counted toward the floor).** The runner sets
 `LOOMWARD_COPY_PAUSE_AT=N` (new, beside C6's `LOOMWARD_COPY_CRASH_AT`, test builds only), signals `armed N label` on the
@@ -117,3 +131,21 @@ dirty result fails G5 until explained).
 | H2 | the pause hook `LOOMWARD_COPY_PAUSE_AT` beside the C6 kill hook (test builds only), progress and snapshot output to a caller-chosen signal path, and the guest runner mode (run, recover, adapted oracle, JSON) | lab only | C6's harness drives pause mode in-process with the same oracle; the elevated-token case fails; second review lens (copy engine) |
 | H3 | the host orchestrator (`scripts/hyperv_campaign.py`): plan, preflight (Hyper-V module, VM absent or ours, `E:` free space, every VM path inside the allowlist), a dry-run printing every cmdlet, the cycle loop, JSONL | none in dry-run | unit tests with a fake runner: refuses paths outside the allowlist, refuses a foreign VM, stops on the first oracle failure, elevated token or dirty `chkdsk`, never credits a post-completion cut to the floor |
 | H4 | VM build, negative control, then the campaign | lab VM only | section 5, after q-49 |
+
+## 7. The defect these cuts found (2026-12-24)
+
+Copy at `20eb159d`, split layout, small invented tree, cut aimed at the final rename. Cycle 52 (732 ms after the
+rename) kept its copy. Cycles 53, 54 and 55 (4, 57 and 1,741 ms) lost it: the journal said `committed`, and the folder
+was not under its final name. The delay is the time to the power-off request; the VM was off 5 to 7 s after the trigger.
+`chkdsk /scan` was clean each time and no source changed.
+
+A separate program that only writes a file, flushes it, renames its folder and notes that on `S:` gave the cause and
+the choice of repair, three cuts for each way:
+
+| After the rename | Renames noted before the cuts | Lost |
+|---|---|---|
+| nothing | 23 | the last one, in 3 of 3 cuts |
+| flush the renamed folder | 23 | none in 3 cuts |
+| rename through a write-through handle | 23 | none in 3 cuts |
+
+Loomward now flushes the folder (docs/47 section 4). The rest of the campaign runs on the repaired copy.

@@ -120,6 +120,14 @@ same parent, so the rename is a same-directory name change on one volume and ato
 The implementation falls back on errors 87 or 123 to `NtSetInformationFile(FileRenameInformation)` with
 the same pinned-parent, no-replace buffer; it never falls back to resolving an absolute destination path.
 
+**The final name reaches the disk before `committed`.** NTFS writes a rename to its log when it next flushes,
+which can be seconds later, while the journal record is flushed at once. With the journal on another volume than the
+destination, a power cut in between left a receipt for a copy that was not there: three of four cuts up to 1.7 s after
+`committed` (docs/53 section 7). So after the post-publish confirmation, and in recovery's confirmation, the executor
+opens the published folder by its recorded identity and calls `FlushFileBuffers` on it (`Staging::save_name`). A flush
+that fails leaves the run `publishing`; it is never called committed. A write-through rename works as well; the folder
+flush was chosen because recovery needs it too.
+
 **Holding staged content from the final check to the receipt.** Staged children inherit the destination ACL, so
 another process in the same account could change a staged file between the final tree check and the rename. The
 protocol closes that window in two parts: hold, then confirm.
@@ -555,6 +563,10 @@ Checked at preview (P), at start or resume (S) and per item at open (I). "Resuma
 
 A `refused` status with a null `refusal` means the engine could not classify the cause (for
 example an unrecognised OS error creating the staging folder). It is reported as unknown, never as a guessed code.
+
+Entries that Windows passed on without marking them count as inherited (#920). Below a folder whose list lacks the
+auto-inherited flag, as on most drive roots, Windows marks nothing, so the guard compares the entries with what the
+pinned parent passes on, by the rule C1 uses. An added, changed or unreadable entry is still refused.
 
 The destination ACL guard preserves a typed refusal through directory verification, the final pre-publication
 check and journal replay, including copies without source-root metadata. Changes found after publication retain
