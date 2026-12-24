@@ -25,6 +25,7 @@ class CopyEngine(FakeEngine):
         self.state = 'draft'
         self.refused = True
         self.personal = False
+        self.trial = False
 
     def result(self, req):
         command = req['command']
@@ -34,6 +35,8 @@ class CopyEngine(FakeEngine):
         if command == 'session.hello':
             result = super().result(req)
             result['dataset_class'] = 'personal' if self.personal else 'synthetic'
+            if self.trial:
+                result['features']['owner_copy_trial'] = True
             return result
         if command == 'tree.children':
             result = super().result(req)
@@ -126,7 +129,8 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         expect(page.get_by_role('heading', name='copying', exact=True)).to_be_focused()
         engine.state = 'blocked'
         page.get_by_role('button', name='Refresh copy status').click()
-        expect(page.get_by_role('button', name='Confirm resume')).to_be_visible()
+        expect(operation).to_contain_text('A stopped copy does not continue')
+        expect(page.get_by_role('button', name='Approve this preview')).to_have_count(0)
         page.get_by_role('button', name='Abandon operation').click()
         expect(page.get_by_role('heading', name='Receipt', exact=True)).to_be_visible()
         page.get_by_role('button', name='Build preview').click()
@@ -165,6 +169,17 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         expect(page.get_by_role('button', name='Approve this preview')).to_be_disabled()
         expect(operation).to_contain_text('Personal approval is unavailable over HTTP')
         ok(True, 'copy: personal HTTP sessions cannot invoke synthetic consent')
+        expect(page.get_by_role('heading', name='Trial copy of your own files')).to_have_count(0)
+        engine.trial = True
+        page.goto(f'{engine.base}/?personal-test=2#token={TOKEN}')
+        page.evaluate("location.hash = '#/copy'")
+        expect(page.get_by_role('heading', name='Trial copy of your own files')).to_be_visible()
+        expect(page.get_by_role('heading', name='Copying is not enabled yet')).to_have_count(0)
+        for width in (1280, 390):
+            page.set_viewport_size({'width': width, 'height': 900})
+            ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'copy: the trial note fits at {width}px')
+            if shots:
+                page.screenshot(path=str(shots / f'copy-trial-{width}.png'), full_page=True)
     finally:
         engine.stop()
         page.set_viewport_size({'width': 1360, 'height': 900})

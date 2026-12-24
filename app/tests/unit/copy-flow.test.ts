@@ -47,15 +47,15 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     await f.start(client);
     expect(call).not.toHaveBeenCalled();
     await f.review(client);
-    expect(call).toHaveBeenLastCalledWith('copy.preview', { sources: ['nd_source'], destination_node_id: 'nd_parent' });
+    expect(call).toHaveBeenLastCalledWith('copy.preview', { sources: ['nd_source'], destination_node_id: 'nd_parent' }, { deadlineMs: 60_000 });
     expect(f.canApprove).toBe(true);
     await f.start(client);
     expect(call).toHaveBeenCalledTimes(1);
     await f.approve(client);
-    expect(call).toHaveBeenLastCalledWith('copy.approve', { operation_id: 'cp_demo', digest });
+    expect(call).toHaveBeenLastCalledWith('copy.approve', { operation_id: 'cp_demo', digest }, { deadlineMs: 60_000 });
     expect(f.canStart).toBe(true);
     await f.start(client);
-    expect(call).toHaveBeenLastCalledWith('copy.start', { operation_id: 'cp_demo', digest });
+    expect(call).toHaveBeenLastCalledWith('copy.start', { operation_id: 'cp_demo', digest }, { deadlineMs: 60_000 });
     expect(f.approval).toBeNull();
     expect(f.status?.state).toBe('copying');
     expect(f.canCancel).toBe(true);
@@ -150,7 +150,7 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     await f.start(client);
     call.mockResolvedValueOnce({ result: { ...status('cancelled'), refusal, staging_folder: null } } as never);
     await f.abandon(client);
-    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
     expect(f.status?.state).toBe('cancelled');
     expect(f.status?.staging_folder).toBeNull();
     expect(f.canAbandon).toBe(false);
@@ -164,10 +164,10 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client); await f.start(client);
     await f.cancel(client);
-    expect(call).toHaveBeenLastCalledWith('copy.cancel', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.cancel', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
     expect(f.status?.state).toBe('cancelled');
     await f.review(client); await f.abandon(client);
-    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
   });
 
   it('retains an uncertain start for status lookup without silently starting again', async () => {
@@ -182,13 +182,18 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     expect(f.status?.state).toBe('committed');
   });
 
-  it('requires renewed explicit approval for a blocked resume and only abandonment for source changes', async () => {
+  it('never continues a stopped copy: only abandonment and a new preview are offered (#526)', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client);
     call.mockResolvedValueOnce({ result: { ...status('blocked'), refusal: { code: 'source_in_use', node_id: 'nd_source' } } } as never);
     await f.start(client);
-    expect(f.canApprove).toBe(true); expect(f.canStart).toBe(false);
+    expect(f.canApprove).toBe(false); expect(f.canStart).toBe(false); expect(f.canAbandon).toBe(true);
     await f.approve(client); await f.start(client);
+    expect(call).toHaveBeenCalledTimes(3); // preview, approve, start: nothing was asked again
+    expect((call.mock.calls as unknown[][]).every(c => (c[2] as { deadlineMs?: number })?.deadlineMs === 60_000)).toBe(true);
+    for (const code of ['staging_in_use', 'source_in_use', 'access_denied', 'insufficient_space', 'publish_in_use', 'staging_name_taken'] as const) {
+      expect(refusalReason(code)).toContain('new preview'); expect(refusalReason(code)).not.toMatch(/resum/i);
+    }
     call.mockResolvedValueOnce({ result: { ...status('needs_attention'), refusal: { code: 'source_changed', node_id: 'nd_source' } } } as never);
     await f.refresh(client);
     expect(f.canApprove).toBe(false); expect(f.canAbandon).toBe(true); expect(f.canCancel).toBe(false);

@@ -28,7 +28,7 @@
   const here = $derived(trail.at(-1));
   const nativeConsent = $derived(session.datasetClass === 'synthetic' || session.mode === 'tauri');
   const expired = $derived(!!copy.approval && Date.parse(copy.approval.expires_at) <= now);
-  const resuming = $derived(!!copy.status && ['blocked', 'needs_attention'].includes(copy.status.state));
+  const trial = $derived(session.info?.features.owner_copy_trial === true);
   const phase = $derived(copy.uncertain ? 'Outcome unknown' : copy.status?.state.replaceAll('_', ' ') ?? (copy.gated ? 'Copying is not enabled yet' : copy.approval ? 'Approval ready' : copy.preview ? 'Review preview' : 'Select destination'));
   const nodeName = (id: string | null) => id === null ? 'Whole operation' : copy.items.find(i => i.node_id === id)?.name ?? 'An entry inside the selection';
 
@@ -80,7 +80,12 @@
 
 <h1>Copy &amp; verify</h1>
 <p class="lede">One new folder. Verified bytes. Your source stays where it is.</p>
-{#if !session.info?.capabilities.effects.file_write}
+{#if trial}
+  <section class="panel" aria-label="Copy capability">
+    <h2>Trial copy of your own files</h2>
+    <p>You started Loomward for a trial copy. Each copy waits for your answer in a Windows question that names the files, the new folder and the check code. Loomward writes that one new folder and changes nothing else. Start with a small folder you also have elsewhere.</p>
+  </section>
+{:else if !session.info?.capabilities.effects.file_write}
   <section class="panel" aria-label="Copy capability">
     <h2>Copying is not enabled yet</h2>
     <p>The copy effect safety gate is closed. Personal sessions and the mock transport refuse every copy command with <code>capability_unavailable</code> / <code>copy_effect_gated</code>. Selecting items grants no permission to write.</p>
@@ -134,7 +139,7 @@
       <div><dt>Manifest</dt><dd>{formatCount(p.files)} files · {formatCount(p.folders)} folders · {formatBytes(p.bytes)}</dd></div>
       <div><dt>Destination parent</dt><dd><VisibleName name={copy.parent?.name ?? 'unknown'} /></dd></div>
       <div><dt>One new folder</dt><dd><VisibleName name={p.folder_name} /> · no existing entry replaced</dd></div>
-      <div><dt>Disk</dt><dd>{p.same_volume ? 'Same disk: not protection against disk failure' : 'Different disk'}</dd></div>
+      <div><dt>Disk</dt><dd>{p.same_volume ? 'Same drive: not protection against disk failure' : 'Another drive letter, which can still be the same disk'}</dd></div>
       <div><dt>Space needed / reserve</dt><dd>{formatBytes(p.space_needed)} / {formatBytes(p.space_reserve)}</dd></div>
       <div><dt>Free space before / after</dt><dd class="unknown">unknown / unknown — not supplied by the copy contract</dd></div>
       <div><dt>Digest</dt><dd class="digest">{p.digest} (confirmation suffix: {p.digest.slice(-8)})</dd></div>
@@ -147,13 +152,13 @@
     {#each p.refusals as refusal, i (i)}<p class="bad"><VisibleName name={nodeName(refusal.node_id)} /> · <code>{refusal.code}</code>: {refusalReason(refusal.code)}</p>{/each}
     {#if p.refusal_count > p.refusals.length}<p class="unknown">Additional refusal details were not supplied. Approval is blocked.</p>{:else if !p.refusal_count && !p.refusals.length}<p>No refusals reported in this preview.</p>{/if}
     {#if copy.canApprove}
-      <p>{resuming ? 'Resolve the reported cause outside Loomward before confirming Resume.' : 'Review this manifest, then explicitly approve this digest.'} {session.datasetClass === 'synthetic' ? 'Synthetic session: approval is requested over the session transport.' : 'Personal sessions require the Rust-owned confirmation, rendered from the stored manifest.'}</p>
+      <p>Review this manifest, then explicitly approve this digest. {session.datasetClass === 'synthetic' ? 'Synthetic session: approval is requested over the session transport.' : 'Windows then asks you once more, with the full paths. Cancel is the default.'}</p>
       {#if !nativeConsent}<p class="unknown">Personal approval is unavailable over HTTP. Open the desktop app for native confirmation when the copy gate opens.</p>{/if}
-      <button class="btn primary" type="button" disabled={!nativeConsent} onclick={() => void act('approve')}>{resuming ? 'Confirm resume' : 'Approve this preview'}</button>
+      <button class="btn primary" type="button" disabled={!nativeConsent} onclick={() => void act('approve')}>Approve this preview</button>
     {/if}
     {#if copy.approval}
       <p role="status">{expired ? 'Approval expired. Build a new preview.' : `Approval expires ${formatTime(copy.approval.expires_at)}. Changing the preview invalidates it.`}</p>
-      <button class="btn primary" type="button" disabled={!copy.canStart || expired} onclick={() => void act('start')}>{resuming ? 'Resume copying' : 'Start copying'}</button>
+      <button class="btn primary" type="button" disabled={!copy.canStart || expired} onclick={() => void act('start')}>Start copying</button>
     {/if}
     {#if copy.status}
       <h3>Receipt</h3>
@@ -161,7 +166,7 @@
       {#if copy.status.refusal}<p class="bad"><VisibleName name={nodeName(copy.status.refusal.node_id)} /> · <code>{copy.status.refusal.code}</code>: {refusalReason(copy.status.refusal.code)}</p>{/if}
       {#if copy.status.state === 'committed'}<p>No space was freed on the source. Read-back does not prove persistence beyond the device’s own cache.</p>
       {:else if copy.status.state === 'cancelled'}<p>The source was not changed. No space was freed on the source.</p>
-      {:else if ['blocked', 'needs_attention'].includes(copy.status.state)}<p>Not completed and verified. Sources stay untouched; staged or published entries may remain. Nothing resumes automatically.</p>{/if}
+      {:else if ['blocked', 'needs_attention'].includes(copy.status.state)}<p>Not completed and verified. Sources stay untouched; staged or published entries may remain. A stopped copy does not continue: abandon it, then build a new preview.</p>{/if}
       {#if copy.status.staging_folder}
         <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />; remove it in Explorer if you no longer need it (Loomward does not delete it until you allow it).</p>
       {/if}
