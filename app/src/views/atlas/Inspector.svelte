@@ -1,12 +1,14 @@
 <script lang="ts">
-  // Evidence for one node: sizes, counts and the three threads, with every unknown named.
+  // Details of one node: sizes, counts and the three marks, with every unknown named.
   // Copy opens a separate preview; selecting a region never grants an effect.
   import { entryBytes, uncounted } from '../../lib/format/bytes';
   import { formatCount, formatTime } from '../../lib/format/time';
   import type { Basis, MeaningThread } from '../../lib/contracts.gen';
   import type { NodeInfo, Palette } from '../../../viz/types.js';
   import { drawSwatch, zeroCounts } from '../../../viz/woven-treemap.js';
-  import { formatApprox, sizeUnknown } from './shared.svelte';
+  import { driveNames, formatApprox, kindLabel, sizeUnknown } from './shared.svelte';
+  import { coverageNote, coverageSentence, driveSpeed, MARKS, READ, readReason } from '../../lib/format/marks';
+  import { volumes } from '../../lib/stores/volumes.svelte';
   import type { Meaning } from '../../lib/stores/meaning.svelte';
   import NodeMeaning from '../../lib/ui/NodeMeaning.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -32,14 +34,12 @@
     if (swatch && n?.src) drawSwatch(swatch, p, { threads: n.src.threads });
   });
 
-  const PERM: Record<string, string> = {
-    granted: 'Observed under the grant', partial: 'Partly observable', excluded: 'Excluded from observation', denied: 'Access denied', revoked: 'Grant revoked', unknown: 'Unknown',
-  };
-  const TIER = ['hot', 'warm', 'cold'];
   const human = (s: string | null | undefined) => (s ? s.replaceAll('_', ' ') : '');
 
   const z = $derived(node ? zeroCounts(node) : { denied: 0, unmeasured: 0, empty: 0 });
   const src = $derived(node?.src ?? null);
+  const where = $derived(src?.threads.residency ?? null);
+  const drive = $derived(where?.volume_id ? driveNames[where.volume_id] ?? volumes.items?.find((v) => v.volume_id === where.volume_id)?.display_name : undefined);
   // With some allocation unknown, the catalogue leaves allocated_bytes null but an allocated-basis
   // slice still carries the known subtotal in size_bytes: a lower bound, not nothing.
   const allocated = $derived(src ? src.allocated_bytes ?? (basis === 'allocated' ? src.size_bytes : null) : null);
@@ -51,28 +51,27 @@
   const unknowns = $derived.by(() => {
     const out: string[] = [];
     if (!node) return out;
-    if (node.synthetic === 'remainder') out.push('These bytes are counted by the parent but not listed in this slice. Open the parent to see them.');
-    if (node.synthetic === 'fold') out.push(`${node.folded === null ? 'Some' : node.folded} items too small to draw at this scale${node.folded === null ? ' (the count is unknown)' : ''}; their bytes are kept in the total.`);
-    if (src?.kind === 'other') out.push(`${formatCount(src.folded_count)} items folded by the engine into one node.`);
-    if (denied) out.push('Access denied: contents, file count and size below here are unknown, not zero.');
-    else if (src && untotalled) out.push(`Coverage is ${human(src.coverage)} and nothing was counted here: size and contents are unknown, not zero.`);
-    else if (excluded) out.push('Excluded: nothing here was counted. That does not mean it is empty.');
-    else if (src && src.coverage !== 'complete') out.push(`Coverage is ${human(src.coverage)}: counts are at least these.`);
-    if (z.denied) out.push(`${z.denied} folder${z.denied > 1 ? 's' : ''} below here denied access: no area, no count.`);
-    if (z.unmeasured) out.push(`${z.unmeasured} item${z.unmeasured > 1 ? 's' : ''} below here unmeasured.`);
-    if (src && src.size_unknown_files > 0) out.push(`${formatCount(src.size_unknown_files)} file${src.size_unknown_files > 1 ? 's have' : ' has'} unknown allocation${basis === 'allocated' ? ' (hatched; counted as 0 under this basis)' : ''}.`);
-    if (src && src.threads.residency.tier === null) out.push('Residency unknown: no tier thread is drawn.');
-    if (src?.live || provisional) out.push('Provisional: these sums come from a running scan and may still change.');
-    if (src && !src.modified_at && src.kind === 'file') out.push('Modification time not recorded.');
+    if (node.synthetic === 'remainder') out.push('This space is counted, but the map is too full to show what is in it. Open the folder around it to see more.');
+    if (node.synthetic === 'fold') out.push(`${node.folded === null ? 'Items' : `${node.folded} items`} too small to draw here${node.folded === null ? ' (how many is not known)' : ''}. Their size is in the total.`);
+    if (src?.kind === 'other') out.push(`${src.folded_count === null ? 'Smaller items' : `${formatCount(src.folded_count)} smaller items`} drawn as one box.`);
+    if (denied) out.push('Loomward was not allowed to look inside. What is in here, and how big it is, is not known. That does not mean it is empty.');
+    else if (src && untotalled) out.push(`Nothing was counted here (${coverageNote(src.coverage)}): size and contents are not known. That does not mean it is empty.`);
+    else if (excluded) out.push('Left out on purpose, so nothing here was counted. That does not mean it is empty.');
+    else if (src && src.coverage !== 'complete' && !(src.kind === 'file' && src.coverage === 'excluded')) out.push(`${coverageSentence(src.coverage)} ${src.coverage === 'partial' ? 'There may be more than was counted.' : 'These numbers may be out of date or too low.'}`);
+    if (z.denied) out.push(`${z.denied} folder${z.denied > 1 ? 's' : ''} in here could not be read, so ${z.denied > 1 ? 'they have' : 'it has'} no box and no size.`);
+    if (z.unmeasured) out.push(`${z.unmeasured} item${z.unmeasured > 1 ? 's' : ''} in here ${z.unmeasured > 1 ? 'were' : 'was'} not measured.`);
+    if (src && src.size_unknown_files > 0) out.push(`The size on disk of ${formatCount(src.size_unknown_files)} file${src.size_unknown_files > 1 ? 's' : ''} is not known${basis === 'allocated' ? ' (drawn with crossed lines, and left out of the total)' : ''}.`);
+    if (src?.live || provisional) out.push('Still scanning: these numbers may change.');
+    if (src && !src.modified_at && src.kind === 'file') out.push('When it was last changed was not recorded.');
     return out;
   });
 </script>
 
 <!-- the heading names the panel once there is one; before that the panel has a plain name -->
-<aside class="inspector" aria-label={node ? undefined : 'Inspector'} aria-labelledby={node ? 'insp-name' : undefined}>
-  <div class="state"><span>Inspector</span><span class="chip">{status}</span></div>
+<aside class="inspector" aria-label={node ? undefined : 'Details'} aria-labelledby={node ? 'insp-name' : undefined}>
+  <div class="state"><span>Details</span><span class="chip">{status === 'Hover' ? 'Pointing at it' : status}</span></div>
   {#if !node}
-    <p class="muted">Hover or move the keyboard cursor over the cloth to inspect a region.</p>
+    <p class="muted">Point at a box, or press one, to see its size, what it is, where it is and whether all of it was read.</p>
   {:else}
     <div class="head">
       {#if src}<canvas class="swatch" bind:this={swatch} aria-hidden="true"></canvas>{/if}
@@ -83,42 +82,42 @@
     </div>
 
     {#if src}
-      {#if ['file', 'dir', 'root'].includes(src.kind) && status === 'Selected'}<CopyTo items={[{ node_id: src.node_id, name: src.name }]} />{/if}
+      {#if ['file', 'dir', 'root'].includes(src.kind) && status === 'Selected'}<div class="copy"><CopyTo items={[{ node_id: src.node_id, name: src.name }]} /><span>Opens a page to check first. The original stays where it is.</span></div>{/if}
       <dl class="facts">
-        <div><dt>Kind</dt><dd>{src.kind}{#if src.ext_family} · {src.ext_family}{/if}</dd></div>
-        <div><dt>Logical</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: src.logical_bytes }, false)}<span class="unknown">unknown</span>{:else}{entryBytes(src, src.logical_bytes)}{/if}</dd></div>
-        <div><dt>Allocated</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: allocated ?? '' }, true)}<span class="unknown">unknown</span>{:else}{src.size_unknown_files > 0 ? 'at least ' : ''}{entryBytes(src, allocated)}{/if}</dd></div>
+        <div><dt>Kind</dt><dd class="kind">{kindLabel(src.kind)}{#if src.ext_family} · {src.ext_family}{/if}</dd></div>
+        <div><dt>Size</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: src.logical_bytes }, false)}<span class="unknown">not known</span>{:else}{entryBytes(src, src.logical_bytes)}{/if}</dd></div>
+        <div><dt>Size on disk</dt><dd class="num">{#if sizeUnknown({ ...src, size_bytes: allocated ?? '' }, true)}<span class="unknown">not known</span>{:else}{src.size_unknown_files > 0 ? 'at least ' : ''}{entryBytes(src, allocated)}{/if}</dd></div>
         {#if src.kind !== 'file'}
-          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">access denied: unknown</span>{:else if untotalled}<span class="unknown">unknown</span>{:else if excluded}not counted{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
+          <div><dt>Contents</dt><dd class="num">{#if denied}<span class="unknown">not known</span>{:else if untotalled}<span class="unknown">not known</span>{:else if excluded}not counted{:else}{src.coverage === 'complete' ? '' : 'at least '}{formatCount(src.files)} files · {formatCount(src.dirs)} folders{/if}</dd></div>
         {/if}
-        <div><dt>Modified</dt><dd>{formatTime(src.modified_at)}</dd></div>
+        <div><dt>Last changed</dt><dd>{formatTime(src.modified_at)}</dd></div>
       </dl>
 
       <dl class="channels">
-        <div class="ch"><dt>Weft<small>meaning</small></dt><dd>
+        <div class="ch"><dt><i class="sign meaning" aria-hidden="true"></i>{MARKS.meaning}</dt><dd>
           <NodeMeaning nodeId={src.node_id} {meaning} {parent} />
         </dd></div>
-        <div class="ch"><dt>Warp<small>residency</small></dt><dd>
-          {#if src.threads.residency.tier === null}<span class="unknown">unknown</span>
-          {:else}Tier {src.threads.residency.tier} · {TIER[Math.min(src.threads.residency.tier, 2)]}{#if src.threads.permission.reason === 'cloud_placeholder'} · online-only placeholder{/if}
-            <span class="sub">{src.threads.residency.volume_id ?? 'volume unknown'} · {human(src.threads.residency.tier_basis)}</span>{/if}
+        <div class="ch"><dt><i class="sign residency" aria-hidden="true"></i>{MARKS.residency}</dt><dd>
+          {#if drive}<VisibleName name={drive} />{:else}<span class="unknown">drive not known</span>{/if}
+          {#if src.threads.permission.reason === 'cloud_placeholder'}<span class="sub">Only online, not on this computer</span>{/if}
+          <span class="sub">{#if src.threads.residency.tier === null}Fast or slow is not known. <a href="#/tiers">Say which drive is fast</a>{:else}A {driveSpeed(src.threads.residency.tier)} (tier {src.threads.residency.tier}, {src.threads.residency.tier_basis === 'declared' ? 'as you set it' : human(src.threads.residency.tier_basis)}){/if}</span>
           <VolumeStatus id={src.threads.residency.volume_id} />
         </dd></div>
-        <div class="ch"><dt>Selvedge<small>permission</small></dt><dd>
-          {PERM[src.threads.permission.state] ?? src.threads.permission.state}
-          {#if src.threads.permission.reason}<span class="sub">{human(src.threads.permission.reason)}</span>{/if}
+        <div class="ch"><dt><i class="sign permission" aria-hidden="true"></i>{MARKS.permission}</dt><dd>
+          {src.threads.permission.state === 'granted' ? 'Nothing, all of it was read' : READ[src.threads.permission.state] ?? src.threads.permission.state}
+          {#if readReason(src.threads.permission.reason)}<span class="sub">{readReason(src.threads.permission.reason)}</span>{/if}
         </dd></div>
       </dl>
     {:else}
-      <p class="num">{formatApprox(node.size)} <span class="muted">(approximate, from the parent's total)</span></p>
+      <p class="num">{formatApprox(node.size)} <span class="muted">(about, from the total of the folder around it)</span></p>
     {/if}
 
     {#if unknowns.length}
-      <h3>Unknown, kept visible</h3>
+      <h3>What Loomward does not know</h3>
       <ul class="unknowns">{#each unknowns as u (u)}<li>{u}</li>{/each}</ul>
     {/if}
   {/if}
-  <p class="foot">Describes only. Nothing here moves, deletes or changes a file.</p>
+  <p class="foot">Looking changes nothing. No file is moved, deleted or changed on this page.</p>
 </aside>
 
 <style>
@@ -134,11 +133,13 @@
   .facts div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 0.88rem; }
   .facts dt { color: var(--muted); }
   .facts dd { margin: 0; text-align: right; }
-  .ch { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
-  .ch dt { font: italic 400 0.95rem/1.3 var(--font-serif-text); color: var(--muted); }
-  :global([data-theme='observatory']) .ch dt { font: 500 0.8rem/1.4 var(--font-mono); }
-  .ch dt small { display: block; font: 400 0.75rem var(--font-ui); color: var(--faint); }
+  .copy { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin-top: 12px; font-size: 0.8rem; color: var(--muted); }
+  .kind::first-letter { text-transform: uppercase; }
+  .ch { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+  .ch dt { font-size: 0.85rem; color: var(--muted); }
+  .ch dt .sign { display: block; margin-bottom: 5px; }
   .ch dd { margin: 0; font-size: 0.9rem; overflow-wrap: anywhere; }
+  .sub a { display: inline-block; min-height: 24px; line-height: 24px; }
   .sub { display: block; font-size: 0.8rem; color: var(--muted); }
   .unknowns { margin: 0; padding: 0; list-style: none; display: grid; gap: 5px; }
   .unknowns li { position: relative; padding-left: 16px; font-size: 0.84rem; color: var(--muted); }

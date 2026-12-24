@@ -127,6 +127,11 @@ const AUTO_REFRESH_MAX_WAIT: Duration = Duration::from_secs(20);
 
 #[cfg(windows)]
 struct RefreshPace {
+    /// When the full pass that runs now began, whoever asked for it.
+    begun: Option<Instant>,
+    /// A full pass that ended gives its answer time to be read: the next automatic one waits as long
+    /// as that pass took, at most a minute. While it runs, folder sums are refused.
+    rest: Option<Instant>,
     last_settled: Option<Instant>,
     interval: Duration,
     pending_since: Option<Instant>,
@@ -136,6 +141,8 @@ struct RefreshPace {
 impl Default for RefreshPace {
     fn default() -> Self {
         Self {
+            begun: None,
+            rest: None,
             last_settled: None,
             interval: AUTO_REFRESH_MIN_INTERVAL,
             pending_since: None,
@@ -157,6 +164,7 @@ impl RefreshPace {
         }
         self.last_settled
             .is_none_or(|last| now >= last + self.interval)
+            && self.rest.is_none_or(|until| now >= until)
             && (now.saturating_duration_since(changed) >= AUTO_REFRESH_QUIET
                 || now.saturating_duration_since(self.pending_since.unwrap())
                     >= AUTO_REFRESH_MAX_WAIT)
@@ -164,6 +172,13 @@ impl RefreshPace {
 
     fn admitted(&mut self) {
         self.pending_since = None;
+    }
+
+    fn ended(&mut self, now: Instant) {
+        if let Some(begun) = self.begun.take() {
+            let took = now.saturating_duration_since(begun);
+            self.rest = Some(now + took.min(AUTO_REFRESH_MIN_INTERVAL));
+        }
     }
 
     fn settled(&mut self, now: Instant) {
@@ -623,6 +638,7 @@ impl Inner {
                 if matches!(scope, RunScope::FullRoot) || targeted == Some(root.epoch) {
                     root.since = since;
                 }
+                root.pace.begun = matches!(scope, RunScope::FullRoot).then(|| automatic_now(self));
                 root.completed = None;
                 root.stale_since.get_or_insert(root.at);
                 // Consumed hints need full recovery if admission or publication cannot finish.
@@ -663,6 +679,9 @@ impl Inner {
                     return;
                 };
                 let started = root.started.take();
+                if settled {
+                    root.pace.ended(automatic_now(self));
+                }
                 // A full traversal retains its witness across checkpoint timeouts; targeted
                 // settlement needs uninterrupted coverage and a healthy checkpoint now.
                 root.completed = started

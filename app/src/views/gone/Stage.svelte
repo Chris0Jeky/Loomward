@@ -5,12 +5,14 @@
   import { formatCount } from '../../lib/format/time';
   import { theme } from '../../lib/stores/theme.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
-  import { boxes, fates, type Box, type Pieces, type Tile } from './model';
+  import { boxes, fates, type Box, type Outlook, type Pieces, type Tile } from './model';
   import { Threads, type Dyes } from './threads';
 
   /** `all`: everything read is out, and every tile with it. `report` is the answer for `answered`. */
-  let { plan, out, all, report, answered, press }: {
+  let { plan, out, all, report, answered, press, own, name = 'Folders. Press one to pull it out.' }: {
     plan: Pieces; out: ReadonlySet<NodeId>; all: boolean; report: GoneReport | null; answered: readonly NodeId[]; press: (t: Tile) => void;
+    /** What each folder comes to by itself, as far as it is known. */
+    own?: ReadonlyMap<NodeId, Outlook>; name?: string;
   } = $props();
 
   let stage = $state<HTMLElement>(), canvas = $state<HTMLCanvasElement>();
@@ -57,16 +59,16 @@
     if (laid === places) threads.set(p, h, dyes());
     else { laid = places; threads.lay(size.w, size.h, narrow ? 6 : 9, p, h, dyes()); }
   });
-  const label = (t: Tile) => `${escapedName(t.name)}${t.within ? `, in ${escapedName(t.within)}` : ''}, ${t.files === null ? 'files not counted' : `${formatCount(t.files)} ${t.files === 1 ? 'file' : 'files'}`}, ${t.bytes === null ? 'size unknown' : formatBytes(t.bytes)}`;
+  const label = (t: Tile) => `${escapedName(t.name)}${t.within ? `, in ${escapedName(t.within)}` : ''}, ${t.files === null ? 'files not counted' : `${formatCount(t.files)} ${t.files === 1 ? 'file' : 'files'}`}, ${t.bytes === null ? 'size unknown' : formatBytes(t.bytes)}${own?.get(t.id) ? `, by itself ${own.get(t.id)!.text}` : ''}`;
 </script>
 
-<div class="stage" bind:this={stage} role="group" aria-label="Folders. Press one to pull it out.">
+<div class="stage" bind:this={stage} role="group" aria-label={name}>
   <canvas bind:this={canvas} aria-hidden="true"></canvas>
   {#each plan.tiles as t, i (t.id)}
     {@const b = places[i]}
     {#if b}
       <button type="button" class:keeps={keeps.has(i)} aria-pressed={gone(t)} aria-label={label(t)} title={t.within ? `${escapedName(t.within)} / ${escapedName(t.name)}` : undefined}
-        style:left={`${b.x}px`} style:top={`${b.y}px`} style:width={`${b.w}px`} style:height={`${b.h}px`} onclick={() => press(t)}><span><VisibleName name={t.name} /></span></button>
+        style:left={`${b.x}px`} style:top={`${b.y}px`} style:width={`${b.w}px`} style:height={`${b.h}px`} onclick={() => press(t)}><span><b><VisibleName name={t.name} /></b>{#if own?.get(t.id)}<small class={own.get(t.id)!.tone}>{own.get(t.id)!.text}</small>{/if}</span></button>
     {/if}
   {/each}
   <p class:hide={falls}>{report?.verdict === 'nothing_lost' ? 'Nothing falls: every file with something in it has an equal one elsewhere.' : report?.verdict === 'not_known' ? 'Not all of it is known, so nothing is called safe.' : 'What exists only once falls down here.'}</p>
@@ -80,10 +82,14 @@
     background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer; touch-action: manipulation;
   }
   button span { max-width: 100%; max-height: 100%; overflow: hidden; padding: 2px 4px; border-radius: 3px; background: color-mix(in srgb, var(--bg) 88%, transparent); }
+  b { font-weight: inherit; }
+  small { display: block; font-size: 0.74rem; color: var(--muted); }
+  small.lost { color: var(--danger); }
+  small.safe { color: var(--accent); }
   button:hover { border-color: var(--control-line); }
   button:focus-visible { outline-offset: -2px; }
   button[aria-pressed='true'] { border: 1px dashed var(--control-line); }
-  button[aria-pressed='true'] span { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--danger); }
+  button[aria-pressed='true'] b { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--danger); }
   button.keeps { border: 1px solid var(--accent); }
   p { position: absolute; inset: auto 0 6px; margin: 0; padding: 0 12px; text-align: center; font-size: 0.82rem; color: var(--muted); pointer-events: none; }
   .hide { visibility: hidden; }

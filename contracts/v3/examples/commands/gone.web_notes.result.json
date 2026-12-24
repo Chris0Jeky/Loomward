@@ -1,0 +1,34 @@
+{
+  "looked": {
+    "files": 55,
+    "bytes": "157286400"
+  },
+  "noted": {
+    "files": 31,
+    "bytes": "104857600"
+  },
+  "sites": [
+    {
+      "host": "downloads.example.net",
+      "files": 19,
+      "bytes": "73400320"
+    },
+    {
+      "host": "example.org",
+      "files": 12,
+      "bytes": "31457280"
+    }
+  ],
+  "more_sites": 0,
+  "folders": [
+    {
+      "node_id": "nd_Q2FtZXJhMjAxOQ",
+      "files": 31
+    }
+  ],
+  "not_looked": {
+    "files": 3,
+    "bytes": "5242880"
+  },
+  "looked_at": "2026-12-23T09:30:00.000Z"
+}

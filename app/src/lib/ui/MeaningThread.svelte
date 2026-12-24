@@ -1,21 +1,21 @@
 <script lang="ts">
   import type { MeaningThread } from '../contracts.gen';
+  import { MEANING } from '../format/marks';
   import VisibleName from './VisibleName.svelte';
   let { meaning }: { meaning: MeaningThread | undefined } = $props();
-  const states: Record<string, string> = { no_model: 'No fitted model', abstained: 'Abstained: neutral', not_eligible: 'Not eligible for student suggestions', suggested: 'Suggested meaning', none: 'No meaning yet', unknown: 'Meaning unknown', pending: 'Meaning pending', labelled: 'Human label', mixed: 'Mixed meaning' };
 </script>
 
 <div class="meaning-thread" data-meaning-state={meaning?.state ?? 'unknown'}>
-  <p class="state"><i class="weft" aria-hidden="true"></i><span>{meaning ? states[meaning.state] : 'Meaning unknown'}{#if meaning?.label}: <VisibleName name={meaning.label} />{/if}</span></p>
+  <p class="state"><i class="weft" aria-hidden="true"></i><span>{MEANING[meaning?.state ?? 'unknown']}{#if meaning?.label}: <VisibleName name={meaning.label} />{/if}</span></p>
   {#if meaning?.suggestion}
     {#if meaning.suggestion.reasons.length}<p class="muted">{meaning.suggestion.reasons.map(r => r.replaceAll('_', ' ')).join(' · ')}</p>{/if}
-    <ol aria-label="Suggested labels and relative scores">
+    <ol aria-label="Guesses and their scores">
       {#each meaning.suggestion.ranked as item (item.label)}
-        <li><VisibleName name={item.label} /> <span class="num">{item.score.toFixed(3)} relative score</span></li>
+        <li><VisibleName name={item.label} /> <span class="num">score {item.score.toFixed(3)}</span></li>
       {/each}
     </ol>
   {/if}
-  <p class="muted note">Suggestions, relative scores, not probabilities, never actions.</p>
+  {#if meaning?.suggestion}<p class="muted note">Only a guess. A score ranks the guesses against each other: it is not a percentage, and nothing is done to your files because of it.</p>{/if}
 </div>
 
 <style>

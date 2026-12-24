@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import { session } from '../../src/lib/stores/session.svelte';
-import { SliceNav, pathTo } from '../../src/views/atlas/shared.svelte';
+import { SliceNav, nameDrives, pathTo } from '../../src/views/atlas/shared.svelte';
 import type { NodeInfo, SliceLike } from '../../viz/types.js';
 
 describe('SliceNav response validation', () => {
@@ -142,16 +142,16 @@ describe('pathTo', () => {
     expect(pathTo(real('c', 'C', 'b'), deep, ['Elsewhere', 'Root'])).toEqual(['Elsewhere', 'Root', 'A', 'B', 'C']);
   });
   it('does not repeat the slice root when the node is the root', () => {
-    expect(pathTo(real('r', 'Root', null), deep, ['All roots'])).toEqual(['All roots']);
+    expect(pathTo(real('r', 'Root', null), deep, ['All folders'])).toEqual(['All folders']);
   });
   it('a synthetic cell (not in the slice) is named after the real node it sits in', () => {
-    expect(pathTo({ id: 'b#rest', name: 'Not in this slice', parentId: 'b', src: null }, deep, ['Root'])).toEqual(['Root', 'A', 'B', 'Not in this slice']);
+    expect(pathTo({ id: 'b#rest', name: 'Not shown here', parentId: 'b', src: null }, deep, ['Root'])).toEqual(['Root', 'A', 'B', 'Not shown here']);
   });
   it('click then drill: a node selected before it became the anchor is not repeated (the stale info says its parent is elsewhere)', () => {
     const afterDrill = slice(['x', 'X', null], ['y', 'Y', 0]);
     const staleX = real('x', 'X', 'p'); // taken from the previous slice, where X had a parent
-    expect(pathTo(staleX, afterDrill, ['All roots', 'P', 'X'])).toEqual(['All roots', 'P', 'X']);
-    expect(pathTo(real('y', 'Y', 'x'), afterDrill, ['All roots', 'P', 'X'])).toEqual(['All roots', 'P', 'X', 'Y']);
+    expect(pathTo(staleX, afterDrill, ['All folders', 'P', 'X'])).toEqual(['All folders', 'P', 'X']);
+    expect(pathTo(real('y', 'Y', 'x'), afterDrill, ['All folders', 'P', 'X'])).toEqual(['All folders', 'P', 'X', 'Y']);
   });
   it('a node the slice does not hold is named under its parent if the slice has it, else under the trail, never invented parents', () => {
     expect(pathTo(real('gone', 'Gone', 'b'), deep, ['Root'])).toEqual(['Root', 'A', 'B', 'Gone']);
@@ -171,4 +171,10 @@ describe('pathTo', () => {
     const path = pathTo(real('d', 'D', null), dup, ['T']);
     expect(path.length).toBeLessThanOrEqual(1 + dup.nodes.length);
   });
+});
+
+it('a drive that carries the name of the folder scanned on it says so; one with its own name keeps it', () => {
+  const n = (kind: string, name: string, parent: number | null) => ({ kind, name, parent }) as never as SliceLike['nodes'][number];
+  const names = nameDrives([n('atlas', 'Atlas', null), n('volume', 'Photos', 0), n('root', 'Photos', 1), n('volume', 'Archive', 0), n('root', 'Photos', 3)]).map((x) => x.name);
+  expect(names).toEqual(['Atlas', 'The drive with Photos', 'Photos', 'Archive', 'Photos']);
 });

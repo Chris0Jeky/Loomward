@@ -16,6 +16,8 @@ pub mod storage_path;
 pub mod usn;
 pub mod volumes;
 pub mod watch;
+#[cfg(any(feature = "content-read", test))]
+pub mod zone;
 
 #[cfg(any(test, feature = "fixtures"))]
 pub mod fixtures;

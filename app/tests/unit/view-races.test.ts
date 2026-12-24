@@ -859,7 +859,7 @@ describe('map slice installation', () => {
     const renderer = { setSlice: vi.fn(), info: vi.fn(id => id === 'kept' ? freshSelection : null), reveal: vi.fn() };
     const state = {
       untrack, tm: renderer, sb: renderer, clothSlice: slice,
-      nav: { slice, here: { name: 'All roots' } },
+      nav: { slice, here: { name: 'All folders' } },
       hovered: revoked, selected: oldSelection, tip: { name: revoked.name },
       revealed: true, shownKey: null, announceSlice: () => ({ key: {}, text: null }), say: { say: vi.fn() },
     };

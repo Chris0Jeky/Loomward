@@ -14,7 +14,8 @@ const LINK_TAGS: &str = "(0xA0000003,0xA000000C)";
 /// Why nothing can be said about a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NotKnown {
-    /// It, or a file of its size outside, has not been compared yet.
+    /// It, or a file of its size outside, has not been compared yet. Files of one size that no file outside has
+    /// are lost, but how many different ones they are is not known: one of them counts as lost, the rest as this.
     Waiting,
     /// It, or a file of its size outside, could not be read.
     Refused,
@@ -57,6 +58,14 @@ pub struct LostIn {
     /// Names of its largest such files.
     pub names: Vec<String>,
 }
+/// A file counted as `only_here`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Alone {
+    pub row: i64,
+    /// Its folder row.
+    pub dir: i64,
+    pub size: u64,
+}
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Gone {
     /// In the order asked. A folder inside another chosen one holds nothing of its own.
@@ -65,6 +74,10 @@ pub struct Gone {
     /// Largest first, as many as were asked for.
     pub lost: Vec<LostIn>,
     pub lost_folders: u64,
+    /// The `only_here` files, as many as were asked for (`Reader::gone_alone`), else none.
+    pub alone: Vec<Alone>,
+    /// Those beyond them.
+    pub alone_over: Tally,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Entry {
@@ -121,6 +134,7 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
             names.entry(&row.object).or_insert(row.id);
         }
     }
+    let settled = inside.iter().any(|&i| unsettled(&rows[i], round).is_none());
     let (mut parts, mut objects) = (HashSet::new(), HashSet::new());
     inside
         .iter()
@@ -150,8 +164,16 @@ fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
                     return Stands::NotKnown(if never { NotKnown::LeftOut } else { why });
                 }
             }
-            let known = !objects.insert(&row.object);
-            if part.is_some_and(|part| !parts.insert(part)) || known {
+            if objects.contains(&row.object) {
+                return Stands::Again;
+            }
+            // Never read against the others of its size in here: one of them is lost for certain, and the rest
+            // may be equal to that one.
+            if let Some(why) = mine.filter(|_| settled || !objects.is_empty()) {
+                return Stands::NotKnown(why);
+            }
+            objects.insert(&row.object);
+            if part.is_some_and(|part| !parts.insert(part)) {
                 Stands::Again
             } else {
                 Stands::OnlyHere
@@ -178,6 +200,11 @@ fn outer_first(conn: &rusqlite::Connection, chosen: &[i64]) -> Result<Vec<usize>
 impl Reader {
     /// What losing these folders (catalogue folder rows) would lose, naming the `most` folders that lose most.
     pub fn gone(&mut self, chosen: &[i64], most: usize) -> Result<Gone> {
+        self.gone_alone(chosen, most, 0)
+    }
+
+    /// As `gone`, and the first `take` of its `only_here` files are listed in `alone`.
+    pub fn gone_alone(&mut self, chosen: &[i64], most: usize, take: usize) -> Result<Gone> {
         self.read(|conn| {
             let mut gone = Gone::default();
             let mut whose: HashMap<i64, usize> = HashMap::new();
@@ -242,6 +269,13 @@ impl Reader {
                     let row = &rows[i];
                     let index = whose[&row.dir];
                     let folder = &mut gone.folders[index];
+                    if take > 0 && matches!(stands, Stands::OnlyHere) {
+                        if gone.alone.len() < take {
+                            gone.alone.push(Alone { row: row.id, dir: row.dir, size });
+                        } else {
+                            gone.alone_over.add(1, size);
+                        }
+                    }
                     match stands {
                         Stands::OnlyHere => {
                             folder.only_here.add(1, size);

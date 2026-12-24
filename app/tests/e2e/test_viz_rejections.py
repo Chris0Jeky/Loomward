@@ -79,12 +79,12 @@ def run(ctx) -> dict:
             bad = False
             page.goto(f'{base}/#token=a1b2c3d4e5f60718293a4b5c6d7e8f90')
             page.evaluate(f"location.hash = '#/{view}'")
-            expect(page.locator('main .status' if view == 'atlas' else 'main .help')).to_contain_text('2 nodes')
+            expect(page.locator('main .status' if view == 'atlas' else 'main .help')).to_contain_text('2 files and folders')
             page.locator('main details.as-text summary').click()
-            page.locator('main details.as-text').get_by_role('button', name='Inspect Synthetic child', exact=True).click()
+            page.locator('main details.as-text').get_by_role('button', name='Details of Synthetic child', exact=True).click()
             expect(page.locator('main aside.inspector h2')).to_have_text('Synthetic child')
             bad = True
-            page.get_by_role('radio', name='Allocated').click()
+            page.get_by_role('radio', name='Size on disk').click()
             expect(page.locator('main [role="alert"]')).to_contain_text('empty or malformed slice')
             expect(page.locator('main aside.inspector h2')).to_have_count(0)
             expect(page.locator('main nav[aria-label="Location"] button')).to_have_count(1)

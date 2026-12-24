@@ -5,14 +5,14 @@ early testers, built from commit `{{SHA}}`.
 
 - **Unsigned.** The installer has no code-signing certificate, so Windows SmartScreen will warn
   ("Windows protected your PC"). Choose *More info*, then *Run anyway*, only after checking the
-  SHA-256 below. Code signing is a later owner decision.
+  SHA-256 below. Code signing is a later owner decision. A first install asks nothing more: it
+  installs for you alone, makes both shortcuts and starts Loomward. For another folder run it with
+  `/D=C:\your\folder`.
 - **It runs the real engine, on your machine.** The app opens a personal session on its own
   engine. A fresh install starts with no folders (folders you added earlier come back while its state
-  folder is kept). To give it one, open *Grants & health*, choose *Add a folder*,
-  pick it in the Windows folder picker and confirm (Cancel is the default). Adding checks the folder
-  itself (its path, filesystem and identity); nothing inside it is listed until you press *Scan* on
-  that folder. A scan reads metadata only, never file contents: names, sizes,
-  times and file identity. When you open the views that show them, it also reads your
+  folder is kept). The first screen asks for one: press *Choose a folder*, pick it in the Windows
+  folder picker and confirm (Cancel is the default). Then its names, sizes, times and file identity
+  are read, never file contents, and *If it were gone* shows what exists only once. When you open the views that show them, it also reads your
   installed-applications list, where your known folders (Desktop, Documents and so on) are
   configured, and running-process and disk activity counters.
 - **Folders it refuses.** It will not take whole user profiles, credential and browser stores,
@@ -22,7 +22,9 @@ early testers, built from commit `{{SHA}}`.
   administrator, it refuses every folder and the applications and known-folder reads.
 - **FAT and exFAT drives** can be added after an extra confirmation. They are listed read-only and
   marked identity-unverified, because those filesystems cannot vouch for a file's identity.
-- **Content is read in one place only: duplicates.** *Duplicates* compares file contents on this
+- **Content is read only when you ask for a comparison.** *If it were gone* compares files of the same
+  size byte by byte in every folder you added, only after you press *Compare them*; it can be paused.
+  *Duplicates* compares file contents on this
   machine, locally and read-only, only for a folder you added and only when you press *Start
   inspection*. It goes by size, then a partial hash, then a full hash and a byte comparison, within
   fixed budgets (at most 200 candidate files, 64 MiB and 10 s per inspection). Cloud placeholders are skipped, never downloaded. Nothing is deleted

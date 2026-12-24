@@ -19,9 +19,12 @@ use std::{
 
 /// Catalogue rows read at once, and the most that is compared under one admission.
 const ROWS: usize = 2_000;
+/// Groups and bytes given to the engine in one call. It reads the small ones in the order of their files on the
+/// disk, so more at once is less seeking, and a pause loses more; it holds their bytes in memory, hence the bound.
 const TASKS: usize = 200;
 const TASK_BYTES: u64 = 64 << 20;
-/// A pause or a crash loses at most this much finished work, plus the group being read.
+/// How often settled groups are written, between calls to the engine: a pause keeps what a call answered for,
+/// and loses the call in hand, except its first groups that were already all read.
 const WRITE_EVERY: Duration = Duration::from_secs(2);
 /// Files written at once: the writer takes 32 MiB a command, about 131,000 files.
 const WRITE_FILES: usize = 20_000;
@@ -171,12 +174,35 @@ impl Inner {
     }
 }
 
+/// Bytes of this run shown as read. Several groups may be in hand at once, and the number never goes back.
+#[derive(Default)]
+struct Bytes {
+    settled: u64,
+    total: u64,
+    /// (read, whole) of every group in hand.
+    hand: Vec<(u64, u64)>,
+    shown: u64,
+}
+impl Bytes {
+    /// `read` of a group in hand, so far. It counts as its whole at most, and `FINISHED` as exactly that.
+    fn hear(&mut self, group: usize, read: u64) {
+        let (heard, whole) = &mut self.hand[group];
+        *heard = read.min(*whole).max(*heard);
+    }
+    /// A group read again, or finished behind a pause, is already in what was shown: that stays.
+    fn shown(&mut self) -> u64 {
+        let in_hand: u64 = self.hand.iter().map(|&(read, _)| read).sum();
+        self.shown = self.shown.max((self.settled + in_hand).min(self.total));
+        self.shown
+    }
+}
+
 /// What this run has settled and told the outside about.
 struct Run<'a> {
     inner: &'a Inner,
     ctx: &'a JobContext,
     files: (u64, u64),
-    bytes: (u64, u64),
+    bytes: Bytes,
     settled: Vec<Vec<ComparedFile>>,
     written: Instant,
     reported: Option<Instant>,
@@ -218,15 +244,14 @@ impl Run<'_> {
         }
         Ok(())
     }
-    /// `reading`: files and bytes of the group in hand, not settled yet.
-    fn report(&mut self, reading: u64, now: bool) {
+    fn report(&mut self, now: bool) {
         if !now && self.reported.is_some_and(|at| at.elapsed() < REPORT_EVERY) {
             return;
         }
         self.reported = Some(Instant::now());
         let progress = json!({
             "files_done": self.files.0, "files_total": self.files.1,
-            "bytes_done": (self.bytes.0 + reading).min(self.bytes.1).to_string(), "bytes_total": self.bytes.1.to_string(),
+            "bytes_done": self.bytes.shown().to_string(), "bytes_total": self.bytes.total.to_string(),
         });
         if let Ok(progress) = serde_json::from_value(progress) {
             let _ = self.ctx.set_compare_progress(progress);
@@ -251,18 +276,19 @@ impl Run<'_> {
                         .collect()
                 })
                 .collect();
-            let whole: Vec<u64> = tasks
+            self.bytes.hand = tasks
                 .iter()
-                .map(|t| t.size * t.files.len() as u64)
+                .map(|t| (0, t.size * t.files.len() as u64))
                 .collect();
             let (inner, cancel) = (self.inner, self.ctx.cancel.clone());
             let answers =
                 inner
                     .engine
                     .compare_same_size(&native, &groups, &cancel, |group, read| {
-                        let before: u64 = whole[..group].iter().sum();
-                        self.report(before + read.min(whole[group]), false);
+                        self.bytes.hear(group, read);
+                        self.report(false);
                     })?;
+            self.bytes.hand.clear(); // from here on they count as settled, or not at all
             let paused = answers.len() < tasks.len();
             let mut again = Vec::new();
             for ((mut task, read), answer) in tasks.into_iter().zip(&reads).zip(&answers) {
@@ -271,14 +297,14 @@ impl Run<'_> {
                     continue;
                 }
                 self.files.0 += task.files.len() as u64;
-                self.bytes.0 += task.size * task.files.len() as u64;
+                self.bytes.settled += task.size * task.files.len() as u64;
                 self.settled.push(task.record());
             }
             let held: usize = self.settled.iter().map(Vec::len).sum();
             if paused || held >= WRITE_FILES || self.written.elapsed() >= WRITE_EVERY {
                 self.write()?;
             }
-            self.report(0, false);
+            self.report(false);
             if paused {
                 return Ok(false);
             }
@@ -313,12 +339,15 @@ pub(crate) fn run(
         inner: &inner,
         ctx,
         files: (0, files),
-        bytes: (0, bytes),
+        bytes: Bytes {
+            total: bytes,
+            ..Bytes::default()
+        },
         settled: Vec::new(),
         written: Instant::now(),
         reported: None,
     };
-    run.report(0, true);
+    run.report(true);
     let mut groups = work.into_iter().peekable();
     let mut result = Ok(true);
     while matches!(result, Ok(true)) && groups.peek().is_some() && !ctx.is_cancelled() {
@@ -362,7 +391,7 @@ pub(crate) fn run(
     }
     // What was settled is true whether the run went on or not.
     run.write()?;
-    run.report(0, true);
+    run.report(true);
     result?;
     let left = reader
         .compare_summary()
@@ -385,6 +414,7 @@ fn internal(message: &str) -> EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use loomward_engine::compare::FINISHED;
 
     fn file(settled: Option<(i64, i64)>) -> CompareFile {
         CompareFile {
@@ -421,6 +451,34 @@ mod tests {
             task.found[..2],
             [Some(Found::Part(0)), Some(Found::Part(0))]
         );
+    }
+
+    #[test]
+    fn bytes_shown_never_go_back_or_pass_the_total_whatever_order_groups_are_heard_in() {
+        let mut bytes = Bytes {
+            settled: 5,
+            total: 100,
+            hand: vec![(0, 40), (0, 20), (0, 30)],
+            shown: 0,
+        };
+        for (group, read, shown) in [
+            (2, 10, 15),
+            (0, 8, 23),
+            (2, 4, 23),        // less than was already heard of it
+            (1, 50, 43),       // more than the group holds
+            (2, FINISHED, 63), // finished early: whole
+            (0, FINISHED, 95),
+        ] {
+            bytes.hear(group, read);
+            assert_eq!(bytes.shown(), shown, "{group} {read}");
+        }
+        // The groups are gone, one of them to be read again.
+        bytes.hand = vec![(0, 40)];
+        bytes.settled = 55;
+        assert_eq!(bytes.shown(), 95);
+        bytes.settled = 100;
+        bytes.hear(0, FINISHED);
+        assert_eq!(bytes.shown(), 100);
     }
 
     #[test]

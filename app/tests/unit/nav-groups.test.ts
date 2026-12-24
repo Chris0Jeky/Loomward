@@ -20,7 +20,7 @@ it('every view declares one of the navigation groups', () => {
 it('each view sits in its group', () => {
   const names = (id: string) => declared.filter((v) => v.group === id).map((v) => v.name).sort().join(' ');
   expect(names('workspace')).toBe('applications ask atlas collections desktop explorer today');
-  expect(names('decisions')).toBe('clutter copy duplicates gone reclaim review');
+  expect(names('decisions')).toBe('clutter copy duplicates gone reclaim review room');
   expect(names('system')).toBe('agent-access alerts backups companion health observatory tiers updates');
 });
 

@@ -30,7 +30,7 @@ fn placement_error(e: EngineError) -> ErrorBody {
     let message = body.message.as_str().to_owned();
     if message == "personal_placement_physics_unobserved" {
         body.code = ErrorCode::CapabilityUnavailable;
-        body.message = Text::new("Personal placement needs observed catalogue volume physics; this call does not refresh volume space.").expect("bounded refusal");
+        body.message = Text::new("Personal placement needs the drive's size and free space, and they could not be read now.").expect("bounded refusal");
         return with_reason(body, &message);
     }
     if body.code == ErrorCode::InvalidRequest || message == "overlapping_grant_ancestry_unknown" {
@@ -501,10 +501,10 @@ impl<'a> Input<'a> {
         WindowsStorageQueryProvider.query_within(root, budget).ok()
     }
 
-    /// `observe_personal_grants` is set only by `volumes.list` and the alerts report (#519): a
-    /// personal volume holding an active owner grant gets a read-only space observation through that
-    /// grant's own root. Placement and tier models share live presence but keep catalogue physics,
-    /// so their personal refusal still holds. `with_storage_path` (LW-137) is set only by `volumes.list`,
+    /// `observe_personal_grants` (#519): a personal volume holding an active owner grant gets a
+    /// read-only space observation through that grant's own root. Since 2026-12-24 placement and tier
+    /// models set it too, as `volumes.list` and the alerts report do: the catalogue of a personal
+    /// session holds no figures of its own. Where the read fails, their refusal still holds. `with_storage_path` (LW-137) is set only by `volumes.list`,
     /// the one caller that reports the storage-path query; the others pay nothing for it.
     pub(crate) fn volumes(
         &self,
@@ -578,7 +578,7 @@ impl<'a> Input<'a> {
                 }
             };
             // Only an active grant's own root may supply fresh volume physics: a registered lab root
-            // in a synthetic session, or an owner grant for `volumes.list` in a personal session.
+            // in a synthetic session, or an owner grant in a personal session.
             let observed_origin = match self.inner.dataset {
                 DatasetClass::Synthetic => Some("lab_generated"),
                 DatasetClass::Personal => observe_personal_grants.then_some("owner_granted"),
@@ -690,7 +690,7 @@ impl<'a> Input<'a> {
             let declared = v.declared.flatten();
             let mut wire = json!({
                 "volume_id":format!("vo_{}",v.id), "display_name":v.display_name.chars().take(64).collect::<String>(),
-                "mount_points":[],"filesystem":v.filesystem.as_ref().map(|s| s.chars().take(32).collect::<String>()),"label":null,
+                "mount_points":space.get("drive").and_then(Value::as_str).into_iter().collect::<Vec<_>>(),"filesystem":v.filesystem.as_ref().map(|s| s.chars().take(32).collect::<String>()),"label":null,
                 "online":online,"read_only":space.get("read_only").and_then(Value::as_bool),"removable":null,
                 "capacity_bytes":bytes("capacity_bytes"),"free_bytes":bytes("free_bytes"),
                 "device":device,
@@ -733,7 +733,8 @@ struct Dir {
 impl PlacementInput for Input<'_> {
     fn snapshot(&self, source: Option<&VolumeId>, deadline: Instant) -> EngineResult<Snapshot> {
         check(deadline)?;
-        let mut volumes = self.volumes(deadline, false, false)?;
+        let personal = self.inner.dataset == DatasetClass::Personal;
+        let mut volumes = self.volumes(deadline, personal, false)?;
         let Some(source) = source else {
             return Ok(Snapshot {
                 volumes,
@@ -758,7 +759,7 @@ impl PlacementInput for Input<'_> {
                 .iter()
                 .any(|row| v.volume.volume_id.as_str() == format!("vo_{row}"))
         });
-        if self.inner.dataset == DatasetClass::Personal
+        if personal
             && volumes.iter().any(|v| {
                 v.volume.volume_id == *source
                     && (v.volume.capacity_bytes.is_none() || v.volume.free_bytes.is_none())
@@ -1434,6 +1435,7 @@ mod followup_tests {
                             free_bytes: "512".into(),
                             cluster_bytes: None,
                             read_only: Some(false),
+                            drive: None,
                         },
                         0,
                     ))
@@ -1484,6 +1486,7 @@ mod followup_tests {
                 free_bytes: "512".into(),
                 cluster_bytes: Some(64),
                 read_only: Some(false),
+                drive: None,
             },
             0,
         )))

@@ -23,12 +23,17 @@
     "icon": ["icons/32x32.png", "icons/icon.ico"],
     "publisher": "Loomward contributors",
     "shortDescription": "Local-first Windows workspace, storage and resource companion (unsigned preview)",
-    "licenseFile": "../LICENSE",
     "externalBin": ["binaries/loomward-broker", "binaries/loomward-mcp"],
-    "resources": { "../contracts/v3/examples": "contracts/v3/examples" },
+    "resources": { "../contracts/v3/examples": "contracts/v3/examples", "../LICENSE": "loomward-license.txt" },
     "windows": {
       "webviewInstallMode": { "type": "embedBootstrapper" },
-      "nsis": { "installMode": "currentUser", "displayLanguageSelector": false }
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false,
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "icons/installer-header.bmp",
+        "installerHooks": "installer.nsh"
+      }
     }
   }
 }

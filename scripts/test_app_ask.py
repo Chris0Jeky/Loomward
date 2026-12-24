@@ -142,7 +142,7 @@ def live_ask_isolated(browser, exe: Path, dist: Path, check, live_call) -> None:
         page = browser.new_context(viewport={'width': 1360, 'height': 900}).new_page()
         page.set_default_timeout(8000)
         page.goto(url)
-        expect(page.get_by_role('status', name='Session status')).to_contain_text('Connected')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
         page.goto(url.split('/#token=')[0] + '/#/ask')
         expect(page.get_by_test_id('ask-provider')).to_have_text('Not configured')
         expect(page.get_by_text('Set up a model in the desktop app')).to_be_visible()

@@ -14,6 +14,6 @@
   });
 </script>
 
-{#if own.busy}<p class="muted" role="status">Reading meaning…</p>{/if}
+{#if own.busy}<p class="muted" role="status">Looking at what it is…</p>{/if}
 {#if own.message}<p class="muted" role="status">{own.message}</p>{/if}
 <MeaningThread meaning={meaning ?? own.items[nodeId]} />

@@ -215,7 +215,8 @@ fn another_name_of_the_same_file_is_not_a_copy_of_it() {
     assert_eq!(places(&gone, 0), [1, 1, 0, 0]);
     assert_eq!(
         (places(&gone, 1), places(&gone, 2)),
-        ([0, 1, 0, 0], [1, 0, 0, 0])
+        ([0, 1, 0, 0], [0, 0, 1, 0]),
+        "the stranger may be equal to it: nobody has compared them"
     );
 }
 
@@ -266,6 +267,51 @@ fn copies_that_all_go_are_one_loss_and_the_last_one_that_stays_vouches() {
         (gone.lost[0].lost, &gone.lost[0].names[..]),
         (tally(1, 100), &["p".to_owned()][..])
     );
+}
+
+#[test]
+fn equal_files_inside_are_not_counted_as_lost_before_they_are_compared() {
+    let f = Fixture::new();
+    let files = vec![
+        file("p", 1, 100),
+        file("q", 2, 100),
+        file("r", 3, 100),
+        file("p too", 1, 100),
+        file("alone", 9, 7),
+    ];
+    let (_, a) = f.scan(1, "v", files, "complete");
+    // Three files of one size that nothing outside has: at least one is lost, and they may all be equal.
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [2, 1, 2, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::Waiting, tally(2, 100))].into()
+    );
+    // One could not be read: it may be equal to the other two, which are the same.
+    let refused = Found::Refused("sharing_violation".into());
+    f.settle(
+        100,
+        &[
+            (a, 1, refused.clone()),
+            (a, 2, Found::Part(0)),
+            (a, 3, Found::Part(0)),
+        ],
+    );
+    let gone = f.gone(&[a]);
+    assert_eq!(places(&gone, 0), [2, 1, 2, 0]);
+    assert_eq!(
+        gone.folders[0].not_known,
+        [(NotKnown::Refused, tally(2, 100))].into()
+    );
+    f.settle(
+        100,
+        &[
+            (a, 1, Found::Part(0)),
+            (a, 2, Found::Part(0)),
+            (a, 3, Found::Part(1)),
+        ],
+    );
+    assert_eq!(places(&f.gone(&[a]), 0), [3, 2, 0, 0]);
 }
 
 #[test]
@@ -386,4 +432,30 @@ fn a_held_reader_answers_from_one_moment() {
         [1, 0, 1, 0],
         "a later question sees it"
     );
+}
+
+#[test]
+fn the_files_found_nowhere_else_are_listed_up_to_what_was_asked_for() {
+    let f = Fixture::new();
+    // One file with two names is one file: its other name is not listed.
+    let files = vec![file("a", 1, 100), file("b", 5, 11), file("b too", 5, 11)];
+    let (_, a) = f.scan(1, "v", files, "complete");
+    let dir = f.dir(a);
+    let mut reader = f.catalog.reader().unwrap();
+    let plain = reader.gone(&[dir], 10).unwrap();
+    assert_eq!((plain.alone.len(), plain.alone_over), (0, Tally::default()));
+    assert_eq!(places(&plain, 0), [2, 1, 0, 0]);
+    let all = reader.gone_alone(&[dir], 10, 10).unwrap();
+    let mut sizes: Vec<u64> = all.alone.iter().map(|x| x.size).collect();
+    sizes.sort_unstable();
+    assert_eq!((sizes, all.alone_over), (vec![11, 100], Tally::default()));
+    assert!(all.alone.iter().all(|x| x.dir == dir));
+    // What does not fit is counted, never dropped.
+    let some = reader.gone_alone(&[dir], 10, 1).unwrap();
+    assert_eq!((some.alone.len(), some.alone_over.files), (1, 1));
+    assert_eq!(
+        some.alone_over.bytes + some.alone.iter().map(|x| x.size).sum::<u64>(),
+        111
+    );
+    assert_eq!(places(&some, 0), [2, 1, 0, 0]);
 }

@@ -893,3 +893,45 @@ fix the first two anyway). Open follow-ups: #1159's slice rows and `new_since` c
 totals nullable: a contracts/v3 change across protocol, catalog and app); #1158, #1156 and the measurement issues
 (#120, #414, #787, #24, #101, #1121, #1129) are unchanged. The q-30 updater key and q-19 alert dismissal stay with the
 owner.
+
+## If it were gone, and the first two minutes, 23 December 2026
+
+A person can now ask what they would lose if a folder were gone, and gets a first true answer 5 clicks after the
+download. It only reads. No capability, safety gate or invariant opened; **C8 remains closed**.
+
+| Change | PR |
+|---|---|
+| On request, files of one size are compared byte by byte in the background, and `gone.answer` says what losing chosen folders would lose; the page, a whole drive, and shielded folders. | #1269 to #1273 |
+| A folder with a damaged name (half of a character pair) no longer counts as changed every time. | #1276 |
+| Small files are compared a batch at a time. 8,703 made-up files (2.95 GiB) on a SATA hard disk, cold: 184 s and 126 s, against 308 s and 374 s before. | #1277 |
+| A first install shows no pages and starts the app; the first screen says what the app is for with an invented example; the page opens with an answer; a drive that goes away takes its answer along. Equal files inside one folder are no longer each counted as lost before they are compared. | #1278 |
+| `gone.web_notes`: for how many of the lost files Windows noted a web address, and from which sites. Not "can be fetched again": [why](research/where-a-file-came-from.md). | #1279 |
+
+Tried with the published nightly `0.3.0-nightly.20261223.554` in a virtual machine (Windows Server 2025, build 26100),
+1,366 made-up files on a second virtual disk: the app starts as soon as the installer is done, first true answer
+2.0 s after confirming the folder, 1,291 files compared in 10.4 s. An upgrade by hand over the nightly of 22 December
+kept the folder and took 7 clicks.
+
+Not tried: a real Windows 11 PC, silent and in-app updates with this installer, `/D=`, a real USB drive pulled out.
+Known: 8 `lab_copy` tests fail on the owner's PC with `destination_acl_not_inherited`, also without these changes, and
+pass hosted.
+
+## Make room, 23 December 2026
+
+A person who starts Loomward and asks "what fills my disk, and what may I move?" gets a plan from one press. Before, no
+page could give one: Tiers refuses a personal session, because the catalogue holds no space figures for the drive.
+
+- The page lists the folders of a drive by size, says what kind of files each holds, and ticks a first proposal: large
+  folders of pictures, video or sound, until the drive is at most 80% full. It adds up the choice, says how full the drive
+  is then, and gives the steps to do by hand. It moves nothing. The first folder of all leads there.
+- What was not read is shown as its own part of the drive, never as zero. One refused folder no longer makes every folder
+  uncertain on this page; that holds when every refusal is in view.
+- `volumes.list` reports the drive letter Windows gives, so a drive is called "C:" and not "The drive with My stuff".
+
+Since 24 December the first list no longer waits for the end. While a folder is read for the first time the page shows
+what was found so far, the largest first, and says that it still reads. No proposal is made from it. The counts come
+from the running scan's memory, copied only while a page asks. A folder that keeps changing is read again right after
+the first reading, and its sums are refused until that ends. So the next automatic reading now waits as long as the
+last full one took, at most a minute, and the page keeps its list and plan meanwhile.
+
+Not known to the page: whether another drive has room, and whether a program looks for a file in a moved folder.

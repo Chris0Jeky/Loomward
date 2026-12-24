@@ -34,13 +34,13 @@ The rules that follow from this are enforced by the code and its tests, not by g
 
 ### The three threads
 
-The "Woven atlas" interface draws the three facts as cloth threads:
+The Folder map (route `#/atlas`) draws the three facts as three marks on every box, and names them in plain words:
 
-| Thread | Question | In the atlas |
+| Fact | On screen | In the map |
 |---|---|---|
-| **Meaning** | What is this part of? (collection, project, label) | Warp: vertical threads dyed by collection |
-| **Residency** | Where does it live? (tier: C:, G:, E:) | Weft: metal threads; hollow means online-only; missing means unknown |
-| **Permission** | May anything act on it? (pinned, protected) | Selvedge: stitched edge where a hold begins |
+| **Meaning** | What it is | Coloured threads across the box: a label, or Loomward's guess. Grey means no label |
+| **Residency** | Where it is | Metal stripes from top to bottom: bright on a fast drive, dark on a slow one; hollow means online-only; missing means unknown |
+| **Permission** | What was not read | A stitched edge where a folder could not be read, or not completely |
 
 A collection can list every file of a project without moving one. A disk policy can keep the active project on the fast disk without changing what the project contains. A learned score is never an approval.
 
@@ -54,7 +54,7 @@ Research prototype. Not a file manager, not a system optimiser, not a backup too
 |---|---|---|
 | Python reference (`python/loomward/`) | Frozen since owner decision q-40 (2026-10-12). Synthetic demo, bounded metadata scan of one explicit folder, a small student model, a tier simulator, and a read-only MCP reference. Its legacy browser UI is retired. | [docs/30](docs/30-interface-and-workspace-spec.md#legacy-browser-ui-retired) |
 | Rust engine (`crates/`) | First compiled and tested on Windows 11 on 2026-10-09. [docs/16](docs/16-implementation-status.md) last recorded Windows counts at wave 8 (`b00c564`): 917 Rust tests. On 2026-10-12, `python3 scripts/verify.py` passed on Linux (Python 3.12.3, rustc 1.99.0): 243 Python tests (8 skipped), rustfmt, workspace tests and clippy. Counts move with every merge; the command output is the authority. Windows-only paths run only on Windows. | [Architecture](#architecture) |
-| Svelte app (`app/`) | Twenty-one views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Duplicates, If it were gone, Developer clutter, Reclaim, Atlas, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
+| Svelte app (`app/`) | Twenty-two views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Duplicates, Make room, If it were gone, Developer clutter, Reclaim, Folder map, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
 | Desktop shell (`native/`) | Tauri 2 on WebView2, with a strict CSP and a headless `--self-test`. Hosted CI builds it, tests it and runs the self-test on `windows-latest`. | [native/README.md](native/README.md) |
 | Preview release | `0.3.0-preview.1` is an unsigned Windows pre-release on the [Releases page](https://github.com/Chris0Jeky/Loomward/releases). It is built by the release workflow. | [RELEASING.md](RELEASING.md) |
 | Nightly channel | The rolling nightly workflow is merged (#432). It publishes only after a green CI run on `main`. | [RELEASING.md](RELEASING.md#nightly) |
@@ -69,7 +69,7 @@ What is built, with the caveats that matter. Anything not in this table is not b
 | Duplicate inspection | Built. Personal content reads are open (q-10). | Byte-equality groups from catalogue candidates. Reads are budgeted, paged and read-only. Nothing is removed. |
 | Collections | Built. | Virtual groups. Members are listed without moving a file. |
 | Learning | Built locally on your own labels (q-11). The teacher stays synthetic-only. | Weighted multinomial Naive Bayes with explicit abstention. Human labels weigh 1.0, teacher labels 0.2, and the two stay separate. Scores are relative, not probabilities. |
-| Meaning threads (Atlas) | Built. | Shows what the student suggests and marks it as a suggestion, never an approval. |
+| Meaning threads (Folder map) | Built. | Shows what the student suggests and marks it as a suggestion, never an approval. |
 | Tier simulation | Built, simulation only. | Greedy simulator in Python (v1 and v2) and a Rust port. Nothing is moved. |
 | Backups | Stage 1 only. | Imports restic receipts through a native open dialog. A green job is never shown as verified recovery. |
 | Applications and desktop | Read-only. | Installed-application registry inventory and known folders. Personal shortcut enumeration is unavailable by design. |

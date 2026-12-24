@@ -811,6 +811,42 @@ export interface GoneReport {
   looked_at: Timestamp;
 }
 
+export interface WebNotesRequest {
+  /** Folders, as for gone.answer. */
+  node_ids: NodeId[];
+}
+
+export interface WebNotesSite {
+  /** Host only, lowercase: no scheme, user, port or path. Punycode stays as written. */
+  host: string;
+  files: Count;
+  bytes: ByteCount;
+}
+
+export interface WebNotesFolder {
+  /** One of the folders gone.answer lists in lost. */
+  node_id: NodeId;
+  /** Files with a note among those only here, never more than lost says. */
+  files: Count;
+}
+
+/** looked and not_looked together are every file gone.answer counts as only_here. A note says where a file came from, never that it can be fetched again or that it is unchanged since. */
+export interface WebNotesReport {
+  /** Files whose stream was read, or found to be absent, just now. */
+  looked: CompareTally;
+  /** Of those, the files with an http or https address. */
+  noted: CompareTally;
+  /** Hosts, most files first, then by name. */
+  sites: WebNotesSite[];
+  /** Hosts beyond sites. */
+  more_sites: Count;
+  /** The folders of gone.answer's lost, in its order, that hold noted files. */
+  folders: WebNotesFolder[];
+  /** Changed since the scan, unreadable, a placeholder, or beyond the time or the number, or with an address that could not be told. */
+  not_looked: CompareTally;
+  looked_at: Timestamp;
+}
+
 export interface JobRefRequest {
   job_id: JobId;
 }
@@ -939,6 +975,7 @@ export interface TreeSliceRequest {
   min_share: number;
   basis: Basis;
   include_files: boolean;
+  while_reading?: boolean;
 }
 
 export interface SliceNode {
@@ -3078,6 +3115,7 @@ export interface CommandMap {
   "compare.start": { request: EmptyRequest; result: JobResult };
   "compare.status": { request: EmptyRequest; result: CompareStatus };
   "gone.answer": { request: GoneRequest; result: GoneReport };
+  "gone.web_notes": { request: WebNotesRequest; result: WebNotesReport };
   "scan.cancel": { request: JobRefRequest; result: JobResult };
   "jobs.get": { request: JobRefRequest; result: JobResult };
   "jobs.list": { request: JobListRequest; result: JobList };
@@ -3186,6 +3224,7 @@ export const COMMANDS = {
   "compare.start": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "compare.status": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "gone.answer": { adapters: ["tauri", "http"], wave: 2, events: [] },
+  "gone.web_notes": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "scan.cancel": { adapters: ["tauri", "http"], wave: 2, events: ["job.state"] },
   "jobs.get": { adapters: ["tauri", "http"], wave: 2, events: [] },
   "jobs.list": { adapters: ["tauri", "http"], wave: 2, events: [] },

@@ -221,6 +221,70 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
     assert!(shared.last_progress.lock().unwrap().is_some());
 }
 
+/// A copy taken while the scan runs: what was read so far, and whole only where all below was.
+#[cfg(test)]
+#[test]
+fn live_totals_add_up_what_was_read_and_call_only_a_finished_subtree_complete() {
+    let slot = |dir, parent: Option<usize>, files, listed, seen| Slot::<u64> {
+        parent,
+        listings: 1,
+        seen,
+        dir: None,
+        identity: None,
+        round: 1,
+        counts: [0; 3],
+        depth: usize::from(parent.is_some()) + usize::from(dir == 4),
+        own: Sums {
+            files,
+            dirs: 0,
+            logical: files * 10,
+            allocated: Some(files * 16),
+        },
+        listed,
+        sums: Sums::ZERO,
+        complete: false,
+        ticket: ListingTicket {
+            dir,
+            input_revision: 1,
+            old_parent: None,
+        },
+    };
+    // 1 holds 2 (read) and 3 (read, with 4 still waiting); 5 was not in 1's last listing.
+    let mut arena = vec![
+        slot(1, None, 1, true, 0),
+        slot(2, Some(0), 2, true, 1),
+        slot(3, Some(0), 3, true, 1),
+        slot(4, Some(2), 0, false, 1),
+    ];
+    let live = live_totals(&mut arena).unwrap();
+    let at = |dir: i64| (live[&dir].files, live[&dir].dirs, live[&dir].complete);
+    assert_eq!(
+        [at(1), at(2), at(3), at(4)],
+        [(6, 3, false), (2, 0, true), (3, 1, false), (0, 0, false)]
+    );
+    assert_eq!((live[&1].logical, live[&1].allocated), (60, 96));
+    arena[3].listed = true;
+    assert!(live_totals(&mut arena).unwrap()[&1].complete);
+    arena.push(slot(5, Some(0), 1, true, 0));
+    arena[0].own.allocated = None;
+    let live = live_totals(&mut arena).unwrap();
+    assert!(!live[&1].complete);
+    // One file without a known size takes nothing from what is known about the others.
+    assert_eq!((live[&1].allocated, live[&1].allocation_unknown), (96, 1));
+    // Five directories are more than a test's copy holds whole: the second level is left out.
+    assert!(live.contains_key(&3) && !live.contains_key(&4));
+    // And a level of its own can be too wide: never more than the copy may hold.
+    arena.push(slot(6, Some(0), 1, true, 1));
+    let live = live_totals(&mut arena).unwrap();
+    assert_eq!(live.len(), LIVE_DIRS);
+    assert_eq!(live[&1].files, 8);
+    // A folder that holds only what was left out is not an empty one.
+    let mut arena = vec![slot(1, None, 0, true, 0)];
+    assert!(live_totals(&mut arena).unwrap()[&1].complete);
+    arena[0].counts = [1, 1, 0];
+    assert!(!live_totals(&mut arena).unwrap()[&1].complete);
+}
+
 #[cfg(test)]
 #[test]
 fn directory_limit_releases_pending_identity_before_parent_relist() {
@@ -435,6 +499,88 @@ impl Drop for Held<'_> {
         held.1 -= self.1;
     }
 }
+/// Every directory's subtree from its own latest listing. A child always stands after its parent.
+fn roll_up<D>(arena: &mut [Slot<D>]) -> EngineResult<()> {
+    for slot in arena.iter_mut() {
+        slot.sums = slot.own;
+        slot.complete = slot.listed;
+    }
+    for index in (0..arena.len()).rev() {
+        let slot = &arena[index];
+        let (parent, seen, sums, complete) = (slot.parent, slot.seen, slot.sums, slot.complete);
+        if let Some(parent) = parent {
+            let p = &mut arena[parent];
+            p.sums = p.sums.checked_add(sums.checked_add(Sums {
+                dirs: 1,
+                ..Sums::ZERO
+            })?)?;
+            // A child missing from its parent's latest listing was deleted or moved during
+            // the run: the parent's aggregate cannot claim to be complete.
+            p.complete &= complete && seen == p.listings;
+        }
+    }
+    Ok(())
+}
+/// The most directories one copy holds. Above it only the first levels are copied, and of those no
+/// more than this, so that a reader costs a very large scan little memory. A folder left out stays
+/// unknown until the finals; its parent still counts it.
+const LIVE_DIRS: usize = if cfg!(test) { 4 } else { 100_000 };
+const LIVE_LEVELS: usize = if cfg!(test) { 1 } else { 3 };
+/// The subtrees so far, for a reader that asks while the scan runs.
+fn live_totals<D>(
+    arena: &mut [Slot<D>],
+) -> EngineResult<std::collections::HashMap<i64, loomward_catalog::Totals>> {
+    roll_up(arena)?;
+    let deepest = if arena.len() > LIVE_DIRS {
+        LIVE_LEVELS
+    } else {
+        usize::MAX
+    };
+    // What the finals do not keep: the room known so far beside the files whose room is not, and
+    // whether an entry was left out, so that a folder of nothing else is not called empty.
+    let mut known: Vec<(u64, u64, bool)> = arena
+        .iter()
+        .map(|slot| {
+            let (room, unknown) = match slot.own.allocated {
+                Some(room) => (room, 0),
+                None => (0, slot.own.files),
+            };
+            (room, unknown, slot.counts[1] == 0)
+        })
+        .collect();
+    for index in (0..arena.len()).rev() {
+        if let Some(parent) = arena[index].parent {
+            let (room, unknown, whole) = known[index];
+            let p = &mut known[parent];
+            *p = (
+                p.0.saturating_add(room),
+                p.1.saturating_add(unknown),
+                p.2 && whole,
+            );
+        }
+    }
+    Ok(arena
+        .iter()
+        .zip(known)
+        .filter(|(slot, _)| slot.depth <= deepest)
+        .take(LIVE_DIRS)
+        .filter_map(|(slot, (allocated, allocation_unknown, whole))| {
+            let sums = slot.sums;
+            Some((
+                i64::try_from(slot.ticket.dir).ok()?,
+                loomward_catalog::Totals {
+                    files: sums.files,
+                    dirs: sums.dirs,
+                    logical: sums.logical,
+                    allocated,
+                    allocation_unknown,
+                    complete: slot.complete && whole,
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect())
+}
 impl<S: DirSource> Shared<'_, S> {
     /// Whether the arena reservation covers `needed` bytes, after growing it from the budget's
     /// directory reserve if it must. Never waits: an exhausted reserve is the directory limit.
@@ -582,7 +728,7 @@ impl<S: DirSource> Shared<'_, S> {
         if !force && last.is_some_and(|at| at.elapsed() < Duration::from_millis(100)) {
             return Ok(());
         }
-        let arena = self.arena.lock().unwrap();
+        let mut arena = self.arena.lock().unwrap();
         let mut sums = Sums::ZERO;
         let mut counts = [0u64; 3];
         let mut dirs = 0;
@@ -594,6 +740,13 @@ impl<S: DirSource> Shared<'_, S> {
             if index != 0 && (slot.listed || slot.counts != [0; 3]) {
                 dirs += 1;
             }
+        }
+        if job.live.due() {
+            let start = Instant::now();
+            let totals = live_totals(&mut arena)?;
+            let run = self.run;
+            job.live
+                .put(super::live::LiveCount { run, totals }, start.elapsed());
         }
         let tasks = self.tasks.lock().unwrap();
         let pending = tasks.queue.len() + tasks.active;
@@ -628,38 +781,17 @@ impl<S: DirSource> Shared<'_, S> {
     /// Aggregate every slot bottom-up; `send` also publishes each directory's final.
     fn finalize(&self, send: bool) -> EngineResult<()> {
         let mut arena = self.arena.lock().unwrap();
-        for slot in arena.iter_mut() {
-            slot.sums = slot.own;
-            slot.complete = slot.listed;
-        }
-        for index in (0..arena.len()).rev() {
-            let slot = &arena[index];
-            let (parent, seen, ticket, sums, complete) = (
-                slot.parent,
-                slot.seen,
-                slot.ticket,
-                slot.sums,
-                slot.complete,
-            );
-            if send
-                && !self.message(ScanMessage::DirFinal {
+        roll_up(&mut arena)?;
+        if send {
+            for slot in arena.iter().rev() {
+                if !self.message(ScanMessage::DirFinal {
                     run: self.run,
-                    ticket,
-                    sums,
-                    complete,
-                })
-            {
-                return Err(cancelled());
-            }
-            if let Some(parent) = parent {
-                let p = &mut arena[parent];
-                p.sums = p.sums.checked_add(sums.checked_add(Sums {
-                    dirs: 1,
-                    ..Sums::ZERO
-                })?)?;
-                // A child missing from its parent's latest listing was deleted or moved during
-                // the run: the parent's aggregate cannot claim to be complete.
-                p.complete &= complete && seen == p.listings;
+                    ticket: slot.ticket,
+                    sums: slot.sums,
+                    complete: slot.complete,
+                }) {
+                    return Err(cancelled());
+                }
             }
         }
         Ok(())

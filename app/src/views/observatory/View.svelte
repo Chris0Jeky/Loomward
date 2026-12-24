@@ -248,9 +248,9 @@
       {/each}
     </ol>
   </nav>
-  <div class="seg" role="radiogroup" aria-label="Area represents" tabindex="-1" onkeydown={basisKey}>
-    <button type="button" role="radio" data-basis="logical" aria-checked={nav.basis === 'logical'} tabindex={nav.basis === 'logical' ? 0 : -1} onclick={() => void nav.setBasis('logical')}>Logical</button>
-    <button type="button" role="radio" data-basis="allocated" aria-checked={nav.basis === 'allocated'} tabindex={nav.basis === 'allocated' ? 0 : -1} onclick={() => void nav.setBasis('allocated')}>Allocated</button>
+  <div class="seg" role="radiogroup" aria-label="Size of an arc" tabindex="-1" onkeydown={basisKey}>
+    <button type="button" role="radio" data-basis="logical" aria-checked={nav.basis === 'logical'} tabindex={nav.basis === 'logical' ? 0 : -1} onclick={() => void nav.setBasis('logical')}>Size</button>
+    <button type="button" role="radio" data-basis="allocated" aria-checked={nav.basis === 'allocated'} tabindex={nav.basis === 'allocated' ? 0 : -1} onclick={() => void nav.setBasis('allocated')}>Size on disk</button>
   </div>
 </div>
 
@@ -262,7 +262,7 @@
       <canvas
         bind:this={canvas}
         tabindex="0"
-        aria-label="Sunburst of the slice. Drag to orbit. Arrow keys move between arcs, Enter opens one, Escape goes back, [ and ] rotate."
+        aria-label="Your folders as rings: a wider arc takes more space. Drag to orbit. Arrow keys move between arcs, Enter opens one, Escape goes back, [ and ] rotate."
         onblur={() => say.clear()}
       ></canvas>
     </div>
@@ -270,7 +270,7 @@
     <p class="help">
       Drag to orbit · click an arc to open it · the centre goes back · <kbd>[ ]</kbd> rotate
       <button type="button" class="btn rot" onclick={() => sb?.rotateBy(-0.25)}>Rotate left</button><button type="button" class="btn rot" onclick={() => sb?.rotateBy(0.25)}>Rotate right</button>
-      {#if nav.slice} · <span class="num">{formatCount(nav.slice.nodes.length)}</span> nodes{#if provisional} · <span class="warn">provisional: running scan</span>{/if}{/if}
+      {#if nav.slice} · <span class="num">{formatCount(nav.slice.nodes.length)}</span> files and folders{#if provisional} · <span class="warn">still scanning: sizes may change</span>{/if}{/if}
     </p>
     <RegionList slice={nav.slice} onopen={(id, name) => void nav.drill(id, name)} oninspect={inspectById} />
   </section>
