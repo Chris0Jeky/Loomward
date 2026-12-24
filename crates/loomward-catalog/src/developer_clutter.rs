@@ -79,12 +79,16 @@ impl Reader {
             };
             // Exact, case-sensitive names are conservative even on case-sensitive Windows roots.
             // Shields stop traversal; covered prevents double counting dependencies inside outputs.
-            let mut stmt = conn.prepare(include_str!("developer-clutter.sql"))?;
-            let rows = stmt.query_map(params![root_dir, query::SHIELDED, scanning], |r| Ok((
+            let (mut rows, cut) = query::rows_until_cut(
+                conn,
+                include_str!("developer-clutter.sql"),
+                params![root_dir, query::SHIELDED, scanning],
+                |r| Ok((
                     r.get::<_, i64>(0)?, r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?, r.get::<_, String>(3)?, r.get::<_, Option<i64>>(4)?,
-                )))?;
-            let (mut rows, cut) = query::rows_until_cut(rows, &guard)?;
+                )),
+                &guard,
+            )?;
             drop(guard);
             let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
             rows.sort_by_key(|r| (std::cmp::Reverse(r.4), r.0));

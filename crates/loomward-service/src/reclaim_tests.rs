@@ -471,7 +471,9 @@ fn reclaim_keeps_what_a_cut_walk_had_found() {
             .map(|c| c["name"].as_str().unwrap().to_owned())
             .collect()
     };
-    let whole = names(&reclaim(&svc));
+    let finished = reclaim(&svc);
+    assert_eq!(finished["budget_hit"], false);
+    let whole = names(&finished);
     assert!(whole.len() > 1, "{whole:?}");
     svc.inner
         .hooks

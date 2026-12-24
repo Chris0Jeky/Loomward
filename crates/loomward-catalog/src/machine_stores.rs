@@ -115,16 +115,14 @@ fn detect(
             Found::read,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let budget_hit = {
-        let mut stmt = conn.prepare(include_str!("machine-stores.sql"))?;
-        let rows = stmt.query_map(
-            params![root_dir, query::SHIELDED, sizes_uncertain],
-            Found::read,
-        )?;
-        let (walk, cut) = query::rows_until_cut(rows, &guard)?;
-        found.extend(walk);
-        cut
-    };
+    let (walk, budget_hit) = query::rows_until_cut(
+        conn,
+        include_str!("machine-stores.sql"),
+        params![root_dir, query::SHIELDED, sizes_uncertain],
+        Found::read,
+        &guard,
+    )?;
+    found.extend(walk);
     drop(guard);
     let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
     found.sort_by_key(|f| (std::cmp::Reverse(f.logical), f.id, f.file));

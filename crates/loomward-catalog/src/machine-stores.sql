@@ -173,8 +173,9 @@ SELECT coalesce(f.id,d.id),f.id IS NOT NULL,
       AND d.agg_valid_rev>=d.dirty_rev AND NOT ?3 THEN d.sub_logical END,
   CASE WHEN f.id IS NULL THEN d.sub_alloc_unknown!=0 ELSE f.allocated IS NULL END
 FROM tree t CROSS JOIN dir d ON d.id=t.id
-  -- A virtual disk in a folder the walk goes on through, under the rules of `files` above.
-  LEFT JOIN file f ON f.dir_id=t.id AND t.rule IS NULL
+  -- A virtual disk in a folder the walk goes on through, under the rules of `files` above. The rule is part of the key:
+  -- as a condition of its own it would be asked for each file of a folder the walk stops at.
+  LEFT JOIN file f ON f.dir_id=CASE WHEN t.rule IS NULL THEN t.id END
     AND (f.name='ext4.vhdx' OR f.name COLLATE NOCASE IN ('docker_data.vhdx','Docker.vhdx'))
     AND f.flags & ?2=0 AND f.attrs & 1024=0
     AND d.listing_state IN ('complete','incomplete')

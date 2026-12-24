@@ -1502,6 +1502,25 @@ fn a_cut_walk_keeps_what_it_had_found_and_opens_the_largest_folders_first() {
 }
 
 #[test]
+fn the_files_of_a_folder_the_walk_stops_at_are_not_read() {
+    let lab = Lab::new();
+    let temp = lab.path(lab.dir, &["AppData", "Local", "Temp"]);
+    lab.db
+        .execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+        INSERT INTO file(dir_id,name,logical,allocated,attrs,flags,born_run,seen_run)
+        SELECT ?1,'synthetic-'||i,1,1,32,0,1,1 FROM n",
+            [temp],
+        )
+        .unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 100_000;
+    let report = reader.machine_stores(lab.root, 200).unwrap();
+    assert!(!report.budget_hit);
+    assert_eq!(report.candidates.len(), 1);
+}
+
+#[test]
 fn root_query_respects_shields_and_same_run_file_observations() {
     let lab = Lab::new();
     let bin = lab.directory(lab.dir, "$Recycle.Bin", 100);
