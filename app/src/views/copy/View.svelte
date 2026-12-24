@@ -136,7 +136,7 @@
   {#if copy.preview}
     {@const p = copy.preview}
     <dl class="facts">
-      <div><dt>Preview state</dt><dd>{p.state.replaceAll('_', ' ')}</dd></div>
+      {#if !copy.status}<div><dt>Preview state</dt><dd>{p.state.replaceAll('_', ' ')}</dd></div>{/if}
       <div><dt>Manifest</dt><dd>{formatCount(p.files)} files · {formatCount(p.folders)} folders · {formatBytes(p.bytes)}</dd></div>
       <div><dt>Destination parent</dt><dd><VisibleName name={copy.parent?.name ?? 'unknown'} /></dd></div>
       <div><dt>One new folder</dt><dd><VisibleName name={p.folder_name} /> · no existing entry replaced</dd></div>

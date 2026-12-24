@@ -2151,7 +2151,10 @@ mod owner_trial {
             same_volume: true,
             digest_suffix: suffix[suffix.len() - 8..].to_owned(),
         };
-        assert_eq!(*declining.asked.lock().unwrap(), [question.clone()]);
+        assert_eq!(
+            *declining.asked.lock().unwrap(),
+            std::slice::from_ref(&question)
+        );
 
         // A digest the owner was not shown is refused before any question.
         let mut other = suffix.to_owned();
