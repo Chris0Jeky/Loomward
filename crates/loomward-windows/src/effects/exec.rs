@@ -1064,6 +1064,8 @@ struct Runner<'a, 'd> {
     /// it blocked under the profile %TEMP%, not under a volume-root folder), so they are released just
     /// before publish regardless and the streams re-hashed through the default holds after.
     stream_holds: Vec<VerifiedFile>,
+    /// The published folder, held against a rename until `committed`.
+    name_hold: Option<File>,
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1170,6 +1172,7 @@ fn copy(journal: &Journal, plan: &Plan, control: &Control, dest: &Destination) -
         files: HashMap::new(),
         holds: Vec::new(),
         stream_holds: Vec::new(),
+        name_hold: None,
     };
     let order: Vec<usize> = (0..plan.manifest.items.len()).collect();
     for batch in order.chunks(loomward_operations::MAX_BATCH) {
@@ -1643,6 +1646,7 @@ impl Runner<'_, '_> {
         self.journal.commit(self.control)?;
         self.holds.clear();
         self.stream_holds.clear();
+        self.name_hold = None;
         Ok(())
     }
 
@@ -1717,9 +1721,15 @@ impl Runner<'_, '_> {
     }
 
     fn tree_matches(&mut self, renamed: bool) -> io::Result<bool> {
-        Ok(self.shape_matches()?
+        let matches = self.shape_matches()?
             && self.metadata_matches()?
-            && (!renamed || self.streams_match()?))
+            && (!renamed || self.streams_match()?);
+        if matches && renamed {
+            // The final name is on the disk before the journal says so.
+            self.name_hold = Some(self.staging.save_name()?);
+            hit("name saved");
+        }
+        Ok(matches)
     }
 
     /// The final tree check before (`renamed` false) or after the rename. `changed_after_verification`
@@ -2181,13 +2191,21 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
         attention(&log)?;
         return status(store, op);
     }
-    let Ok(staging) = Staging::attach(
-        &dest,
-        &token,
-        staging_id.file_id,
-        &creations(staging_id, r.staging_planned),
-    ) else {
-        attention(&log)?;
+    let made = creations(staging_id, r.staging_planned);
+    let Ok(staging) = Staging::attach(&dest, &token, staging_id.file_id, &made) else {
+        // Every item is recorded as removed and the folder is gone: an earlier cleanup removed it and
+        // stopped before the flush or the record. Finish that instead of asking the owner forever.
+        if r.disposition.is_some()
+            && r.held().next().is_none()
+            && dest
+                .save_removed_staging(&token, staging_id.file_id, &made)
+                .is_ok()
+        {
+            log(Record::StagingRemoved { id: staging_id })?;
+            journal.settle(control, cancelled).map_err(fault)?;
+        } else {
+            attention(&log)?;
+        }
         return status(store, op);
     };
     // Resolve every held entry top-down (names sort parents first), then remove bottom-up.
@@ -2242,6 +2260,16 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
     if r.disposition.is_none() {
         let facts = r.staging_disposition().expect("journaled staging identity");
         log(Record::StagingDisposition { facts })?;
+    }
+    // An entry already gone was removed before its record, perhaps before its flush. An entry whose
+    // folder is gone too needs none of its own: that folder could only go after it.
+    for h in &gone {
+        if let Ok((path, _)) = path_of(&h.name, &keys) {
+            if staging.save_removals(&path).is_err() {
+                attention(&log)?;
+                return status(store, op);
+            }
+        }
     }
     let remove = |effect: &mut dyn FnMut() -> bool| removal(&journal, r.state, control, effect);
     for (h, key, is_dir) in resolved.into_iter().rev() {
@@ -2535,7 +2563,7 @@ fn confirm(
     };
     use Unconfirmed::Changed;
     let check = |ok: bool| if ok { Ok(()) } else { Err(Changed) };
-    let confirmed = (|| -> Result<Vec<VerifiedFile>, Unconfirmed> {
+    let confirmed = (|| -> Result<(Vec<VerifiedFile>, File), Unconfirmed> {
         let dest = Destination::open(&plan.destination, &plan.destination_key)
             .map_err(|e| unverifiable(&e))?;
         check(
@@ -2623,7 +2651,8 @@ fn confirm(
                 .is_none_or(|root| root_metadata == preserved(root)),
         )?;
         check(published.own_plain().map_err(|e| unverifiable(&e))?)?;
-        Ok(holds)
+        let name = published.save_name().map_err(|e| unverifiable(&e))?;
+        Ok((holds, name))
     })();
     let attention = |code| {
         journal
