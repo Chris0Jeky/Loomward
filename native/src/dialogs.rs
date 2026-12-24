@@ -612,13 +612,14 @@ mod tests {
             assert!(!dialogs.confirm_copy(&copy(from, "D:/s")));
             assert_eq!(*asked.lock().unwrap(), 0);
         }
-        // The largest question that is asked still fits.
-        let widest = copy(vec!["b".repeat(228); 5], &"c".repeat(60));
+        // Whatever the service lets through can be shown: these lengths waste the most of each line.
+        let widest = copy(vec!["b".repeat(159); 5], &"c".repeat(205));
         assert!(widest.fits());
+        assert_eq!(wrapped_lines(&copy_text(&widest)), MAX_COPY_LINES);
+        assert!(!copy(vec!["b".repeat(159); 5], &"c".repeat(206)).fits());
         // Signs the question writes as codes count as long as they are shown.
         assert!(!copy(vec!["\u{1F600}".repeat(50); 5], "s").fits());
         assert!(!copy(vec!["\u{3164}".repeat(100); 5], "s").fits());
-        assert!(wrapped_lines(&copy_text(&widest)) <= MAX_COPY_LINES);
     }
 
     #[test]

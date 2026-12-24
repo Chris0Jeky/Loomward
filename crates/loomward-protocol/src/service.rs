@@ -29,8 +29,9 @@ pub struct CopyConfirmation {
 impl CopyConfirmation {
     /// Every selected item is named in full; a selection the question cannot name is not asked about.
     pub const MAX_ITEMS: usize = 5;
-    /// All paths together: longer ones could push the destination or the buttons off a small screen.
-    pub const MAX_PATH_CHARS: usize = 1200;
+    /// All paths together: longer ones could push the destination or the buttons off a small screen. Six
+    /// paths of this length in all never need more than the 18 lines the desktop's question leaves them.
+    pub const MAX_PATH_CHARS: usize = 1000;
 
     /// Whether one native question can show every path of this copy. The question writes a sign that is
     /// neither a letter nor plain ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to
