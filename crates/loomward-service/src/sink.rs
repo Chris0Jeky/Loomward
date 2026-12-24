@@ -470,6 +470,12 @@ impl CatalogScanSink {
         Ok(r)
     }
 
+    /// The catalogue's number of the engine's `run`, while it is the one that runs for `root`.
+    pub(crate) fn catalogue_run(&self, root: &RootId, run: u64) -> Option<i64> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        Self::active(&mut s, root, run).ok()?.run.map(|(_, id)| id)
+    }
+
     /// The listing a ticket reserved, if that reservation is still current (N1).
     fn current(r: &mut Root, ticket: ListingTicket) -> EngineResult<&mut Listing> {
         r.dirs

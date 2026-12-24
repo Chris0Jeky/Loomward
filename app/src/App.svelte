@@ -11,11 +11,19 @@
   import { volumes } from './lib/stores/volumes.svelte';
   import type { VolumeList } from './lib/contracts.gen';
 
+  // Drives are read anew for a new connection. A scan bumps the epoch twice a second: then what is on screen stays, and is read again
+  // behind it, at most every three seconds.
+  let read = -1, later: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     void session.epoch;
-    if (session.state === 'connected') untrack(() => void volumes.refresh());
+    if (session.state !== 'connected') return;
+    untrack(() => {
+      if (read !== session.connectionEpoch) { read = session.connectionEpoch; void volumes.refresh(); }
+      else later ??= setTimeout(() => { later = undefined; if (session.state === 'connected') volumes.again(); }, 3000);
+    });
   });
   $effect(() => session.listen((ev) => {
+    if (ev.event === 'roots.changed') volumes.again(); // a new folder can bring a new drive
     if (ev.event === 'volumes.changed') volumes.changed((ev.data as unknown as VolumeList).volumes);
   }));
 

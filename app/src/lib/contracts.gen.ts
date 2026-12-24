@@ -977,6 +977,7 @@ export interface TreeSliceRequest {
   min_share: number;
   basis: Basis;
   include_files: boolean;
+  while_reading?: boolean;
 }
 
 export interface SliceNode {

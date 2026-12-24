@@ -1161,7 +1161,8 @@
         "max_nodes": { "type": "integer", "minimum": 16, "maximum": 6000 },
         "min_share": { "type": "number", "minimum": 0, "maximum": 0.1 },
         "basis": { "$ref": "#/$defs/Basis" },
-        "include_files": { "type": "boolean" }
+        "include_files": { "type": "boolean" },
+        "while_reading": { "type": "boolean" }
       }
     },
     "SliceNode": {

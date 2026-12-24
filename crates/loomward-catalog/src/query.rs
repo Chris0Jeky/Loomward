@@ -351,6 +351,39 @@ pub(crate) fn direct(
     rows.truncate(cap);
     Ok(rows)
 }
+/// The folders in `dir` while its first scan runs: the largest by the run's own count, those it does
+/// not hold last. The stored sizes are not the order yet. A first scan builds its folders beside the
+/// live ones (`building`, #148).
+pub(crate) fn counted(
+    conn: &Connection,
+    dir: i64,
+    basis: Basis,
+    limit: usize,
+    building: bool,
+    count: &std::collections::HashMap<i64, Totals>,
+) -> Result<Vec<Raw>> {
+    let table = if building { "bulk_dir" } else { "dir" };
+    let mut ids = conn
+        .prepare_cached(&format!("SELECT id FROM {table} WHERE parent_id=?1"))?
+        .query_map([dir], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let size = |id: &i64| {
+        count.get(id).map(|t| match basis {
+            Basis::Logical => t.logical,
+            Basis::Allocated => t.allocated,
+        })
+    };
+    ids.sort_unstable_by(|a, b| size(b).cmp(&size(a)).then(a.cmp(b)));
+    ids.truncate(limit);
+    let ids = format!("{ids:?}"); // [1, 2]: a JSON array
+    let rows = conn
+        .prepare_cached(&format!(
+            "SELECT {DIR_COLUMNS} FROM {table} d WHERE d.id IN (SELECT value FROM json_each(?1)) AND d.listing_state!='absent_pending'"
+        ))?
+        .query_map([ids], raw)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
 // Every early return removes the progress handler.
 pub(crate) struct WorkGuard<'a> {
     conn: &'a Connection,

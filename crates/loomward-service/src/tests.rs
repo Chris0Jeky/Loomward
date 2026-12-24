@@ -5029,6 +5029,75 @@ fn child_named(slice: &Payload, name: &str) -> Option<String> {
         .map(|n| n["node_id"].as_str().unwrap().to_owned())
 }
 
+/// The first scan of a folder answers `tree.slice` while it runs: growing sums that never claim to be
+/// all of it. The next scan has an earlier answer, so its half-made count is not offered.
+#[cfg(windows)]
+#[test]
+fn a_first_scan_answers_tree_slice_while_it_runs() {
+    let Some(lab) = lab() else { return };
+    let svc = &lab.svc;
+    svc.inner.freshness.pause_pump();
+    // Enough folders that the scan outlasts a few looks at it.
+    for i in 0..60 {
+        for j in 0..40 {
+            let dir = lab.path.join(format!("p{i:02}")).join(format!("q{j:02}"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("x.bin"), [0u8; 9]).unwrap();
+        }
+    }
+    let all = walk(&lab.path);
+    let ask = |while_reading: bool| {
+        call(
+            svc,
+            "tree.slice",
+            json!({"anchor": {"kind": "root", "root_id": lab.root}, "depth": 2, "max_nodes": 256, "min_share": 0.0, "basis": "logical", "include_files": true, "while_reading": while_reading}),
+        )
+    };
+    let job = start(svc, &lab.root, "full");
+    let mut during = Vec::new();
+    loop {
+        let (j, _) = ok("jobs.get", call(svc, "jobs.get", json!({"job_id": job})));
+        if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
+            break;
+        }
+        // A caller that did not say it can show a growing count gets none.
+        if let ResponseEnvelope::Ok(o) = ask(false) {
+            assert_eq!(o.result["live"], json!(false));
+        }
+        if let ResponseEnvelope::Ok(o) = ask(true) {
+            if o.result["live"] == json!(true) && o.result["nodes"][0]["files"].as_u64() > Some(0) {
+                during.push(o.result);
+            }
+        }
+    }
+    assert_eq!(settle(svc, &job)["state"], "completed");
+    let last = during.last().expect("no answer while the scan ran");
+    assert_eq!(last["aggregate_state"], "provisional_live");
+    assert_eq!(last["complete"], json!(false));
+    assert!(child_named(last, "p00").is_some(), "{last:?}");
+    for slice in &during {
+        let seen = slice["nodes"][0]["files"].as_u64().unwrap();
+        assert!(seen <= all.0, "{seen} of {}", all.0);
+    }
+    let done = ok("tree.slice", ask(true)).0;
+    assert_eq!(done["aggregate_state"], "consistent");
+    assert_eq!(slice_totals(&done), all);
+    let job = start(svc, &lab.root, "refresh");
+    loop {
+        let (j, _) = ok("jobs.get", call(svc, "jobs.get", json!({"job_id": job})));
+        if j["job"]["state"] != "running" && j["job"]["state"] != "queued" {
+            break;
+        }
+        assert!(svc
+            .inner
+            .first_scans(&Anchor::Atlas {})
+            .unwrap()
+            .1
+            .is_empty());
+    }
+    assert_eq!(settle(svc, &job)["state"], "completed");
+}
+
 #[cfg(windows)]
 #[test]
 fn scan_start_publishes_a_lab_tree_matching_an_independent_walk_with_live_events() {
