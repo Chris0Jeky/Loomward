@@ -890,7 +890,8 @@ must sit under a lab-root grant. A personal session answers every copy command w
 desktop the owner started with `--copy-trial` (docs/47 G7): it serves the copy commands to the Tauri owner, says so in
 `features.owner_copy_trial`, and refuses every other caller as before. Its `copy.approve` shows a native question
 built from the stored manifest and answers `permission_denied`, `detail.reason` `copy_not_confirmed`, unless the owner
-accepts. `capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
+accepts; a selection the question cannot show in full is refused before it is asked (`copy_question_too_long`).
+`capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
 personal session's `copy.approve` over HTTP is refused by its own rule, `copy_personal_approval_http` (docs/47
 G6): personal approvals come only from the desktop's native confirmation. MCP has no copy command. `copy.cancel`
 and `copy.abandon` stop the run; by default (docs/47 Q1 open, setting `loomward-copy-staging-removal` off) they
@@ -953,7 +954,8 @@ non-cached file-stream checks; `crash_qualified` requires C6 and G5 campaign evi
 comparison MUST use `StoragePath::proves_same_path`, never observation equality. A downgrade
 retains at most the recorded read-back and never invents crash qualification.
 
-Today's engine produces only `read_back` or no label: G5 is not earned (docs/53), and LW-134
+Today's engine produces only `read_back` or no label: G5 passed its floor of 20 power cuts
+in a virtual machine, not the 2,000 that `crash_qualified` asks for (docs/51, docs/53), and LW-134
 and LW-136 evidence is unavailable. `archive_verified_at` is therefore null. The explanation
 says "not power-loss tested on this disk" (conservatively also when the bus is unknown).
 Receipt text and serialized field names MUST NOT contain the forbidden persistence adjective

@@ -935,3 +935,17 @@ the first reading, and its sums are refused until that ends. So the next automat
 last full one took, at most a minute, and the page keeps its list and plan meanwhile.
 
 Not known to the page: whether another drive has room, and whether a program looks for a file in a moved folder.
+
+## The owner's trial copy, 24 December 2026
+
+Copying personal files stays closed. One door is built and only the owner opens it: a desktop started with
+`--copy-trial` copies at most five things per copy to a new folder, after a Windows question that names every path
+(docs/47, C8 implementation seam). The app, the browser host and MCP do not offer it, and every other personal session
+is refused as before (`copy_effect_gated`).
+
+- The power-cut campaign found that "finished" and "cancelled" could be recorded before the folder change was on the
+  disk. Repaired in #1287. G5's floor, both broken builds and G9 then passed in the virtual machine; numbers and limits
+  are in `evidence/v3/copy-power-cut-hyperv.md`.
+- A copy is still called `read_back`. `crash_qualified` asks for about 2,000 cuts (docs/51, docs/53).
+- Left before daily use: the owner's own trial copy (G7), the owner's decision, and the rest of docs/45's bar. A
+  stopped copy cannot be continued (#526), and small faults of earlier reviews stay open (#636).

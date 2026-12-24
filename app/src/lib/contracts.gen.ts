@@ -2622,7 +2622,7 @@ export type CopyReceiptLabel = "read_back" | "crash_qualified" | "power_loss_qua
 
 export type CopyReceiptState = "unverified" | "read_back" | "published_unverified";
 
-/** LW-132 / ADR R1: highest evidence-supported label. Current engine emits read_back only for a completed copy; G5 unearned, LW-134/LW-136 unavailable. published_unverified is an observation, never inferred from a publish intent. */
+/** LW-132 / ADR R1: highest evidence-supported label. Current engine emits read_back only for a completed copy; G5 passed its floor only, LW-134/LW-136 unavailable. published_unverified is an observation, never inferred from a publish intent. */
 export interface CopyReceipt {
   state: CopyReceiptState;
   highest_label: CopyReceiptLabel | null;

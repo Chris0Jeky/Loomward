@@ -387,7 +387,7 @@ impl Host {
                 "Destination volume is offline; its free space is a stored observation.",
             );
         }
-        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_bytes,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 requires C6, G5, G9 and the owner's Q1-Q3 decisions and approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","custody_basis":CUSTODY_BASIS,"time_basis":if destination["external"] == true {TIME_BASIS_USB} else {TIME_BASIS_UNKNOWN}});
+        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_bytes,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 still requires the owner's own trial copy (G7) and the owner's approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","custody_basis":CUSTODY_BASIS,"time_basis":if destination["external"] == true {TIME_BASIS_USB} else {TIME_BASIS_UNKNOWN}});
         if let Some(name) = args.get("folder_name") {
             out["folder_name"] = name.clone();
         }

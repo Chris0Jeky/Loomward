@@ -45,14 +45,14 @@ impl CopyReceipt {
             ReceiptState::PublishedUnverified => "published_unverified: publication observed, current contents are not verified",
             ReceiptState::Unverified => "unverified: no completed verified copy",
         };
-        // G5 is NOT earned (docs/53); LW-134 and LW-136 evidence is not built. Never promote
+        // G5 passed its floor in a virtual machine, not docs/51's 2,000 cycles; LW-134 and LW-136 evidence is not built. Never promote
         // today's copies to crash_qualified, power_loss_qualified or archive_verified.
         Self {
             state: receipt_state,
             highest_label: verified.then_some(ReceiptLabel::ReadBack),
             items_read_back: checked,
             archive_verified_at: None,
-            explanation: format!("{outcome}. {checked} of {total} entries checked in the journal (earlier checks only if unverified). Ladder: read back; crash-qualified (copy engine, requires C6 and G5); power-loss qualified (this storage path, requires LW-134); archive verified at a date (requires a later independent scrub, LW-136). G5 not earned; not power-loss tested on this disk; archive not verified. No space was freed on the source."),
+            explanation: format!("{outcome}. {checked} of {total} entries checked in the journal (earlier checks only if unverified). Ladder: read back; crash-qualified (copy engine, requires C6 and G5); power-loss qualified (this storage path, requires LW-134); archive verified at a date (requires a later independent scrub, LW-136). G5's floor passed in a virtual machine only (docs/53); not power-loss tested on this disk; archive not verified. No space was freed on the source."),
         }
     }
 
