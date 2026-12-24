@@ -7,6 +7,7 @@
   import { formatBytes, parseBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
+  import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -135,10 +136,6 @@
     savedTicket++;
     proposalsTicket++;
     loading = true;
-    // Only names depend on this: without it the engine's own names stand.
-    void c.call('roots.list', {}).then(
-      ({ result }) => { if (mine === modelTicket) roots = result.roots; },
-      () => { if (mine === modelTicket) roots = null; });
     try {
       const { result, meta } = await c.call('tiers.model', {});
       if (mine !== modelTicket || (c !== session.client || connection !== session.connectionEpoch)) return false;
@@ -161,6 +158,16 @@
     } finally {
       if (mine === modelTicket) loading = false;
     }
+  }
+
+  // For the drive's name and what was never read. Without it the engine's own names stand.
+  async function loadRoots(): Promise<void> {
+    const c = session.client;
+    if (!c) return;
+    try {
+      const { result } = await c.call('roots.list', {});
+      if (c === session.client) roots = result.roots;
+    } catch { if (c === session.client) roots = null; }
   }
 
   async function declareTier(id: string, value: string) {
@@ -304,6 +311,11 @@
   $effect(() => {
     void session.epoch;
     untrack(() => void loadModel());
+  });
+  $effect(() => {
+    void session.connectionEpoch;
+    void scans.settled; // a finished reading changes what was never read
+    untrack(() => void loadRoots());
   });
   $effect(() => session.listen(onVolumeEvent));
   $effect(() => {
