@@ -98,7 +98,7 @@
         read.push({ root, slice: result });
       } catch (e) {
         if (mine !== ticket) return;
-        if (midway(e)) { again(); if (what || here.length === 1) { problem = ''; return; } } else session.handle(e);
+        if (passing(e)) { again(); if (what || (midway(e) && here.length === 1)) { problem = ''; return; } } else session.handle(e);
         last = e;
         without.push(root);
       }
@@ -124,12 +124,14 @@
       chosen = new Set(before ?? suggest(next.pieces, known, space));
     } catch (e) {
       const text = session.handle(e);
-      if (mine === ticket && midway(e)) { again(); problem = ''; }
+      if (mine === ticket && passing(e)) { again(); problem = what || early || midway(e) ? '' : text; }
       else if (mine === ticket) { what = early = null; problem = text; }
     }
   }
   /** The engine refuses sums while they are made again. That is no fault, and it passes. */
   const midway = (e: unknown) => e instanceof LoomwardError && e.code === 'partial_coverage';
+  /** Nor is an engine too busy to answer: what is on screen stays, and this looks again. Nothing else may ask for it. */
+  const passing = (e: unknown) => midway(e) || (e instanceof LoomwardError && (e.code === 'deadline_exceeded' || e.code === 'busy'));
   let soon: ReturnType<typeof setTimeout> | undefined;
   const again = () => { clearTimeout(soon); soon = setTimeout(() => void load(), 4000); };
   let peeking = false;

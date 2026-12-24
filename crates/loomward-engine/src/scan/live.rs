@@ -23,8 +23,11 @@ pub type LiveTotals = Arc<LiveCount>;
 
 /// A reader that stopped asking this long ago gets no more copies made.
 const ASKED_WITHIN: Duration = Duration::from_secs(10);
-/// Copies are at least this far apart, and never take more than a tenth of the scan's time.
+/// Copies are at least this far apart, and take no more than a tenth of the scan's time.
 const APART: Duration = Duration::from_millis(500);
+/// The cost is measured by the clock, so a copy made while the PC was busy looks dear: never wait longer
+/// than this for the next one.
+const NEVER_LONGER: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct State {
@@ -61,7 +64,7 @@ impl LiveSums {
         }
         state
             .taken
-            .is_none_or(|at| at.elapsed() >= APART.max(state.cost * 10))
+            .is_none_or(|at| at.elapsed() >= APART.max(state.cost * 10).min(NEVER_LONGER))
             || state.latest.is_none()
     }
     pub(super) fn put(&self, count: LiveCount, cost: Duration) {
@@ -99,6 +102,11 @@ fn a_copy_is_made_only_while_somebody_asks_and_is_kept_between_two() {
         Instant::now().checked_sub(ASKED_WITHIN + Duration::from_secs(1));
     assert!(!live.due());
     assert!(live.latest(Duration::ZERO).is_none(), "nobody asked");
+    // A copy that took a minute by the clock does not stop the next one for ten.
+    live.put(count(), Duration::from_secs(60));
+    assert!(!live.due());
+    live.state.lock().unwrap().taken = Instant::now().checked_sub(NEVER_LONGER);
+    assert!(live.due());
     live.put(count(), Duration::ZERO);
     live.end();
     let start = Instant::now();

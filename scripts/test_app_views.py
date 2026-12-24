@@ -124,6 +124,7 @@ class FakeEngine:
         self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
         self.found: dict[str, int] | None = None  # set: tree.slice answers these folders and sizes, live while a scan runs
+        self.too_slow: dict[str, int] = {}  # command -> how many of its next answers miss the deadline
 
     @property
     def base(self) -> str:
@@ -262,6 +263,9 @@ class FakeEngine:
                     for row in result['rows']:
                         row['observed_at'] = self.process_observed_at
                 return result
+        if self.too_slow.get(cmd) and not p.get('while_reading'):
+            self.too_slow[cmd] -= 1
+            return ('deadline_exceeded', 'fake engine: too busy to answer in time')
         if cmd == 'tree.slice' and self.found is not None:
             live = any(j['state'] == 'running' for j in self.jobs)
             if live and not p.get('while_reading'):
@@ -2426,10 +2430,18 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.jobs[-1].update(state='completed', rev=3, coverage='complete', finished_at='2026-10-01T00:01:00Z')
     engine.roots[0].update(scan={**engine.roots[0]['scan'], 'state': 'complete', 'coverage': 'complete', 'finished_at': '2026-10-01T00:01:00Z'},
                            totals={'files': 290, 'dirs': 2, 'logical_bytes': '290000', 'allocated_bytes': '290000', 'skipped': 0, 'failed': 0, 'multi_link_entries': 0})
+    engine.too_slow = {'tree.slice': 1}  # the engine is busy just as the reading ends, and nothing else will ask again
     engine.seq += 1
     said()
-    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=8000)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=12000)
     expect(early).to_have_count(0)
+    ok(engine.too_slow['tree.slice'] == 0, 'a plan that was too slow to make is asked for again')
+    engine.too_slow = {'roots.list': 1}
+    held = page.locator('main [role=alert]').all_inner_texts()
+    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    page.wait_for_timeout(800)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    ok(page.locator('main [role=alert]').all_inner_texts() == held, 'a slow answer takes nothing away and shows no error')
     # the folder changed and is read again: its sums are refused meanwhile, and the plan stays
     again = engine.roots[0]['totals']
     alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
