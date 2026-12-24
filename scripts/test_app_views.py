@@ -2467,12 +2467,14 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
     engine.roots[0].update(totals=None, scan={**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'})
     engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_again', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.slow = {'volumes.list': 0.3}  # the drives answer after the folders: until then no drive is listed, and that takes no plan away
     engine.seq += 1
     said()
     told()
     expect(page.locator('main')).to_contain_text('It is being read again now.')
     page.wait_for_timeout(600)
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    engine.slow = {}
     ok(page.locator('main [role=alert]').all_inner_texts() == alerts, 'a second reading shows no error and takes nothing away')
     engine.found = {'Small': 200000, 'Large': 90000, 'New': 900000}
     engine.roots[0].update(totals=again)
