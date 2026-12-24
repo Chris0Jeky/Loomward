@@ -8,6 +8,17 @@ pub struct Space {
     pub free_bytes: String,
     pub read_only: Option<bool>,
     pub cluster_bytes: Option<u64>,
+    /// The drive as Windows names it, `C:\`. A volume mounted in a folder has none: that is a path outside the grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+}
+
+/// `C:\` when the mount root is exactly a drive letter, else nothing.
+#[cfg(any(windows, test))]
+fn drive_letter(mount: &[u16]) -> Option<String> {
+    let text = String::from_utf16(mount.split(|c| *c == 0).next()?).ok()?;
+    matches!(text.as_bytes(), [l, b':', b'\\'] if l.is_ascii_alphabetic())
+        .then(|| text.to_ascii_uppercase())
 }
 
 #[cfg(not(windows))]
@@ -54,6 +65,7 @@ pub fn space(root: &std::path::Path) -> io::Result<Space> {
         free_bytes: available.to_string(),
         read_only: native::filesystem(&mount).ok().map(|fs| fs.read_only),
         cluster_bytes,
+        drive: drive_letter(&mount),
     })
 }
 
@@ -851,6 +863,15 @@ mod followup_tests {
                 volume.unsupported_copy_destination(true).unwrap(),
                 refused || bus == "usb"
             );
+        }
+    }
+
+    #[test]
+    fn only_a_drive_letter_names_a_drive() {
+        let of = |s: &str| super::drive_letter(&s.encode_utf16().chain([0, 0]).collect::<Vec<_>>());
+        assert_eq!(of("c:\\").as_deref(), Some("C:\\"));
+        for other in ["C:\\Mounted\\Disk\\", "\\\\server\\share\\", "C:", ""] {
+            assert_eq!(of(other), None, "{other}");
         }
     }
 }

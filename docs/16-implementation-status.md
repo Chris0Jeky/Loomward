@@ -915,3 +915,17 @@ kept the folder and took 7 clicks.
 Not tried: a real Windows 11 PC, silent and in-app updates with this installer, `/D=`, a real USB drive pulled out.
 Known: 8 `lab_copy` tests fail on the owner's PC with `destination_acl_not_inherited`, also without these changes, and
 pass hosted.
+
+## Make room, 23 December 2026
+
+A person who starts Loomward and asks "what fills my disk, and what may I move?" gets a plan from one press. Before, no
+page could give one: Tiers refuses a personal session, because the catalogue holds no space figures for the drive.
+
+- The page lists the folders of a drive by size, says what kind of files each holds, and ticks a first proposal: large
+  folders of pictures, video or sound, until the drive is at most 80% full. It adds up the choice, says how full the drive
+  is then, and gives the steps to do by hand. It moves nothing. The first folder of all leads there.
+- What was not read is shown as its own part of the drive, never as zero. One refused folder no longer makes every folder
+  uncertain on this page; that holds when every refusal is in view.
+- `volumes.list` reports the drive letter Windows gives, so a drive is called "C:" and not "The drive with My stuff".
+
+Not known to the page: whether another drive has room, and whether a program looks for a file in a moved folder.

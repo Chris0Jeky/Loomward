@@ -246,9 +246,11 @@ def run_a11y(browser: Browser, base: str, check) -> None:
         check(pinned_share(page) < 0.15, f'1.4.10 pinned chrome takes {pinned_share(page):.0%} of the viewport at {w}x{h} ({label})')
         if w <= 760 and h <= 500:
             check(pinned_share(page) == 0, f'1.4.10 nothing pins at {w}x{h}')
-        for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('companion', 'Companion'), ('health', 'Grants & health')):
+        for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('room', 'Make room'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('companion', 'Companion'), ('health', 'Grants & health')):
             goto(page, base, view, heading)
-            expect(page.locator('main canvas, main table').first).to_be_visible()
+            expect(page.locator('main canvas, main table, main .rows').first).to_be_visible()
+            if view == 'room':
+                page.evaluate("document.querySelectorAll('main details').forEach((d) => { d.open = true; })")
             if view in ('atlas', 'observatory'):
                 page.locator('details.as-text summary').click()
                 expect(page.locator('details.as-text button.inspect').first).to_be_visible()
@@ -268,9 +270,9 @@ def run_a11y(browser: Browser, base: str, check) -> None:
 
     # --- unique names, row headers, dangling references (2.4.6, 4.1.2, 1.3.1) ---------------------------------------
     page = new_page()
-    for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('tiers', 'Tiers'), ('companion', 'Companion'), ('health', 'Grants & health'), ('backups', 'Backups')):
+    for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('room', 'Make room'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('tiers', 'Tiers'), ('companion', 'Companion'), ('health', 'Grants & health'), ('backups', 'Backups')):
         goto(page, base, view, heading)
-        expect(page.locator('main canvas, main table, main .vols').first).to_be_visible()
+        expect(page.locator('main canvas, main table, main .vols, main .rows').first).to_be_visible()
         if view in ('atlas', 'observatory'):
             expect(page.locator('main details.as-text li').first).to_be_attached()
             page.locator('main details.as-text summary').click()
@@ -447,7 +449,7 @@ def run_a11y(browser: Browser, base: str, check) -> None:
     check('hidden character' not in page.locator('main .ctl').first.inner_text(), 'badge: the visible text is still only the code')
 
     # --- 2.5.8: target size ---------------------------------------------------------------------------------------------
-    for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('tiers', 'Tiers'), ('companion', 'Companion'), ('health', 'Grants & health'), ('backups', 'Backups')):
+    for view, heading in (('explorer', 'Explorer'), ('collections', 'Collections'), ('room', 'Make room'), ('atlas', 'Folder map'), ('observatory', 'Observatory'), ('tiers', 'Tiers'), ('companion', 'Companion'), ('health', 'Grants & health'), ('backups', 'Backups')):
         goto(page, base, view, heading)
         page.wait_for_timeout(300)
         small = page.evaluate("""() => [...document.querySelectorAll('button, a[href], select, input')].filter((el) => !el.closest('.skip') && !el.classList.contains('skip')).flatMap((el) => {

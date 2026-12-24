@@ -35,10 +35,12 @@ class Volumes {
 
   changed(items: Volume[]): void {
     this.shown = ++this.ticket;
-    // volumes.changed rows never carry storage_path (LW-137): keep what the last volumes.list observed.
+    // volumes.changed rows never carry storage_path (LW-137) or the drive's letter: keep what the last volumes.list observed,
+    // the letter only while the drive stays connected: another one can get it.
     const before = this.items;
     this.items = items.map((v) => {
-      const kept = before?.find((o) => o.volume_id === v.volume_id)?.storage_path;
+      const old = before?.find((o) => o.volume_id === v.volume_id), kept = old?.storage_path;
+      if (v.online && old?.online && old.mount_points.length && !v.mount_points.length) v = { ...v, mount_points: old.mount_points };
       // An offline volume is not queried, so a cached observation is not carried onto it.
       return v.storage_path || !kept || !v.online ? v : { ...v, storage_path: kept };
     });

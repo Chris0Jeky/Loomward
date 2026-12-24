@@ -690,7 +690,7 @@ impl<'a> Input<'a> {
             let declared = v.declared.flatten();
             let mut wire = json!({
                 "volume_id":format!("vo_{}",v.id), "display_name":v.display_name.chars().take(64).collect::<String>(),
-                "mount_points":[],"filesystem":v.filesystem.as_ref().map(|s| s.chars().take(32).collect::<String>()),"label":null,
+                "mount_points":space.get("drive").and_then(Value::as_str).into_iter().collect::<Vec<_>>(),"filesystem":v.filesystem.as_ref().map(|s| s.chars().take(32).collect::<String>()),"label":null,
                 "online":online,"read_only":space.get("read_only").and_then(Value::as_bool),"removable":null,
                 "capacity_bytes":bytes("capacity_bytes"),"free_bytes":bytes("free_bytes"),
                 "device":device,
@@ -1434,6 +1434,7 @@ mod followup_tests {
                             free_bytes: "512".into(),
                             cluster_bytes: None,
                             read_only: Some(false),
+                            drive: None,
                         },
                         0,
                     ))
@@ -1484,6 +1485,7 @@ mod followup_tests {
                 free_bytes: "512".into(),
                 cluster_bytes: Some(64),
                 read_only: Some(false),
+                drive: None,
             },
             0,
         )))

@@ -244,7 +244,7 @@ export function drives(volumes: Volume[] | null, roots: Root[]): Drive[] {
     const own = roots.filter((r) => r.grant_state === 'active' && r.volume_id === v.volume_id);
     const all = parseBytes(v.capacity_bytes), free = parseBytes(v.free_bytes);
     const used = v.online && all !== null && free !== null && all >= free ? (all - free).toString() : null;
-    return own.length ? [{ id: v.volume_id, name: driveName(v.display_name, v.volume_id, roots).replace(/^The drive with /, 'the drive with '), roots: own, used }] : [];
+    return own.length ? [{ id: v.volume_id, name: driveName(v.display_name, v.volume_id, roots, volumes).replace(/^The drive with /, 'the drive with '), roots: own, used }] : [];
   });
 }
 /** What an answer about a drive leaves out. Said every time: only granted folders were read. */

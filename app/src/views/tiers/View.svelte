@@ -381,7 +381,7 @@
 </script>
 
 <h1>Tiers</h1>
-<p class="simbanner" role="note"><strong>Simulation only.</strong> This page shows what a placement plan could look like. Nothing is moved, and Loomward v0.3 cannot move anything.</p>
+<p class="simbanner" role="note"><strong>Simulation only.</strong> This page shows what a placement plan could look like. Nothing is moved, and Loomward v0.3 cannot move anything. Looking for room on a full drive? <a href="#/room">Make room</a> gives you a plan.</p>
 <p class="bad live" class:has={!!error} role="alert">{error}</p>
 <p class="live" class:has={!!preferenceNotice} role="status">{preferenceNotice}</p>
 <p class="sr-only" role="status">{say.text}</p>
@@ -635,6 +635,7 @@
 {/if}
 
 <style>
+  .simbanner a { display: inline-block; min-height: 24px; line-height: 24px; }
   .simbanner { border: 1px dashed var(--permission); border-radius: var(--radius); padding: 8px 12px; background: var(--surface); }
   .simlabel { display: inline-block; font-family: var(--font-mono); font-size: 0.85rem; border: 1px solid var(--permission); border-radius: 999px; padding: 2px 12px; margin: 0 0 12px; }
   .bad { color: var(--danger); }

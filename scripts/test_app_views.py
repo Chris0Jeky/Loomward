@@ -2381,22 +2381,22 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.grant_mode, engine.grant_delay = 'granted', 0.3
     fresh()
     page.evaluate("location.hash = '#/today'")
-    expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
+    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('It only reads.')
     choose = page.get_by_role('button', name='Choose a folder…', exact=True)
     box = choose.bounding_box()
     ok(box is not None and box['y'] + box['height'] <= 900, f'the button is on the first screen, without scrolling: {box}')
     choose.click()
-    expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_visible(timeout=5000)
-    expect(page.locator('main .say h2')).to_have_text('Reading your folder.')
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible(timeout=5000)
+    expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
     ok(len(engine.scan_calls) == 1, 'the first folder leads to what it is for, and reading starts once')
-    expect(page.get_by_role('heading', name='If it were gone', level=1)).to_be_focused()
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_focused()
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
     engine.roots[0]['grant_state'] = 'identity_changed'
     page.evaluate("location.hash = '#/today'")
     page.reload()
-    expect(page.get_by_role('heading', name='What would you lose if a folder were gone?')).to_be_visible()
+    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('now looks like a different folder')
 
     # no picker: the button is gone and the page says where folders are added
