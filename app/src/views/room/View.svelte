@@ -36,6 +36,8 @@
   let missed = $state.raw<string[]>([]);
   /** When the oldest of these folders was read. */
   let since = $state('');
+  /** The granted folders this answer is made of: it goes when one of them goes. */
+  let of: string[] = [];
   let ticket = 0;
 
   const usable = $derived((roots ?? []).filter((r) => r.grant_state === 'active'));
@@ -45,8 +47,8 @@
   const name = $derived(disk?.name ?? 'the drive');
   const space = $derived(volumes.items?.find((v) => v.volume_id === scope && v.online) ?? null);
   const reading = $derived((disk?.roots ?? usable).some((r) => scans.view(r.root_id, 0)?.active) ?? false);
-  /** Folders read for the first time now. A second reading has an earlier list to show instead. */
-  const fresh = $derived((disk?.roots ?? []).filter((r) => !r.totals && scans.view(r.root_id, 0)?.active));
+  /** Folders read for the first time now. A later reading has no sums to show until its end. */
+  const fresh = $derived((disk?.roots ?? []).filter((r) => !r.totals && r.scan.generation === null && scans.view(r.root_id, 0)?.active));
   const first = $derived(fresh.length > 0);
   const found = $derived(early?.of.every((id) => disk?.roots.some((r) => r.root_id === id)) ? early : null);
   const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
@@ -80,6 +82,11 @@
         touched = false;
         await tick();
       }
+      if (!of.every((id) => disk?.roots.some((r) => r.root_id === id))) what = null;
+      // Read before, and its sums are being made again: what is on screen stays, and this looks again.
+      const summing = !!disk?.roots.some((r) => !r.totals && r.scan.generation !== null);
+      if (summing) again();
+      if (summing && (what || !disk!.roots.some((r) => r.totals))) { problem = ''; return; }
       if (!disk || !disk.roots.some((r) => r.totals)) { what = null; problem = ''; if (!reading) early = null; return; }
       const read: { root: Root; slice: TreeSlice }[] = [], without: Root[] = [], here = disk.roots;
       let last: unknown;
@@ -90,11 +97,11 @@
         read.push({ root, slice: result });
       } catch (e) {
         if (mine !== ticket) return;
+        if (midway(e)) { again(); if (what || here.length === 1) { problem = ''; return; } }
         session.handle(e);
         last = e;
         without.push(root);
       }
-      if (last && what && reading) return; // half of it is being read again: the earlier list stays until that is done
       if (!read.length) throw last;
       const got = read.map((r) => r.root);
       missed = without.filter((r) => !within(r, [...got, r])).map((r) => r.display_path.text);
@@ -104,10 +111,12 @@
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
       const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 })));
       if (mine !== ticket) return;
+      if (told.some((t) => t.status === 'rejected' && midway(t.reason))) { again(); if (what) return; }
       largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p, t.status === 'fulfilled' ? t.value.result : undefined)); });
       const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));
       const before = (touched ? [...chosen] : kept.get(scope))?.filter((id) => ids.has(id));
       what = next;
+      of = here.map((r) => r.root_id);
       early = null;
       kinds = known;
       problem = '';
@@ -115,9 +124,14 @@
       chosen = new Set(before ?? suggest(next.pieces, known, space));
     } catch (e) {
       const text = session.handle(e);
-      if (mine === ticket && !(reading && e instanceof LoomwardError)) { what = early = null; problem = text; } // an answer in the middle of a reading is no fault
+      if (mine === ticket && midway(e)) { again(); problem = ''; }
+      else if (mine === ticket) { what = early = null; problem = text; }
     }
   }
+  /** The engine refuses sums while they are made again. That is no fault, and it passes. */
+  const midway = (e: unknown) => e instanceof LoomwardError && e.code === 'partial_coverage';
+  let soon: ReturnType<typeof setTimeout> | undefined;
+  const again = () => { clearTimeout(soon); soon = setTimeout(() => void load(), 4000); };
   let peeking = false;
   /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
   async function peek(): Promise<void> {
@@ -146,7 +160,7 @@
     try { await navigator.clipboard.writeText(planText(name, space, list, what?.linked)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
-  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); ticket++; }; }); // nothing announces a drive that was unplugged
+  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); ticket++; }; }); // nothing announces a drive that was unplugged
   $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
   $effect(() => { if (!first) return; untrack(() => void peek()); const t = setInterval(() => void peek(), 2000); return () => clearInterval(t); });
   let asked = route.search;
@@ -203,7 +217,7 @@
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
         <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${space && roomy(space, moved) ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
-        {#if reading}<p class="warn">Reading now. These sizes may still change.</p>{:else if since}<p class="muted">Read {formatTime(since)}. What changed since is not in it.</p>{/if}
+        {#if since}<p class="muted">Read {formatTime(since)}. {reading ? 'It is being read again now. The new sizes come when that has ended.' : 'What changed since is not in it.'}</p>{:else if reading}<p class="warn">Reading now. These sizes may still change.</p>{/if}
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
           {#each shown as p (p.id)}
@@ -223,7 +237,7 @@
         {#if list.length}
           <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
-          <p class="acts"><button class="btn primary" type="button" disabled={reading} onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
+          <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
           {#if what.linked}<p class="muted">{TWO_NAMES}</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>

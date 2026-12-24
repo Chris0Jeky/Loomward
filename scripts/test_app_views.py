@@ -2427,6 +2427,24 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     said()
     expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=8000)
     expect(early).to_have_count(0)
+    # the folder changed and is read again: its sums are refused meanwhile, and the plan stays
+    again = engine.roots[0]['totals']
+    alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
+    engine.roots[0].update(totals=None, scan={**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'})
+    engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_again', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.seq += 1
+    said()
+    engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'roots.changed', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'roots': engine.roots[:]}})
+    expect(page.locator('main')).to_contain_text('It is being read again now.')
+    page.wait_for_timeout(600)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    ok(page.locator('main [role=alert]').all_inner_texts() == alerts, 'a second reading shows no error and takes nothing away')
+    engine.found = {'Small': 200000, 'Large': 90000, 'New': 900000}
+    engine.roots[0].update(totals=again)
+    engine.jobs[-1].update(state='completed', rev=2, coverage='complete', finished_at='2026-10-01T00:03:00Z')
+    engine.seq += 1
+    said()
+    expect(page.locator('main .rows > li').first).to_contain_text('New', timeout=9000)
     engine.found = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
