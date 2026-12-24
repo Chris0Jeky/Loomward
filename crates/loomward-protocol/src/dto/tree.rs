@@ -129,6 +129,9 @@ pub struct TreeSliceRequest {
     pub min_share: MinShare,
     pub basis: Basis,
     pub include_files: bool,
+    /// The caller can show a count that still grows: answer while the first scan runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub while_reading: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

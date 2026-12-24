@@ -928,4 +928,10 @@ page could give one: Tiers refuses a personal session, because the catalogue hol
   uncertain on this page; that holds when every refusal is in view.
 - `volumes.list` reports the drive letter Windows gives, so a drive is called "C:" and not "The drive with My stuff".
 
+Since 24 December the first list no longer waits for the end. While a folder is read for the first time the page shows
+what was found so far, the largest first, and says that it still reads. No proposal is made from it. The counts come
+from the running scan's memory, copied only while a page asks. A folder that keeps changing is read again right after
+the first reading, and its sums are refused until that ends. So the next automatic reading now waits as long as the
+last full one took, at most a minute, and the page keeps its list and plan meanwhile.
+
 Not known to the page: whether another drive has room, and whether a program looks for a file in a moved folder.

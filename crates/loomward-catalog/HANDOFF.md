@@ -1947,7 +1947,8 @@ table in one transaction. Then the ordinary EndRun runs on the live tables: full
 absence, multilink, rollup, run and root state, checkpoint. Publication fence, savepoints,
 revision rules, FULL sync for intent-bearing publications and receipt-after-COMMIT are unchanged.
 
-**Readers.** No reader query reads `bulk_*`. Until the EndRun transaction commits, readers see the
+**Readers.** No reader query reads `bulk_*`, with one exception since 2026-12-24: a slice given the running
+count of a first scan reads the folder names of that build, and answers `provisional_live`. Otherwise, until the EndRun transaction commits, readers see the
 root as before the scan (root directory unlisted, no rows); a WAL snapshot taken before the commit
 keeps that view, and any snapshot after it sees the complete swapped state. Extension vocabulary
 rows (`ext`) are written eagerly as today; they are reachable only through `file` rows.

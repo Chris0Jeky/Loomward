@@ -374,6 +374,14 @@ Rules:
   bound revision changed, the next page is `stale_generation`; clients restart from the first page.
 - While a root is being scanned its `subtree_rev` changes continuously, so paging inside it will go stale. The UI
   SHOULD page from slices (which are snapshots) during scans and use cursors once the scan finishes.
+- While a root is being scanned, `tree.slice` refuses as `partial_coverage` until its sums are whole. A caller that
+  can show a count that still grows sends `while_reading: true` with an `atlas` or `root` anchor: while the first scan
+  of a root runs, it gets what that run has counted so far, with `live: true`, `complete: false`,
+  `aggregate_state: provisional_live` and no generation for that root. The count is a copy about a second old, older on
+  a very large tree; above 100,000 folders it holds only the first three levels, and never more than 100,000 folders.
+  Folders not in it are unknown, and files are summed, not listed. Other commands refuse the node IDs of that answer
+  as `not_found` until the scan ends. A later scan of the same root has an earlier answer behind it, so
+  `while_reading` changes nothing there.
 - A `tree.slice` row whose totals were never established (a folder not listed yet, or an interrupted traversal
   that counted no file under it) carries null `size_bytes`, `logical_bytes`, `allocated_bytes`, `files`, `dirs` and
   `child_count`: unknown, never zero. A completed traversal that found nothing is 0. Volume, atlas and `other`

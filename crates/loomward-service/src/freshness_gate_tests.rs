@@ -299,6 +299,57 @@ fn f3_issue1158_refresh_backoff_caps_and_recovers_after_a_quiet_interval() {
     assert!(RefreshPace::default().ready(origin, origin - AUTO_REFRESH_QUIET));
 }
 
+/// Folder sums are refused while a refresh runs. After a first scan of minutes the page needs a
+/// moment to read them; after a scan of milliseconds nobody waits.
+#[test]
+fn a_full_pass_rests_as_long_as_it_took_but_at_most_a_minute() {
+    let origin = Instant::now();
+    for (took, rest) in [(200, 60), (7, 7), (0, 0)] {
+        let mut pace = RefreshPace {
+            begun: Some(origin),
+            ..RefreshPace::default()
+        };
+        let end = origin + Duration::from_secs(took);
+        pace.ended(end);
+        let due = end + Duration::from_secs(rest);
+        if rest > 0 {
+            assert!(!pace.ready(due - Duration::from_millis(1), origin));
+        }
+        assert!(pace.ready(due, due - AUTO_REFRESH_QUIET));
+        // Only a full pass that began counts.
+        pace.ended(due + Duration::from_secs(1));
+        assert!(pace.ready(due, due - AUTO_REFRESH_QUIET));
+    }
+}
+
+/// The same through the service: a first scan of 40 s, then a change in the folder.
+#[test]
+fn a_change_after_a_long_first_scan_waits_as_long_as_that_scan_took() {
+    let Some(lab) = lab() else { return };
+    let svc = &lab.svc;
+    svc.inner.freshness.pause_pump();
+    let clock = |at: Instant| *svc.inner.hooks.automatic_clock.lock().unwrap() = Some(at);
+    let begun = Instant::now() + Duration::from_secs(3600);
+    clock(begun);
+    svc.inner.scan.gate.arm();
+    let job = start(svc, &lab.root, "full");
+    svc.inner.scan.gate.wait_reached();
+    let ended = begun + Duration::from_secs(40);
+    clock(ended);
+    svc.inner.scan.gate.release();
+    assert_eq!(settle(svc, &job)["state"], "completed");
+
+    make_due(svc);
+    set_changed(svc, ended);
+    fail_next_start(svc);
+    clock(ended + Duration::from_secs(39));
+    refresh(&svc.inner);
+    assert!(!start_attempted(svc), "read again before anyone could look");
+    clock(ended + Duration::from_secs(40));
+    refresh(&svc.inner);
+    assert!(start_attempted(svc), "the change was forgotten");
+}
+
 #[test]
 fn f3_issue1158_refresh_max_wait_is_fixed_despite_newer_hints() {
     let origin = Instant::now();
