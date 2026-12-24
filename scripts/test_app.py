@@ -590,6 +590,9 @@ def live_placement(browser, exe: Path) -> None:
             expect(page.get_by_role('heading', name='Tiers', level=1)).to_be_visible()
             page.get_by_label('Declared tier for Synthetic source').select_option('0')
             expect(page.get_by_role('button', name=re.compile(r'Source volume\s*:\s*Synthetic source'))).to_be_visible()
+            unknown = page.locator('article.vol').filter(has_text='Synthetic unknown')
+            expect(unknown).to_contain_text(re.compile('unknown free of unknown', re.I))
+            expect(unknown.locator('.meter')).to_have_class(re.compile('unread'))  # an empty bar would read as an empty drive
             expect(page.locator('#h-cand + p')).to_contain_text('Default-stream')
             expect(page.locator('main table.tbl').first.locator('tbody')).to_contain_text('Synthetic group')
             expect(page.locator('main table.tbl').first.locator('tbody')).to_contain_text('unknown')

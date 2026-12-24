@@ -7,13 +7,15 @@
   import { formatBytes, parseBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
+  import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
+  import { volumes } from '../../lib/stores/volumes.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import VolumeStatus from '../../lib/ui/VolumeStatus.svelte';
   import { Say } from '../../lib/ui/say.svelte';
-  import { firstTrusted, isSound, reliefAgeText, type Outcome } from './plan';
+  import { firstTrusted, isSound, namedDrives, reliefAgeText, unreadOn, type Outcome } from './plan';
   import { reserveBytes, reserveDraft, type ReserveDraft } from './reserve';
-  import type { CandidateGroup, GroupOverride, PlacementCandidates, PlacementPlan, ProposalDetail, ProposalSummary, TierInfo, TierModel, TierVolume } from '../../lib/contracts.gen';
+  import type { CandidateGroup, GroupOverride, PlacementCandidates, PlacementPlan, ProposalDetail, ProposalSummary, Root, TierInfo, TierModel, TierVolume } from '../../lib/contracts.gen';
   import type { HeatPolicy, PreRejectReason, RejectReason, ReliefPolicy } from '../../lib/derived';
 
   interface Assumption { heat: '' | '0.1' | '0.5' | '0.9'; free: boolean; cooldown: boolean }
@@ -43,6 +45,7 @@
 
   let model = $state<TierModel | null>(null);
   let source = $state('');
+  let roots = $state<Root[] | null>(null);
   let cands = $state<PlacementCandidates | null>(null);
   let error = $state('');
   let loading = $state(true);
@@ -73,10 +76,13 @@
   let proposalsTicket = 0;
   let candTicket = 0;
   let simTicket = 0;
+  let rootsTicket = 0;
 
-  const volume = (id: string): TierVolume | undefined => model?.volumes.find((v) => v.volume_id === id);
+  const drives = $derived(namedDrives(model?.volumes ?? [], roots, volumes.items));
+  const volume = (id: string): TierVolume | undefined => drives.find((v) => v.volume_id === id);
   const vname = (id: string) => volume(id)?.display_name ?? id;
   const src = $derived(volume(source));
+  const unread = $derived(unreadOn(roots, source));
   const group = (id: string): CandidateGroup | undefined => cands?.groups.find((g) => g.group_id === id);
   const percent = (f: number | null) => (f === null ? 'unknown' : `${(f * 100).toFixed(1)}%`);
 
@@ -153,6 +159,18 @@
     } finally {
       if (mine === modelTicket) loading = false;
     }
+  }
+
+  // For the drive's name and what was never read. Without it the engine's own names stand.
+  async function loadRoots(): Promise<void> {
+    const c = session.client;
+    if (!c) return;
+    const t = ++rootsTicket;
+    const current = () => c === session.client && t === rootsTicket;
+    try {
+      const { result } = await c.call('roots.list', {});
+      if (current()) roots = result.roots;
+    } catch { if (current()) roots = null; }
   }
 
   async function declareTier(id: string, value: string) {
@@ -297,6 +315,11 @@
     void session.epoch;
     untrack(() => void loadModel());
   });
+  $effect(() => {
+    void session.epoch; // a folder was granted or withdrawn
+    void scans.settled; // a finished reading changes what was never read
+    untrack(() => void loadRoots());
+  });
   $effect(() => session.listen(onVolumeEvent));
   $effect(() => {
     if (preferenceEvent && !declaring && !simulating && !loading) untrack(() => void refreshVolumePreferences());
@@ -390,7 +413,7 @@
   <h2 id="h-vol">Volumes</h2>
   {#if model}
     <div class="vols">
-      {#each model.volumes as v (v.volume_id)}
+      {#each drives as v (v.volume_id)}
         {@const used = v.free_fraction === null ? null : 1 - v.free_fraction}
         <article class="vol" class:unknown-tier={v.tier.tier === null} class:chosen={v.volume_id === source}>
           <header>
@@ -399,7 +422,7 @@
             {#if !v.online}<span class="tag bad">offline</span>{/if}
             <VolumeStatus id={v.volume_id} showOffline={false} />
           </header>
-          <div class="meter" role="img" aria-label={`${escapedName(v.display_name)} free space ${percent(v.free_fraction)}; watch below ${percent(model.policy.watch_free_fraction)}, pressure below ${percent(model.policy.pressure_free_fraction)}`}>
+          <div class="meter" class:unread={used === null} role="img" aria-label={`${escapedName(v.display_name)} free space ${percent(v.free_fraction)}; watch below ${percent(model.policy.watch_free_fraction)}, pressure below ${percent(model.policy.pressure_free_fraction)}`}>
             {#if used !== null}<div class={`used ${v.pressure}`} style={`width:${(used * 100).toFixed(1)}%`}></div>{/if}
             <span class="tick" style={`left:${((1 - model.policy.watch_free_fraction) * 100).toFixed(1)}%`} title="watch watermark"></span>
             <span class="tick hard" style={`left:${((1 - model.policy.pressure_free_fraction) * 100).toFixed(1)}%`} title="pressure watermark"></span>
@@ -432,6 +455,7 @@
           <button class="btn" type="button" aria-pressed={v.volume_id === source} disabled={simulating || !v.source_eligible} onclick={() => choose(v.volume_id)}>
             {v.volume_id === source ? 'Source volume' : 'Use as source'}<span class="sr-only">: {escapedName(v.display_name)}</span>
           </button>
+          {#if !v.source_eligible}<p class="small muted">{!v.online ? 'Not connected now, so nothing can be simulated for it.' : v.capacity_bytes === null || v.free_bytes === null ? 'How full it is, is not known, so nothing can be simulated for it.' : v.tier.tier === null ? 'To use it, give it a tier above. 0 is for the fastest drive.' : 'It cannot be a source now.'}</p>{/if}
         </article>
       {/each}
     </div>
@@ -444,6 +468,7 @@
   <h2 id="h-cand">Candidate groups {#if src}on <VisibleName name={src.display_name} />{/if}</h2>
   {#if cands}
     <p class="muted small">{cands.note}</p>
+    {#if unread}<p class="small unread-note" role="status">{unread === 'all' ? 'Loomward has not read what you chose on this drive yet, so there are no groups to show.' : 'Some of what you chose on this drive has not been read, so this list can be short.'} <a href="#/health">Read it</a></p>{/if}
     {#if cands.excluded_volumes?.length}
       <ul class="list" aria-label="Excluded placement volumes">{#each cands.excluded_volumes as x (x.volume_id)}<li><VisibleName name={vname(x.volume_id)} /> <VolumeStatus id={x.volume_id} /> · {EXCLUDED[x.reason]}</li>{/each}</ul>
     {/if}
@@ -484,7 +509,7 @@
               </td>
             </tr>
           {:else}
-            <tr><td colspan="8" class="muted">No candidate groups on this volume.</td></tr>
+            <tr><td colspan="8" class="muted">{unread === 'all' ? 'Not read yet.' : 'No candidate groups on this volume.'}</td></tr>
           {/each}
         </tbody>
       </table>
@@ -635,6 +660,7 @@
 {/if}
 
 <style>
+  .unread-note a { display: inline-block; min-height: 24px; line-height: 24px; }
   .simbanner a { display: inline-block; min-height: 24px; line-height: 24px; }
   .simbanner { border: 1px dashed var(--permission); border-radius: var(--radius); padding: 8px 12px; background: var(--surface); }
   .simlabel { display: inline-block; font-family: var(--font-mono); font-size: 0.85rem; border: 1px solid var(--permission); border-radius: 999px; padding: 2px 12px; margin: 0 0 12px; }
@@ -653,6 +679,8 @@
   .reserve-note { grid-column: 1 / -1; overflow-wrap: anywhere; }
   .tag.tier { color: var(--residency); border: 1px dashed var(--residency); }
   .meter { position: relative; height: 12px; border: 1px solid var(--control-line); border-radius: 6px; background: var(--raised); overflow: hidden; }
+  .meter.unread { border-style: dashed; background: transparent; }
+  .meter.unread .tick { display: none; }
   .used { height: 100%; background: var(--residency); opacity: 0.75; }
   .used.watch { background: var(--warn); }
   .used.pressure { background: repeating-linear-gradient(135deg, var(--danger) 0 4px, color-mix(in srgb, var(--danger) 45%, transparent) 4px 8px); }
