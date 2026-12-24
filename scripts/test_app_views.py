@@ -2546,6 +2546,18 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
     said_so = page.evaluate('window.said')
     ok(said_so and not any('not known' in s or 'No drive' in s for s in said_so), f'a drive that is measured is never called unknown on the way: {said_so}')
+    # a drive that cannot be measured at all: the plan still comes, and the page does not keep asking
+    engine.drives = [{**lab, 'capacity_bytes': None, 'free_bytes': None}]
+    page.evaluate("location.hash = '#/health'")
+    page.reload()
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
+    page.evaluate("location.hash = '#/room'")
+    page.wait_for_timeout(1500)
+    asked = engine.served.get('volumes.list', 0)
+    page.wait_for_timeout(1500)
+    ok(engine.served.get('volumes.list', 0) - asked <= 1, f"a drive that cannot be measured is not asked for again and again: {engine.served.get('volumes.list', 0) - asked}")
+    expect(page.locator('main h2.say')).to_contain_text('is not known')
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
     engine.drives = engine.found = None
     engine.roots[0]['volume_id'] = None
 
