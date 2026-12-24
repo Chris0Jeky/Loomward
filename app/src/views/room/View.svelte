@@ -67,6 +67,8 @@
     return ([['go', 'Could move', moved], ['stay', 'Stays: the rest of your folders', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
       .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
   });
+  /** Drives the page asked for once more because they were not measured. */
+  const remeasured = new Set<string>();
   /** Loads not finished yet: the page's own second look waits for them, or it would throw away an answer on its way. */
   let loads = 0;
   async function load(): Promise<void> {
@@ -79,8 +81,11 @@
     try {
       const list = (await c.call('roots.list', {})).result.roots;
       if (mine !== ticket) return;
-      // A folder chosen a moment ago can lie on a drive that was not measured when the drives were last read.
-      if (volumes.items && list.some((r) => r.grant_state === 'active' && r.volume_id && !volumes.items!.some((v) => v.volume_id === r.volume_id && (v.capacity_bytes !== null || !v.online)))) {
+      // A folder chosen a moment ago can lie on a drive that was not measured when the drives were last read. Asked once
+      // for each drive: every answer starts this over, and some drives cannot be measured.
+      const unmeasured = volumes.items ? list.flatMap((r) => (r.grant_state === 'active' && r.volume_id && !remeasured.has(r.volume_id) && !volumes.items!.some((v) => v.volume_id === r.volume_id && (v.capacity_bytes !== null || !v.online)) ? [r.volume_id] : [])) : [];
+      if (unmeasured.length) {
+        for (const id of unmeasured) remeasured.add(id);
         await volumes.poll(true);
         if (mine !== ticket) return;
       }
