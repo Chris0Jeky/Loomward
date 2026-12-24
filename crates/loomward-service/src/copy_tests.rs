@@ -976,6 +976,30 @@ mod lab_copy {
         assert!(!lab.path.join("b/a").exists());
     }
 
+    /// Second G8 review: stopped after the publish was announced and before the rename, with nothing
+    /// journaled about why. The state must not stay `publishing`, which offers no way out.
+    #[test]
+    fn a_worker_stopped_before_the_rename_is_reported_blocked_not_publishing() {
+        use crate::copy::{Flow, Point};
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(|p, _| {
+            if p == Point::BeforePublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        }));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let stopped = settle_copy(svc, p["operation_id"].as_str().unwrap());
+        assert_eq!(stopped["state"], "blocked", "{stopped:?}");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        assert!(!lab.path.join("b/a").exists());
+    }
+
     #[test]
     fn a_wrong_digest_is_never_approved() {
         let Some((lab, a, b)) = scanned() else { return };
@@ -2040,6 +2064,8 @@ mod owner_trial {
     /// Answers every copy question as told and keeps what was asked.
     struct Owner {
         accept: bool,
+        /// How long the owner thinks before answering.
+        after: Duration,
         asked: Mutex<Vec<CopyConfirmation>>,
     }
     impl NativeDialogs for Owner {
@@ -2051,12 +2077,17 @@ mod owner_trial {
         }
         fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
             self.asked.lock().unwrap().push(copy.clone());
+            std::thread::sleep(self.after);
             self.accept
         }
     }
     fn owner(accept: bool) -> (Arc<Owner>, CallContext) {
+        owner_after(accept, Duration::ZERO)
+    }
+    fn owner_after(accept: bool, after: Duration) -> (Arc<Owner>, CallContext) {
         let owner = Arc::new(Owner {
             accept,
+            after,
             asked: Mutex::default(),
         });
         (owner.clone(), CallContext::tauri(owner))
@@ -2155,6 +2186,22 @@ mod owner_trial {
             *declining.asked.lock().unwrap(),
             std::slice::from_ref(&question)
         );
+
+        // A yes after the page gave up approves nothing.
+        std::thread::sleep(Duration::from_millis(2100));
+        let (_, late) = owner_after(true, Duration::from_millis(1500));
+        let mut slow = request("copy.approve", consent.clone());
+        slow.deadline_ms = Some(serde_json::from_value(json!(1200)).unwrap());
+        assert_eq!(
+            err(svc.call(slow.clone(), &late)).code,
+            ErrorCode::DeadlineExceeded
+        );
+        slow.deadline_ms = Some(serde_json::from_value(json!(30_000)).unwrap());
+        let e = err(svc.call(slow, &late));
+        assert_eq!(reason(&e), Some("copy_answer_too_late"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent.clone()), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
 
         // A digest the owner was not shown is refused before any question.
         let mut other = suffix.to_owned();

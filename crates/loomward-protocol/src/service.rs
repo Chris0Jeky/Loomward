@@ -32,14 +32,22 @@ impl CopyConfirmation {
     /// All paths together: longer ones could push the destination or the buttons off a small screen.
     pub const MAX_PATH_CHARS: usize = 1200;
 
-    /// Whether one native question can show every path of this copy.
+    /// Whether one native question can show every path of this copy. The question writes a sign that is
+    /// neither a letter nor plain ASCII as its code, up to ten characters long.
     pub fn fits(&self) -> bool {
+        let shown = |c: char| {
+            if c.is_alphanumeric() || matches!(c, ' '..='~') {
+                1
+            } else {
+                10
+            }
+        };
         self.from.len() <= Self::MAX_ITEMS
             && self
                 .from
                 .iter()
                 .chain([&self.to])
-                .map(|p| p.to_string_lossy().chars().count())
+                .map(|p| p.to_string_lossy().chars().map(shown).sum::<usize>())
                 .sum::<usize>()
                 <= Self::MAX_PATH_CHARS
     }

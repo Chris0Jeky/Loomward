@@ -321,6 +321,20 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     expect(f.notice).toContain('Observations changed');
   });
 
+  it.each(['committed', 'cancelled'] as const)('keeps what a %s copy came to when its own new folder changes the observations', async (state) => {
+    const f = selected(), { client, call } = scripted();
+    f.observe(1);
+    await f.review(client); await f.approve(client); await f.start(client);
+    call.mockResolvedValueOnce({ result: status(state) });
+    await f.refresh(client);
+    const said = f.notice;
+    f.observe(2);
+    expect(f.status?.state).toBe(state); expect(f.preview?.operation_id).toBe('cp_demo');
+    expect(f.notice).toBe(said); expect(f.canApprove).toBe(false); expect(f.canStart).toBe(false);
+    f.select([{ node_id: 'nd_other', name: 'next' }]);
+    expect(f.status).toBeNull();
+  });
+
   it('drops an approval response after observations invalidate its preview', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client);

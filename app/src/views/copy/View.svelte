@@ -84,7 +84,7 @@
   <section class="panel" aria-label="Copy capability">
     <h2>Trial copy of your own files</h2>
     <p>You started Loomward for a trial copy. Each copy waits for your answer in a Windows question that names what you chose, the new folder and the check code. Loomward writes that one new folder and changes nothing else. Start with a small folder you also have elsewhere.</p>
-    <p>Until the copy is checked it sits in a temporary folder beside the new one, with a name that starts with <code>~lw-staging-</code>. If Loomward or the PC stops during a copy, look there in Explorer: a folder with that name is an unfinished copy, and you can delete it. A new folder for which you never saw <strong>committed</strong> here was not confirmed: delete it and copy again.</p>
+    <p>Until the copy is checked it sits in a temporary folder beside the new one, with a name that starts with <code>~lw-staging-</code>. If Loomward or the PC stops during a copy, look there in Explorer: a folder with that name, made when you copied, is unfinished. A new folder for which you never saw <strong>committed</strong> here is not confirmed: do not rely on it. Look inside before you delete either one, and delete it only if it holds nothing but copies of what you chose.</p>
   </section>
 {:else if !session.info?.capabilities.effects.file_write}
   <section class="panel" aria-label="Copy capability">

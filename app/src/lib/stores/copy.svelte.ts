@@ -98,6 +98,8 @@ export class CopyFlow {
     this.invalidate(); this.parent = parent; return true;
   }
   invalidateObservations(): void {
+    // The new folder is itself a change in a watched folder. What an ended copy came to stays on screen until the next one.
+    if (this.asked && this.status && ['committed', 'cancelled', 'needs_attention'].includes(this.status.state)) return;
     this.generation++;
     this.approval = null;
     if (this.locked) this.notice = 'Observations changed. Refresh status; nothing resumes automatically.';

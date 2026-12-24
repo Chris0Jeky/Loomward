@@ -289,7 +289,7 @@ a different operation using the same wire ID still aborts the whole plan insert.
 its wire-ID lookup under the mutation lock before journaling, refusing a competing start without
 leaving an orphan operation.
 Lookup rows locate a journal operation; only the executor's existing grant and native identity checks
-authorise effects. Copy remains synthetic-only; C8 stays closed.
+authorise effects. Copying is served to synthetic sessions and the owner's trial desktop only; C8 stays closed.
 
 Two `Store` connections to one `state.db` in the same process (for example a copy worker that outlived its
 bounded join, and a later open of the same state directory) serialise on the write lock: each append takes
@@ -748,8 +748,8 @@ Defaults are 50,000 entries per tree,
 1 GiB of content reads across both trees, and 60 seconds of comparison time.
 
 **C5 implementation seam.** `loomward-windows::effects::exec` wires C2, C3 and C4; `loomward-service`
-serves the copy commands to synthetic sessions on registered lab roots only, and personal sessions keep
-`copy_effect_gated`. Q1 stays open: by default (`loomward-copy-staging-removal` off) cancel and abandon
+serves the copy commands to synthetic sessions on registered lab roots, and personal sessions keep
+`copy_effect_gated` (the owner's trial below is the one exception). Q1 stays open: by default (`loomward-copy-staging-removal` off) cancel and abandon
 journal `staging_left` and report the staging folder's name; identity-bound removal is the opt-in.
 Creation times are journaled (`planned`) before they are set, and recovery attaches only by journaled
 file ID with the original or planned creation time. C5 originally measured a held named stream blocking the
@@ -770,14 +770,15 @@ MCP. In that desktop `Service::open_owner_trial` serves the copy commands to the
 says so in `features.owner_copy_trial`; `effects.file_write` stays false, because no general write exists. Each
 `copy.approve` first asks the owner in a Windows question built from the stored manifest: the selected paths, the one
 new folder, the counts and bytes, whether both are on one drive, and the last eight characters of the digest. Cancel
-is the default, and a "no" writes nothing (`copy_not_confirmed`). The lock is not held while the question waits;
+is the default, and a "no" writes nothing (`copy_not_confirmed`). A yes after the request's own deadline counts as no
+answer (`copy_answer_too_late`), because the page has already said so. The lock is not held while the question waits;
 expiry, digest and grants are checked again after the answer. The question names every selected item in full: with more
 than 5 items, or paths over 1,200 characters together, the approval is refused before anything is asked
 (`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
 when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
 Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
 while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
-with no worker reports `blocked` where its journal still says `preparing`, `copying` or `staged`: nothing runs and
+with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing`: nothing runs and
 nothing resumes. The page does not list copies from an earlier session; it says where to look for an unfinished one.
 Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
 the open gate: daily use waits for G7, G8 and the doc 45 bar.

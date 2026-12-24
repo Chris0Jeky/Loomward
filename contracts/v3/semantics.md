@@ -890,7 +890,7 @@ must sit under a lab-root grant. A personal session answers every copy command w
 desktop the owner started with `--copy-trial` (docs/47 G7): it serves the copy commands to the Tauri owner, says so in
 `features.owner_copy_trial`, and refuses every other caller as before. Its `copy.approve` shows a native question
 built from the stored manifest and answers `permission_denied`, `detail.reason` `copy_not_confirmed`, unless the owner
-accepts; a selection the question cannot show in full is refused before it is asked (`copy_question_too_long`).
+accepts, or `copy_answer_too_late` when the yes comes after the request's deadline; a selection the question cannot show in full is refused before it is asked (`copy_question_too_long`).
 `capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
 personal session's `copy.approve` over HTTP is refused by its own rule, `copy_personal_approval_http` (docs/47
 G6): personal approvals come only from the desktop's native confirmation. MCP has no copy command. `copy.cancel`
