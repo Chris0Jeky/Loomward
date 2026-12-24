@@ -424,7 +424,7 @@ fn reboot_destination_oracle(
 
 /// A durable `verified` record promises durable bytes. Before recovery touches anything, every item
 /// the journal calls verified (and not removed) must still hold exactly the source's streams. An item
-/// may be missing only once cleanup has begun: a removal precedes its own record.
+/// may be missing only once cleanup has begun: a removal precedes its own record, so at most one.
 fn verified_bytes_oracle(lab: &Lab, before: &Prepared) -> usize {
     let state = replay(&lab.store, before.op).unwrap();
     let mut verified = BTreeSet::new();
@@ -447,6 +447,7 @@ fn verified_bytes_oracle(lab: &Lab, before: &Prepared) -> usize {
         .collect();
     let manifest = lab.plan(before.op).manifest;
     let mut checked = 0;
+    let mut missing = 0;
     for item in verified {
         let item = &manifest.items[item as usize];
         if item.kind == Kind::Directory {
@@ -458,8 +459,9 @@ fn verified_bytes_oracle(lab: &Lab, before: &Prepared) -> usize {
                 .fold(root.to_path_buf(), |p, n| p.join(n))
         };
         let Some(copy) = folders.iter().map(|f| under(f)).find(|p| p.is_file()) else {
+            missing += 1;
             assert!(
-                cleaning,
+                cleaning && missing == 1,
                 "hyperv: FALSE VERIFIED {} is missing after the cut",
                 item.name
             );
@@ -559,6 +561,9 @@ fn clear_signals(signal: &Path) {
 
 fn recover_step(dir: &Path, signal: &Path, result: &mut Value) {
     let before = read_prepared(signal);
+    // Where the journal really was: the host refuses a cycle that did not use the layout it asked for.
+    let same = before.state.starts_with(dir);
+    result["layout"] = json!(if same { "same" } else { "split" });
     // Read the post-boot destination before Lab::at can create or open anything on the lab.
     result["baseline_attempted"] = json!(true);
     let baseline = dest_snapshot(&dir.join("dest"));
@@ -891,6 +896,7 @@ fn hyperv_split_journal_commits_and_restores() {
     assert!(state.join("state.db").is_file());
     assert!(!root.join("lab/state").exists());
     let receipt = result(root);
+    assert_eq!(receipt["layout"], "split", "{receipt}");
     assert_eq!(receipt["recovered"], "committed", "{receipt}");
     assert_eq!(receipt["restored"], true, "{receipt}");
     assert!(receipt["verified_files"].as_u64().unwrap() > 0, "{receipt}");

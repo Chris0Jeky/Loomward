@@ -1064,6 +1064,8 @@ struct Runner<'a, 'd> {
     /// it blocked under the profile %TEMP%, not under a volume-root folder), so they are released just
     /// before publish regardless and the streams re-hashed through the default holds after.
     stream_holds: Vec<VerifiedFile>,
+    /// The published folder, held against a rename until `committed`.
+    name_hold: Option<File>,
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1170,6 +1172,7 @@ fn copy(journal: &Journal, plan: &Plan, control: &Control, dest: &Destination) -
         files: HashMap::new(),
         holds: Vec::new(),
         stream_holds: Vec::new(),
+        name_hold: None,
     };
     let order: Vec<usize> = (0..plan.manifest.items.len()).collect();
     for batch in order.chunks(loomward_operations::MAX_BATCH) {
@@ -1643,6 +1646,7 @@ impl Runner<'_, '_> {
         self.journal.commit(self.control)?;
         self.holds.clear();
         self.stream_holds.clear();
+        self.name_hold = None;
         Ok(())
     }
 
@@ -1722,7 +1726,7 @@ impl Runner<'_, '_> {
             && (!renamed || self.streams_match()?);
         if matches && renamed {
             // The final name is on the disk before the journal says so.
-            self.staging.save_name()?;
+            self.name_hold = Some(self.staging.save_name()?);
             hit("name saved");
         }
         Ok(matches)
@@ -2541,7 +2545,7 @@ fn confirm(
     };
     use Unconfirmed::Changed;
     let check = |ok: bool| if ok { Ok(()) } else { Err(Changed) };
-    let confirmed = (|| -> Result<Vec<VerifiedFile>, Unconfirmed> {
+    let confirmed = (|| -> Result<(Vec<VerifiedFile>, File), Unconfirmed> {
         let dest = Destination::open(&plan.destination, &plan.destination_key)
             .map_err(|e| unverifiable(&e))?;
         check(
@@ -2629,8 +2633,8 @@ fn confirm(
                 .is_none_or(|root| root_metadata == preserved(root)),
         )?;
         check(published.own_plain().map_err(|e| unverifiable(&e))?)?;
-        published.save_name().map_err(|e| unverifiable(&e))?;
-        Ok(holds)
+        let name = published.save_name().map_err(|e| unverifiable(&e))?;
+        Ok((holds, name))
     })();
     let attention = |code| {
         journal

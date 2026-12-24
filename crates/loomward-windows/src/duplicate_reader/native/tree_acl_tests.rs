@@ -338,6 +338,13 @@ pub(crate) fn legacy_folder(path: &Path) {
     );
 }
 
+/// Leave a file below a `legacy_folder` only two of the entries the folder passes on, unmarked.
+pub(crate) fn drop_passed_on_aces(path: &Path) {
+    let file = security_file(path);
+    let user = sid_text(&security_metadata(&file).unwrap().1);
+    set_dacl(&file, &format!("D:(A;;0x1200a9;;;BU)(A;;FA;;;{user})"));
+}
+
 fn raw_ace_flags(file: &File) -> Vec<u8> {
     let mut needed = 0;
     unsafe {

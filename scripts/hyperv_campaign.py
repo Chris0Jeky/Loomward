@@ -59,6 +59,10 @@ class CampaignError(RuntimeError):
     """Refusal or failure: leave the VM and disks as they are for diagnosis."""
 
 
+# What the two broken builds must be caught doing (docs/53 section 4); any other failure is not a catch.
+FALSE_PROMISES = ("FALSE VERIFIED", "FALSE COMMIT")
+
+
 @dataclass
 class Config:
     command: str = "cycle"
@@ -514,7 +518,8 @@ try {{
         default = {"exit_code": 0, "runner_output": ""}
         if step == "recover":
             default.update({"result": {"ok": True, "copy_ran": True, "terminal_before_recover": False, "last_record": "identities",
-                "recovered": "dry run", "abandoned": None, "failure": None},
+                "recovered": "dry run", "abandoned": None, "failure": None, "verified_files": 1,
+                "layout": "same" if values["LOOMWARD_HV_STATE"].startswith(GUEST_LAB) else "split"},
                 "last_trace_label": "after identities", "free_bytes": 4 * GIB})
         return self._call(step, body, default, timeout=600, guard=True)
 
@@ -714,7 +719,7 @@ $line = {encoded(line)}
         if scenario == "abandon":
             removal = 1
         record = {"cycle": number, "command": self.config.command, "exe": self.config.exe,
-            "anchor": self.config.anchor, "target": target, "trigger": trigger, "layout": layout,
+            "anchor": self.config.anchor, "target": target, "trigger": trigger, "trigger_hits": None, "layout": layout,
             "verified_files": None, "restored": None, "vm_off": None,
             "kind": "negative_control" if self.config.command == "negative" else "floor", "scenario": scenario, "removal": removal,
             "tree": self.config.tree, "seed": self.config.seed, "delay_ms": None, "trace_lines": None,
@@ -743,6 +748,7 @@ $line = {encoded(line)}
             for key in ("trace_lines", "dirty_pages", "cut_latency_ms", "last_poll_return", "stop_started", "stop_returned",
                         "vm_off"):
                 record[key] = final_poll.get(key)
+            record["trigger_hits"] = final_poll.get("hits")
             if "launch_returned" in final_poll:
                 record["launch_returned"] = final_poll["launch_returned"]
             if final_poll["act_done"]:
@@ -785,6 +791,8 @@ $line = {encoded(line)}
                         "verified_files", "restored"):
                 record[key] = result.get(key)
             record["last_trace_label"] = recovered.get("last_trace_label")
+            if result.get("layout") != layout:
+                raise CampaignError("layout_not_used")
             if record["copy_ran"] is not True:
                 # A launch-anchored cut can land before the first durable copy record: no evidence either way,
                 # so it is recorded as pre_copy and never counted as caught. Any other missing copy stops the run.
@@ -804,6 +812,7 @@ $line = {encoded(line)}
                     raise CampaignError("restore_not_proven")
                 # A negative-control cycle runs a mutant: never qualification evidence, whatever its outcome.
                 if (record["ok"] and record["kind"] == "floor" and record["dirty_pages"] > 0
+                        and target != "commit" and isinstance(record["verified_files"], int)
                         and self.config.command != "negative"):
                     record["floor_credit"] = window_for_label(record["last_record"])
             free = recovered.get("free_bytes")
@@ -836,7 +845,8 @@ $line = {encoded(line)}
             self.summary["cycles"] += 1
             # A pre_copy cycle (ok None) is neither a failure nor a catch.
             self.summary["failures"] += int(record["ok"] is False)
-            self.summary["caught"] += int(record["ok"] is False and self.config.command == "negative")
+            self.summary["caught"] += int(record["ok"] is False and self.config.command == "negative"
+                                          and any(p in (record["failure"] or "") for p in FALSE_PROMISES))
             self.summary["pre_copy"] = self.summary.get("pre_copy", 0) + int(record["kind"] == "pre_copy")
             self.summary["restored"] += int(record["restored"] is True)
             self.summary["committed_before_cut"] += int(record["last_record"] == "committed")

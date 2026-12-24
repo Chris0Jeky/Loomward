@@ -5,10 +5,10 @@ pub mod directory_recheck_fixture;
 
 use crate::{enumerate::OpenedIdentity, identity::ObservedIdentity};
 #[cfg(all(windows, test, feature = "copy-primitives"))]
-pub(crate) use native::tree::acl_tests::legacy_folder;
+pub(crate) use native::tree::acl_tests::{drop_passed_on_aces, legacy_folder};
 #[cfg(all(windows, feature = "copy-primitives"))]
 pub(crate) use native::{
-    tree::{own_aces, security_metadata},
+    tree::{passed_on_exactly, security_metadata},
     CopySource,
 };
 #[cfg(any(windows, test))]

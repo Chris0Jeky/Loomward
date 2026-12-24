@@ -30,7 +30,7 @@ qualification is LW-134). The evidence file states this scope verbatim (section 
 | VM | Generation 2, `LoomwardCrashLab`, 2 vCPU, 4 GB static memory, no network adapter; built by `scripts/hyperv_build_vm.ps1` without elevation |
 | Every VM path on `E:` | `New-VM -Path`, `-NewVHDPath`, `Set-VM -SnapshotFileLocation`, `-SmartPagingFilePath` all under `E:\loomward-lab\hyperv\`; the orchestrator reads back every path the VM reports (configuration, runtime state, VHDX, checkpoints) and refuses anything outside that prefix after resolving junctions and mount points (an allowlist, not a `C:`/`H:` denylist); the host defaults (`Get-VMHost`) are never relied on |
 | Checkpoints | `-CheckpointType Disabled`, `AutomaticCheckpointsEnabled $false`, so no differencing disk sits under the guest |
-| Disks | system VHDX; an 8 GB **lab VHDX** (NTFS; copy source, destination and `state.db`); a separate 1 GB **signal VHDX** (its own device, never written by the copy) |
+| Disks | system VHDX; an 8 GB **lab VHDX** (NTFS; copy source, destination and `state.db`); a separate 1 GB **signal VHDX** (its own device, never written by the copy; in split layout it holds `state.db`) |
 | Lab disk cache | write caching enabled in the guest, pinned and read back each boot, recorded per cycle |
 | Guest accounts | a **standard** local user runs the runner; a separate guest administrator PowerShell Direct session does only `chkdsk /scan` and the write-cache read-back, and is never used for the runner; the runner and the orchestrator treat an elevated token (the copy primitives skip under one, `exec_crash_tests.rs`) as a cycle **failure**, never a skip |
 | Guest tooling | the `loomward-windows` **cargo test executable** built with `copy-primitives` (the hooks are `#[cfg(test)]`), in release mode with a static C runtime (`-C target-feature=+crt-static`), copied in through PowerShell Direct and checked by SHA-256 on both sides |
@@ -66,14 +66,15 @@ launch session would kill the act before the hard-off.
 **Aimed cuts (`--anchor window --target ...`, 2026-12-24).** The host waits until the guest's trace shows one executor
 boundary (`after identities`, `after create_batch`, `staging metadata set`, `renamed`, `after transition:cancelling`),
 adds a random delay and cuts. The boundary only aims: the floor credit still comes from the last durable journal
-record. `--target commit` earns no credit; it tests the promise a finished copy makes.
+record. `--target commit` never earns credit, whatever that record is; it tests the promise a finished copy makes.
 
 **Split layout (`--layout split`).** The journal lies on `S:`, the destination on `L:`. On one volume, a journal flush
 also writes the destination's pending NTFS log records, which hides a missing flush. Two volumes is also what a copy
 to another drive looks like.
 
 **More oracle checks.** After the reboot every file with a durable `verified` record must hold its bytes before
-recovery touches anything. A copy found `committed` after the cut is copied back with the same operation to a new
+recovery touches anything; once cleanup has begun, one file may be gone, because a removal precedes its record. The
+guest reports which layout the journal really used, and a cycle that did not use the one asked for fails. A copy found `committed` after the cut is copied back with the same operation to a new
 folder and compared with the original (the proven restore of docs/47 section 10).
 
 **Coverage cycles (pause at boundary N; never counted toward the floor).** The runner sets
@@ -103,7 +104,8 @@ Any oracle failure, elevated token, or dirty `chkdsk` stops the campaign and kee
 
 The campaign must be shown able to fail, as C6's oracle was: a mutant test build with the data flush removed before
 the `verified` record, and one with the verified record written before the bytes, each run for 50 floor cycles. If the
-campaign catches them, G5 covers flush omission under guest-RAM loss; if it does not, the evidence says G5 covers only
+campaign catches them (a file or folder the journal wrongly calls verified or committed; any other failure is not a
+catch), G5 covers flush omission under guest-RAM loss; if it does not, the evidence says G5 covers only
 journal and staging consistency under guest-RAM loss, and docs/47's G5 text is revisited with the owner before C8.
 
 ## 5. Campaign size, evidence and acceptance
@@ -148,4 +150,7 @@ the choice of repair, three cuts for each way:
 | flush the renamed folder | 23 | none in 3 cuts |
 | rename through a write-through handle | 23 | none in 3 cuts |
 
-Loomward now flushes the folder (docs/47 section 4). The rest of the campaign runs on the repaired copy.
+Loomward now flushes the folder (docs/47 section 4). A review found the same gap in a cancel: its removals were
+journaled without a flush, so a cut could bring back a staging folder that the receipt called removed. Cycle 57 showed
+it on the build that already saved the final name: `cancelled` in the journal, the staging folder back on the disk. No
+file of the source or of a finished copy was touched. Each removal now flushes the folder it happened in. The rest of the campaign runs on the repaired copy.

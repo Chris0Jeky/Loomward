@@ -64,7 +64,7 @@ impl std::error::Error for DestinationAclNotInherited {}
 #[cfg(test)]
 thread_local! {
     /// The OS error the next folder flushes on this thread answer with.
-    static SAVE_NAME_FAILS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+    static SAVE_FAILS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 fn supported_attributes(attributes: u32) -> io::Result<()> {
@@ -88,7 +88,7 @@ fn supported_attributes(attributes: u32) -> io::Result<()> {
 fn inherited_acl(file: &File, parent: &File) -> io::Result<()> {
     let (explicit, _, protected) =
         duplicate_reader::security_metadata(file).map_err(io::Error::other)?;
-    if protected || (!explicit.is_empty() && !own_aces(file, parent)?.is_empty()) {
+    if protected || (!explicit.is_empty() && !passed_on(file, parent)?) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             DestinationAclNotInherited,
@@ -97,9 +97,9 @@ fn inherited_acl(file: &File, parent: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn own_aces(file: &File, parent: &File) -> io::Result<Vec<u8>> {
+fn passed_on(file: &File, parent: &File) -> io::Result<bool> {
     let directory = identity::from_file(file)?.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
-    duplicate_reader::own_aces(file, parent, directory).map_err(io::Error::other)
+    duplicate_reader::passed_on_exactly(file, parent, directory).map_err(io::Error::other)
 }
 
 fn refused(message: &str) -> io::Error {
@@ -685,22 +685,24 @@ impl Staging<'_> {
     }
     /// Force the current name to the disk. The rename alone reaches it only when NTFS next writes its
     /// log, so a power cut could undo a copy the journal, on another volume, already calls committed
-    /// (docs/53). Flushes the folder object; its contents and attributes are not touched.
-    pub fn save_name(&self) -> io::Result<()> {
+    /// (docs/53). Flushes the folder object; its contents and attributes are not touched. While the
+    /// returned handle is held, nobody can rename or delete the folder: keep it through `committed`.
+    pub fn save_name(&self) -> io::Result<File> {
         #[cfg(test)]
-        if let Some(code) = SAVE_NAME_FAILS.get() {
+        if let Some(code) = SAVE_FAILS.get() {
             return Err(io::Error::from_raw_os_error(code));
         }
         let file = relative(
             self.destination.parent(),
             &self.name,
-            FILE_ADD_FILE | FILE_READ_ATTRIBUTES,
-            SHARE,
+            FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
             false,
             0,
         )?;
         same(&file, &self.recorded)?;
-        file.sync_all()
+        file.sync_all()?;
+        Ok(file)
     }
     /// Recovery (#506): attach to a journaled staging folder ONLY by its journaled file ID, accepting
     /// the original or the journaled planned creation time. The journaled token name must still
@@ -913,7 +915,10 @@ impl Staging<'_> {
         }
         // POSIX unlink needs a name-opened handle on this NTFS host; the by-ID
         // pin alone returns ERROR_INVALID_PARAMETER. Both handles must match.
-        remove(&named)
+        remove(&named)?;
+        // The name goes when this handle closes.
+        drop(named);
+        save_folder(pins.last().unwrap())
     }
     /// Remove only this original staging name, and only when the OS finds it empty.
     /// Pending publish intent must already have been withdrawn by the journal owner.
@@ -931,7 +936,9 @@ impl Staging<'_> {
         )?;
         same(&file, &self.recorded)?;
         directory(&file)?;
-        remove(&file)
+        remove(&file)?;
+        drop(file);
+        save_folder(self.destination.parent())
     }
     /// Set child directory metadata bottom-up after writing and verifying its children.
     /// Journal the expected new creation time before calling this operation.
@@ -958,6 +965,16 @@ impl Staging<'_> {
     }
 }
 
+/// Force a removal below `folder` to the disk before the journal, perhaps on another volume, records it.
+fn save_folder(folder: &File) -> io::Result<()> {
+    // The empty name reopens the pinned folder itself. Adding folders is a right every destination has.
+    #[cfg(test)]
+    if let Some(code) = SAVE_FAILS.get() {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    let access = FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES;
+    relative(folder, &[], access, SHARE, false, 0)?.sync_all()
+}
 fn disposition(file: &File, flags: u32) -> io::Result<()> {
     set(
         file,
@@ -1409,7 +1426,7 @@ pub fn probe(path: &Path) -> io::Result<Probe> {
     if let (true, Some(parent)) = (explicit_aces, path.parent()) {
         let parent = win::open(parent, FILE_READ_ATTRIBUTES, SHARE)?;
         let parent = ManuallyDrop::new(unsafe { File::from_raw_handle(parent.0) });
-        explicit_aces = !own_aces(&file, &parent)?.is_empty();
+        explicit_aces = !passed_on(&file, &parent)?;
     }
     drop(handle);
     Ok(Probe {
