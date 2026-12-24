@@ -1869,7 +1869,7 @@ impl Inner {
         }
         #[cfg(not(windows))]
         {
-            let _ = (request, store);
+            let _ = (request, store, work);
             Err(not_open())
         }
     }
