@@ -540,18 +540,24 @@ impl Lab {
     }
     /// A caller-owned synthetic lab survives both this handle and a guest reboot.
     pub(super) fn at(dir: &Path) -> Option<Lab> {
+        Lab::at_with_state(dir, &dir.join("state"))
+    }
+    /// The same lab with its journal elsewhere: on another volume, no journal flush can make a
+    /// destination effect durable by accident (docs/53 section 3, split layout).
+    pub(super) fn at_with_state(dir: &Path, state: &Path) -> Option<Lab> {
         if enumerate::skip_elevated_test() {
             eprintln!("skipped: elevated token (invariant 2)");
             return None;
         }
-        for d in ["src", "dest", "state"] {
+        for d in ["src", "dest"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
+        fs::create_dir_all(state).unwrap();
         let tmp = LabDir {
             _temp: None,
             path: dir.to_path_buf(),
         };
-        let store = Mutex::new(Store::open(&dir.join("state/state.db")).unwrap());
+        let store = Mutex::new(Store::open(&state.join("state.db")).unwrap());
         Some(Lab { tmp, store })
     }
     pub(super) fn src(&self) -> PathBuf {
@@ -596,12 +602,21 @@ impl Lab {
         self.start_with(selected, |_| {})
     }
     fn start_with(&self, selected: &[&str], edit: impl FnOnce(&mut Plan)) -> u64 {
+        self.start_between(&self.src(), &self.dest(), selected, edit)
+    }
+    /// `start` between any two folders of this lab: a restore copies out of the old destination.
+    pub(super) fn start_between(
+        &self,
+        root: &Path,
+        dest: &Path,
+        selected: &[&str],
+        edit: impl FnOnce(&mut Plan),
+    ) -> u64 {
         let selected: Vec<PathBuf> = selected.iter().map(PathBuf::from).collect();
-        let (root, dest) = (self.src(), self.dest());
-        let (preview, _) = prepare(&self.request(&root, &dest, &selected)).unwrap();
+        let (preview, _) = prepare(&self.request(root, dest, &selected)).unwrap();
         assert!(preview.refusals.is_empty(), "{:?}", preview.refusals);
         let approval = approve(&preview, preview.manifest.digest(), 0, 0).unwrap();
-        let (fresh, mut plan) = prepare(&self.request(&root, &dest, &selected)).unwrap();
+        let (fresh, mut plan) = prepare(&self.request(root, dest, &selected)).unwrap();
         edit(&mut plan);
         let admitted = approval.admit(&fresh, 0, 1).unwrap();
         let mut store = self.store.lock().unwrap();
@@ -1440,6 +1455,230 @@ fn a_cancel_after_the_rename_commits_and_never_removes_the_copy() {
         let again = cancel(&lab.store, op, &lab.plan(op), &Control::new(removal)).unwrap();
         assert_eq!(again.state, OpState::Committed, "{removal} {again:?}");
         assert_eq!(fs::read(lab.dest().join("top/f.bin")).unwrap(), b"payload");
+    }
+}
+
+/// docs/53: `committed` waits until the final name is forced to the disk. A power cut soon after an
+/// unforced rename left the journal, on another volume, claiming a copy that was not there.
+#[test]
+fn a_copy_whose_final_name_cannot_be_saved_is_never_called_committed() {
+    // The copy itself, and the confirmation after a crash between the rename and `committed`.
+    for crash in [false, true] {
+        let Some(mut lab) = Lab::new() else { return };
+        fs::create_dir(lab.src().join("top")).unwrap();
+        fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+        let op = lab.start(&["top"]);
+        let control = Control::new(false).with_hook(move |p, _| {
+            if crash && p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        });
+        SAVE_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
+        let ran = run(&lab.store, op, &control);
+        if crash {
+            assert!(matches!(ran, Err(Fault::Crashed)));
+            lab.reopen();
+        } else {
+            assert_eq!(ran.unwrap().state, OpState::Publishing);
+        }
+        let confirm_now = |lab: &Lab| {
+            let r = replay(&lab.store, op).unwrap();
+            let plan = lab.plan(op);
+            let name = &plan.manifest.destination.folder_name;
+            confirm(&lab.store, op, &plan, &r, r.staging.unwrap(), name, false).unwrap()
+        };
+        assert_eq!(confirm_now(&lab).state, OpState::Publishing);
+        SAVE_FAILS.set(None);
+        assert_eq!(confirm_now(&lab).state, OpState::Committed);
+        assert_eq!(fs::read(lab.dest().join("top/f.bin")).unwrap(), b"payload");
+    }
+}
+
+/// The same for a removal: a journal on another volume must not say an unforced one happened.
+#[test]
+fn a_cancel_whose_removals_cannot_be_saved_is_never_called_cancelled() {
+    let Some(lab) = Lab::new() else { return };
+    fs::create_dir(lab.src().join("top")).unwrap();
+    fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+    let op = lab.start(&["top"]);
+    let control = Control::new(true).with_hook(|p, c| {
+        if matches!(p, Point::Verified(_)) {
+            c.cancel();
+            SAVE_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
+        }
+        Flow::Continue
+    });
+    let ran = run(&lab.store, op, &control).unwrap();
+    assert_eq!(ran.state, OpState::NeedsAttention, "{ran:?}");
+    assert!(!lab.dest().join("top").exists(), "cancelled before publish");
+    let after = cancel(&lab.store, op, &lab.plan(op), &Control::new(true));
+    SAVE_FAILS.set(None);
+    let state = replay(&lab.store, op).unwrap();
+    assert_ne!(state.state, OpState::Cancelled, "{ran:?} {after:?}");
+    assert_ne!(state.state, OpState::Committed, "{ran:?} {after:?}");
+    assert!(!state.staging_removed);
+    // The file went before its flush failed: the second cancel may not record that either.
+    assert!(state.held().next().is_some(), "{after:?}");
+    let last = cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    assert_eq!(last.state, OpState::Cancelled);
+    assert!(lab.dest_names().is_empty(), "{:?}", lab.dest_names());
+    assert_eq!(fs::read(lab.src().join("top/f.bin")).unwrap(), b"payload");
+}
+
+/// The staging folder is gone but that could not be saved: not `cancelled` yet, and a later cancel
+/// finishes instead of asking the owner forever.
+#[test]
+fn a_cancel_whose_last_removal_cannot_be_saved_is_finished_later() {
+    let Some(lab) = Lab::new() else { return };
+    fs::create_dir(lab.src().join("top")).unwrap();
+    fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+    let op = lab.start(&["top"]);
+    let dest = lab.dest();
+    let control = Control::new(true).with_hook(move |p, c| {
+        if matches!(p, Point::Verified(_)) {
+            c.cancel();
+        }
+        if p == Point::CheckedRemoval {
+            let staging = fs::read_dir(&dest)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| p.to_string_lossy().contains("~lw-staging"))
+                .unwrap();
+            if fs::read_dir(staging).unwrap().next().is_none() {
+                SAVE_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
+            }
+        }
+        Flow::Continue
+    });
+    let ran = run(&lab.store, op, &control);
+    assert!(
+        lab.dest_names().is_empty(),
+        "{ran:?} {:?}",
+        lab.dest_names()
+    );
+    for _ in 0..2 {
+        let state = replay(&lab.store, op).unwrap();
+        assert_eq!(state.state, OpState::NeedsAttention, "{ran:?}");
+        assert!(!state.staging_removed);
+        cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    }
+    SAVE_FAILS.set(None);
+    let last = cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
+    assert_eq!(last.state, OpState::Cancelled);
+    assert!(replay(&lab.store, op).unwrap().staging_removed);
+}
+
+/// The published folder cannot be renamed away between the last check and `committed`.
+#[test]
+fn a_saved_name_is_held_against_a_rename() {
+    let Some(lab) = Lab::new() else { return };
+    let dest = lab.dest();
+    let key = identity::observe(&dest).unwrap().object;
+    let dest_pin = Destination::open(&dest, &key).unwrap();
+    let mut stage = dest_pin.stage("staging").unwrap();
+    stage.publish("top").unwrap();
+    let held = stage.save_name().unwrap();
+    assert!(fs::rename(dest.join("top"), dest.join("away")).is_err());
+    assert!(fs::remove_dir(dest.join("top")).is_err());
+    drop(held);
+    fs::rename(dest.join("top"), dest.join("away")).unwrap();
+}
+
+/// A source folder with the read-only mark (any folder with its own icon) still reaches `committed`,
+/// in the copy itself and in the confirmation after a crash.
+#[test]
+fn a_read_only_folder_is_copied_and_committed() {
+    for crash in [false, true] {
+        let Some(mut lab) = Lab::new() else { return };
+        fs::create_dir_all(lab.src().join("top/sub")).unwrap();
+        fs::write(lab.src().join("top/sub/f.bin"), b"payload").unwrap();
+        let mark = |path: &Path, flag: &str| {
+            let out = std::process::Command::new("attrib")
+                .arg(flag)
+                .arg(path)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        // `attrib` takes no \\?\ path.
+        let plain = |p: PathBuf| PathBuf::from(p.to_str().unwrap().trim_start_matches(r"\\?\"));
+        for folder in ["top/sub", "top"] {
+            mark(&plain(lab.src().join(folder.replace('/', "\\"))), "+R");
+        }
+        let op = lab.start(&["top"]);
+        let control = Control::new(false).with_hook(move |p, _| {
+            if crash && p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        });
+        let ran = run(&lab.store, op, &control);
+        if crash {
+            assert!(matches!(ran, Err(Fault::Crashed)));
+            lab.reopen();
+            let r = replay(&lab.store, op).unwrap();
+            let plan = lab.plan(op);
+            let name = &plan.manifest.destination.folder_name;
+            let staging = r.staging.unwrap();
+            let done = confirm(&lab.store, op, &plan, &r, staging, name, false).unwrap();
+            assert_eq!(done.state, OpState::Committed, "{done:?}");
+        } else {
+            assert_eq!(ran.as_ref().unwrap().state, OpState::Committed, "{ran:?}");
+        }
+        for folder in ["top", "top/sub"] {
+            let copied = fs::metadata(lab.dest().join(folder)).unwrap();
+            assert!(copied.permissions().readonly(), "{folder}");
+            for root in [lab.src(), lab.dest()] {
+                mark(&plain(root.join(folder.replace('/', "\\"))), "-R");
+            }
+        }
+    }
+}
+
+/// #920: a destination whose permissions Windows passes on unmarked (most drive roots) takes a copy;
+/// a permission added to one copied file, or taken from it, is still refused before the final name appears.
+#[test]
+fn unmarked_inherited_permissions_are_accepted_and_a_changed_one_is_refused() {
+    for changed in [None, Some("added"), Some("removed")] {
+        let Some(lab) = Lab::new() else { return };
+        duplicate_reader::legacy_folder(&lab.dest());
+        fs::create_dir_all(lab.src().join("top/sub/empty")).unwrap();
+        fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+        fs::write(lab.src().join("top/sub/g.bin"), b"more").unwrap();
+        let op = lab.start(&["top"]);
+        let dest = lab.dest();
+        let control = Control::new(false).with_hook(move |p, _| {
+            if matches!(p, Point::Verified(_)) {
+                let staging = fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path();
+                let file = staging.join("sub").join("g.bin");
+                match changed {
+                    Some("added") => {
+                        let out = std::process::Command::new("icacls")
+                            .arg(file)
+                            .args(["/grant", "*S-1-1-0:(R)"])
+                            .output()
+                            .unwrap();
+                        assert!(out.status.success(), "{out:?}");
+                    }
+                    Some(_) => duplicate_reader::drop_passed_on_aces(&file),
+                    None => {}
+                }
+            }
+            Flow::Continue
+        });
+        let outcome = run(&lab.store, op, &control).unwrap();
+        if changed.is_some() {
+            let want = Some((Refusal::DestinationAclNotInherited, None));
+            assert_eq!(outcome.refusal, want, "{outcome:?}");
+            assert_eq!(lab.dest_names(), staging_dirs(&lab));
+        } else {
+            assert_eq!(outcome.state, OpState::Committed, "{outcome:?}");
+            assert!(!probe(&lab.dest().join("top/f.bin")).unwrap().explicit_aces);
+            assert!(!probe(&lab.dest().join("top/sub")).unwrap().explicit_aces);
+        }
     }
 }
 

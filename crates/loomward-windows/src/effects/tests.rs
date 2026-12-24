@@ -940,7 +940,12 @@ fn protected_empty_destination_dacl_is_not_inherited() {
         .access_mode(READ_CONTROL | WRITE_DAC)
         .open(&path)
         .unwrap();
-    inherited_acl(&file).unwrap();
+    let parent = fs::OpenOptions::new()
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(temp.path())
+        .unwrap();
+    inherited_acl(&file, &parent).unwrap();
     assert!(std::process::Command::new("icacls")
         .arg(&path)
         .arg("/inheritance:r")
@@ -954,7 +959,7 @@ fn protected_empty_destination_dacl_is_not_inherited() {
         "fixture must have an empty protected DACL"
     );
     // Restore inherited access before asserting, so even the red run leaves a removable fixture.
-    let result = inherited_acl(&file);
+    let result = inherited_acl(&file, &parent);
     assert!(std::process::Command::new("icacls")
         .arg(&path)
         .arg("/inheritance:e")
@@ -966,7 +971,7 @@ fn protected_empty_destination_dacl_is_not_inherited() {
         result.is_err(),
         "a protected empty DACL grants no inherited permissions"
     );
-    inherited_acl(&file).unwrap();
+    inherited_acl(&file, &parent).unwrap();
 }
 
 #[test]
