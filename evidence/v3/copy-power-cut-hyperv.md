@@ -13,8 +13,8 @@ create-batch 2, write 12, publish 4, cleanup 6. With the 11 others that could be
 
 - **22 of the 35 tested a promise:** the journal already called something verified, committed or removed. It was wrong in none of
   them. 13 of the 24 credited cuts are among these: write 3, publish 4, cleanup 6.
-- **13 came before the first promise.** They show that the copy starts again or cleans up properly after a cut, and nothing about
-  promises. 11 of the credited cuts are among these: both in create-batch and 9 of the 12 in write. docs/53 counts them for the floor.
+- **13 came before the first promise.** They show that recovery reaches a legal state and the copy can be abandoned safely, with its
+  staging folder left in place and reported. They show nothing about promises. 11 of the credited cuts are among these: both in create-batch and 9 of the 12 in write. docs/53 counts them for the floor.
 
 `chkdsk /scan` was clean after each of these 35. Both broken builds that docs/53 asks for were caught, one of them only
 after the aim was changed (below): the campaign can see a lost flush.
@@ -45,8 +45,8 @@ from the repaired copy.
 | Orchestrator | `scripts/hyperv_campaign.py` at `bb768f60`; from cycle 111 on with the aim `verified` added, which is now in the script |
 | Layout | "split": the journal lies on another virtual disk than the copy. "same": both on one |
 | Tree | `small`: 8 invented files, 3 MB together, and two folders. docs/53 section 3 describes thousands of files; that tree was not used here |
-| Limits set on the virtual disks | lab disk 400 operations a second until 09:21Z on 24 December, 120 after it. The journal disk is slowed only around a cut aimed at create-batch (to 2 operations a second) or publish (to 10), because those moments are short. Set by hand, not recorded per cycle |
-| Aim | a cut is aimed at a moment, the least covered one next, and adds a random delay before the power-off is asked for. The machine is off about 5 to 9 s after the moment, 1 to 2 s in the cycles marked "random moment"; the copy runs on until then. Credit comes only from the last record that was on the disk |
+| Limits set on the virtual disks | lab disk 400 operations a second until 09:21Z on 24 December, 120 after it. The journal disk is slowed only around a cut meant for create-batch or publish, because those moments are short: to 2 and 10 operations a second at the last setting; the settings were tuned during the run. Set outside the campaign script, not recorded per cycle |
+| Aim | a cut is aimed at a moment, the least covered one next, and adds a random delay before the power-off is asked for. The machine is off about 5 to 9 s after the moment, about 1 to 2 s in the cycles marked "random moment"; the copy runs on until then. The "random moment" cycles were meant for create-batch: a random delay after the first records, with the journal disk slowed. Both create-batch credits come from them. Credit comes only from the last record that was on the disk |
 
 ### Every cycle on the repaired copy
 
