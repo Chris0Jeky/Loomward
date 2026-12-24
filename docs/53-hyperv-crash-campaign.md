@@ -64,9 +64,13 @@ launch session would kill the act before the hard-off.
    is not credited to the floor.
 
 **Aimed cuts (`--anchor window --target ...`, 2026-12-24).** The host waits until the guest's trace shows one executor
-boundary (`after identities`, `after create_batch`, `staging metadata set`, `renamed`, `after transition:cancelling`),
+boundary (`after identities`, `after create_batch`, `after verified`, `staging metadata set`, `renamed`, `after transition:cancelling`),
 adds a random delay and cuts. The boundary only aims: the floor credit still comes from the last durable journal
 record. `--target commit` never earns credit, whatever that record is; it tests the promise a finished copy makes.
+`--target verified` cuts at most 300 ms after the first `verified` record. Aim a broken build that leaves out a flush
+there: later steps of the copy flush the same volume, and a cut after them can find the bytes saved by the way. On
+24 December the build without the explicit data flush passed 8 cuts aimed at publish and commit, and was caught in
+each of its first 3 cuts aimed here.
 
 **Split layout (`--layout split`).** The journal lies on `S:`, the destination on `L:`. On one volume, a journal flush
 also writes the destination's pending NTFS log records, which hides a missing flush. Two volumes is also what a copy

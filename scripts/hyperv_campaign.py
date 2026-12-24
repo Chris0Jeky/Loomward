@@ -47,6 +47,8 @@ TEST_ARGS = "effects::exec::hyperv_tests::hyperv_guest --exact --test-threads=1 
 TARGETS = {
     "write": ("after identities", 3, 4000),
     "create_batch": ("after create_batch", 3, 600),
+    # The first moment a missing flush can show: files are promised, and nothing later has saved them by the way.
+    "verified": ("after verified", 1, 300),
     "publish": ("staging metadata set", 1, 2000),
     # Around and just after `committed`: earns no floor credit, but only these cuts test the promise a
     # finished copy makes.
