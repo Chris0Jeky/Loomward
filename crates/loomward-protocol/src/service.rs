@@ -33,10 +33,12 @@ impl CopyConfirmation {
     pub const MAX_PATH_CHARS: usize = 1200;
 
     /// Whether one native question can show every path of this copy. The question writes a sign that is
-    /// neither a letter nor plain ASCII as its code, up to ten characters long.
+    /// neither a letter nor plain ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to
+    /// ten characters long.
     pub fn fits(&self) -> bool {
         let shown = |c: char| {
-            if c.is_alphanumeric() || matches!(c, ' '..='~') {
+            let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+            if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
                 1
             } else {
                 10

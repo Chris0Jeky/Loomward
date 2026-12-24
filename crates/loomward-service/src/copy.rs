@@ -52,9 +52,9 @@ impl Pending {
     }
 }
 
-/// How long an unapproved preview is kept: as long as an approval lives.
 /// A yes this close to the request's deadline may reach a page that has already given up on it.
 const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long an unapproved preview is kept: as long as an approval lives.
 const PREVIEW_TTL_MS: i64 = loomward_operations::manifest::APPROVAL_TTL_MS;
 
 pub(crate) struct Copies {
@@ -1518,16 +1518,13 @@ impl Inner {
         &self,
         req: &RequestEnvelope,
         ctx: &CallContext,
+        work: Option<&crate::ReadWork>,
     ) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         self.copies_store()?;
         let shown = parse_digest(request.digest.as_str())?;
         if self.dataset != DatasetClass::Synthetic {
-            let wait = req.deadline_ms.map_or_else(
-                || crate::default_deadline(Command::CopyApprove),
-                |d| d.get() as u64,
-            );
-            self.ask_owner(&request, shown, ctx, std::time::Duration::from_millis(wait))?;
+            self.ask_owner(&request, shown, ctx)?;
         }
         // Serialize grant liveness and approval storage with revocation, in start's lock order.
         let _approving = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
@@ -1560,6 +1557,18 @@ impl Inner {
                 ));
             }
         }
+        // The page has given up by then and says so: a later yes must not leave an approval behind.
+        if self.dataset != DatasetClass::Synthetic
+            && work.is_some_and(|w| std::time::Instant::now() + ANSWER_MARGIN >= w.deadline)
+        {
+            return Err(with_reason(
+                fail(
+                    ErrorCode::PermissionDenied,
+                    "the answer came too late; nothing was approved",
+                ),
+                "copy_answer_too_late",
+            ));
+        }
         let approval =
             loomward_operations::approve(&p.preview, shown, 0, now_ms).map_err(|code| {
                 with_reason(
@@ -1589,7 +1598,6 @@ impl Inner {
         request: &CopyConsentRequest,
         shown: [u8; 32],
         ctx: &CallContext,
-        wait: std::time::Duration,
     ) -> Result<(), ErrorBody> {
         let refused = |message: &str, reason: &str| {
             Err(with_reason(
@@ -1620,18 +1628,10 @@ impl Inner {
             )
         })?;
         let _dialog = self.dialog_turn()?;
-        let asked = std::time::Instant::now();
         if !dialogs.confirm_copy(&question) {
             return refused(
                 "you did not confirm this copy; nothing was written",
                 "copy_not_confirmed",
-            );
-        }
-        // The page has given up by then and says so: a later yes must not leave an approval behind.
-        if asked.elapsed() + ANSWER_MARGIN >= wait {
-            return refused(
-                "the answer came too late; nothing was approved",
-                "copy_answer_too_late",
             );
         }
         Ok(())
@@ -1926,7 +1926,8 @@ impl Inner {
                 .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))?;
             // Nothing is running and nothing resumes (#526): a copy that stopped without writing why
             // (its journal was full, say) is stopped, not "copying". Where the folder did get its final
-            // name, the look above has already answered `needs_attention`.
+            // name, the look above has already answered `needs_attention`; without a readable plan nobody
+            // looked, and the folder may be there.
             use loomward_operations::OpState;
             if !live
                 && matches!(
@@ -1934,7 +1935,18 @@ impl Inner {
                     OpState::Preparing | OpState::Copying | OpState::Staged | OpState::Publishing
                 )
             {
-                outcome.state = OpState::Blocked;
+                let looked = outcome.state != OpState::Publishing
+                    || store.lock().unwrap().plan(op).is_ok_and(|p| {
+                        p.is_some_and(|p| {
+                            serde_json::from_str::<loomward_windows::effects::exec::Plan>(&p)
+                                .is_ok()
+                        })
+                    });
+                outcome.state = if looked {
+                    OpState::Blocked
+                } else {
+                    OpState::NeedsAttention
+                };
             }
             let digest = store
                 .lock()

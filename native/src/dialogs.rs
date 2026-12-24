@@ -214,8 +214,8 @@ pub fn copy_text(c: &CopyConfirmation) -> String {
     format!(
         "From:\n{}\n\nTo this new folder:\n  {}\n\n{}, {}, {}.\n{}\n\n\
          Loomward changes and deletes nothing you have. While it works, the copy is in a \
-         temporary folder beside the new one, named ~lw-staging-; if the copy stops early, that \
-         folder stays and you may delete it.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
+         temporary folder beside the new one, with a name that starts with ~lw-staging-; if the copy \
+         stops early, that folder stays. Look inside before you delete it.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
         from.join("\n"),
         readable(&c.to.to_string_lossy()),
         count(c.files, "file", "files"),
@@ -617,6 +617,7 @@ mod tests {
         assert!(widest.fits());
         // Signs the question writes as codes count as long as they are shown.
         assert!(!copy(vec!["\u{1F600}".repeat(50); 5], "s").fits());
+        assert!(!copy(vec!["\u{3164}".repeat(100); 5], "s").fits());
         assert!(wrapped_lines(&copy_text(&widest)) <= MAX_COPY_LINES);
     }
 

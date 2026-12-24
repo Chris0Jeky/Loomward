@@ -437,7 +437,7 @@ impl Inner {
             DiagnosticsSave => self.diagnostics_save(req, ctx),
             // docs/47: synthetic sessions, and the owner's trial desktop (others are refused in `call`).
             CopyPreview => self.copy_preview(req),
-            CopyApprove => self.copy_approve(req, ctx),
+            CopyApprove => self.copy_approve(req, ctx, work),
             CopyStart => self.copy_start(req),
             CopyCancel | CopyAbandon => self.copy_cancel(req),
             CopyStatus => self.copy_status(req),

@@ -1000,6 +1000,36 @@ mod lab_copy {
         assert!(!lab.path.join("b/a").exists());
     }
 
+    /// Stopped after the rename: the folder is there, so the copy is never shown as merely stopped,
+    /// not even when its stored plan cannot be read and nobody can look for the folder.
+    #[test]
+    fn a_worker_stopped_after_the_rename_needs_attention_with_or_without_its_plan() {
+        use crate::copy::{Flow, Point};
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(|p, _| {
+            if p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        }));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let stopped = settle_copy(svc, p["operation_id"].as_str().unwrap());
+        assert_eq!(stopped["state"], "needs_attention", "{stopped:?}");
+        assert!(lab.path.join("b/a").exists());
+        svc.inner
+            .db()
+            .execute_batch(
+                "DROP TRIGGER st.op_plan_no_update; UPDATE st.op_plan SET plan='unreadable';",
+            )
+            .unwrap();
+        assert_eq!(copy_state(svc, "copy.status", &p), "needs_attention");
+    }
+
     #[test]
     fn a_wrong_digest_is_never_approved() {
         let Some((lab, a, b)) = scanned() else { return };

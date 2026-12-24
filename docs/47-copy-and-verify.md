@@ -778,7 +778,8 @@ than 5 items, or paths over 1,200 characters together, the approval is refused b
 when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
 Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
 while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
-with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing`: nothing runs and
+with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing` (`needs_attention`
+where the folder already has its final name, or nobody could look): nothing runs and
 nothing resumes. The page does not list copies from an earlier session; it says where to look for an unfinished one.
 Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
 the open gate: daily use waits for G7, G8 and the doc 45 bar.

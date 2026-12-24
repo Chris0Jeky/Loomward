@@ -1136,6 +1136,7 @@ impl Service {
                                 Command::PlacementSimulate
                                     | Command::ScanStart
                                     | Command::DuplicatesInspect
+                                    | Command::CopyApprove
                             );
                             settle.outcome = Some(inner.respond(
                                 &request,
@@ -1282,7 +1283,10 @@ impl Inner {
         // A saved simulation or a started owner job happened: retain its receipt even past the
         // deadline (#565/#568; the handlers bound their own pre-emption waits).
         let out = if work.is_some_and(|work| self.past(work.deadline))
-            && !matches!(command, Command::ScanStart | Command::DuplicatesInspect)
+            && !matches!(
+                command,
+                Command::ScanStart | Command::DuplicatesInspect | Command::CopyApprove
+            )
             && !(command == Command::PlacementSimulate
                 && request.payload.get("save").and_then(Value::as_bool) == Some(true))
         {
