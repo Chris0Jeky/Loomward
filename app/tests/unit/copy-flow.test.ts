@@ -170,6 +170,66 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
   });
 
+  const refusedBy = (code: string, reason: string | null = null) =>
+    new LoomwardError({ code, message: code, retryable: false, detail: reason ? { reason } : null } as never);
+
+  it('frees the page after a refused start: the engine says nothing started', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('permission_denied', 'source_changed')).mockResolvedValueOnce({ result: status('draft') } as never);
+    await f.start(client);
+    expect(call).toHaveBeenLastCalledWith('copy.status', { operation_id: 'cp_demo' });
+    expect(f.locked).toBe(false); expect(f.uncertain).toBe(false); expect(f.canStart).toBe(false);
+    expect(f.problem).toContain('source_changed');
+    expect(f.notice).toMatch(/did not start and nothing was written/);
+    expect(f.select([{ node_id: 'nd_new', name: 'New choice' }])).toBe(true);
+  });
+
+  it('keeps a refused start unknown when its status cannot be read', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('internal_error')).mockRejectedValueOnce(new Error('no reply'));
+    await f.start(client);
+    expect(f.locked).toBe(true); expect(f.uncertain).toBe(true); expect(f.problem).toContain('internal_error');
+  });
+
+  it('abandons a copy that never started, even one the engine has already dropped', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client);
+    call.mockRejectedValueOnce(refusedBy('permission_denied', 'copy_not_confirmed'));
+    await f.approve(client);
+    expect(f.canApprove).toBe(true); expect(f.canAbandon).toBe(true);
+    call.mockRejectedValueOnce(refusedBy('not_found'));
+    await f.abandon(client);
+    expect(f.locked).toBe(false); expect(f.uncertain).toBe(false); expect(f.problem).toBe('');
+    expect(f.preview).toBeNull(); expect(f.items).toHaveLength(1);
+    expect(f.notice).toMatch(/never started; nothing was written/);
+  });
+
+  it('frees the page once an abandoned copy that was published is kept', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockResolvedValueOnce({ result: status('needs_attention') } as never);
+    await f.start(client);
+    expect(f.locked).toBe(true);
+    call.mockResolvedValueOnce({ result: status('needs_attention') } as never);
+    await f.abandon(client);
+    expect(f.locked).toBe(false); expect(f.canAbandon).toBe(false);
+    expect(f.notice).toMatch(/has not confirmed it/);
+    await f.review(client);
+    expect(f.canApprove).toBe(true);
+  });
+
+  it('lets a cancellation that did not finish be asked again', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client); await f.start(client);
+    call.mockResolvedValueOnce({ result: status('cancelling') } as never);
+    await f.cancel(client);
+    expect(f.locked).toBe(true); expect(f.canAbandon).toBe(true);
+    await f.abandon(client);
+    expect(f.status?.state).toBe('cancelled');
+  });
+
   it('retains an uncertain start for status lookup without silently starting again', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client);

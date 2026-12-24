@@ -35,6 +35,8 @@ pub(crate) struct Pending {
     /// own expiry once approved. A lapsed preview cannot be approved; `copy.start` also checks the
     /// approval's expiry after re-observing everything.
     pub(crate) expires_ms: i64,
+    /// `copy.start` has taken the approval and is reading the sources again; nothing is journaled yet.
+    starting: bool,
     /// What a personal session's native question shows, from the stored manifest and plan.
     pub(crate) question: CopyConfirmation,
 }
@@ -859,6 +861,39 @@ fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown copy operation")
 }
 
+/// Marks a preview as no longer starting when `copy.start` returns without starting it.
+#[cfg(windows)]
+struct Starting<'a>(&'a Copies, &'a str);
+#[cfg(windows)]
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = pending.get_mut(self.1) {
+            p.starting = false;
+        }
+    }
+}
+
+/// The status of a preview that was never started: nothing is journaled and nothing was written.
+fn pending_status(id: &str, state: &str, p: &Pending) -> Out {
+    Out {
+        result: json!({
+            "operation_id": id,
+            "state": state,
+            "digest": digest_text(p.preview.manifest.digest()),
+            "items_total": p.preview.manifest.items.len(),
+            "items_verified": 0,
+            "staging_folder": null,
+            "leftover_staging_folders": [],
+            "unjournaled_items": [],
+            "unjournaled_item_count": 0,
+            "refusal": null,
+        }),
+        catalog_rev: None,
+        state_rev: None,
+    }
+}
+
 /// A canonical path as the owner knows it: `C:\\x`, `\\\\server\\share`, without the `\\\\?\\` prefix.
 #[cfg(windows)]
 fn plain_path(path: &Path) -> PathBuf {
@@ -987,7 +1022,7 @@ impl Copies {
         self.pending
             .lock()
             .unwrap()
-            .retain(|_, p| now_ms < p.expires_ms);
+            .retain(|_, p| p.starting || now_ms < p.expires_ms);
     }
 
     /// Drop finished worker handles (#569), retaining any cause whose journal acknowledgement
@@ -1458,6 +1493,7 @@ impl Inner {
                     grants: plan.grants,
                     preview,
                     approval: None,
+                    starting: false,
                     expires_ms: now_ms.saturating_add(PREVIEW_TTL_MS),
                 },
             );
@@ -1564,6 +1600,12 @@ impl Inner {
             }
             p.question.clone()
         };
+        if !question.fits() {
+            return refused(
+                "the Windows question must name everything in full: choose at most 5 files or folders with shorter paths, or the folder that holds them",
+                "copy_question_too_long",
+            );
+        }
         let dialogs = ctx.dialogs.as_ref().ok_or_else(|| {
             fail(
                 ErrorCode::CapabilityUnavailable,
@@ -1612,8 +1654,11 @@ impl Inner {
                         "approval_required",
                     )
                 })?;
+                p.starting = true;
                 (p.sources.clone(), p.destination.clone(), approval)
             };
+            // A refused start leaves the preview behind, so its status can say that nothing started.
+            let _starting = Starting(&self.copies, &id);
             if approval.digest() != shown {
                 return Err(with_reason(
                     fail(
@@ -1639,6 +1684,10 @@ impl Inner {
                     ),
                     "copy_already_started",
                 ));
+            }
+            // Cancel and abandon drop the preview under `mutation`: an abandoned copy never starts.
+            if !self.copies.pending.lock().unwrap().contains_key(&id) {
+                return Err(unknown());
             }
             // A fence may have failed while preparation was outside `mutation`. Preserve its
             // retry budget before admitting another journal/worker, just as for the grant recheck.
@@ -1750,13 +1799,22 @@ impl Inner {
         let request: CopyOperationRequest = req.decode_payload()?;
         let store = self.copies_store()?.clone();
         let id = request.operation_id.to_string();
-        let op = self.copy_op(&id)?.ok_or_else(unknown)?;
+        // Serialised with `copies_fence` (review of #544): one of them stops and joins the run,
+        // the other finds it settled. `copy.start` journals under it too.
+        #[cfg(windows)]
+        let _m = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(op) = self.copy_op(&id)? else {
+            // Nothing started, so nothing was written: drop the preview with its unused approval.
+            let dropped = self.copies.pending.lock().unwrap().remove(&id);
+            return Ok(pending_status(
+                &id,
+                "cancelled",
+                &dropped.ok_or_else(unknown)?,
+            ));
+        };
         #[cfg(windows)]
         {
             use loomward_windows::effects::exec;
-            // Serialised with `copies_fence` (review of #544): one of them stops and joins the run,
-            // the other finds it settled.
-            let _m = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
             let running = self.copies.running.lock().unwrap().remove(&op);
             let removal = self
                 .copies
@@ -1817,6 +1875,23 @@ impl Inner {
         let request: CopyOperationRequest = req.decode_payload()?;
         self.copies_store()?;
         let id = request.operation_id.to_string();
+        if self.copy_op(&id)?.is_none() {
+            if let Some(p) = self.copies.pending.lock().unwrap().get(&id) {
+                let state = if p.starting {
+                    "preparing"
+                } else if now_ns() / 1_000_000 >= p.expires_ms {
+                    "expired"
+                } else if !p.preview.refusals.is_empty() {
+                    "refused"
+                } else if p.approval.is_some() {
+                    "approved"
+                } else {
+                    "draft"
+                };
+                return Ok(pending_status(&id, state, p));
+            }
+        }
+        // Asked again: the copy may have been journaled between the two looks.
         let op = self.copy_op(&id)?.ok_or_else(unknown)?;
         self.copy_status_of(&id, op)
     }
@@ -1832,8 +1907,19 @@ impl Inner {
             } else {
                 loomward_windows::effects::exec::status_idle
             };
-            let outcome = status(store, op)
+            let mut outcome = status(store, op)
                 .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))?;
+            // Nothing is running and nothing resumes (#526): a copy that stopped without writing why
+            // (its journal was full, say) is stopped, not "copying".
+            use loomward_operations::OpState;
+            if !live
+                && matches!(
+                    outcome.state,
+                    OpState::Preparing | OpState::Copying | OpState::Staged
+                )
+            {
+                outcome.state = OpState::Blocked;
+            }
             let digest = store
                 .lock()
                 .unwrap()

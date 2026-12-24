@@ -913,8 +913,8 @@ Tried with the published nightly `0.3.0-nightly.20261223.554` in a virtual machi
 kept the folder and took 7 clicks.
 
 Not tried: a real Windows 11 PC, silent and in-app updates with this installer, `/D=`, a real USB drive pulled out.
-Known: 8 `lab_copy` tests fail on the owner's PC with `destination_acl_not_inherited`, also without these changes, and
-pass hosted.
+Known then: 8 `lab_copy` tests failed on the owner's PC with `destination_acl_not_inherited` when the temporary folder
+had permissions of its own. With an ordinary temporary folder they pass there too (measured 24 December).
 
 ## Make room, 23 December 2026
 

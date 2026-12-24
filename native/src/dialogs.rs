@@ -200,25 +200,22 @@ pub fn replace_text(name: &str) -> String {
     )
 }
 pub const COPY_TITLE: &str = "Loomward: copy these files?";
-/// At most this many selected items are named in the question; the rest are counted.
-const COPY_NAMED: usize = 5;
+/// The whole question must fit a small screen: a Windows message box cannot scroll.
+const MAX_COPY_LINES: usize = 32;
 
 /// docs/47 section 9: what is copied, where to, and what Cancel (the default) does.
 pub fn copy_text(c: &CopyConfirmation) -> String {
-    let mut from = c
+    let from = c
         .from
         .iter()
-        .take(COPY_NAMED)
         .map(|p| format!("  {}", readable(&p.to_string_lossy())))
         .collect::<Vec<_>>();
-    if c.from.len() > COPY_NAMED {
-        from.push(format!("  and {} more", c.from.len() - COPY_NAMED));
-    }
     let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     format!(
         "From:\n{}\n\nTo this new folder:\n  {}\n\n{}, {}, {}.\n{}\n\n\
-         Loomward writes only that new folder. It changes and deletes nothing you have. \
-         Check code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
+         Loomward changes and deletes nothing you have. While it works, the copy is in a \
+         temporary folder beside the new one, named ~lw-staging-; if the copy stops early, that \
+         folder stays and you may delete it.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
         from.join("\n"),
         readable(&c.to.to_string_lossy()),
         count(c.files, "file", "files"),
@@ -231,6 +228,12 @@ pub fn copy_text(c: &CopyConfirmation) -> String {
         },
         c.digest_suffix,
     )
+}
+/// Lines a message box needs, counting conservative wrapping at 80 characters.
+fn wrapped_lines(text: &str) -> usize {
+    text.lines()
+        .map(|line| line.chars().count().div_ceil(80).max(1))
+        .sum()
 }
 /// Conservative temporary MessageBox budget; personal use needs LW-111's scrolling dialog.
 pub const MAX_DISCLOSURE_CHARS: usize = 2048;
@@ -301,7 +304,9 @@ impl NativeDialogs for DesktopDialogs {
         let Ok(_active) = self.active.try_lock() else {
             return false;
         };
-        (self.ask)(COPY_TITLE, &copy_text(copy))
+        let text = copy_text(copy);
+        // The service refuses these first, with a reason. Never ask about what cannot be shown.
+        copy.fits() && wrapped_lines(&text) <= MAX_COPY_LINES && (self.ask)(COPY_TITLE, &text)
     }
 
     /// Refuses a summary of another dataset class without asking.
@@ -324,11 +329,7 @@ impl NativeDialogs for DesktopDialogs {
             .collect::<Vec<_>>();
         if pages.iter().any(|text| {
             text.chars().count() > MAX_DISCLOSURE_CHARS
-                || text
-                    .lines()
-                    .map(|line| line.chars().count().div_ceil(80).max(1))
-                    .sum::<usize>()
-                    > MAX_DISCLOSURE_LINES
+                || wrapped_lines(text) > MAX_DISCLOSURE_LINES
         }) {
             return Err(ErrorBody::new(ErrorCode::ResourceBudget,
                 "The disclosure exceeds the native display budget; no items were sent. Use shorter fields or a smaller preview.", true));
@@ -540,11 +541,11 @@ mod tests {
     #[test]
     fn copy_question_names_everything_and_is_personal_only() {
         let copy = CopyConfirmation {
-            from: (1..=7)
+            from: (1..=5)
                 .map(|n| PathBuf::from(format!("C:/synthetic/photo {n}\u{202E}.jpg")))
                 .collect(),
             to: PathBuf::from("D:/synthetic/photos"),
-            files: 7,
+            files: 5,
             folders: 1,
             bytes: 1234,
             same_volume: false,
@@ -572,17 +573,49 @@ mod tests {
             assert_eq!(asked[0].0, COPY_TITLE);
             for part in [
                 "C:/synthetic/photo 1\\u{202E}.jpg",
-                "and 2 more",
+                "C:/synthetic/photo 5\\u{202E}.jpg",
+                "~lw-staging-",
                 "D:/synthetic/photos",
-                "7 files, 1 folder, 1234 bytes",
+                "5 files, 1 folder, 1234 bytes",
                 "another volume",
                 "0a1b2c3d",
                 "Cancel (the default) writes nothing",
             ] {
                 assert!(asked[0].1.contains(part), "{part}: {}", asked[0].1);
             }
-            assert!(!asked[0].1.contains("photo 6"));
         }
+    }
+
+    /// Review of the owner's trial (G8): OK never allows an item the question did not name.
+    #[test]
+    fn a_copy_the_question_cannot_show_in_full_is_never_asked_about() {
+        let copy = |from: Vec<String>, to: &str| CopyConfirmation {
+            from: from.into_iter().map(PathBuf::from).collect(),
+            to: PathBuf::from(to),
+            files: 6,
+            folders: 0,
+            bytes: 6,
+            same_volume: true,
+            digest_suffix: "0a1b2c3d".into(),
+        };
+        let six = (1..=6).map(|n| format!("C:/s/{n}")).collect::<Vec<_>>();
+        let long = vec![format!("C:/{}", "a".repeat(1200))];
+        // Each hidden mark is written as eight characters, so a short path can still be too tall.
+        let marks = vec![format!("C:/{}", "\u{202E}".repeat(400))];
+        for from in [six, long, marks] {
+            let asked = Arc::new(Mutex::new(0));
+            let seen = asked.clone();
+            let dialogs = DesktopDialogs::with_prompt(DatasetClass::Personal, move |_, _| {
+                *seen.lock().unwrap() += 1;
+                true
+            });
+            assert!(!dialogs.confirm_copy(&copy(from, "D:/s")));
+            assert_eq!(*asked.lock().unwrap(), 0);
+        }
+        // The largest question that is asked still fits.
+        let widest = copy(vec!["b".repeat(228); 5], &"c".repeat(60));
+        assert!(widest.fits());
+        assert!(wrapped_lines(&copy_text(&widest)) <= MAX_COPY_LINES);
     }
 
     #[test]

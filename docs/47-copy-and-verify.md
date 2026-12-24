@@ -156,6 +156,11 @@ protocol closes that window in two parts: hold, then confirm.
    recorded as verified or committed for the changed items, the run goes to `needs_attention`, and the receipt
    outcome is `published_unverified`. The published copy is kept, because a published copy is never removed.
 
+The holds refuse writes, not a rename or removal of one file inside the published folder: they share delete access,
+which the publish rename needs. Another program that renames a file after its name was checked and before the
+`committed` record leaves the same result as one that does it just after the record. The receipt therefore says what
+was read back when it was checked, and never that the folder is guarded from other programs (G8 review, 2026-12-24).
+
 **H2 host facts, 2026-10-18 (#687).** H2 depends on where the staging tree lives, not only on the Windows
 build. On KRASPYON (Windows 11 Home 26100.9711, same session, same binary):
 
@@ -766,9 +771,15 @@ says so in `features.owner_copy_trial`; `effects.file_write` stays false, becaus
 `copy.approve` first asks the owner in a Windows question built from the stored manifest: the selected paths, the one
 new folder, the counts and bytes, whether both are on one drive, and the last eight characters of the digest. Cancel
 is the default, and a "no" writes nothing (`copy_not_confirmed`). The lock is not held while the question waits;
-expiry, digest and grants are checked again after the answer. A trial desktop also runs recovery for its own journal
+expiry, digest and grants are checked again after the answer. The question names every selected item in full: with more
+than 5 items, or paths over 1,200 characters together, the approval is refused before anything is asked
+(`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
 when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
-Abandon. Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
+Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
+while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
+with no worker reports `blocked` where its journal still says `preparing`, `copying` or `staged`: nothing runs and
+nothing resumes. The page does not list copies from an earlier session; it says where to look for an unfinished one.
+Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
 the open gate: daily use waits for G7, G8 and the doc 45 bar.
 
 **Gate evidence (what C8 must show, beside doc 45's bar and HUMAN_TODO q-39).**

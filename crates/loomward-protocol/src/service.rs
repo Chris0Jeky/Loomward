@@ -26,6 +26,25 @@ pub struct CopyConfirmation {
     pub digest_suffix: String,
 }
 
+impl CopyConfirmation {
+    /// Every selected item is named in full; a selection the question cannot name is not asked about.
+    pub const MAX_ITEMS: usize = 5;
+    /// All paths together: longer ones could push the destination or the buttons off a small screen.
+    pub const MAX_PATH_CHARS: usize = 1200;
+
+    /// Whether one native question can show every path of this copy.
+    pub fn fits(&self) -> bool {
+        self.from.len() <= Self::MAX_ITEMS
+            && self
+                .from
+                .iter()
+                .chain([&self.to])
+                .map(|p| p.to_string_lossy().chars().count())
+                .sum::<usize>()
+                <= Self::MAX_PATH_CHARS
+    }
+}
+
 /// What a Rust-side save dialog came to. Only `Cancelled` identifies the owner's choice;
 /// failure and an ambiguous dialog result must not be reported as a cancel (invariant 4).
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -56,12 +56,16 @@ export class CopyFlow {
   error = $state<unknown>(null);
   uncertain = $state(false);
   private missing = $state(false);
+  /** A start was requested for this preview: only then can its outcome be unknown. */
+  private asked = false;
+  /** The engine answered an abandon and keeps the published folder: this page is free again. */
+  private kept = $state(false);
   private engineRestarts = 0;
   private generation = 0;
   private action = '';
   private epoch: number | null = null;
 
-  get locked(): boolean { return this.uncertain || (!!this.status && !EDITABLE.has(this.status.state)); }
+  get locked(): boolean { return this.uncertain || (!!this.status && !EDITABLE.has(this.status.state) && !this.kept); }
   get canApprove(): boolean {
     if (this.busy || this.uncertain || this.gated || this.approval || !this.preview || this.preview.refusal_count !== 0 || this.preview.refusals.length) return false;
     // A stopped copy never continues (#526): abandon it and make a new preview.
@@ -74,14 +78,14 @@ export class CopyFlow {
   }
   get canCancel(): boolean { return !this.uncertain && !!this.status && ['approved', 'preparing', 'copying', 'staged', 'blocked'].includes(this.status.state); }
   get canAbandon(): boolean {
-    return !this.busy && !!this.preview && (this.missing || (!this.uncertain && (!this.status || ['draft', 'approved', 'refused', 'expired', 'blocked', 'needs_attention'].includes(this.status.state))));
+    return !this.busy && !!this.preview && !this.kept && (this.missing || (!this.uncertain && (!this.status || ['draft', 'approved', 'refused', 'expired', 'blocked', 'needs_attention', 'cancelling'].includes(this.status.state))));
   }
 
   private invalidate(): void {
     if (this.preview || this.approval || this.busy) this.notice = 'Approval invalidated: the selection or destination changed. Build a new preview.';
     this.generation++; this.preview = null; this.approval = null; this.status = null;
     this.problem = ''; this.error = null; this.gated = false;
-    this.missing = false;
+    this.missing = false; this.asked = false; this.kept = false;
   }
   select(items: CopyItem[]): boolean {
     if (this.locked || (this.busy && this.action !== 'preview')) return false;
@@ -122,7 +126,7 @@ export class CopyFlow {
   async review(client: Client): Promise<void> {
     if (this.locked || !this.items.length || !this.parent) return;
     await this.run('preview', async () => {
-      this.approval = null; this.preview = null; this.status = null;
+      this.approval = null; this.preview = null; this.status = null; this.asked = false; this.kept = false;
       const generation = ++this.generation;
       const engineRestarts = session.engineRestarts;
       const { result } = await client.call('copy.preview', { sources: this.items.map(i => i.node_id), destination_node_id: this.parent!.node_id }, COPY_WAIT);
@@ -151,9 +155,23 @@ export class CopyFlow {
     const generation = this.generation;
     await this.run('start', async () => {
       const p = this.preview!;
-      this.approval = null; this.uncertain = true;
-      const { result } = await client.call('copy.start', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT);
-      if (generation === this.generation) this.accept(result);
+      this.approval = null; this.uncertain = true; this.asked = true;
+      try {
+        const { result } = await client.call('copy.start', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT);
+        if (generation === this.generation) this.accept(result);
+      } catch (error) {
+        // The engine answered with a refusal: ask it whether anything started instead of leaving the outcome unknown.
+        if (error instanceof LoomwardError && error.code !== 'capability_unavailable' && generation === this.generation) {
+          try {
+            const { result } = await client.call('copy.status', { operation_id: p.operation_id });
+            if (generation === this.generation) {
+              this.accept(result);
+              if (EDITABLE.has(result.state)) this.notice = 'The copy did not start and nothing was written. Build a new preview.';
+            }
+          } catch { /* Still unknown: the start's own refusal is shown. */ }
+        }
+        throw error;
+      }
     }, () => generation !== this.generation);
   }
   async refresh(client: Client): Promise<void> {
@@ -175,13 +193,23 @@ export class CopyFlow {
     if (this.missing) {
       this.uncertain = false; this.invalidate(); this.items = []; this.parent = null;
       this.notice = 'Selection reset locally. The missing operation was not verified; no files were changed by this reset. Select again and build a new preview.';
-    } else await this.stop(client, 'copy.abandon');
+      return;
+    }
+    const generation = this.generation;
+    await this.stop(client, 'copy.abandon');
+    if (generation !== this.generation) return;
+    if (!this.asked && this.error instanceof LoomwardError && this.error.code === 'not_found') {
+      this.invalidate(); this.notice = 'This copy was never started; nothing was written. Build a new preview.';
+    } else if (!this.error && this.status?.state === 'needs_attention') {
+      this.kept = true;
+      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Check it or delete it in Explorer. You can prepare another copy here.';
+    }
   }
   private async stop(client: Client, command: 'copy.cancel' | 'copy.abandon'): Promise<void> {
     if (this.busy) return;
     const generation = this.generation;
     await this.run('stop', async () => {
-      this.approval = null; this.uncertain = true;
+      this.approval = null; this.uncertain = this.asked;
       const { result } = await client.call(command, { operation_id: this.preview!.operation_id }, COPY_WAIT);
       if (generation === this.generation) this.accept(result);
     }, () => generation !== this.generation);

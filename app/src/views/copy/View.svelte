@@ -83,7 +83,8 @@
 {#if trial}
   <section class="panel" aria-label="Copy capability">
     <h2>Trial copy of your own files</h2>
-    <p>You started Loomward for a trial copy. Each copy waits for your answer in a Windows question that names the files, the new folder and the check code. Loomward writes that one new folder and changes nothing else. Start with a small folder you also have elsewhere.</p>
+    <p>You started Loomward for a trial copy. Each copy waits for your answer in a Windows question that names what you chose, the new folder and the check code. Loomward writes that one new folder and changes nothing else. Start with a small folder you also have elsewhere.</p>
+    <p>Until the copy is checked it sits in a temporary folder beside the new one, with a name that starts with <code>~lw-staging-</code>. If Loomward or the PC stops during a copy, look there in Explorer: a folder with that name is an unfinished copy, and you can delete it. A new folder for which you never saw <strong>committed</strong> here was not confirmed: delete it and copy again.</p>
   </section>
 {:else if !session.info?.capabilities.effects.file_write}
   <section class="panel" aria-label="Copy capability">
@@ -152,7 +153,7 @@
     {#each p.refusals as refusal, i (i)}<p class="bad"><VisibleName name={nodeName(refusal.node_id)} /> · <code>{refusal.code}</code>: {refusalReason(refusal.code)}</p>{/each}
     {#if p.refusal_count > p.refusals.length}<p class="unknown">Additional refusal details were not supplied. Approval is blocked.</p>{:else if !p.refusal_count && !p.refusals.length}<p>No refusals reported in this preview.</p>{/if}
     {#if copy.canApprove}
-      <p>Review this manifest, then explicitly approve this digest. {session.datasetClass === 'synthetic' ? 'Synthetic session: approval is requested over the session transport.' : 'Windows then asks you once more, with the full paths. Cancel is the default.'}</p>
+      <p>Review this manifest, then explicitly approve this digest. {session.datasetClass === 'synthetic' ? 'Synthetic session: approval is requested over the session transport.' : 'Windows then asks you once more, with the full paths. Cancel is the default. Answer within a minute: a later answer does not count, and you approve again.'}</p>
       {#if !nativeConsent}<p class="unknown">Personal approval is unavailable over HTTP. Open the desktop app for native confirmation when the copy gate opens.</p>{/if}
       <button class="btn primary" type="button" disabled={!nativeConsent} onclick={() => void act('approve')}>Approve this preview</button>
     {/if}

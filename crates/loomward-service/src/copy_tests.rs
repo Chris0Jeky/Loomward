@@ -440,7 +440,8 @@ mod lab_copy {
         );
         assert_eq!(
             status["state"],
-            if published { "committed" } else { "copying" }
+            if published { "committed" } else { "blocked" },
+            "nothing runs after a restart, so the copy is stopped, never still copying"
         );
     }
 
@@ -870,6 +871,109 @@ mod lab_copy {
         // The approval was consumed by that attempt (single use).
         let e = err(call(svc, "copy.start", consent));
         assert_eq!(reason(&e), Some("approval_required"));
+        // The page can learn that nothing started, instead of an unknown outcome (G8 review).
+        assert_eq!(copy_state(svc, "copy.status", &p), "draft");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        let op = p["operation_id"].as_str().unwrap();
+        assert!(!svc.inner.copies.pending.lock().unwrap().contains_key(op));
+    }
+
+    fn copy_state(svc: &Service, command: &str, p: &Payload) -> String {
+        let (s, _) = ok(
+            command,
+            call(svc, command, json!({"operation_id": p["operation_id"]})),
+        );
+        assert_eq!(s["digest"], p["digest"]);
+        s["state"].as_str().unwrap().to_owned()
+    }
+
+    /// G8 review: a preview that never started has a status, and abandoning it ends it together with
+    /// its unused approval.
+    #[test]
+    fn a_copy_that_never_started_can_be_abandoned_with_its_approval() {
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        assert_eq!(copy_state(svc, "copy.status", &p), "draft");
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        assert_eq!(copy_state(svc, "copy.status", &p), "approved");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        let e = err(call(svc, "copy.start", consent));
+        assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+        assert_eq!(std::fs::read_dir(lab.path.join("b")).unwrap().count(), 0);
+    }
+
+    /// The same while `copy.start` is still reading the sources again: abandoned means it never starts.
+    #[test]
+    fn abandoning_during_the_start_walk_stops_the_start() {
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        let inner = Arc::downgrade(&svc.inner);
+        let id = p["operation_id"].clone();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let states = seen.clone();
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point: &str| {
+            if point == "prepared" {
+                let inner = inner.upgrade().unwrap();
+                let payload = json!({"operation_id": id});
+                for out in [
+                    inner.copy_status(&request("copy.status", payload.clone())),
+                    inner.copy_cancel(&request("copy.abandon", payload.clone())),
+                ] {
+                    let state = out.ok().unwrap().result["state"].clone();
+                    states.lock().unwrap().push(state);
+                }
+            }
+        }));
+        let e = err(call(svc, "copy.start", consent));
+        assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+        assert_eq!(*seen.lock().unwrap(), ["preparing", "cancelled"]);
+        assert_eq!(std::fs::read_dir(lab.path.join("b")).unwrap().count(), 0);
+        let store = svc.inner.copies.store.as_ref().unwrap().lock().unwrap();
+        assert!(store.operations().unwrap().is_empty());
+    }
+
+    /// G8 review: a worker that ends without journaling why (a full journal disk) is reported stopped,
+    /// and abandoning works once the journal takes records again.
+    #[test]
+    fn a_worker_stopped_by_its_journal_is_reported_blocked_not_copying() {
+        use loomward_operations::store::fault::{Kind, Stage};
+        use loomward_operations::Record;
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        let full = std::sync::atomic::AtomicBool::new(false);
+        let set_fault = |fault| {
+            svc.inner
+                .copies
+                .store
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .set_fault(fault)
+        };
+        set_fault(Some(Box::new(move |record, stage| {
+            use std::sync::atomic::Ordering::SeqCst;
+            if matches!(record, Record::Identities { .. }) {
+                full.store(true, SeqCst);
+                return None;
+            }
+            (full.load(SeqCst) && stage == Stage::Row).then_some(Kind::Full)
+        })));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let op = p["operation_id"].as_str().unwrap();
+        let stopped = settle_copy(svc, op);
+        assert_eq!(stopped["state"], "blocked", "{stopped:?}");
+        set_fault(None);
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        assert!(!lab.path.join("b/a").exists());
     }
 
     #[test]
@@ -2084,6 +2188,50 @@ mod owner_trial {
                 std::fs::read(from.join("holiday").join(file)).unwrap()
             );
         }
+    }
+
+    /// G8 review: what the question cannot name in full is refused before it is asked.
+    #[test]
+    fn the_trial_refuses_more_files_than_the_question_names() {
+        let tmp = temp_root();
+        let Some((svc, from, to, _, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+        for n in 1..=6 {
+            std::fs::write(from.join(format!("photo {n}.jpg")), b"x").unwrap();
+        }
+        let mut sources = Vec::new();
+        for root in listed["roots"].as_array().unwrap() {
+            let id = root["root_id"].as_str().unwrap();
+            let job = start(&svc, id, "full");
+            assert_eq!(settle(&svc, &job)["state"], "completed");
+            f3_wait_live(&svc);
+            let slice = lab_slice(&svc, id);
+            sources.extend((1..=6).filter_map(|n| child_named(&slice, &format!("photo {n}.jpg"))));
+        }
+        assert_eq!(sources.len(), 6);
+        let (dialogs, ctx) = owner(true);
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(
+                request(
+                    "copy.preview",
+                    json!({"sources": sources, "destination_node_id": target}),
+                ),
+                &ctx,
+            ),
+        );
+        if p["state"] != "draft" {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            assert_eq!(p["refusals"][0]["code"], "destination_cloud_synced");
+            return;
+        }
+        let consent = json!({"operation_id": p["operation_id"], "digest": p["digest"]});
+        let e = err(svc.call(request("copy.approve", consent), &ctx));
+        assert_eq!(reason(&e), Some("copy_question_too_long"), "{e:?}");
+        assert!(dialogs.asked.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
     }
 
     #[test]

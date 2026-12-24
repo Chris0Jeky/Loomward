@@ -35,7 +35,8 @@ pub struct Launch {
     pub fixtures: bool,
     /// Overrides the per-user default state directory.
     pub state_dir: Option<PathBuf>,
-    /// docs/47 G7: the owner tries copying their own files. Only the owner starts this; agents never do.
+    /// docs/47 G7: the owner tries copying their own files. Agents only rehearse it on
+    /// folders they made, with their own state directory.
     pub copy_trial: bool,
 }
 
