@@ -877,8 +877,11 @@ up to 60,000: the call waits on the owner. It is the only open command whose `ef
 
 Synthetic sessions are served on registered lab roots only (docs/47 lane C5): every source and the destination
 must sit under a lab-root grant. A personal session answers every copy command with `capability_unavailable`,
-`detail.reason` `copy_effect_gated`, on both adapters, until docs/47 lane C8 opens the gate. `capabilities.effects`
-has no flag that can say "synthetic only", so it stays all false and serving is decided by dataset class. A
+`detail.reason` `copy_effect_gated`, on both adapters, until docs/47 lane C8 opens the gate. The one exception is a
+desktop the owner started with `--copy-trial` (docs/47 G7): it serves the copy commands to the Tauri owner, says so in
+`features.owner_copy_trial`, and refuses every other caller as before. Its `copy.approve` shows a native question
+built from the stored manifest and answers `permission_denied`, `detail.reason` `copy_not_confirmed`, unless the owner
+accepts. `capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
 personal session's `copy.approve` over HTTP is refused by its own rule, `copy_personal_approval_http` (docs/47
 G6): personal approvals come only from the desktop's native confirmation. MCP has no copy command. `copy.cancel`
 and `copy.abandon` stop the run; by default (docs/47 Q1 open, setting `loomward-copy-staging-removal` off) they
@@ -917,7 +920,7 @@ the stopped state, not an available resume command. This snapshot survives item-
 their current verified flags. It is intent and evidence, never a receipt that removal succeeded. A failed
 append, including a lost commit acknowledgement, performs no removal in that call. Older journal decoders
 refuse the new record kind. Facts are computed from the records a journal holds, so a journal begun by an older
-build may understate refusals it never recorded. The service removal default remains off and personal copying remains gated.
+build may understate refusals it never recorded. The service removal default remains off and personal copying remains gated outside the owner's trial.
 
 ### Receipt vocabulary (LW-132, ADR-V3-26)
 

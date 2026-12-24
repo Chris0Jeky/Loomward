@@ -742,6 +742,19 @@ lock (lab only; noted for C8). A worker still pending stays registered and fence
 use this same path. No resume yet: a stopped run exits by Abandon. Evidence:
 `evidence/v3/copy-executor-lab.md`.
 
+**C8 implementation seam: the owner's trial.** G7 asks for one owner-run copy before the gate opens, so the wiring
+for personal files exists in one form only: a desktop the owner starts with `--copy-trial`. The switch is refused with
+`--fixtures`, `--self-test` or a synthetic session, is never stored, and is not offered by the app, the browser host or
+MCP. In that desktop `Service::open_owner_trial` serves the copy commands to the Tauri owner alone, and the session
+says so in `features.owner_copy_trial`; `effects.file_write` stays false, because no general write exists. Each
+`copy.approve` first asks the owner in a Windows question built from the stored manifest: the selected paths, the one
+new folder, the counts and bytes, whether both are on one drive, and the last eight characters of the digest. Cancel
+is the default, and a "no" writes nothing (`copy_not_confirmed`). The lock is not held while the question waits;
+expiry, digest and grants are checked again after the answer. A trial desktop also runs recovery for its own journal
+when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
+Abandon. Without the switch a personal session is refused as before (`copy_effect_gated`). The switch is a trial, not
+the open gate: daily use waits for G7, G8 and the doc 45 bar.
+
 **Gate evidence (what C8 must show, beside doc 45's bar and HUMAN_TODO q-39).**
 
 - **G1.** The lab suite (C5).
@@ -755,7 +768,8 @@ use this same path. No resume yet: a stopped run exits by Abandon. Evidence:
   apart from the permitted redo, the bounded rename retries and identity-bound cleanup.
 - **G5.** Real power-cut runs pass by the Q2 method (section 10). Without them the gate stays shut.
 - **G6.** MCP has no copy command and HTTP refuses personal approvals (tests).
-- **G7.** One owner-run copy of a small real folder in the desktop app, recorded with anonymised counts only.
+- **G7.** One owner-run copy of a small real folder in the desktop app started with `--copy-trial`, recorded with
+  anonymised counts only. Agents never start that desktop on personal folders.
 - **G8.** A second, high-risk review lens on C2, C5 and C8.
 - **G9.** The proven restore of section 10 passes.
 
