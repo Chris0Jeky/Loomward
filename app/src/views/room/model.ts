@@ -22,13 +22,16 @@ export interface Piece {
   stays: boolean;
   /** Another program may keep it, or a folder inside, in step with the internet. */
   synced: boolean;
+  /** Every folder inside is in view, so nothing of the two above can be hidden in it. */
+  seen: boolean;
   kids: Piece[];
 }
 export interface Filling {
   /** The largest first; what could not be read stands last. */
   pieces: Piece[];
-  /** Files beside these folders. */
+  /** Files beside these folders, and folders that are not listed. */
   loose: bigint;
+  unlisted: boolean;
   /** All that was read. */
   read: bigint;
   /** Some files have, or may have, a second name, so a folder can take less room than its files add up to. */
@@ -47,9 +50,14 @@ export const within = (r: Root, others: Root[]): boolean => others.some((o) => o
  * The engine calls every folder partial as soon as one was refused. Where each refusal is in view, only the folders around it are.
  */
 export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
-  const read = answers.filter((a) => !within(a.root, answers.map((x) => x.root)));
+  // Left out of the outer one, a folder granted inside it stands for itself.
+  const left = ({ root: o, slice: { nodes } }: typeof answers[number], r: Root) => {
+    const at: string[] = [], to = `${bare(r)}\\`.toLowerCase();
+    return nodes.some((n, i) => { at[i] = n.parent === null ? bare(o) : `${at[n.parent]}\\${n.name}`; return n.kind === 'dir' && unread(n) !== null && to.startsWith(`${at[i]}\\`.toLowerCase()); });
+  };
+  const read = answers.filter((a) => !within(a.root, answers.filter((x) => x === a || !left(x, a.root)).map((x) => x.root)));
   const tops: Piece[] = [], one = read.length === 1;
-  let all = 0n, linked = false;
+  let all = 0n, linked = false, unlisted = false;
   for (const { root, slice: { nodes, live } } of read) {
     if (!nodes.length) continue;
     const kids = nodes.map(() => [] as number[]), holed = new Set<number>();
@@ -57,6 +65,9 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
     linked ||= root.totals?.multi_link_entries !== 0;
     const base = bare(root) + (root.display_path.truncated ? '…' : ''), paths: string[] = [], system = new Set<number>(), synced = new Set<number>();
     const mark = (i: number, on: Set<number>) => { for (let p: number | null = i; p !== null; p = nodes[p]!.parent) on.add(p); };
+    const below = nodes.map(() => 0);
+    for (let i = nodes.length - 1; i > 0; i--) if (nodes[i]!.kind === 'dir') below[nodes[i]!.parent!]! += 1 + below[i]!;
+    unlisted ||= one && nodes.some((n) => n.kind === 'other' && n.parent === 0 && !!n.dirs);
     let gaps = 0, others = 0;
     nodes.forEach((n, i) => {
       paths[i] = n.parent === null ? base : `${paths[n.parent]}\\${n.name}`;
@@ -76,6 +87,7 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
         about: n.allocated_bytes === null,
         stays: system.has(i),
         synced: synced.has(i),
+        seen: n.dirs !== null && below[i]! >= n.dirs,
         kids: deep ? kids[i]!.map((k) => piece(k, deep - 1)).sort(large) : [],
       };
     };
@@ -85,7 +97,7 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
   }
   tops.sort(large);
   const loose = one ? all - tops.reduce((n, p) => n + (p.bytes ?? 0n), 0n) : 0n;
-  return { pieces: tops, loose: loose > 0n ? loose : 0n, read: all, linked };
+  return { pieces: tops, loose: loose > 0n ? loose : 0n, unlisted, read: all, linked };
 }
 const large = (a: Piece, b: Piece): number => {
   const x = a.bytes ?? -1n, y = b.bytes ?? -1n;
@@ -102,9 +114,9 @@ const PROGRAMS = ['executable', 'system', 'code', 'model'], PAPERS = ['document'
 const SYNCED = /\b(onedrive|dropbox|icloud ?drive|icloud|google drive|my drive|nextcloud)\b/i;
 const MIXED: Kind = { move: 'yours', text: 'Different kinds of files.' };
 
-export const IN_STEP = 'Another program may keep files in it in step with the internet: what you delete here can go there too. Move it in that program.';
+export const IN_STEP = 'Another program may keep files in it in step with the internet: what you delete here can go there too. Make room in that program.';
 /** What is known about moving a folder, from where it is and the kinds of file in it. Never that it is safe. */
-export function kindOf({ synced }: Pick<Piece, 'synced'>, b: Breakdown | undefined): Kind {
+export function kindOf({ synced, seen }: Pick<Piece, 'synced' | 'seen'>, b: Breakdown | undefined): Kind {
   if (synced) return { move: 'ask', text: IN_STEP };
   if (!b) return { move: 'yours', text: '' };
   const all = [...b.buckets, { key: 'other', ...b.other }, { key: 'unknown', ...b.unknown }].map((x) => ({ key: x.key, bytes: Number(x.bytes), files: x.files }));
@@ -113,6 +125,7 @@ export function kindOf({ synced }: Pick<Piece, 'synced'>, b: Breakdown | undefin
   if (share(PROGRAMS, 'bytes') >= 0.05 || share(PROGRAMS, 'files') >= 0.2) return { move: 'ask', text: 'Has program files in it. A program can stop working when its folder moves.' };
   if (share(Object.keys(MEDIA), 'bytes') >= 0.9) {
     const most = Object.keys(MEDIA).sort((a, z) => share([z], 'bytes') - share([a], 'bytes'))[0]!;
+    if (!seen) return { move: 'yours', text: `Mostly ${MEDIA[most]}. Not every folder inside was looked through: see that no program needs one.` };
     return { move: 'easy', text: `Mostly ${MEDIA[most]}. They usually open from any drive.` };
   }
   if (share(PAPERS, 'bytes') >= 0.9) return { move: 'yours', text: 'Mostly documents.' };
@@ -122,17 +135,20 @@ export function kindOf({ synced }: Pick<Piece, 'synced'>, b: Breakdown | undefin
 /** Folders Windows and installed programs are looked for in: they do not move by hand. */
 export const programsLiveHere = (path: string): boolean => /^[a-z]:\\(windows|windows\.old|program files|program files \(x86\)|programdata|\$recycle\.bin|system volume information|recovery)(\\|$)/i.test(path) || /\\appdata(\\|$)/i.test(path);
 
-export const ROOMY = 0.8; // said in words on the page
 export interface Space { capacity_bytes: string | null; free_bytes: string | null }
+
+/** At most 80% full once `moved` is gone, to the byte. */
+export const roomy = (space: Space, moved: bigint): boolean => ((parseBytes(space.free_bytes) ?? 0n) + moved) * 5n >= (parseBytes(space.capacity_bytes) ?? 0n);
+/** Not to be moved by hand as a whole. */
+export const locked = (p: Piece): boolean => p.bytes === null || p.stays || p.synced;
 
 /** The large folders of pictures, video and sound, until the drive is at most 80% full. Nothing where the drive has room. */
 export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space: Space | null): NodeId[] {
   const out: NodeId[] = [];
   let moved = 0n;
   for (const p of pieces) {
-    const used = space && usedAfter(space, moved);
-    if (used === null || used <= ROOMY) break;
-    if (!p.bytes || p.atLeast || p.about || p.stays || kinds.get(p.id)?.move !== 'easy') continue;
+    if (!space || usedAfter(space, moved) === null || roomy(space, moved)) break;
+    if (!p.bytes || p.atLeast || p.about || locked(p) || kinds.get(p.id)?.move !== 'easy') continue;
     out.push(p.id);
     moved += p.bytes;
   }
@@ -141,7 +157,7 @@ export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space
 
 /** The chosen folders, without those that go along inside another chosen one. */
 export function going(pieces: Piece[], chosen: ReadonlySet<NodeId>): Piece[] {
-  return pieces.flatMap((p) => (chosen.has(p.id) ? [p] : p.kids.filter((k) => chosen.has(k.id)))).filter((p) => p.bytes !== null && !p.stays);
+  return pieces.flatMap((p) => (chosen.has(p.id) ? [p] : p.kids.filter((k) => chosen.has(k.id)))).filter((p) => !locked(p));
 }
 export const total = (of: Piece[]): bigint => of.reduce((n, p) => n + (p.bytes ?? 0n), 0n);
 
@@ -157,16 +173,17 @@ export function usedAfter(space: Space, moved: bigint): number | null {
 export const approx = (of: Pick<Piece, 'about' | 'atLeast'>[]): string => (of.some((p) => p.atLeast) ? 'at least ' : of.some((p) => p.about) ? 'about ' : '');
 
 /** The plan as text, to keep or to work through. */
-export function planText(drive: string, space: Space | null, list: Piece[]): string {
+export function planText(drive: string, space: Space | null, list: Piece[], linked = false): string {
   const moved = total(list), now = space && usedAfter(space, 0n), then = space && usedAfter(space, moved);
   return [
     `Make room on ${escapedName(drive)}`,
     ...list.map((p) => `- ${escapedName(p.path)}: ${approx([p])}${formatBytes(p.bytes!.toString())}`),
-    ...(list.some((p) => p.synced) ? [`${list.filter((p) => p.synced).map((p) => escapedName(p.name)).join(', ')}: ${IN_STEP}`] : []),
     `Together ${approx(list)}${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
+    ...(linked ? [TWO_NAMES] : []),
     ...STEPS(escapedName(drive)).map((s, i) => `${i + 1}. ${s}`),
   ].join('\r\n');
 }
+export const TWO_NAMES = 'A file can go by two names and take its room only once, so less may come free.';
 export const STEPS = (drive: string): string[] => [
   'In Windows, copy these folders to another drive with enough room. Copy, do not move.',
   'Compare: right-click each folder and its copy, then Properties. The number of files and the size must be the same. Open a few files of the copy too.',

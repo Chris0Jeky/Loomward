@@ -6,7 +6,7 @@ const GiB = 2 ** 30;
 type Row = [name: string, parent: number | null, gib: number | null, coverage?: CoverageState];
 const slice = (...rows: Row[]) => ({
   nodes: rows.map(([name, parent, gib, coverage = 'complete'], i) => ({
-    node_id: `nd_${name}`, parent, kind: i ? 'dir' : 'root', name, depth: 0, files: gib === null ? null : 10, coverage, size_unknown_files: 0,
+    node_id: `nd_${name}`, parent, kind: i ? 'dir' : 'root', name, depth: 0, files: gib === null ? null : 10, coverage, size_unknown_files: 0, dirs: rows.filter((r) => { for (let p = r[1]; p !== null; p = rows[p]![1]) if (p === i) return true; return false; }).length,
     allocated_bytes: gib === null ? null : String(gib * GiB), logical_bytes: gib === null ? null : String(gib * GiB),
   }) as unknown as SliceNode),
 }) as TreeSlice;
@@ -46,6 +46,9 @@ describe('what fills the drive', () => {
     const at = (text: string) => root(0, { display_path: { text, truncated: false } });
     const outer = { root: at('D:\\Media'), slice: slice(['Media', null, 10], ['Trips', 0, 4]) }, inner = { root: at('D:\\media\\Trips'), slice: slice(['Trips', null, 4], ['Rome', 0, 4]) };
     for (const both of [[outer, inner], [inner, outer]]) { const f = filling(both); expect([names(f.pieces), f.read]).toEqual([['Trips'], BigInt(10 * GiB)]); }
+    // the outer reading left it out: then it stands for itself
+    const f = filling([{ ...outer, slice: slice(['Media', null, 6, 'partial'], ['Trips', 0, 0, 'excluded']) }, inner]);
+    expect([names(f.pieces), f.read]).toEqual([['Media', 'Trips'], BigInt(10 * GiB)]);
     expect(filling([outer, { ...inner, root: at('D:\\Media 2') }]).read).toBe(BigInt(14 * GiB));
     expect(filling([outer, { ...outer, root: at('D:\\Media\\') }]).read).toBe(BigInt(10 * GiB));
   });
@@ -68,7 +71,7 @@ describe('what fills the drive', () => {
 });
 
 describe('what is known about moving a folder', () => {
-  const own = { synced: false };
+  const own = { synced: false, seen: true };
   it('goes by the kinds of file, and warns of programs by size or by number', () => {
     expect(kindOf(own, mix(['image', 95, 9], ['document', 5, 1]))).toMatchObject({ move: 'easy', text: expect.stringMatching(/^Mostly pictures/) });
     expect(kindOf(own, mix(['image', 40, 9], ['video', 60, 1]))).toMatchObject({ move: 'easy', text: expect.stringMatching(/^Mostly video/) });
@@ -87,6 +90,12 @@ describe('what is known about moving a folder', () => {
     expect(kinds(at('C:\\', ['C', null, 3], ['Me', 0, 2], ['OneDrive', 1, 1], ['Trips', 0, 1]))).toEqual(['ask', 'easy']);
     expect(kinds(at('C:\\Me', ['Me', null, 2], ['Dropboxing day', 0, 2]))).toEqual(['easy']);
   });
+  it('is not easy while a folder inside is out of view', () => {
+    const rows = slice(['My stuff', null, 9], ['Film', 0, 5], ['Old', 1, 5]), film = () => filling([{ root: root(), slice: rows }]).pieces[0]!;
+    expect(kindOf(film(), mix(['video', 9, 9])).move).toBe('easy');
+    rows.nodes[1]!.dirs = 7;
+    expect(kindOf(film(), mix(['video', 9, 9])).move).toBe('yours');
+  });
   it('knows where Windows and programs live', () => {
     for (const p of ['C:\\Windows', 'c:\\program files (x86)\\Game', 'C:\\ProgramData', 'C:\\Users\\Sam\\AppData\\Local']) expect(programsLiveHere(p), p).toBe(true);
     for (const p of ['C:\\Windows photos', 'D:\\Games', 'C:\\Users\\Sam\\Pictures']) expect(programsLiveHere(p), p).toBe(false);
@@ -94,7 +103,7 @@ describe('what is known about moving a folder', () => {
 });
 
 describe('the plan', () => {
-  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, path: `C:\\My\\${name}`, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, about: false, unread: null, synced: false, stays: false, kids: [], ...over });
+  const piece = (name: string, gib: number | null, over: Partial<Piece> = {}): Piece => ({ id: `nd_${name}`, name, path: `C:\\My\\${name}`, bytes: gib === null ? null : BigInt(gib * GiB), files: 1, atLeast: false, about: false, unread: null, synced: false, seen: true, stays: false, kids: [], ...over });
   const easy: Kind = { move: 'easy', text: '' }, space = { capacity_bytes: String(100 * GiB), free_bytes: String(5 * GiB) };
   const all = [piece('Film', 12), piece('Game', 11), piece('Trip', 9), piece('Songs', 8), piece('Shut', null)];
   const kinds = new Map([['nd_Film', easy], ['nd_Game', { move: 'ask', text: '' } as Kind], ['nd_Trip', easy], ['nd_Songs', easy], ['nd_Shut', easy]]);
@@ -104,6 +113,16 @@ describe('the plan', () => {
     expect(suggest(all, kinds, { ...space, free_bytes: String(20 * GiB) })).toEqual([]);
     expect(suggest(all, kinds, null)).toEqual([]);
     expect(suggest([piece('Film', 12, { atLeast: true })], kinds, space)).toEqual([]);
+  });
+  it('a folder kept in step gets no steps to delete it, ticked or not', () => {
+    const sync = piece('OneDrive', 12, { synced: true });
+    expect(going([sync], new Set([sync.id]))).toEqual([]);
+    expect(suggest([sync], new Map([[sync.id, easy]]), space)).toEqual([]);
+  });
+  it('goes on until 80% to the byte', () => {
+    const tight = { capacity_bytes: '1000000', free_bytes: '199991' };
+    expect(suggest([{ ...piece('Film', 1), bytes: 9n }], kinds, tight)).toEqual(['nd_Film']);
+    expect(suggest([{ ...piece('Film', 1), bytes: 9n }], kinds, { ...tight, free_bytes: '200000' })).toEqual([]);
   });
   it('counts a folder inside a chosen one once', () => {
     const inside = piece('Wedding', 3), film = piece('Film', 12, { kids: [inside] });
@@ -123,8 +142,8 @@ describe('the plan', () => {
     // the check, and a word about the last copy, come before anything is deleted; and the bin holds more than these folders
     expect(text).toMatch(/2\. Compare[\s\S]*4\. Keep one more copy[\s\S]*5\. Then delete the folders on C:[\s\S]*look into it first/);
     expect(text.match(/delete/g)).toHaveLength(2);
-    expect(text).not.toContain('in step');
-    expect(planText('C:', space, [piece('OneDrive', 1, { synced: true })])).toContain('OneDrive: Another program may keep files in it in step');
+    expect(text).not.toContain('two names');
+    expect(planText('C:', space, [all[0]!], true)).toContain('A file can go by two names');
     expect(planText('C:', { capacity_bytes: null, free_bytes: null }, [all[0]!])).not.toContain('goes from');
   });
 });

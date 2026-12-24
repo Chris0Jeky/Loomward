@@ -17,7 +17,7 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
   import { percentFull } from '../today/model';
-  import { approx, filling, going, IN_STEP, kindOf, planText, ROOMY, STEPS, suggest, total, usedAfter, within, type Filling, type Kind, type Piece } from './model';
+  import { approx, filling, going, IN_STEP, kindOf, locked, planText, roomy, STEPS, suggest, total, TWO_NAMES, usedAfter, within, type Filling, type Kind, type Piece } from './model';
 
   const SHOWN = 10;
   let roots = $state<Root[] | null>(null);
@@ -43,7 +43,9 @@
   const space = $derived(volumes.items?.find((v) => v.volume_id === scope && v.online) ?? null);
   const reading = $derived((disk?.roots ?? usable).some((r) => scans.view(r.root_id, 0)?.active) ?? false);
   const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
-  const list = $derived(what ? going(what.pieces, chosen) : []);
+  /** Known, and not connected now: its letter may be another drive's by now. */
+  const away = $derived(!!volumes.items?.some((v) => v.volume_id === scope && !v.online));
+  const list = $derived(what && !away ? going(what.pieces, chosen) : []);
   const moved = $derived(total(list));
   const now = $derived(space && usedAfter(space, 0n));
   const then = $derived(space && usedAfter(space, moved));
@@ -66,6 +68,7 @@
       await tick();
       if (!disks.some((d) => d.id === scope)) {
         const asked = new URLSearchParams(route.search).get('volume');
+        what = null; // before the name changes: no plan of one drive under the name of another
         scope = (disks.find((d) => d.id === asked) ?? [...disks].sort((a, b) => full(b.id) - full(a.id))[0])?.id ?? '';
         touched = false;
         await tick();
@@ -75,7 +78,7 @@
       let last: unknown;
       for (const root of here) try {
         if (!root.totals) { without.push(root); continue; }
-        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 4, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 8, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
         if (mine !== ticket) return;
         read.push({ root, slice: result });
       } catch (e) {
@@ -118,10 +121,10 @@
   }
   function show(id: string): void { scope = id; touched = false; what = null; problem = ''; copied = ''; every = false; void load(); }
   async function copy(): Promise<void> {
-    try { await navigator.clipboard.writeText(planText(name, space, list)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
+    try { await navigator.clipboard.writeText(planText(name, space, list, what?.linked)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
-  onMount(() => () => { ticket++; });
+  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); ticket++; }; }); // nothing announces a drive that was unplugged
   $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
   let asked = route.search;
   $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open
@@ -134,8 +137,8 @@
 {#snippet row(p: Piece, inside: Piece | null)}
   {@const kind = kinds.get(p.id)}
   {@const along = !!inside && chosen.has(inside.id)}
-  <label class:off={p.bytes === null || p.stays}>
-    <input type="checkbox" checked={along || chosen.has(p.id)} disabled={along || p.bytes === null || p.stays} onchange={() => press(p)} />
+  <label class:off={locked(p)}>
+    <input type="checkbox" checked={along || chosen.has(p.id)} disabled={along || locked(p)} onchange={() => press(p)} />
     <span class="name"><VisibleName name={p.name} /></span>
     <span class="num size" class:unknown={p.bytes === null}>{size(p)}</span>
     {#if !inside}<span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / largest) * 100}%`}></i></span>{/if}
@@ -176,7 +179,7 @@
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
-        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${then !== null && then <= ROOMY ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
+        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${space && roomy(space, moved) ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
         {#if reading}<p class="warn">Reading now. These sizes may still change.</p>{:else if since}<p class="muted">Read {formatTime(since)}. What changed since is not in it.</p>{/if}
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
@@ -188,19 +191,18 @@
           {:else}<li class="muted">There are no folders inside.</li>{/each}
         </ul>
         {#if what.pieces.length > shown.length}<button class="btn" type="button" onclick={() => { every = true; }}>Show {formatCount(what.pieces.length - shown.length)} smaller ones</button>{/if}
-        {#if what.loose}<p class="muted">Files beside these folders: {formatBytes(what.loose.toString())}.</p>{/if}
+        {#if what.loose}<p class="muted">{what.unlisted ? 'Files beside these folders, and folders not listed' : 'Files beside these folders'}: {formatBytes(what.loose.toString())}.</p>{/if}
       </section>
 
       <section class="plan" aria-labelledby="room-plan">
         <h3 id="room-plan">Your plan</h3>
-        <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
+        <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>{:else if away}<p>This drive is not connected now. The plan comes back with it.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
         {#if list.length}
           <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
-          {#if list.some((p) => p.synced)}<p class="warn">{#each list.filter((p) => p.synced) as p, i (p.id)}{i ? ', ' : ''}<VisibleName name={p.name} />{/each}: {IN_STEP}</p>{/if}
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
           <p class="acts"><button class="btn primary" type="button" disabled={reading} onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
-          {#if what.linked}<p class="muted">A file can go by two names and take its room only once, so less may come free.</p>{/if}
+          {#if what.linked}<p class="muted">{TWO_NAMES}</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>
         {/if}
       </section>

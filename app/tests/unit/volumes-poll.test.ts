@@ -43,6 +43,15 @@ describe('a drive that is unplugged is noticed', () => {
     await older;
     expect(volumes.items![0]!.online).toBe(false);
   });
+  it('keeps the letter over a notice without one, but not once the drive was away: another drive can have it by then', () => {
+    volumes.items = [{ ...volume(true), mount_points: ['E:\\'] }];
+    volumes.changed([volume(true)]);
+    expect(volumes.items![0]!.mount_points).toEqual(['E:\\']);
+    volumes.changed([volume(false)]);
+    expect(volumes.items![0]!.mount_points).toEqual([]);
+    volumes.changed([volume(true)]);
+    expect(volumes.items![0]!.mount_points).toEqual([]);
+  });
   it('a newer list wins, and a hidden window asks for nothing', async () => {
     let answer!: (v: unknown) => void;
     session.client = client(() => new Promise((r) => { answer = r; }));

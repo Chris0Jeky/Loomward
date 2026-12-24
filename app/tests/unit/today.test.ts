@@ -59,6 +59,7 @@ describe('nameDrives', () => {
   });
   it('uses the letter where Windows told it, and no other mount point', () => {
     const at = (...mount_points: string[]) => nameDrives([volume({ display_name: 'My stuff', mount_points })], [mine])[0]!.display_name;
+    expect(nameDrives([volume({ display_name: 'My stuff', mount_points: ['E:\\'], online: false })], [mine])[0]!.display_name).toBe('The drive with My stuff');
     expect(at('C:\\')).toBe('C:');
     expect(at('D:\\Mounted\\Disk\\')).toBe('The drive with My stuff');
   });

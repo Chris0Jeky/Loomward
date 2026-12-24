@@ -142,7 +142,7 @@ export function driveName(name: string, volumeId: string | null, roots: Root[] |
   const named = (text: string) => text === name || ([...name].length === ENGINE_NAME_MAX && text.startsWith(name));
   const path = roots.filter((r) => r.volume_id === volumeId && !r.display_path.truncated).map((r) => r.display_path.text).find((p) => named(p) || named(leaf(p)));
   if (path === undefined) return name;
-  const letter = volumes?.find((v) => v.volume_id === volumeId)?.mount_points.find((m) => /^[A-Z]:\\$/.test(m));
+  const letter = volumes?.find((v) => v.volume_id === volumeId && v.online)?.mount_points.find((m) => /^[A-Z]:\\$/.test(m));
   if (letter) return letter.slice(0, 2);
   const shared = roots.some((r) => r.volume_id !== volumeId && leaf(r.display_path.text) === leaf(path));
   return `The drive with ${shared ? path : leaf(path)}`;
