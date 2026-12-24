@@ -17,7 +17,7 @@ import uuid
 from unittest.mock import patch
 
 from scripts.hyperv_campaign import (
-    Campaign, CampaignError, Config, LAB_ROOT, PATH_GUARD, PowerShell, encoded, main, quote, window_for_label,
+    Campaign, CampaignError, Config, LAB_ROOT, PATH_GUARD, PowerShell, TARGETS, encoded, main, quote, window_for_label,
 )
 
 
@@ -656,6 +656,8 @@ class CampaignTests(unittest.TestCase):
         launch._ensure_off()
         self.assertIn("ensure_off", self.operations())
         scripts += [script for _, script, _ in self.ps.calls]
+        self.make(anchor="window", target="write", tree="medium", layout="split").cycle(52)
+        scripts += [script for _, script, _ in self.ps.calls]
         parser = """
 $scripts = ConvertFrom-Json PAYLOAD
 $problems = @()
@@ -718,6 +720,69 @@ foreach ($script in $scripts) {
         self.ps.responses["cut"] = {"trace_lines": 4, "dirty_pages": None, "act_done": False}
         with self.assertRaisesRegex(CampaignError, "dirty_pages_unavailable"):
             c.cycle(1)
+
+    def recovered(self, **result):
+        response = json.loads(self.ps.run("# lw-hv:recover", 1))
+        self.ps.calls.clear()
+        response["result"].update(result)
+        self.ps.responses["recover"] = response
+
+    def test_window_anchor_aims_at_every_window_in_both_layouts(self):
+        c = self.make(command="campaign", cycles=10, anchor="window", tree="medium", layout="mixed")
+        with contextlib.redirect_stdout(io.StringIO()):
+            c.run()
+        records = self.ps.records
+        self.assertEqual({(r["target"], r["layout"]) for r in records},
+                         {(t, layout) for t in TARGETS for layout in ("same", "split")})
+        prepares = [script for op, script, _ in self.ps.calls if op == "prepare"]
+        cuts = [script for op, script, _ in self.ps.calls if op == "cut"]
+        for record, prepare, cut in zip(records, prepares, cuts, strict=True):
+            label, most, longest = TARGETS[record["target"]]
+            self.assertEqual(record["trigger"][0], label)
+            self.assertTrue(1 <= record["trigger"][1] <= most)
+            self.assertTrue(0 <= record["delay_ms"] <= longest)
+            self.assertEqual(record["scenario"], "abandon" if record["target"] == "cleanup" else "run")
+            self.assertEqual(record["removal"], int(record["target"] == "cleanup"))
+            self.assertIn(f"-ceq '{label}'", cut)
+            # Nothing slow between the boundary and the cut.
+            after = cut[cut.index("$lastPollReturn"):cut.index("RequestStateChange")]
+            self.assertNotIn("Invoke-Command", after)
+            self.assertNotIn("Get-Counter", cut)
+            self.assertNotIn("Stop-VM", cut)
+            tag = f"c{record['cycle']:05d}"
+            state = f"S:\\{tag}\\state" if record["layout"] == "split" else f"L:\\lab\\{tag}\\state"
+            self.assertIn(f"$env:LOOMWARD_HV_STATE = '{state}'", prepare)
+
+    def test_window_credit_comes_from_the_journal_not_the_target(self):
+        for last, terminal, credit in (("create_batch", False, "create_batch"), ("item_removed", False, "cleanup"),
+                                       ("committed", True, None)):
+            with self.subTest(last=last):
+                c = self.make(anchor="window", target="publish", tree="medium")
+                self.recovered(last_record=last, terminal_before_recover=terminal)
+                record = c.cycle(1)
+                self.assertEqual(record["floor_credit"], credit)
+                self.assertEqual(c.summary["committed_before_cut"], int(last == "committed"))
+
+    def test_window_trigger_occurrence_exists_in_the_tree(self):
+        for tree, most in (("small", 1), ("medium", 3)):
+            c = self.make(anchor="window", target="write", tree=tree)
+            seen = set()
+            for number in range(1, 30):
+                seen.add(c.cycle(number)["trigger"][1])
+            self.assertEqual(seen, set(range(1, most + 1)))
+
+    def test_a_committed_copy_must_be_restored(self):
+        for restored in (True, None, False):
+            with self.subTest(restored=restored):
+                c = self.make()
+                self.recovered(recovered="committed", abandoned="committed", restored=restored)
+                if restored:
+                    self.assertIs(c.cycle(1)["restored"], True)
+                    self.assertEqual(c.summary["restored"], 1)
+                else:
+                    with self.assertRaisesRegex(CampaignError, "restore_not_proven"):
+                        c.cycle(1)
+                    self.assertFalse(self.ps.records[-1]["ok"])
 
     def test_label_mapping(self):
         table = {

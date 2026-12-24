@@ -39,9 +39,8 @@ struct SourceSnap {
     objects: Vec<ObjectRecord>,
 }
 
-fn object_record(root: &Path, path: &Path) -> ObjectRecord {
-    let mut observed = identity::observe(path).expect("hyperv: object missing");
-    observed.last_access_time.clear();
+/// Name, size and SHA-256 of every stream, the default one included.
+fn stream_records(path: &Path) -> Vec<StreamRecord> {
     let mut file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
@@ -56,7 +55,7 @@ fn object_record(root: &Path, path: &Path) -> ObjectRecord {
         named.push(("::$DATA".to_string(), file.metadata().unwrap().len()));
     }
     named.sort();
-    let streams = named
+    named
         .into_iter()
         .map(|(name, size)| {
             if name != "::$DATA" {
@@ -82,7 +81,13 @@ fn object_record(root: &Path, path: &Path) -> ObjectRecord {
                 sha256: hash.finalize().into(),
             }
         })
-        .collect();
+        .collect()
+}
+
+fn object_record(root: &Path, path: &Path) -> ObjectRecord {
+    let mut observed = identity::observe(path).expect("hyperv: object missing");
+    observed.last_access_time.clear();
+    let streams = stream_records(path);
     let mut after = identity::observe(path).unwrap();
     after.last_access_time.clear();
     assert_eq!(observed, after, "hyperv: object changed during observation");
@@ -117,6 +122,8 @@ fn source_record(root: &Path) -> SourceSnap {
 
 #[derive(Serialize, Deserialize)]
 struct Prepared {
+    /// The journal's folder: on the lab volume, or on another device (split layout).
+    state: PathBuf,
     scenario: String,
     removal: bool,
     op: u64,
@@ -213,15 +220,40 @@ fn flush_tree(root: &Path) {
     }
 }
 
-fn prepare_step(dir: &Path, signal: &Path, scenario: &str, removal: bool, large: bool) {
+fn prepare_step(
+    dir: &Path,
+    state: &Path,
+    signal: &Path,
+    scenario: &str,
+    removal: bool,
+    size: &str,
+) {
     assert!(
         !dir.exists(),
         "hyperv: prepare requires a fresh lab directory"
     );
-    let lab = Lab::at(dir).expect("hyperv: elevated token refused");
+    assert!(
+        !state.join("state.db").exists(),
+        "hyperv: prepare requires a fresh journal"
+    );
+    let lab = Lab::at_with_state(dir, state).expect("hyperv: elevated token refused");
     let top = lab.src().join("top");
     fixed_tree(&top);
-    if large {
+    // Three create batches of small files: seconds of writing at the capped rate, with batches
+    // already verified behind the one in flight.
+    if size == "medium" {
+        for d in 0..10 {
+            fs::create_dir(top.join(format!("batch-{d:02}"))).unwrap();
+        }
+        for n in 0..700 {
+            fs::write(
+                top.join(format!("batch-{:02}/medium-{n:04}.bin", n % 10)),
+                pattern((16 + n % 48) * 1024 + n % 5, n as u64),
+            )
+            .unwrap();
+        }
+    }
+    if size == "large" {
         for d in 0..20 {
             fs::create_dir(top.join(format!("batch-{d:02}"))).unwrap();
         }
@@ -262,6 +294,7 @@ fn prepare_step(dir: &Path, signal: &Path, scenario: &str, removal: bool, large:
         signal,
         "prepare.json",
         &Prepared {
+            state: state.to_path_buf(),
             scenario: scenario.to_string(),
             removal,
             op,
@@ -293,7 +326,7 @@ fn prepare_step(dir: &Path, signal: &Path, scenario: &str, removal: bool, large:
 
 fn act_step(dir: &Path, signal: &Path) {
     let before = read_prepared(signal);
-    let lab = Lab::at(dir).expect("hyperv: elevated token refused");
+    let lab = Lab::at_with_state(dir, &before.state).expect("hyperv: elevated token refused");
     let control = Control::new(before.removal);
     let outcome = match before.scenario.as_str() {
         "run" => run(&lab.store, before.op, &control).unwrap(),
@@ -389,6 +422,86 @@ fn reboot_destination_oracle(
     now
 }
 
+/// A durable `verified` record promises durable bytes. Before recovery touches anything, every item
+/// the journal calls verified (and not removed) must still hold exactly the source's streams. An item
+/// may be missing only once cleanup has begun: a removal precedes its own record.
+fn verified_bytes_oracle(lab: &Lab, before: &Prepared) -> usize {
+    let state = replay(&lab.store, before.op).unwrap();
+    let mut verified = BTreeSet::new();
+    for row in lab.store.lock().unwrap().rows(before.op).unwrap() {
+        match serde_json::from_str::<Entry>(&row.body).unwrap().record {
+            Record::Verified { items } => verified.extend(items),
+            Record::ItemRemoved { item, .. } => {
+                verified.remove(&item);
+            }
+            _ => {}
+        }
+    }
+    let cleaning = matches!(state.state, OpState::Cancelling | OpState::Cancelled);
+    let folders: Vec<PathBuf> = state
+        .staging_tokens
+        .iter()
+        .chain([&before.final_name])
+        .map(|name| lab.dest().join(name))
+        .filter(|path| path.is_dir())
+        .collect();
+    let manifest = lab.plan(before.op).manifest;
+    let mut checked = 0;
+    for item in verified {
+        let item = &manifest.items[item as usize];
+        if item.kind == Kind::Directory {
+            continue;
+        }
+        let under = |root: &Path| {
+            item.name
+                .split('/')
+                .fold(root.to_path_buf(), |p, n| p.join(n))
+        };
+        let Some(copy) = folders.iter().map(|f| under(f)).find(|p| p.is_file()) else {
+            assert!(
+                cleaning,
+                "hyperv: FALSE VERIFIED {} is missing after the cut",
+                item.name
+            );
+            continue;
+        };
+        // The prepared hashes, not the live source: a changed source is its own finding.
+        let relative = under(Path::new("top"));
+        let source = before
+            .source
+            .objects
+            .iter()
+            .find(|o| o.relative == relative);
+        assert!(
+            stream_records(&copy) == source.expect("hyperv: unprepared item").streams,
+            "hyperv: FALSE VERIFIED {} does not hold the source's bytes after the cut",
+            item.name
+        );
+        checked += 1;
+    }
+    checked
+}
+
+/// G9: copy a copy that was committed before the cut back to a new lab folder, with the same
+/// executor, and compare the result with the original source.
+fn restore_oracle(dir: &Path, lab: &Lab, before: &Prepared) {
+    let target = dir.join("restore");
+    fs::create_dir(&target).unwrap();
+    let target = fs::canonicalize(target).unwrap();
+    let op = lab.start_between(&lab.dest(), &target, &[&before.final_name], |_| {});
+    let outcome = run(&lab.store, op, &Control::new(false)).unwrap();
+    assert_eq!(
+        outcome.state,
+        OpState::Committed,
+        "hyperv: restore {outcome:?}"
+    );
+    let report = tree::compare(
+        &c1(&lab.src().join("top")),
+        &c1(&target.join(&before.final_name)),
+    );
+    assert!(report.equal(), "hyperv: RESTORE DIFFERS {report:#?}");
+}
+
 fn panic_text(error: Box<dyn std::any::Any + Send>) -> String {
     if let Some(text) = error.downcast_ref::<String>() {
         text.clone()
@@ -404,7 +517,7 @@ fn panic_text(error: Box<dyn std::any::Any + Send>) -> String {
 fn step_receipt(signal: &Path, step: &str, body: impl FnOnce(&mut Value)) {
     let mut result = json!({
         "step": step, "ok": false, "recovered": null, "abandoned": null, "journal_records": 0,
-        "last_record": null, "copy_ran": false, "failure": null,
+        "last_record": null, "copy_ran": false, "verified_files": null, "restored": null, "failure": null,
         "baseline_attempted": false, "lab_open_attempted": false,
     });
     let checked = catch_unwind(AssertUnwindSafe(|| {
@@ -450,7 +563,7 @@ fn recover_step(dir: &Path, signal: &Path, result: &mut Value) {
     result["baseline_attempted"] = json!(true);
     let baseline = dest_snapshot(&dir.join("dest"));
     result["lab_open_attempted"] = json!(true);
-    let lab = Lab::at(dir).expect("hyperv: elevated token refused");
+    let lab = Lab::at_with_state(dir, &before.state).expect("hyperv: elevated token refused");
     let rows = lab.store.lock().unwrap().rows(before.op).unwrap();
     result["journal_records"] = json!(rows.len());
     if let Some(last) = rows.last() {
@@ -468,12 +581,17 @@ fn recover_step(dir: &Path, signal: &Path, result: &mut Value) {
     let state_before = replay(&lab.store, before.op).ok().map(|r| r.state);
     result["state_before_recover"] = json!(state_before);
     result["terminal_before_recover"] = json!(state_before.is_some_and(|s| s.is_terminal()));
+    result["verified_files"] = json!(verified_bytes_oracle(&lab, &before));
     let control = Control::new(before.removal);
     let recovered = recover(&lab.store, before.op, &control).unwrap();
     result["recovered"] = json!(recovered.state);
     let after_recovery = oracle(&lab, &before, &baseline, &recovered);
     let abandoned = abandon(&lab, before.op, &control, "hyperv", &recovered);
     result["abandoned"] = json!(abandoned.state);
+    if abandoned.state == OpState::Committed {
+        restore_oracle(dir, &lab, &before);
+        result["restored"] = json!(true);
+    }
     let after = oracle(&lab, &before, &after_recovery, &abandoned);
     // C6's cancellation check owns Loomward names; unrelated baseline entries are retained
     // and already checked above, but are not staging leftovers.
@@ -543,12 +661,16 @@ fn guest_step(step: &str, signal: &Path, result: &mut Value) {
                 Ok("1") => true,
                 _ => panic!("hyperv: removal must be 0 or 1"),
             };
-            let large = match std::env::var("LOOMWARD_HV_TREE").as_deref() {
-                Ok("small") => false,
-                Ok("large") | Err(std::env::VarError::NotPresent) => true,
-                _ => panic!("hyperv: tree must be small or large"),
+            let size = match std::env::var("LOOMWARD_HV_TREE").as_deref() {
+                Ok("small") => "small",
+                Ok("medium") => "medium",
+                Ok("large") | Err(std::env::VarError::NotPresent) => "large",
+                _ => panic!("hyperv: tree must be small, medium or large"),
             };
-            prepare_step(&dir, signal, &scenario, removal, large);
+            let state = std::env::var_os("LOOMWARD_HV_STATE")
+                .map_or_else(|| dir.join("state"), PathBuf::from);
+            assert!(state.is_absolute(), "hyperv: paths must be absolute");
+            prepare_step(&dir, &state, signal, &scenario, removal, size);
         }
         "act" => act_step(&dir, signal),
         "recover" => recover_step(&dir, signal, result),
@@ -596,6 +718,7 @@ fn child_step_with(
         .env("LOOMWARD_HV_SCENARIO", scenario)
         .env("LOOMWARD_HV_REMOVAL", if removal { "1" } else { "0" })
         .env("LOOMWARD_HV_TREE", "small")
+        .env_remove("LOOMWARD_HV_STATE")
         .env_remove("LOOMWARD_COPY_CHILD")
         .env_remove("LOOMWARD_COPY_CRASH_TRACE")
         .env_remove("LOOMWARD_COPY_CRASH_AT")
@@ -691,6 +814,7 @@ fn hyperv_steps_run_end_to_end_in_process() {
             assert_eq!(receipt["recovered"], state);
             assert_eq!(receipt["abandoned"], state);
             assert_eq!(receipt["terminal_before_recover"], true, "{receipt}");
+            assert_eq!(receipt["restored"] == true, scenario == "run", "{receipt}");
 
             // Resolve a real mid-write / mid-cleanup boundary from this scenario's clean trace.
             let trace = fs::read_to_string(root.join("signal/trace.txt")).unwrap();
@@ -739,6 +863,79 @@ fn hyperv_source_corruption_reports_failure() {
             .contains("source changed"),
         "{receipt}"
     );
+}
+
+/// The number of the first boundary with this label in a clean run's trace.
+fn boundary(root: &Path, label: &str) -> u64 {
+    fs::read_to_string(root.join("signal/trace.txt"))
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            let (n, found) = line.split_once('\t').unwrap();
+            (found == label).then(|| n.parse().unwrap())
+        })
+        .unwrap_or_else(|| panic!("no {label} boundary"))
+}
+
+#[test]
+fn hyperv_split_journal_commits_and_restores() {
+    let Some(temp) = host_lab() else { return };
+    let root = temp.path();
+    let state = root.join("other-device");
+    for step in ["prepare", "act", "recover"] {
+        let status = child_step_with(root, step, "run", false, None, |cmd| {
+            cmd.env("LOOMWARD_HV_STATE", &state);
+        });
+        assert!(status.success(), "{step}: {}", result(root));
+    }
+    assert!(state.join("state.db").is_file());
+    assert!(!root.join("lab/state").exists());
+    let receipt = result(root);
+    assert_eq!(receipt["recovered"], "committed", "{receipt}");
+    assert_eq!(receipt["restored"], true, "{receipt}");
+    assert!(receipt["verified_files"].as_u64().unwrap() > 0, "{receipt}");
+}
+
+#[test]
+fn hyperv_a_verified_record_without_its_bytes_is_reported() {
+    let Some(temp) = host_lab() else { return };
+    let clean = temp.path().join("clean");
+    successful_step(&clean, "prepare", "run", false);
+    successful_step(&clean, "act", "run", false);
+    let n = boundary(&clean, "after verified");
+    for lost in ["none", "bytes", "file"] {
+        let root = temp.path().join(lost);
+        successful_step(&root, "prepare", "run", false);
+        let status = child_step(&root, "act", "run", false, Some(n));
+        assert_eq!(status.code(), Some(crash::EXIT as i32));
+        let staging = fs::read_dir(root.join("lab/dest"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.is_dir())
+            .unwrap();
+        let copy = staging.join("big.bin");
+        match lost {
+            "bytes" => {
+                let mut bytes = fs::read(&copy).unwrap();
+                bytes[4096..8192].fill(0);
+                fs::write(&copy, bytes).unwrap();
+            }
+            "file" => fs::remove_file(&copy).unwrap(),
+            _ => {}
+        }
+        let status = child_step(&root, "recover", "run", false, None);
+        let receipt = result(&root);
+        assert_eq!(status.success(), lost == "none", "{receipt}");
+        if lost != "none" {
+            assert!(
+                receipt["failure"]
+                    .as_str()
+                    .unwrap()
+                    .contains("FALSE VERIFIED big.bin"),
+                "{receipt}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -972,7 +1169,7 @@ fn hyperv_large_tree_smoke_and_bounded_prepare_signal() {
     // Thousands of individual durability flushes can exceed the small-child watchdog.
     // Exercise the same steps directly in this disposable host lab.
     step_receipt(&signal, "prepare", |_| {
-        prepare_step(&dir, &signal, "run", false, true)
+        prepare_step(&dir, &dir.join("state"), &signal, "run", false, "large")
     });
     let prepare = start.elapsed();
     let size = fs::metadata(signal.join("prepare.json")).unwrap().len();

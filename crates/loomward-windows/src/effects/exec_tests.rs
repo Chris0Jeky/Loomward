@@ -540,18 +540,24 @@ impl Lab {
     }
     /// A caller-owned synthetic lab survives both this handle and a guest reboot.
     pub(super) fn at(dir: &Path) -> Option<Lab> {
+        Lab::at_with_state(dir, &dir.join("state"))
+    }
+    /// The same lab with its journal elsewhere: on another volume, no journal flush can make a
+    /// destination effect durable by accident (docs/53 section 3, split layout).
+    pub(super) fn at_with_state(dir: &Path, state: &Path) -> Option<Lab> {
         if enumerate::skip_elevated_test() {
             eprintln!("skipped: elevated token (invariant 2)");
             return None;
         }
-        for d in ["src", "dest", "state"] {
+        for d in ["src", "dest"] {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
+        fs::create_dir_all(state).unwrap();
         let tmp = LabDir {
             _temp: None,
             path: dir.to_path_buf(),
         };
-        let store = Mutex::new(Store::open(&dir.join("state/state.db")).unwrap());
+        let store = Mutex::new(Store::open(&state.join("state.db")).unwrap());
         Some(Lab { tmp, store })
     }
     pub(super) fn src(&self) -> PathBuf {
@@ -596,12 +602,21 @@ impl Lab {
         self.start_with(selected, |_| {})
     }
     fn start_with(&self, selected: &[&str], edit: impl FnOnce(&mut Plan)) -> u64 {
+        self.start_between(&self.src(), &self.dest(), selected, edit)
+    }
+    /// `start` between any two folders of this lab: a restore copies out of the old destination.
+    pub(super) fn start_between(
+        &self,
+        root: &Path,
+        dest: &Path,
+        selected: &[&str],
+        edit: impl FnOnce(&mut Plan),
+    ) -> u64 {
         let selected: Vec<PathBuf> = selected.iter().map(PathBuf::from).collect();
-        let (root, dest) = (self.src(), self.dest());
-        let (preview, _) = prepare(&self.request(&root, &dest, &selected)).unwrap();
+        let (preview, _) = prepare(&self.request(root, dest, &selected)).unwrap();
         assert!(preview.refusals.is_empty(), "{:?}", preview.refusals);
         let approval = approve(&preview, preview.manifest.digest(), 0, 0).unwrap();
-        let (fresh, mut plan) = prepare(&self.request(&root, &dest, &selected)).unwrap();
+        let (fresh, mut plan) = prepare(&self.request(root, dest, &selected)).unwrap();
         edit(&mut plan);
         let admitted = approval.admit(&fresh, 0, 1).unwrap();
         let mut store = self.store.lock().unwrap();

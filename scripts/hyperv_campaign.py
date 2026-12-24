@@ -41,6 +41,20 @@ POLL_SECONDS = 0.25
 TEST_ARGS = "effects::exec::hyperv_tests::hyperv_guest --exact --test-threads=1 --nocapture"
 
 
+# Window anchor: the cut is armed inside the guest on one executor boundary, then spread by a random delay.
+# target: (boundary label, the most occurrences to pick from, longest delay in ms). The boundary only aims the
+# cut; the floor credit still comes from the last durable journal record alone.
+TARGETS = {
+    "write": ("after identities", 3, 4000),
+    "create_batch": ("after create_batch", 3, 600),
+    "publish": ("staging metadata set", 1, 2000),
+    # Around and just after `committed`: earns no floor credit, but only these cuts test the promise a
+    # finished copy makes.
+    "commit": ("renamed", 1, 2000),
+    "cleanup": ("after transition:cancelling", 1, 3000),
+}
+
+
 class CampaignError(RuntimeError):
     """Refusal or failure: leave the VM and disks as they are for diagnosis."""
 
@@ -60,6 +74,8 @@ class Config:
     connect_timeout: float = 120.0
     anchor: str = "progress"
     keep_going: int = 0
+    target: str = "mixed"
+    layout: str = "same"
 
 
 class PowerShell:
@@ -212,15 +228,18 @@ class Campaign:
                 or not re.fullmatch(r"[A-Za-z]:\\[^\r\n\x00\"%!?&|<>^*]*\.exe", config.exe)
                 or config.scenario not in ("run", "abandon", "mixed")
                 or config.removal not in ("0", "1", "mixed")
-                or config.tree not in ("small", "large")
-                or config.anchor not in ("progress", "launch")
+                or config.tree not in ("small", "medium", "large")
+                or config.anchor not in ("progress", "launch", "window")
+                or config.target not in (*TARGETS, "mixed")
+                or config.layout not in ("same", "split", "mixed")
                 or (config.anchor == "launch" and config.command != "negative")
                 or config.keep_going < 0
                 or config.max_delay_ms < 0):
             raise CampaignError("invalid_configuration")
         self.summary = {"cycles": 0, "floor_credits": dict.fromkeys(
             ("create_batch", "write", "publish", "cleanup", "other"), 0),
-            "failures": 0, "infrastructure_failures": 0, "caught": 0, "dry_run": not config.execute}
+            "failures": 0, "infrastructure_failures": 0, "caught": 0, "committed_before_cut": 0, "restored": 0,
+            "dry_run": not config.execute}
 
     def _call(self, operation, body, default=None, timeout=120, guard=False):
         script = (
@@ -432,9 +451,13 @@ $answer | ConvertTo-Json -Depth 8 -Compress
                    "write_cache": {"enabled": True}} if health else {"enabled": True}
         return self._call("health" if health else "cache", body, default, timeout=600, guard=True)
 
-    def _env(self, cycle, scenario, removal):
+    def _env(self, cycle, scenario, removal, layout="same"):
         tag = f"c{cycle:05d}"
+        # Split layout: the journal sits on the signal disk, so its flushes cannot make an effect on L: durable.
+        # That is the owner's usual case (journal on C:, copy to another drive).
+        state = GUEST_SIGNAL if layout == "split" else GUEST_LAB + "\\lab"
         return {
+            "LOOMWARD_HV_STATE": state + "\\" + tag + "\\state",
             "LOOMWARD_HV_LAB": GUEST_LAB + "\\lab\\" + tag,
             "LOOMWARD_HV_SIGNAL": GUEST_SIGNAL + "\\" + tag,
             "LOOMWARD_HV_SCENARIO": scenario, "LOOMWARD_HV_REMOVAL": str(removal),
@@ -516,7 +539,74 @@ $started = Invoke-Command -Session $session -ScriptBlock {{
 if ($started -ne $true) {{ throw 'act_start_failed' }}
 """
 
-    def _cut(self, values, delay):
+    def _window_cut(self, values, delay, label, occurrence):
+        """Watch the trace inside the guest and turn the VM off through a management object fetched beforehand:
+        no counter query, module load or VM lookup stands between the boundary and the cut."""
+        trace, signal = values["LOOMWARD_COPY_CRASH_TRACE"], values["LOOMWARD_HV_SIGNAL"]
+        return self._session() + rf"""
+try {{
+$computer = @(Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_ComputerSystem `
+    -Filter "ElementName = '{VM_NAME}'" -ErrorAction Stop)
+if ($computer.Count -ne 1) {{ throw 'vm_object_ambiguous' }}
+Invoke-Command -Session $session -ScriptBlock {{
+    $ErrorActionPreference = 'Stop'
+    $global:lwDirty = [Diagnostics.PerformanceCounter]::new('Cache', 'Dirty Pages')
+    [void]$global:lwDirty.NextValue()
+}}
+{self._launch}
+$poll = Invoke-Command -Session $session -ScriptBlock {{
+    $ErrorActionPreference = 'Stop'
+    $deadline = [DateTime]::UtcNow.AddSeconds({ACT_TIMEOUT})
+    $reader = $null; $rest = ''; $lines = 0; $hits = 0; $done = $false
+    while ($hits -lt {occurrence} -and -not $done) {{
+        if ([DateTime]::UtcNow -ge $deadline) {{ throw 'act_progress_timeout' }}
+        $done = [IO.File]::Exists({quote(signal + chr(92) + 'act-done.json')})
+        if (-not $reader -and [IO.File]::Exists({quote(trace)})) {{
+            $reader = [IO.StreamReader]::new([IO.FileStream]::new({quote(trace)}, [IO.FileMode]::Open,
+                [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete'))
+        }}
+        if ($reader) {{
+            $parts = ($rest + $reader.ReadToEnd()).Split("`n")
+            $rest = $parts[-1]
+            for ($i = 0; $i -lt $parts.Length - 1; $i++) {{
+                $lines++
+                if ($parts[$i].Substring($parts[$i].IndexOf("`t") + 1) -ceq {quote(label)}) {{ $hits++ }}
+            }}
+        }}
+        if ($hits -lt {occurrence}) {{ [Threading.Thread]::Sleep(5) }}
+    }}
+    $log = [IO.FileStream]::new({quote(signal + chr(92) + 'act.log')}, [IO.FileMode]::Open,
+        [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+    $output = [IO.StreamReader]::new($log).ReadToEnd()
+    @{{ trace_lines = $lines; hits = $hits; dirty_pages = $global:lwDirty.NextValue();
+        act_done = [IO.File]::Exists({quote(signal + chr(92) + 'act-done.json')});
+        elevated_token = [bool]($output -match 'elevated[-_ ]token|token[^
+]*elevated|running as (an? )?admin') }}
+}}
+$lastPollReturn = Get-Date
+if ($poll.elevated_token) {{ throw 'elevated_token' }}
+if ($null -eq $poll.dirty_pages) {{ throw 'dirty_pages_unavailable' }}
+$delay = {delay}
+Start-Sleep -Milliseconds $delay
+$stopStarted = Get-Date
+$stop = Invoke-CimMethod -InputObject $computer[0] -MethodName RequestStateChange `
+    -Arguments @{{ RequestedState = [uint16]3 }} -ErrorAction Stop
+if ($stop.ReturnValue -notin @(0, 4096)) {{ throw "vm_turn_off_refused: $($stop.ReturnValue)" }}
+$stopReturned = Get-Date
+$deadline = $stopReturned.AddSeconds(60)
+while ((Get-VM -Name {quote(VM_NAME)}).State -ne 'Off') {{
+    if ((Get-Date) -ge $deadline) {{ throw 'vm_not_off' }}
+    Start-Sleep -Milliseconds 50
+}}
+$off = Get-Date
+@{{ trace_lines = $poll.trace_lines; dirty_pages = $poll.dirty_pages; act_done = $poll.act_done;
+    hits = $poll.hits; delay_ms = $delay; cut_latency_ms = ($off - $lastPollReturn).TotalMilliseconds;
+    last_poll_return = $lastPollReturn.ToString('o'); stop_started = $stopStarted.ToString('o');
+    stop_returned = $stopReturned.ToString('o'); vm_off = $off.ToString('o') }} | ConvertTo-Json -Compress
+}} finally {{ Remove-PSSession $session -ErrorAction SilentlyContinue }}
+"""
+
+    def _cut(self, values, delay, trigger=None):
         trace = values["LOOMWARD_COPY_CRASH_TRACE"]
         signal = values["LOOMWARD_HV_SIGNAL"]
         act_log, act_done = signal + r"\act.log", signal + r"\act-done.json"
@@ -577,9 +667,11 @@ $stopReturned = Get-Date
 }} finally {{ Remove-PSSession $session -ErrorAction SilentlyContinue }}
 """
             default.update(trace_lines=None, dirty_pages=None, act_done=None, delay_ms=delay, launch_returned=None)
+        if self.config.anchor == "window":
+            body = self._window_cut(values, delay, *trigger)
         result = self._call("cut", body, default,
             timeout=120 + ACT_TIMEOUT + 32, guard=True)
-        if self.config.anchor == "progress":
+        if self.config.anchor in ("progress", "window"):
             dirty = result.get("dirty_pages")
             if not isinstance(dirty, (int, float)) or isinstance(dirty, bool) or not math.isfinite(dirty) or dirty < 0:
                 raise CampaignError("dirty_pages_unavailable")
@@ -606,10 +698,24 @@ $line = {encoded(line)}
         start = self.clock()
         scenario = ("run" if number % 2 else "abandon") if self.config.scenario == "mixed" else self.config.scenario
         removal = (0 if number % 2 else 1) if self.config.removal == "mixed" else int(self.config.removal)
+        target = trigger = None
+        layout = self.config.layout
+        if layout == "mixed":
+            # One round of targets per layout, so every window is cut in both.
+            layout = ("split", "same")[number // len(TARGETS) % 2]
+        if self.config.anchor == "window":
+            target = self.config.target
+            if target == "mixed":
+                target = tuple(TARGETS)[number % len(TARGETS)]
+            scenario = "abandon" if target == "cleanup" else "run"
+            label, most, longest = TARGETS[target]
+            # An abandon or a small tree has one batch; a later occurrence would never come.
+            trigger = (label, self.rng.randint(1, most if self.config.tree == "medium" else 1))
         if scenario == "abandon":
             removal = 1
         record = {"cycle": number, "command": self.config.command, "exe": self.config.exe,
-            "anchor": self.config.anchor,
+            "anchor": self.config.anchor, "target": target, "trigger": trigger, "layout": layout,
+            "verified_files": None, "restored": None, "vm_off": None,
             "kind": "negative_control" if self.config.command == "negative" else "floor", "scenario": scenario, "removal": removal,
             "tree": self.config.tree, "seed": self.config.seed, "delay_ms": None, "trace_lines": None,
             "cut_latency_ms": None, "last_poll_return": None, "stop_started": None, "stop_returned": None,
@@ -626,15 +732,16 @@ $line = {encoded(line)}
             record["write_cache"]["before"] = self._admin()
             if record["write_cache"]["before"].get("enabled") is not True:
                 raise CampaignError("write_cache_not_enabled")
-            values = self._env(number, scenario, removal)
+            values = self._env(number, scenario, removal, layout)
             prepared = self._runner("prepare", number, values)
             if prepared.get("exit_code") != 0:
                 raise CampaignError("prepare_failed")
             self._act(values)
-            delay = self.rng.randint(0, self.config.max_delay_ms)
+            delay = self.rng.randint(0, longest if trigger else self.config.max_delay_ms)
             record["delay_ms"] = delay
-            final_poll = self._cut(values, delay)
-            for key in ("trace_lines", "dirty_pages", "cut_latency_ms", "last_poll_return", "stop_started", "stop_returned"):
+            final_poll = self._cut(values, delay, trigger)
+            for key in ("trace_lines", "dirty_pages", "cut_latency_ms", "last_poll_return", "stop_started", "stop_returned",
+                        "vm_off"):
                 record[key] = final_poll.get(key)
             if "launch_returned" in final_poll:
                 record["launch_returned"] = final_poll["launch_returned"]
@@ -674,7 +781,8 @@ $line = {encoded(line)}
             record["terminal_before_recover"] = terminal
             if terminal:
                 record["kind"] = "post_completion"
-            for key in ("ok", "recovered", "abandoned", "last_record", "copy_ran", "failure", "journal_records"):
+            for key in ("ok", "recovered", "abandoned", "last_record", "copy_ran", "failure", "journal_records",
+                        "verified_files", "restored"):
                 record[key] = result.get(key)
             record["last_trace_label"] = recovered.get("last_trace_label")
             if record["copy_ran"] is not True:
@@ -690,6 +798,10 @@ $line = {encoded(line)}
                     raise CampaignError("oracle_failed")
                 if recovered.get("exit_code") != 0 and record["ok"] is True:
                     raise CampaignError("recover_failed")
+                # A copy that ended committed must also have been restored and compared (G9).
+                if record["ok"] is True and "committed" in (record["recovered"], record["abandoned"]) \
+                        and record["restored"] is not True:
+                    raise CampaignError("restore_not_proven")
                 # A negative-control cycle runs a mutant: never qualification evidence, whatever its outcome.
                 if (record["ok"] and record["kind"] == "floor" and record["dirty_pages"] > 0
                         and self.config.command != "negative"):
@@ -726,6 +838,8 @@ $line = {encoded(line)}
             self.summary["failures"] += int(record["ok"] is False)
             self.summary["caught"] += int(record["ok"] is False and self.config.command == "negative")
             self.summary["pre_copy"] = self.summary.get("pre_copy", 0) + int(record["kind"] == "pre_copy")
+            self.summary["restored"] += int(record["restored"] is True)
+            self.summary["committed_before_cut"] += int(record["last_record"] == "committed")
             if record["floor_credit"]:
                 self.summary["floor_credits"][record["floor_credit"]] += 1
         if number % 50 == 0 or free < 2 * GIB or not self.config.execute:
@@ -850,7 +964,7 @@ def main(argv=None):
     parser.add_argument("--cycles", type=int, default=1)
     parser.add_argument("--scenario", choices=("run", "abandon", "mixed"), default="run")
     parser.add_argument("--removal", choices=("0", "1", "mixed"), default="0")
-    parser.add_argument("--tree", choices=("small", "large"), default="small")
+    parser.add_argument("--tree", choices=("small", "medium", "large"), default="small")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--connect-timeout", type=float, default=120.0,
@@ -859,7 +973,11 @@ def main(argv=None):
                         help="seconds to wait for the guest heartbeat; raise it when the host disk is contended")
     parser.add_argument("--max-delay-ms", type=int, default=2000,
                         help="uniform in [0, this] after the first journal record (progress) or after the act launch returns (launch); size it to the act")
-    parser.add_argument("--anchor", choices=("progress", "launch"), default="progress")
+    parser.add_argument("--anchor", choices=("progress", "launch", "window"), default="progress")
+    parser.add_argument("--target", choices=(*TARGETS, "mixed"), default="mixed",
+                        help="window anchor: which part of the copy to aim at (also sets the scenario and delay)")
+    parser.add_argument("--layout", choices=("same", "split", "mixed"), default="same",
+                        help="journal on the lab volume, on the other disk, or in turn")
     parser.add_argument("--keep-going", type=int, default=0,
                         help="continue past at most N consecutive infrastructure failures")
     parser.add_argument("--exe", default=None, help="mutant guest test executable (negative only)")
