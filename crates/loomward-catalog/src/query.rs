@@ -307,14 +307,19 @@ pub(crate) fn direct(
     limit: usize,
     include_files: bool,
     is_live: bool,
+    building: bool,
 ) -> Result<Vec<Raw>> {
     let dsize = if basis == Basis::Logical {
         "d.sub_logical"
     } else {
         "d.sub_allocated"
     };
+    // A first scan builds its folders beside the live ones (#148); its files stay out of sight.
+    let table = if building { "bulk_dir" } else { "dir" };
+    // While a scan runs the stored sizes are not the order yet: read more, and let the caller sort by
+    // the running count before it cuts.
     let (dorder, forder, cap) = if is_live {
-        ("d.id", "f.id", limit.min(2000))
+        ("d.id", "f.id", 2000)
     } else {
         (
             dsize,
@@ -327,12 +332,12 @@ pub(crate) fn direct(
         )
     };
     let mut stmt = conn.prepare_cached(&format!(
-        "SELECT {DIR_COLUMNS} FROM dir d WHERE d.parent_id=?1 AND d.listing_state!='absent_pending' ORDER BY {dorder} DESC,d.id LIMIT ?2"
+        "SELECT {DIR_COLUMNS} FROM {table} d WHERE d.parent_id=?1 AND d.listing_state!='absent_pending' ORDER BY {dorder} DESC,d.id LIMIT ?2"
     ))?;
     let mut rows = stmt
         .query_map(params![dir, cap as i64], raw)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if include_files {
+    if include_files && !building {
         let mut stmt=conn.prepare_cached(&format!("SELECT {FILE_COLUMNS} FROM {FILE_FROM} WHERE f.dir_id=?1 ORDER BY {forder} DESC,f.id LIMIT ?2"))?;
         rows.extend(
             stmt.query_map(params![dir, cap as i64], raw)?
@@ -348,7 +353,9 @@ pub(crate) fn direct(
                     .then_with(|| row_key(a).cmp(&row_key(b)))
             })
     });
-    rows.truncate(cap);
+    if !is_live {
+        rows.truncate(cap);
+    }
     Ok(rows)
 }
 // Every early return removes the progress handler.

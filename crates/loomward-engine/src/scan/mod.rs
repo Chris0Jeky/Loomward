@@ -1,4 +1,5 @@
 //! Bounded native scan workers, staging, run/revision finals and grant revocation hooks.
+pub(crate) mod live;
 mod pipeline;
 pub mod sink;
 pub mod source;
@@ -9,6 +10,7 @@ mod tree_gate_tests;
 #[cfg(any(windows, test))]
 pub mod watch;
 use crate::{Component, Engine, EngineError, EngineResult};
+pub use live::LiveTotals;
 use loomward_protocol::{CoveragePhase, DatasetClass, Job, JobId, JobKind, RootId, ScanBudget};
 pub use pipeline::{run_scan, ScanOptions, ScanReport};
 pub use sink::{

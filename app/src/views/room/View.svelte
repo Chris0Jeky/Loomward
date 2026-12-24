@@ -13,6 +13,7 @@
   import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
+  import { LoomwardError } from '../../lib/transport/client';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
@@ -26,6 +27,8 @@
   let kinds = $state.raw<ReadonlyMap<NodeId, Kind>>(new Map());
   let chosen = $state.raw<ReadonlySet<NodeId>>(new Set());
   let touched = $state(false); // by hand: from then on the choice is the owner's
+  /** What a first reading of these folders found so far: to look at, not to plan with. */
+  let early = $state.raw<{ of: string[]; files: number; pieces: Piece[] } | null>(null);
   let problem = $state('');
   let copied = $state('');
   let every = $state(false);
@@ -42,6 +45,10 @@
   const name = $derived(disk?.name ?? 'the drive');
   const space = $derived(volumes.items?.find((v) => v.volume_id === scope && v.online) ?? null);
   const reading = $derived((disk?.roots ?? usable).some((r) => scans.view(r.root_id, 0)?.active) ?? false);
+  /** Folders read for the first time now. A second reading has an earlier list to show instead. */
+  const fresh = $derived((disk?.roots ?? []).filter((r) => !r.totals && scans.view(r.root_id, 0)?.active));
+  const first = $derived(fresh.length > 0);
+  const found = $derived(early?.of.every((id) => disk?.roots.some((r) => r.root_id === id)) ? early : null);
   const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
   /** Known, and not connected now: its letter may be another drive's by now. */
   const away = $derived(!!volumes.items?.some((v) => v.volume_id === scope && !v.online));
@@ -73,7 +80,7 @@
         touched = false;
         await tick();
       }
-      if (!disk || !disk.roots.some((r) => r.totals)) { what = null; problem = ''; return; }
+      if (!disk || !disk.roots.some((r) => r.totals)) { what = null; problem = ''; if (!reading) early = null; return; }
       const read: { root: Root; slice: TreeSlice }[] = [], without: Root[] = [], here = disk.roots;
       let last: unknown;
       for (const root of here) try {
@@ -87,6 +94,7 @@
         last = e;
         without.push(root);
       }
+      if (last && what && reading) return; // half of it is being read again: the earlier list stays until that is done
       if (!read.length) throw last;
       const got = read.map((r) => r.root);
       missed = without.filter((r) => !within(r, [...got, r])).map((r) => r.display_path.text);
@@ -100,14 +108,28 @@
       const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));
       const before = (touched ? [...chosen] : kept.get(scope))?.filter((id) => ids.has(id));
       what = next;
+      early = null;
       kinds = known;
       problem = '';
       touched ||= !!before;
       chosen = new Set(before ?? suggest(next.pieces, known, space));
     } catch (e) {
       const text = session.handle(e);
-      if (mine === ticket) { what = null; problem = text; }
+      if (mine === ticket && !(reading && e instanceof LoomwardError)) { what = early = null; problem = text; } // an answer in the middle of a reading is no fault
     }
+  }
+  let peeking = false;
+  /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
+  async function peek(): Promise<void> {
+    const c = session.client, here = scope, roots = fresh;
+    if (!c || peeking || what || !roots.length || document.hidden) return;
+    peeking = true;
+    try {
+      const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 5000 })));
+      const read = roots.flatMap((root, i) => { const t = told[i]!; return t.status === 'fulfilled' && t.value.result.nodes[0]?.files ? [{ root, slice: t.value.result }] : []; });
+      if (!read.length || here !== scope || what || problem || c !== session.client) return;
+      early = { of: roots.map((r) => r.root_id), files: read.reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
+    } finally { peeking = false; }
   }
   const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
 
@@ -119,13 +141,14 @@
     kept.set(scope, [...next]);
     copied = '';
   }
-  function show(id: string): void { scope = id; touched = false; what = null; problem = ''; copied = ''; every = false; void load(); }
+  function show(id: string): void { scope = id; touched = false; what = early = null; problem = ''; copied = ''; every = false; void load(); }
   async function copy(): Promise<void> {
     try { await navigator.clipboard.writeText(planText(name, space, list, what?.linked)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
   onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); ticket++; }; }); // nothing announces a drive that was unplugged
   $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
+  $effect(() => { if (!first) return; untrack(() => void peek()); const t = setInterval(() => void peek(), 2000); return () => clearInterval(t); });
   let asked = route.search;
   $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open
   $effect(() => session.listen((e) => { if (e.event === 'roots.changed') void load(); }));
@@ -207,7 +230,16 @@
         {/if}
       </section>
     </div>
-  {:else if reading}<p role="status">Names, sizes and dates only. The list comes when it has been read.</p>
+  {:else if found}
+    <section class="early" aria-labelledby="room-early">
+      <h3 id="room-early">Found so far, the largest first</h3>
+      <p>{#if reading}{#if now !== null}<VisibleName name={start(name)} /> is {percentFull(now)} full.{' '}{/if}Still reading: {formatCount(found.files)} files so far. These sizes still grow. You can plan when everything is read.{:else}Reading has ended. The list with your plan comes now.{/if}</p>
+      <ul class="rows">
+        {#each found.pieces.slice(0, SHOWN) as p (p.id)}<li><div class="found"><span class="name"><VisibleName name={p.name} /></span><span class="num size" class:unknown={p.bytes === null}>{p.bytes === null ? (p.unread === 'later' ? 'not read yet' : 'not read') : formatBytes(p.bytes.toString())}</span><span class="track" aria-hidden="true"><i style={`width:${(Number(p.bytes ?? 0n) / (Number(found.pieces[0]?.bytes ?? 1n) || 1)) * 100}%`}></i></span></div></li>{/each}
+      </ul>
+      {#if found.pieces.length > SHOWN}<p class="muted">{formatCount(found.pieces.length - SHOWN)} smaller ones so far.</p>{/if}
+    </section>
+  {:else if reading}<p role="status">Names, sizes and dates only. {fresh.length ? 'The largest folders show here while it reads.' : 'The list comes when it has been read.'}</p>
   {:else if disk && !problem}<p class="empty">{disk.roots.every((r) => r.scan.state === 'never_scanned') ? 'This folder has not been read yet.' : 'Looking at the folders.'} <a href="#/health">Folders and when they were read</a></p>{/if}
 
 {/if}
@@ -230,6 +262,9 @@
   .rows, .rows ul, .list { margin: 0; padding: 0; list-style: none; }
   .rows > li { padding: 7px 0; border-bottom: 1px solid var(--line); }
   label { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 8px; align-items: center; cursor: pointer; }
+  .early { max-width: 760px; }
+  .found { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; }
+  .found .track { grid-column: 1 / -1; }
   label.off { cursor: default; color: var(--muted); }
   input { width: 18px; height: 18px; margin: 0; }
   .name { overflow-wrap: anywhere; font-weight: 600; }

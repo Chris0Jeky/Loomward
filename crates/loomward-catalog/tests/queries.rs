@@ -735,6 +735,128 @@ fn live_overlay_requires_one_complete_arena_snapshot() {
 }
 
 #[test]
+fn a_first_scan_answers_with_its_running_count_and_a_missing_folder_is_unknown() {
+    for bulk in [false, true] {
+        first_scan_answers(bulk);
+    }
+}
+fn first_scan_answers(bulk: bool) {
+    let temp = tempfile::tempdir().unwrap();
+    let c = Catalog::open(temp.path(), "synthetic").unwrap();
+    let w = c.writer();
+    w.set_bulk_first_scan(bulk);
+    let mut r = c.reader().unwrap();
+    let WriteReply::Root {
+        grant_id, dir_id, ..
+    } = w
+        .call(WriteCommand::RegisterRoot(RootObservation {
+            volume_guid: None,
+            volume_key: "fixture".into(),
+            display_name: "Fixture".into(),
+            display_path: "Fixture root".into(),
+            root_file_id: Some(vec![7; 16]),
+            filesystem: Some("NTFS".into()),
+            origin: "fixture".into(),
+            granted_via: "fixture".into(),
+            observed_at_ns: 0,
+        }))
+        .unwrap()
+    else {
+        panic!()
+    };
+    let WriteReply::Run(run) = w
+        .call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 1,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    // The biggest folder is the first of forty: more than the answer has room for.
+    w.call(WriteCommand::DirListing(DirListing {
+        run_id: run,
+        dir_id,
+        files: vec![],
+        dirs: (0..40)
+            .map(|i| Observation::file(format!("f{i:02}"), 0, None))
+            .collect(),
+        state: "complete".into(),
+        skipped: 0,
+        errors: 0,
+    }))
+    .unwrap();
+    let count = |files, bytes| Totals {
+        files,
+        logical: bytes,
+        allocated: bytes,
+        ..Totals::default()
+    };
+    let first = Connection::open(temp.path().join("catalog.db"))
+        .unwrap()
+        .query_row(
+            &format!(
+                "SELECT min(id) FROM {} WHERE parent_id=?1",
+                if bulk { "bulk_dir" } else { "dir" }
+            ),
+            [dir_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    // f01 is stored but not in the copy yet.
+    let mut overlay: std::collections::HashMap<_, _> =
+        (0..40).map(|i| (first + i, count(1, 10))).collect();
+    overlay.remove(&(first + 1));
+    overlay.insert(first, count(3, 5000));
+    overlay.insert(dir_id, count(41, 5380));
+    let req = |anchor, max_nodes| SliceRequest {
+        anchor,
+        depth: 1,
+        max_nodes,
+        min_share: 0.0,
+        basis: Basis::Logical,
+        include_files: false,
+    };
+    assert!(matches!(
+        r.slice(&req(NodeKey::Dir(dir_id), 16)),
+        Err(Error::RepairRequired)
+    ));
+    let slice = r
+        .slice_with_overlay(&req(NodeKey::Dir(dir_id), 16), &overlay)
+        .unwrap();
+    assert!(slice.live && !slice.complete);
+    assert_eq!(slice.nodes[0].coverage, "partial");
+    assert_eq!(
+        slice.nodes[1].name, "f00",
+        "the running count sets the order"
+    );
+    assert_eq!(slice.nodes[1].logical_bytes.as_deref(), Some("5000"));
+    let slice = r
+        .slice_with_overlay(&req(NodeKey::Dir(dir_id), 100), &overlay)
+        .unwrap();
+    let missing = slice.nodes.iter().find(|n| n.name == "f01").unwrap();
+    assert_eq!(missing.logical_bytes, None);
+    assert_eq!(missing.files, None);
+    validate("TreeSlice", serde_json::to_value(&slice).unwrap());
+    let atlas = r
+        .slice_with_overlay(&req(NodeKey::Atlas, 100), &overlay)
+        .unwrap();
+    assert_eq!(atlas.nodes[0].logical_bytes.as_deref(), Some("5380"));
+    // The run ends: the stored finals stand, whatever copy the caller still holds.
+    w.call(WriteCommand::EndRun {
+        run_id: run,
+        state: "cancelled".into(),
+        finished_at_ns: 2,
+    })
+    .unwrap();
+    assert!(!r
+        .slice_with_overlay(&req(NodeKey::Dir(dir_id), 100), &overlay)
+        .is_ok_and(|s| s.nodes[0].logical_bytes.as_deref() == Some("5380")));
+}
+
+#[test]
 fn atlas_volume_and_depth_bounds_preserve_preorder_and_all_root_generations() {
     let (_tmp, c, _, root, _) = setup();
     let mut r = c.reader().unwrap();

@@ -1654,17 +1654,63 @@ impl Inner {
         if !matches!(r.anchor, Anchor::Atlas {}) {
             self.check_generation(req.expected_generation, anchor, &mut reader)?;
         }
+        let live = self.first_scans(&r.anchor)?;
         let slice = reader
-            .slice(&SliceRequest {
-                anchor,
-                depth: r.depth.get() as usize,
-                max_nodes: r.max_nodes.get() as usize,
-                min_share: r.min_share.get(),
-                basis: basis(r.basis),
-                include_files: r.include_files,
-            })
+            .slice_with_overlay(
+                &SliceRequest {
+                    anchor,
+                    depth: r.depth.get() as usize,
+                    max_nodes: r.max_nodes.get() as usize,
+                    min_share: r.min_share.get(),
+                    basis: basis(r.basis),
+                    include_files: r.include_files,
+                },
+                &live,
+            )
             .map_err(catalog_error)?;
         self.sealed(encode(&slice)?, revs)
+    }
+
+    /// The running counts of roots under `anchor` that no scan has finished yet. A later scan has an
+    /// earlier answer to keep on screen, so its half-made count is not offered.
+    pub(crate) fn first_scans(
+        &self,
+        anchor: &Anchor,
+    ) -> Result<loomward_engine::scan::LiveTotals, ErrorBody> {
+        const WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+        let only = match anchor {
+            Anchor::Root { root_id } => Some(self.root_row(root_id)?),
+            _ => None,
+        };
+        let roots: Vec<i64> = {
+            let db = self.db();
+            let mut stmt = db
+                .prepare(
+                    "SELECT DISTINCT s.root_id FROM scan_run s JOIN root r ON r.id=s.root_id \
+                     JOIN root_grant g ON g.id=s.root_id WHERE s.state='running' AND g.state='active' \
+                     AND r.generation IS NULL AND (?1 IS NULL OR s.root_id=?1)",
+                )
+                .map_err(sql_error)?;
+            let rows = stmt.query_map([only], |r| r.get(0)).map_err(sql_error)?;
+            rows.collect::<rusqlite::Result<_>>().map_err(sql_error)?
+        };
+        let mut found: Vec<_> = roots
+            .into_iter()
+            .filter_map(|row| {
+                let root = RootId::new(self.root_id(row)).ok()?;
+                self.engine.live_totals(&root, WAIT)
+            })
+            .collect();
+        Ok(match found.len() {
+            0 => Default::default(),
+            1 => found.remove(0),
+            _ => std::sync::Arc::new(
+                found
+                    .iter()
+                    .flat_map(|one| one.iter().map(|(k, v)| (*k, v.clone())))
+                    .collect(),
+            ),
+        })
     }
 
     pub(crate) fn tree_children(

@@ -221,6 +221,57 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
     assert!(shared.last_progress.lock().unwrap().is_some());
 }
 
+/// A copy taken while the scan runs: what was read so far, and whole only where all below was.
+#[cfg(test)]
+#[test]
+fn live_totals_add_up_what_was_read_and_call_only_a_finished_subtree_complete() {
+    let slot = |dir, parent, files, listed, seen| Slot::<u64> {
+        parent,
+        listings: 1,
+        seen,
+        dir: None,
+        identity: None,
+        round: 1,
+        counts: [0; 3],
+        depth: 0,
+        own: Sums {
+            files,
+            dirs: 0,
+            logical: files * 10,
+            allocated: Some(files * 16),
+        },
+        listed,
+        sums: Sums::ZERO,
+        complete: false,
+        ticket: ListingTicket {
+            dir,
+            input_revision: 1,
+            old_parent: None,
+        },
+    };
+    // 1 holds 2 (read) and 3 (read, with 4 still waiting); 5 was not in 1's last listing.
+    let mut arena = vec![
+        slot(1, None, 1, true, 0),
+        slot(2, Some(0), 2, true, 1),
+        slot(3, Some(0), 3, true, 1),
+        slot(4, Some(2), 0, false, 1),
+    ];
+    let live = live_totals(&arena).unwrap();
+    let at = |dir: i64| (live[&dir].files, live[&dir].dirs, live[&dir].complete);
+    assert_eq!(
+        [at(1), at(2), at(3), at(4)],
+        [(6, 3, false), (2, 0, true), (3, 1, false), (0, 0, false)]
+    );
+    assert_eq!((live[&1].logical, live[&1].allocated), (60, 96));
+    arena[3].listed = true;
+    assert!(live_totals(&arena).unwrap()[&1].complete);
+    arena.push(slot(5, Some(0), 1, true, 0));
+    arena[0].own.allocated = None;
+    let live = live_totals(&arena).unwrap();
+    assert!(!live[&1].complete);
+    assert_eq!((live[&1].allocated, live[&1].allocation_unknown), (0, 7));
+}
+
 #[cfg(test)]
 #[test]
 fn directory_limit_releases_pending_identity_before_parent_relist() {
@@ -435,6 +486,45 @@ impl Drop for Held<'_> {
         held.1 -= self.1;
     }
 }
+/// Every directory's subtree so far, as [`Shared::finalize`] would sum it, without touching the slots.
+fn live_totals<D>(
+    arena: &[Slot<D>],
+) -> EngineResult<std::collections::HashMap<i64, loomward_catalog::Totals>> {
+    let mut sums: Vec<_> = arena.iter().map(|s| (s.own, s.listed)).collect();
+    // A child always stands after its parent.
+    for index in (0..arena.len()).rev() {
+        let (below, complete) = sums[index];
+        if let Some(parent) = arena[index].parent {
+            sums[parent].0 = sums[parent].0.checked_add(below.checked_add(Sums {
+                dirs: 1,
+                ..Sums::ZERO
+            })?)?;
+            sums[parent].1 &= complete && arena[index].seen == arena[parent].listings;
+        }
+    }
+    Ok(arena
+        .iter()
+        .zip(sums)
+        .filter_map(|(slot, (sums, complete))| {
+            Some((
+                i64::try_from(slot.ticket.dir).ok()?,
+                loomward_catalog::Totals {
+                    files: sums.files,
+                    dirs: sums.dirs,
+                    logical: sums.logical,
+                    allocated: sums.allocated.unwrap_or(0),
+                    allocation_unknown: if sums.allocated.is_some() {
+                        0
+                    } else {
+                        sums.files
+                    },
+                    complete,
+                    ..Default::default()
+                },
+            ))
+        })
+        .collect())
+}
 impl<S: DirSource> Shared<'_, S> {
     /// Whether the arena reservation covers `needed` bytes, after growing it from the budget's
     /// directory reserve if it must. Never waits: an exhausted reserve is the directory limit.
@@ -594,6 +684,11 @@ impl<S: DirSource> Shared<'_, S> {
             if index != 0 && (slot.listed || slot.counts != [0; 3]) {
                 dirs += 1;
             }
+        }
+        if job.live.due() {
+            let start = Instant::now();
+            let totals = live_totals(&arena)?;
+            job.live.put(totals, start.elapsed());
         }
         let tasks = self.tasks.lock().unwrap();
         let pending = tasks.queue.len() + tasks.active;

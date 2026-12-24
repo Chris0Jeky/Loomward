@@ -123,6 +123,7 @@ class FakeEngine:
         self.scan_calls: list[dict] = []  # scan.start payloads
         self.jobs: list[dict] = []  # jobs.list: every scan that was started
         self.trend_mode: str | None = None
+        self.found: dict[str, int] | None = None  # set: tree.slice answers these folders and sizes, live while a scan runs
 
     @property
     def base(self) -> str:
@@ -261,6 +262,14 @@ class FakeEngine:
                     for row in result['rows']:
                         row['observed_at'] = self.process_observed_at
                 return result
+        if cmd == 'tree.slice' and self.found is not None:
+            live = any(j['state'] == 'running' for j in self.jobs)
+            rows = [('Picked Folder', None, sum(self.found.values()))] + [(n, 0, b) for n, b in self.found.items()]
+            return {'anchor_node_id': 'nd_0', 'basis': 'allocated', 'root_generations': [], 'complete': not live, 'live': live, 'aggregate_state': 'provisional_live' if live else 'consistent',
+                    'ordering': 'approximate_live' if live else 'exact', 'truncated': False,
+                    'nodes': [{'node_id': f'nd_{i}', 'parent': at, 'kind': 'root' if at is None else 'dir', 'name': n, 'depth': 0 if at is None else 1, 'size_bytes': str(b), 'size_unknown_files': 0, 'logical_bytes': str(b),
+                               'allocated_bytes': str(b), 'files': b // 1000, 'dirs': len(self.found) if at is None else 0, 'child_count': None, 'folded_count': None, 'coverage': 'partial' if live else 'complete', 'live': live,
+                               'ext_family': None, 'modified_at': None} for i, (n, at, b) in enumerate(rows)]}
         if cmd == 'tree.slice':
             delay, root = self.slice_queue.pop(0) if self.slice_queue else (0.0, 'Fake Root')
             time.sleep(delay)
@@ -2391,6 +2400,34 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
     ok(len(engine.scan_calls) == 1, 'the first folder leads to what it is for, and reading starts once')
     expect(page.get_by_role('heading', name='Make room', level=1)).to_be_focused()
+
+    # while it reads, the folders show with what was counted so far; nothing can be ticked and no plan is offered yet
+    engine.jobs[-1].update(state='running', rev=2)
+    said = lambda: engine.publish({'protocol': 'loomward/3', 'epoch': EPOCH, 'seq': engine.seq, 'event': 'job.state', 'at': '2026-10-01T00:00:00Z', 'catalog_rev': None, 'state_rev': None, 'data': {'job': engine.jobs[-1]}})
+    engine.seq += 1
+    said()
+    engine.found = {'Small': 5000, 'Large': 90000}
+    early = page.get_by_role('region', name='Found so far, the largest first')
+    expect(early).to_contain_text('Still reading: 95 files so far.', timeout=8000)
+    ok([t.split('\n')[0] for t in early.locator('.rows > li').all_inner_texts()] == ['Large', 'Small'], 'the largest folder found so far stands first')
+    engine.found = {'Small': 200000, 'Large': 90000}
+    expect(early).to_contain_text('290 files so far', timeout=8000)
+    ok(page.locator('main .rows input, main .plan').count() == 0, 'nothing to tick and no plan before everything is read')
+    expect(page.locator('main h2.say')).to_have_text('Reading your folder.')
+    expect(page.locator('main .early [role=status]')).to_have_count(0)  # growing numbers are not read out again and again
+    asked = engine.served.get('volumes.list', 0)
+    for _ in range(10):
+        engine.invalidate()
+        page.wait_for_timeout(100)
+    ok(engine.served.get('volumes.list', 0) - asked <= 2, f"a scan's events do not read the drives again each time: {engine.served.get('volumes.list', 0) - asked}")
+    engine.jobs[-1].update(state='completed', rev=3, coverage='complete', finished_at='2026-10-01T00:01:00Z')
+    engine.roots[0].update(scan={**engine.roots[0]['scan'], 'state': 'complete', 'coverage': 'complete', 'finished_at': '2026-10-01T00:01:00Z'},
+                           totals={'files': 290, 'dirs': 2, 'logical_bytes': '290000', 'allocated_bytes': '290000', 'skipped': 0, 'failed': 0, 'multi_link_entries': 0})
+    engine.seq += 1
+    said()
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible(timeout=8000)
+    expect(early).to_have_count(0)
+    engine.found = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
     engine.roots[0]['grant_state'] = 'identity_changed'

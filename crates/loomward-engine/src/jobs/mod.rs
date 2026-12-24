@@ -45,6 +45,8 @@ pub struct JobContext {
     pub cancel: Arc<AtomicBool>,
     registry: Weak<Registry>,
     events: Arc<Bus>,
+    /// A scan's running sums, for readers that ask before it ends.
+    pub(crate) live: Arc<crate::scan::live::LiveSums>,
 }
 impl JobContext {
     /// Store and publish exact final scan counters. A missing wire strategy stays unknown.
@@ -197,6 +199,7 @@ struct Record {
     cancel: Arc<AtomicBool>,
     terminal: Option<Instant>,
     interrupt: Option<Arc<dyn Fn() + Send + Sync>>,
+    live: Arc<crate::scan::live::LiveSums>,
     revoked: bool,
     committed: bool,
     commit_gate: Arc<Mutex<()>>,
@@ -365,6 +368,7 @@ impl Registry {
             compare_progress: None,
         };
         let cancel = Arc::new(AtomicBool::new(false));
+        let live = Arc::<crate::scan::live::LiveSums>::default();
         {
             let mut records = self.records.lock().unwrap();
             Self::prune(&mut records, &events)?;
@@ -391,6 +395,7 @@ impl Registry {
                     cancel: cancel.clone(),
                     terminal: None,
                     interrupt,
+                    live: live.clone(),
                     revoked: false,
                     committed: false,
                     commit_gate: Arc::new(Mutex::new(())),
@@ -430,6 +435,7 @@ impl Registry {
                     cancel: cancel.clone(),
                     registry: Arc::downgrade(&registry),
                     events: thread_events.clone(),
+                    live,
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     runner(context, spec)
@@ -705,6 +711,22 @@ impl Engine {
                 )
             })
             .count())
+    }
+
+    /// What the running scan of `root` has counted so far, or `None` where no scan runs, its grant
+    /// ended, or it had no copy ready within `wait`. An observation: the finals can differ.
+    pub fn live_totals(&self, root: &RootId, wait: Duration) -> Option<crate::scan::LiveTotals> {
+        let live = {
+            let records = self.jobs.records.lock().unwrap();
+            let scan = records.values().find(|r| {
+                r.job.kind == JobKind::Scan
+                    && r.job.root_id.as_ref() == Some(root)
+                    && r.job.state == JobState::Running
+                    && !r.revoked
+            })?;
+            scan.live.clone()
+        };
+        live.latest(wait)
     }
 
     /// The newest scan job this engine instance submitted for `root`. It is not persisted: after a

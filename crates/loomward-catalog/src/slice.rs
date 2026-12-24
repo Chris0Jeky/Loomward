@@ -6,7 +6,7 @@ use crate::{
 use rusqlite::Connection;
 use std::{
     cmp::Reverse,
-    collections::{hash_map::Entry, BinaryHeap, HashMap},
+    collections::{hash_map::Entry, BinaryHeap, HashMap, HashSet},
 };
 
 struct Node {
@@ -46,8 +46,31 @@ fn virtual_row(key: NodeKey, name: String) -> Raw {
 /// A live count establishes totals for a folder the store has none for yet (#1159).
 fn overlay_totals(row: &mut Raw, live: &Totals) {
     row.totals = live.clone();
-    if row.state == "unknown" && (live.files > 0 || live.complete) {
+    // The sums are the run's own, not the stored ones that wait for its finals.
+    row.valid = true;
+    if matches!(row.state.as_str(), "unknown" | "unscanned") && (live.files > 0 || live.complete) {
         row.state = "partial".into();
+    }
+}
+/// The count of a running scan for this row. In a root's first scan (`first`) the store can already
+/// name a folder the count does not hold yet: it is unknown, never the zero the store starts with.
+/// A run that ended since its count was copied has stored the finals: those stand.
+fn cover(
+    row: &mut Raw,
+    overlay: &HashMap<i64, Totals>,
+    live: &HashMap<i64, bool>,
+    first: &HashSet<i64>,
+) {
+    let NodeKey::Dir(id) = row.key else { return };
+    if live.get(&row.grant) != Some(&true) {
+        return;
+    }
+    if let Some(live) = overlay.get(&id) {
+        overlay_totals(row, live);
+    } else if first.contains(&row.grant) && row.state != "excluded" {
+        row.totals = Totals::default();
+        row.state = "unknown".into();
+        row.empty_established = false;
     }
 }
 fn sum_into(parent: &mut Raw, child: &Raw) -> Result<()> {
@@ -122,7 +145,9 @@ fn slice(
         for (id, volume) in root_ids {
             let mut root = get(conn, NodeKey::Dir(id))?;
             if let Some(t) = overlay.get(&id) {
-                overlay_totals(&mut root, t);
+                if live(conn, root.grant)? {
+                    overlay_totals(&mut root, t);
+                }
             }
             let key = volume.map(NodeKey::Volume).unwrap_or(NodeKey::Atlas);
             virtual_children.entry(key).or_default().push(root.clone());
@@ -158,11 +183,6 @@ fn slice(
             .ok_or(Error::NotFound)?,
         key => get(conn, key)?,
     };
-    if let NodeKey::Dir(id) = anchor.key {
-        if let Some(t) = overlay.get(&id) {
-            overlay_totals(&mut anchor, t);
-        }
-    }
     let root_revs = if anchor.grant != 0 {
         revisions(conn, Some(anchor.grant))?
     } else {
@@ -186,9 +206,33 @@ fn slice(
         live_grants.insert(*g, live(conn, *g)?);
     }
     let any_live = live_grants.values().any(|v| *v);
+    // Roots no run has finished yet, whose running scan was handed in: there is nothing older to
+    // mix its count with.
+    let mut first = HashSet::new();
+    let mut building = HashSet::new();
+    for (g, rev) in &root_revs {
+        if rev.is_none() && live_grants[g] {
+            let root: i64 = conn.query_row(
+                "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",
+                [g],
+                |r| r.get(0),
+            )?;
+            if overlay.contains_key(&root) {
+                first.insert(*g);
+                if conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM bulk_dir WHERE id=?1)",
+                    [root],
+                    |r| r.get(0),
+                )? {
+                    building.insert(*g);
+                }
+            }
+        }
+    }
+    cover(&mut anchor, overlay, &live_grants, &first);
     if any_live {
         for (g, is_live) in &live_grants {
-            if *is_live {
+            if *is_live && !first.contains(g) {
                 let mut stmt = conn.prepare(
                     "SELECT id FROM dir WHERE root_id=?1 AND listing_state!='absent_pending'",
                 )?;
@@ -202,11 +246,7 @@ fn slice(
         }
         for children in virtual_children.values_mut() {
             for child in children {
-                if let NodeKey::Dir(id) = child.key {
-                    if let Some(t) = overlay.get(&id) {
-                        overlay_totals(child, t);
-                    }
-                }
+                cover(child, overlay, &live_grants, &first);
             }
         }
     } else if !anchor.valid || roots.iter().any(|r| !r.valid) {
@@ -246,15 +286,12 @@ fn slice(
                 remaining,
                 req.include_files,
                 parent.live,
+                building.contains(&parent.row.grant),
             )?,
             key => virtual_children.get(&key).cloned().unwrap_or_default(),
         };
         for child in &mut children {
-            if let NodeKey::Dir(id) = child.key {
-                if let Some(t) = overlay.get(&id) {
-                    overlay_totals(child, t);
-                }
-            }
+            cover(child, overlay, &live_grants, &first);
         }
         children.sort_by(|a, b| {
             b.size(req.basis)
