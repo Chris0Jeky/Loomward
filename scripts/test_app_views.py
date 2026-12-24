@@ -214,6 +214,10 @@ class FakeEngine:
             return {'grants': []}
         if cmd == 'jobs.list':
             return {'jobs': self.jobs}
+        if cmd == 'jobs.get':
+            # The app asks for a job it knows when a listing raced its start and left it out.
+            job = next((j for j in self.jobs if j['job_id'] == p.get('job_id')), None)
+            return {'job': job} if job else ('not_found', 'fake engine: no such job')
         if cmd == 'scan.start':
             self.scan_calls.append(p)
             job = json.loads((ROOT / 'contracts/v3/examples/commands/scan.start.result.json').read_text())['job']
