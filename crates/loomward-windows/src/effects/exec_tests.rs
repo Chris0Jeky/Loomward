@@ -1553,7 +1553,11 @@ fn a_cancel_whose_last_removal_cannot_be_saved_is_finished_later() {
         Flow::Continue
     });
     let ran = run(&lab.store, op, &control);
-    assert!(lab.dest_names().is_empty(), "{ran:?} {:?}", lab.dest_names());
+    assert!(
+        lab.dest_names().is_empty(),
+        "{ran:?} {:?}",
+        lab.dest_names()
+    );
     for _ in 0..2 {
         let state = replay(&lab.store, op).unwrap();
         assert_eq!(state.state, OpState::NeedsAttention, "{ran:?}");
