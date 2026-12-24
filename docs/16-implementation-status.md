@@ -944,8 +944,8 @@ Copying personal files stays closed. One door is built and only the owner opens 
 is refused as before (`copy_effect_gated`).
 
 - The power-cut campaign found that "finished" and "cancelled" could be recorded before the folder change was on the
-  disk. Repaired in #1287. G5's floor, both broken builds and G9 then passed in the virtual machine; numbers and limits
-  are in `evidence/v3/copy-power-cut-hyperv.md`.
+  disk. Repaired in #1287. G5's floor of 20 cuts and G9 then passed in the virtual machine; the numbers, the limits
+  and what the deliberately broken builds showed are in `evidence/v3/copy-power-cut-hyperv.md`.
 - A copy is still called `read_back`. `crash_qualified` asks for about 2,000 cuts (docs/51, docs/53).
 - Left before daily use: the owner's own trial copy (G7), the owner's decision, and the rest of docs/45's bar. A
   stopped copy cannot be continued (#526), and small faults of earlier reviews stay open (#636).

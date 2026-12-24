@@ -5,7 +5,7 @@
   "version": "0.3.0-dev",
   "base_commit": "01214fae05e27c53d75f2b3bd241289aaac658d7",
   "branch": "main",
-  "phase": "Owner's trial copy, 2026-12-24: --copy-trial desktop, one Windows question per copy, built and rehearsed on invented files; copy repairs #1287; G5 floor, both broken builds and G9 passed in the Hyper-V lab; Make room first answer #1285; C8 stays closed until G7 and the owner's decision",
+  "phase": "Owner's trial copy, 2026-12-24: --copy-trial desktop, one Windows question per copy, built and rehearsed on invented files; copy repairs #1287; G5 floor (20 cuts) and G9 passed in the Hyper-V lab, broken builds in evidence/v3/copy-power-cut-hyperv.md; Make room first answer #1285; C8 stays closed until G7 and the owner's decision",
   "read_first": [
     "AGENTS.md",
     "docs/16-implementation-status.md (latest dated section only)",
