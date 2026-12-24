@@ -1,5 +1,6 @@
-import type { PlacementPlan } from '../../lib/contracts.gen';
+import type { PlacementPlan, Root, Volume } from '../../lib/contracts.gen';
 import { observationAge } from '../../lib/format/time';
+import { driveName } from '../today/model';
 
 export type Outcome = { plan: PlacementPlan } | { error: string };
 
@@ -45,4 +46,16 @@ export function firstTrusted(outcomes: Record<string, Outcome> | null): Placemen
  */
 export function reliefAgeText(at: string | null, now: number): string | null {
   return at === null ? null : `verified ${observationAge(at, now)} \u00b7 hard links made since then are not reflected`;
+}
+
+/** The engine names a drive after its first granted folder; the page says the drive (#519 figures are the drive's). */
+export function namedDrives<T extends { volume_id: string; display_name: string }>(rows: T[], roots: Root[] | null, volumes: Volume[] | null): T[] {
+  return rows.map((v) => ({ ...v, display_name: driveName(v.display_name, v.volume_id, roots, volumes) }));
+}
+
+/** How much of what was chosen on a drive has never been read. An empty candidate list then says nothing about the drive. */
+export function unreadOn(roots: Root[] | null, volumeId: string): 'all' | 'some' | null {
+  const here = (roots ?? []).filter((r) => r.volume_id === volumeId && r.grant_state === 'active');
+  const unread = here.filter((r) => !r.totals).length;
+  return !unread ? null : unread === here.length ? 'all' : 'some';
 }
