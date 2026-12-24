@@ -126,6 +126,7 @@ class FakeEngine:
         self.found: dict[str, int] | None = None  # set: tree.slice answers these folders and sizes, live while a scan runs
         self.slow: dict[str, float] = {}  # command -> seconds before each answer
         self.held: threading.Event | None = None  # while set, sums of a running reading are answered only once it is
+        self.drives: list[dict[str, Any]] | None = None  # answers volumes.list when set
         self.too_slow: dict[str, int] = {}  # command -> how many of its next answers miss the deadline
 
     @property
@@ -205,6 +206,8 @@ class FakeEngine:
             if isinstance(answer, dict) and answer.get('delay'):
                 time.sleep(answer.pop('delay'))
             return answer
+        if cmd == 'volumes.list' and self.drives is not None:
+            return {'volumes': self.drives}
         if cmd == 'roots.list':
             return {'roots': self.roots}
         if cmd == 'grants.list':
@@ -2528,6 +2531,23 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.held = None
     engine.roots[0] = kept
     engine.found = None
+
+    # the drives were read before the folder's drive was measured: the page reads them again before it shows a list to tick
+    lab = json.loads((ROOT / 'contracts/v3/examples/commands/volumes.list.result.json').read_text(encoding='utf-8'))['volumes'][0]
+    engine.roots[0]['volume_id'], engine.drives, engine.found = lab['volume_id'], [], {'Small': 200000, 'Large': 90000}
+    page.evaluate("location.hash = '#/health'")
+    page.reload()
+    expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
+    page.wait_for_timeout(500)
+    page.evaluate("() => { window.said = []; new MutationObserver(() => { const h = document.querySelector('main h2.say'); if (h) window.said.push(h.textContent); }).observe(document.body, { childList: true, subtree: true, characterData: true }); }")
+    engine.drives = [lab]
+    page.evaluate("location.hash = '#/room'")
+    expect(page.locator('main h2.say')).to_contain_text('% full', timeout=2500)
+    expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    said_so = page.evaluate('window.said')
+    ok(said_so and not any('not known' in s or 'No drive' in s for s in said_so), f'a drive that is measured is never called unknown on the way: {said_so}')
+    engine.drives = engine.found = None
+    engine.roots[0]['volume_id'] = None
 
     # the only folder is no longer the one that was granted: the first screen comes back, and what happened stays said
     engine.roots[0]['grant_state'] = 'identity_changed'
