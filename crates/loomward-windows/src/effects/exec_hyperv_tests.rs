@@ -561,14 +561,14 @@ fn clear_signals(signal: &Path) {
 
 fn recover_step(dir: &Path, signal: &Path, result: &mut Value) {
     let before = read_prepared(signal);
+    // Read the post-boot destination before Lab::at can create or open anything on the lab.
+    result["baseline_attempted"] = json!(true);
+    let baseline = dest_snapshot(&dir.join("dest"));
     // Where the journal really was: the host refuses a cycle that did not use the layout it asked for.
     // Two folders of one volume are not split: a journal flush there also saves the destination.
     let volume = |path: &Path| identity::observe(path).unwrap().object.volume_serial;
     let same = volume(&before.state) == volume(dir);
     result["layout"] = json!(if same { "same" } else { "split" });
-    // Read the post-boot destination before Lab::at can create or open anything on the lab.
-    result["baseline_attempted"] = json!(true);
-    let baseline = dest_snapshot(&dir.join("dest"));
     result["lab_open_attempted"] = json!(true);
     let lab = Lab::at_with_state(dir, &before.state).expect("hyperv: elevated token refused");
     let rows = lab.store.lock().unwrap().rows(before.op).unwrap();

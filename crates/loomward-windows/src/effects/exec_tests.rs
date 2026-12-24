@@ -1504,13 +1504,15 @@ fn a_cancel_whose_removals_cannot_be_saved_is_never_called_cancelled() {
     fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
     let op = lab.start(&["top"]);
     let control = Control::new(true).with_hook(|p, c| {
-        if p == Point::BeforePublish {
+        if matches!(p, Point::Verified(_)) {
             c.cancel();
             SAVE_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
         }
         Flow::Continue
     });
-    let ran = run(&lab.store, op, &control);
+    let ran = run(&lab.store, op, &control).unwrap();
+    assert_eq!(ran.state, OpState::NeedsAttention, "{ran:?}");
+    assert!(!lab.dest().join("top").exists(), "cancelled before publish");
     let after = cancel(&lab.store, op, &lab.plan(op), &Control::new(true));
     SAVE_FAILS.set(None);
     let state = replay(&lab.store, op).unwrap();
@@ -1521,18 +1523,8 @@ fn a_cancel_whose_removals_cannot_be_saved_is_never_called_cancelled() {
     assert!(state.held().next().is_some(), "{after:?}");
     let last = cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
     assert_eq!(last.state, OpState::Cancelled);
-    assert_eq!(staging_folders(&lab), 0);
+    assert!(lab.dest_names().is_empty(), "{:?}", lab.dest_names());
     assert_eq!(fs::read(lab.src().join("top/f.bin")).unwrap(), b"payload");
-}
-
-fn staging_folders(lab: &Lab) -> usize {
-    fs::read_dir(lab.dest())
-        .unwrap()
-        .filter(|e| {
-            let name = e.as_ref().unwrap().file_name();
-            name.to_string_lossy().starts_with("~lw-staging")
-        })
-        .count()
 }
 
 /// The staging folder is gone but that could not be saved: not `cancelled` yet, and a later cancel
@@ -1545,7 +1537,7 @@ fn a_cancel_whose_last_removal_cannot_be_saved_is_finished_later() {
     let op = lab.start(&["top"]);
     let dest = lab.dest();
     let control = Control::new(true).with_hook(move |p, c| {
-        if p == Point::BeforePublish {
+        if matches!(p, Point::Verified(_)) {
             c.cancel();
         }
         if p == Point::CheckedRemoval {
@@ -1561,7 +1553,7 @@ fn a_cancel_whose_last_removal_cannot_be_saved_is_finished_later() {
         Flow::Continue
     });
     let ran = run(&lab.store, op, &control);
-    assert_eq!(staging_folders(&lab), 0, "{ran:?}");
+    assert!(lab.dest_names().is_empty(), "{ran:?} {:?}", lab.dest_names());
     for _ in 0..2 {
         let state = replay(&lab.store, op).unwrap();
         assert_eq!(state.state, OpState::NeedsAttention, "{ran:?}");
