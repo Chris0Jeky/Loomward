@@ -2428,7 +2428,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     early = page.get_by_role('region', name='Found so far, the largest first')
     expect(early).to_contain_text('Still reading: 95 files so far.', timeout=8000)
     expect(page.locator('main p[role=status]', has_text='The largest folders found so far are listed now.')).to_have_count(1)
-    ok([t.split('\n')[0] for t in early.locator('.rows > li').all_inner_texts()] == ['Large', 'Small'], 'the largest folder found so far stands first')
+    expect(early.locator('.rows > li .name')).to_have_text(['Large', 'Small'])  # the largest folder found so far stands first
     engine.found = {'Small': 200000, 'Large': 90000}
     expect(early).to_contain_text('290 files so far', timeout=8000)
     ok(page.locator('main .rows input, main .plan').count() == 0, 'nothing to tick and no plan before everything is read')
