@@ -46,9 +46,12 @@ pub(crate) struct Pending {
 #[cfg(all(test, windows))]
 impl Pending {
     pub(crate) fn expire_approval(&mut self) {
-        let approval =
-            loomward_operations::approve(&self.preview, self.preview.manifest.digest(), 0, 0)
-                .unwrap();
+        self.plant_approval(0);
+    }
+    /// Stores an approval given at `now_ms` past every check of `copy.approve`.
+    pub(crate) fn plant_approval(&mut self, now_ms: i64) {
+        let digest = self.preview.manifest.digest();
+        let approval = loomward_operations::approve(&self.preview, digest, 0, now_ms).unwrap();
         self.expires_ms = approval.expires_at_ms();
         self.approval = Some(approval);
     }
@@ -1532,6 +1535,16 @@ impl Inner {
             let p = pending
                 .get_mut(request.operation_id.as_str())
                 .ok_or_else(unknown)?;
+            // A start already holds the approval: a no could not stop it any more, so nothing is asked.
+            if p.starting {
+                return Err(with_reason(
+                    fail(
+                        ErrorCode::InvalidRequest,
+                        "this copy is already starting; cancel it to stop it",
+                    ),
+                    "copy_already_started",
+                ));
+            }
             p.approval = None;
             p.asked += 1;
             p.asked

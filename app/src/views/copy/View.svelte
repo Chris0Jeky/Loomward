@@ -169,10 +169,10 @@
       {:else if copy.status.state === 'cancelled'}<p>The source was not changed. No space was freed on the source.</p>
       {:else if ['blocked', 'needs_attention'].includes(copy.status.state)}<p>Not completed and verified. Sources stay untouched; staged or published entries may remain. A stopped copy does not continue: abandon it, then build a new preview.</p>{/if}
       {#if copy.status.staging_folder}
-        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />; remove it in Explorer if you no longer need it (Loomward does not delete it until you allow it).</p>
+        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />. Loomward does not delete it. Look inside in Explorer first: another program may have changed it or taken its name. Delete it only if it holds nothing but copies.</p>
       {/if}
       {#if copy.status.leftover_staging_folders?.length}
-        <p class="unknown">Loomward intended to create these staging folders but never recorded them, so they may be empty leftovers. Loomward does not adopt or remove them; look for them in Explorer under the destination parent.</p>
+        <p class="unknown">Loomward intended to create these staging folders but never recorded them, so what has such a name now may be an empty leftover or belong to another program. Loomward does not adopt or remove them. Look inside in Explorer under the destination parent, and delete only what is empty or holds nothing but copies.</p>
         <ul class="folders" aria-label="Leftover staging folder names">{#each (copy.status.leftover_staging_folders ?? []) as name, i (i)}<li><VisibleName name={name} /></li>{/each}</ul>
       {/if}
       <p class="muted">Byte progress and transfer rate: unknown — the status contract reports verified item counts only.</p>

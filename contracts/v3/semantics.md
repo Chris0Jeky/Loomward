@@ -891,7 +891,8 @@ desktop the owner started with `--copy-trial` (docs/47 G7): it serves the copy c
 `features.owner_copy_trial`, and refuses every other caller as before. Its `copy.approve` shows a native question
 built from the stored manifest and answers `permission_denied`, `detail.reason` `copy_not_confirmed`, unless the owner
 accepts, or `copy_answer_too_late` when the yes comes after the request's deadline; a selection the question cannot show in full is refused before it is asked (`copy_question_too_long`). Every `copy.approve` takes back an earlier unused approval of that operation, and only
-the latest request may store one (`copy_asked_again`). `copy.start` never runs once its deadline passed while it was
+the latest request may store one (`copy_asked_again`); while `copy.start` is preparing, nothing is asked
+(`copy_already_started`). `copy.start` never runs once its deadline passed while it was
 queued (`copy_start_too_late`), and it refuses when a selected path or the new folder's path is no longer the one
 previewed (`copy_paths_changed`).
 `capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A

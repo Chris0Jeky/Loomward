@@ -14,7 +14,7 @@ const REASONS: Record<CopyRefusalCode, string> = {
   too_many_streams: 'An item exceeds the limit of 64 named data streams.',
   special_file: 'This item is not an ordinary disk file.',
   source_changed: 'The source changed. Abandon this operation and make a new preview.',
-  staging_name_taken: 'Something Loomward did not create already has the name of the temporary folder. It is not part of this copy and is left untouched: keep it. Abandon this copy and make a new preview, which uses another name.',
+  staging_name_taken: 'Something Loomward did not create already has a name this copy needs, or lies in its temporary folder. It is not part of this copy and is left untouched: keep it. Abandon this copy and make a new preview, which uses a new temporary folder.',
   staging_in_use: 'Another program has a staged file open for writing. Close it, abandon this copy and make a new preview.',
   changed_after_verification: 'The published copy changed after verification. It is kept, but is not verified.',
   source_in_use: 'Another program is writing to the source. Close it, abandon this copy and make a new preview.',

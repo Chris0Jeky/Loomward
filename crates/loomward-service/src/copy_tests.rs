@@ -832,9 +832,18 @@ mod lab_copy {
                     .copy_start(&request("copy.start", consent.clone()), None)
             });
             wait.recv_timeout(Duration::from_secs(60)).unwrap();
-            // The first start consumed its approval but has not registered. A new approval lets
-            // another caller pass the initial lookup and win the mutation lock.
-            ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+            // The first start consumed its approval but has not registered. No second approval is given
+            // meanwhile; one planted here still shows that the check before journaling holds alone.
+            let e = err(call(svc, "copy.approve", consent.clone()));
+            assert_eq!(reason(&e), Some("copy_already_started"), "{e:?}");
+            svc.inner
+                .copies
+                .pending
+                .lock()
+                .unwrap()
+                .get_mut(&op)
+                .unwrap()
+                .plant_approval(crate::now_ns() / 1_000_000);
             svc.inner
                 .copy_start(&request("copy.start", consent.clone()), None)
                 .unwrap();
@@ -2305,6 +2314,42 @@ mod owner_trial {
         let e = err(svc.call(request("copy.start", consent), &yes));
         assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
         assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// A start in progress already holds the yes: a no given then could not stop it, so nothing is asked.
+    #[test]
+    fn no_question_is_asked_while_a_copy_is_starting() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((dialogs, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::thread::sleep(Duration::from_millis(2100));
+        let (reached, wait) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point| {
+            if point == "prepared" {
+                reached.send(()).unwrap();
+                let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+        }));
+        std::thread::scope(|scope| {
+            let starting = scope.spawn(|| svc.call(request("copy.start", consent.clone()), &yes));
+            wait.recv_timeout(Duration::from_secs(60)).unwrap();
+            let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+            assert_eq!(reason(&e), Some("copy_already_started"), "{e:?}");
+            assert!(dialogs.asked.lock().unwrap().is_empty());
+            release.send(()).unwrap();
+            ok("copy.start", starting.join().unwrap());
+        });
     }
 
     /// The caller of a start that is still queued at its deadline hears "outcome unknown" and reads
