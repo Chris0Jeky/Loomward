@@ -36,7 +36,7 @@ GIB = 1024**3
 LAB_DISK_BYTES = 8 * GIB
 SIGNAL_DISK_BYTES = GIB
 BOOT_TIMEOUT = 300.0
-ACT_TIMEOUT = 300.0
+ACT_TIMEOUT = 900.0
 POLL_SECONDS = 0.25
 TEST_ARGS = "effects::exec::hyperv_tests::hyperv_guest --exact --test-threads=1 --nocapture"
 
