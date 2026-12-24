@@ -30,7 +30,7 @@ fn placement_error(e: EngineError) -> ErrorBody {
     let message = body.message.as_str().to_owned();
     if message == "personal_placement_physics_unobserved" {
         body.code = ErrorCode::CapabilityUnavailable;
-        body.message = Text::new("Personal placement needs observed catalogue volume physics; this call does not refresh volume space.").expect("bounded refusal");
+        body.message = Text::new("Personal placement needs the drive's size and free space, and they could not be read now.").expect("bounded refusal");
         return with_reason(body, &message);
     }
     if body.code == ErrorCode::InvalidRequest || message == "overlapping_grant_ancestry_unknown" {
@@ -501,10 +501,10 @@ impl<'a> Input<'a> {
         WindowsStorageQueryProvider.query_within(root, budget).ok()
     }
 
-    /// `observe_personal_grants` is set only by `volumes.list` and the alerts report (#519): a
-    /// personal volume holding an active owner grant gets a read-only space observation through that
-    /// grant's own root. Placement and tier models share live presence but keep catalogue physics,
-    /// so their personal refusal still holds. `with_storage_path` (LW-137) is set only by `volumes.list`,
+    /// `observe_personal_grants` (#519): a personal volume holding an active owner grant gets a
+    /// read-only space observation through that grant's own root. Since 2026-12-24 placement and tier
+    /// models set it too, as `volumes.list` and the alerts report do: the catalogue of a personal
+    /// session holds no figures of its own. Where the read fails, their refusal still holds. `with_storage_path` (LW-137) is set only by `volumes.list`,
     /// the one caller that reports the storage-path query; the others pay nothing for it.
     pub(crate) fn volumes(
         &self,
@@ -733,7 +733,8 @@ struct Dir {
 impl PlacementInput for Input<'_> {
     fn snapshot(&self, source: Option<&VolumeId>, deadline: Instant) -> EngineResult<Snapshot> {
         check(deadline)?;
-        let mut volumes = self.volumes(deadline, false, false)?;
+        let personal = self.inner.dataset == DatasetClass::Personal;
+        let mut volumes = self.volumes(deadline, personal, false)?;
         let Some(source) = source else {
             return Ok(Snapshot {
                 volumes,
@@ -758,7 +759,7 @@ impl PlacementInput for Input<'_> {
                 .iter()
                 .any(|row| v.volume.volume_id.as_str() == format!("vo_{row}"))
         });
-        if self.inner.dataset == DatasetClass::Personal
+        if personal
             && volumes.iter().any(|v| {
                 v.volume.volume_id == *source
                     && (v.volume.capacity_bytes.is_none() || v.volume.free_bytes.is_none())

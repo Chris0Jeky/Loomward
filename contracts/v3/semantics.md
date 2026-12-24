@@ -225,8 +225,9 @@ cluster above the planner's safe integer range) excludes only that volume with `
 Excluded targets do not contribute cluster estimates. Selecting an unusable source refuses with
 `invalid_request`, `detail.reason = "source_physics_unusable"`; healthy sources remain usable.
 
-Personal placement reads catalogue metadata only. When source volume physics are not recorded,
-it refuses with `capability_unavailable`, `detail.reason = "personal_placement_physics_unobserved"`,
+Personal placement and `tiers.model` read the size and free space of a drive as `volumes.list` does: through
+an active owner grant on that drive, bounded, and never for another drive. When the source's could not be read,
+placement refuses with `capability_unavailable`, `detail.reason = "personal_placement_physics_unobserved"`,
 explaining the missing observation. It performs no per-file native opens or content reads. A
 synthetic registered lab root may supply scoped volume-space observations; no other volumes are
 enumerated. Unprovable ancestry across overlapping grants is `partial_coverage` with the named

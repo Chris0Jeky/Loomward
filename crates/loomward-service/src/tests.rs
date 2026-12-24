@@ -1339,6 +1339,26 @@ fn volumes_list_observes_space_for_an_active_personal_grant() {
     let path = tmp.path().to_str().unwrap();
     let drive = path.trim_start_matches(r"\\?\")[..3].to_ascii_uppercase();
     assert_eq!(rows[0]["mount_points"], json!([drive]));
+    // Tiers and placement read the same figures: with a tier, the drive can be a source.
+    let volume = rows[0]["volume_id"].as_str().unwrap();
+    let model = || ok("tiers.model", call(&svc, "tiers.model", json!({}))).0["volumes"][0].clone();
+    let seen = model();
+    assert_eq!(seen["capacity_bytes"], rows[0]["capacity_bytes"]);
+    assert!(seen["free_bytes"].is_string(), "{seen}");
+    assert_eq!(seen["source_eligible"], false, "no tier yet");
+    ok(
+        "volumes.declare_tier",
+        call(
+            &svc,
+            "volumes.declare_tier",
+            json!({"volume_id": volume, "tier": 1}),
+        ),
+    );
+    assert_eq!(model()["source_eligible"], true);
+    ok(
+        "placement.simulate",
+        call(&svc, "placement.simulate", placement_request(volume, false)),
+    );
 }
 
 /// #519: revoking the grant ends the observation; the volume reports unknown, never zero.

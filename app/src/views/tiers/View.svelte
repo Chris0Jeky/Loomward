@@ -432,6 +432,7 @@
           <button class="btn" type="button" aria-pressed={v.volume_id === source} disabled={simulating || !v.source_eligible} onclick={() => choose(v.volume_id)}>
             {v.volume_id === source ? 'Source volume' : 'Use as source'}<span class="sr-only">: {escapedName(v.display_name)}</span>
           </button>
+          {#if !v.source_eligible}<p class="small muted">{!v.online ? 'Not connected now, so nothing can be simulated for it.' : v.capacity_bytes === null || v.free_bytes === null ? 'How full it is, is not known, so nothing can be simulated for it.' : v.tier.tier === null ? 'To use it, give it a tier above. 0 is for the fastest drive.' : 'It cannot be a source now.'}</p>{/if}
         </article>
       {/each}
     </div>
