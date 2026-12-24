@@ -312,7 +312,17 @@ fn sid_text(sid: &[u8]) -> String {
 fn legacy_fixture() -> tempfile::TempDir {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("legacy");
-    let file = security_file(temp.path());
+    legacy_folder(temp.path());
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("file"), b"synthetic").unwrap();
+    std::fs::create_dir(root.join("subdir")).unwrap();
+    std::fs::write(root.join("subdir/inner"), b"synthetic").unwrap();
+    temp
+}
+
+/// Permissions as on many drive roots: passed on, but Windows marks nothing below as inherited.
+pub(crate) fn legacy_folder(path: &Path) {
+    let file = security_file(path);
     let user = sid_text(&security_metadata(&file).unwrap().1);
     set_dacl(
         &file,
@@ -326,11 +336,6 @@ fn legacy_fixture() -> tempfile::TempDir {
             user
         ),
     );
-    std::fs::create_dir(&root).unwrap();
-    std::fs::write(root.join("file"), b"synthetic").unwrap();
-    std::fs::create_dir(root.join("subdir")).unwrap();
-    std::fs::write(root.join("subdir/inner"), b"synthetic").unwrap();
-    temp
 }
 
 fn raw_ace_flags(file: &File) -> Vec<u8> {

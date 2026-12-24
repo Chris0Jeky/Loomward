@@ -61,6 +61,12 @@ impl std::fmt::Display for DestinationAclNotInherited {
 }
 impl std::error::Error for DestinationAclNotInherited {}
 
+#[cfg(test)]
+thread_local! {
+    /// The OS error the next folder flushes on this thread answer with.
+    static SAVE_NAME_FAILS: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 fn supported_attributes(attributes: u32) -> io::Result<()> {
     let attributes = attributes
         & (FILE_ATTRIBUTE_SYSTEM
@@ -78,16 +84,22 @@ fn supported_attributes(attributes: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn inherited_acl(file: &File) -> io::Result<()> {
+/// Only the permissions `parent` passes on: nothing of its own, inheritance not switched off.
+fn inherited_acl(file: &File, parent: &File) -> io::Result<()> {
     let (explicit, _, protected) =
         duplicate_reader::security_metadata(file).map_err(io::Error::other)?;
-    if protected || !explicit.is_empty() {
+    if protected || (!explicit.is_empty() && !own_aces(file, parent)?.is_empty()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             DestinationAclNotInherited,
         ));
     }
     Ok(())
+}
+
+fn own_aces(file: &File, parent: &File) -> io::Result<Vec<u8>> {
+    let directory = identity::from_file(file)?.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
+    duplicate_reader::own_aces(file, parent, directory).map_err(io::Error::other)
 }
 
 fn refused(message: &str) -> io::Error {
@@ -671,6 +683,25 @@ impl Staging<'_> {
         self.name = name;
         Ok(())
     }
+    /// Force the current name to the disk. The rename alone reaches it only when NTFS next writes its
+    /// log, so a power cut could undo a copy the journal, on another volume, already calls committed
+    /// (docs/53). Flushes the folder object; its contents and attributes are not touched.
+    pub fn save_name(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(code) = SAVE_NAME_FAILS.get() {
+            return Err(io::Error::from_raw_os_error(code));
+        }
+        let file = relative(
+            self.destination.parent(),
+            &self.name,
+            FILE_ADD_FILE | FILE_READ_ATTRIBUTES,
+            SHARE,
+            false,
+            0,
+        )?;
+        same(&file, &self.recorded)?;
+        file.sync_all()
+    }
     /// Recovery (#506): attach to a journaled staging folder ONLY by its journaled file ID, accepting
     /// the original or the journaled planned creation time. The journaled token name must still
     /// resolve to that same object; a name alone never attaches anything.
@@ -769,7 +800,7 @@ impl Staging<'_> {
             0,
         )?;
         same(&named, recorded)?;
-        inherited_acl(&named)?;
+        inherited_acl(&named, pins.last().unwrap())?;
         BasicMetadata::read(&named)
     }
     /// The staging (or published) folder's own preserved metadata.
@@ -783,7 +814,7 @@ impl Staging<'_> {
             0,
         )?;
         same(&named, &self.recorded)?;
-        inherited_acl(&named)?;
+        inherited_acl(&named, self.destination.parent())?;
         BasicMetadata::read(&named)
     }
     /// A staged or published folder carries no named stream and no extended attributes. Section 6
@@ -1371,10 +1402,15 @@ pub fn probe(path: &Path) -> io::Result<Probe> {
         )
     })
     .collect();
-    let explicit_aces = !duplicate_reader::security_metadata(&file)
+    let mut explicit_aces = !duplicate_reader::security_metadata(&file)
         .map_err(|e| io::Error::other(e.to_string()))?
         .0
         .is_empty();
+    if let (true, Some(parent)) = (explicit_aces, path.parent()) {
+        let parent = win::open(parent, FILE_READ_ATTRIBUTES, SHARE)?;
+        let parent = ManuallyDrop::new(unsafe { File::from_raw_handle(parent.0) });
+        explicit_aces = !own_aces(&file, &parent)?.is_empty();
+    }
     drop(handle);
     Ok(Probe {
         object,

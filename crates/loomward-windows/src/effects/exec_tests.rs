@@ -1458,6 +1458,81 @@ fn a_cancel_after_the_rename_commits_and_never_removes_the_copy() {
     }
 }
 
+/// docs/53: `committed` waits until the final name is forced to the disk. A power cut 4 ms after an
+/// unforced rename left the journal, on another volume, claiming a copy that was not there.
+#[test]
+fn a_copy_whose_final_name_cannot_be_saved_is_never_called_committed() {
+    // The copy itself, and the confirmation after a crash between the rename and `committed`.
+    for crash in [false, true] {
+        let Some(mut lab) = Lab::new() else { return };
+        fs::create_dir(lab.src().join("top")).unwrap();
+        fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+        let op = lab.start(&["top"]);
+        let control = Control::new(false).with_hook(move |p, _| {
+            if crash && p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        });
+        SAVE_NAME_FAILS.set(Some(1117)); // ERROR_IO_DEVICE
+        let ran = run(&lab.store, op, &control);
+        if crash {
+            assert!(matches!(ran, Err(Fault::Crashed)));
+            lab.reopen();
+        } else {
+            assert_eq!(ran.unwrap().state, OpState::Publishing);
+        }
+        let confirm_now = |lab: &Lab| {
+            let r = replay(&lab.store, op).unwrap();
+            let plan = lab.plan(op);
+            let name = &plan.manifest.destination.folder_name;
+            confirm(&lab.store, op, &plan, &r, r.staging.unwrap(), name, false).unwrap()
+        };
+        assert_eq!(confirm_now(&lab).state, OpState::Publishing);
+        SAVE_NAME_FAILS.set(None);
+        assert_eq!(confirm_now(&lab).state, OpState::Committed);
+        assert_eq!(fs::read(lab.dest().join("top/f.bin")).unwrap(), b"payload");
+    }
+}
+
+/// #920: a destination whose permissions Windows passes on unmarked (most drive roots) takes a copy;
+/// a permission added to one copied file is still refused before the final name appears.
+#[test]
+fn unmarked_inherited_permissions_are_accepted_and_an_added_one_is_refused() {
+    for added in [false, true] {
+        let Some(lab) = Lab::new() else { return };
+        duplicate_reader::legacy_folder(&lab.dest());
+        fs::create_dir_all(lab.src().join("top/sub/empty")).unwrap();
+        fs::write(lab.src().join("top/f.bin"), b"payload").unwrap();
+        fs::write(lab.src().join("top/sub/g.bin"), b"more").unwrap();
+        let op = lab.start(&["top"]);
+        let dest = lab.dest();
+        let control = Control::new(false).with_hook(move |p, _| {
+            if added && matches!(p, Point::Verified(_)) {
+                let staging = fs::read_dir(&dest).unwrap().next().unwrap().unwrap().path();
+                let out = std::process::Command::new("icacls")
+                    .arg(staging.join("sub").join("g.bin"))
+                    .args(["/grant", "*S-1-1-0:(R)"])
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{out:?}");
+            }
+            Flow::Continue
+        });
+        let outcome = run(&lab.store, op, &control).unwrap();
+        if added {
+            let want = Some((Refusal::DestinationAclNotInherited, None));
+            assert_eq!(outcome.refusal, want, "{outcome:?}");
+            assert_eq!(lab.dest_names(), staging_dirs(&lab));
+        } else {
+            assert_eq!(outcome.state, OpState::Committed, "{outcome:?}");
+            assert!(!probe(&lab.dest().join("top/f.bin")).unwrap().explicit_aces);
+            assert!(!probe(&lab.dest().join("top/sub")).unwrap().explicit_aces);
+        }
+    }
+}
+
 /// (2) A named stream added to a staged file after verification (stream holds are released for the
 /// rename) is caught before `committed`.
 #[test]

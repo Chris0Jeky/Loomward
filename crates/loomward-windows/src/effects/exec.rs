@@ -1717,9 +1717,15 @@ impl Runner<'_, '_> {
     }
 
     fn tree_matches(&mut self, renamed: bool) -> io::Result<bool> {
-        Ok(self.shape_matches()?
+        let matches = self.shape_matches()?
             && self.metadata_matches()?
-            && (!renamed || self.streams_match()?))
+            && (!renamed || self.streams_match()?);
+        if matches && renamed {
+            // The final name is on the disk before the journal says so.
+            self.staging.save_name()?;
+            hit("name saved");
+        }
+        Ok(matches)
     }
 
     /// The final tree check before (`renamed` false) or after the rename. `changed_after_verification`
@@ -2623,6 +2629,7 @@ fn confirm(
                 .is_none_or(|root| root_metadata == preserved(root)),
         )?;
         check(published.own_plain().map_err(|e| unverifiable(&e))?)?;
+        published.save_name().map_err(|e| unverifiable(&e))?;
         Ok(holds)
     })();
     let attention = |code| {

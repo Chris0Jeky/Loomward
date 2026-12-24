@@ -862,6 +862,21 @@ pub(crate) fn security_metadata(file: &File) -> Observation<(Vec<u8>, Vec<u8>, b
     ))
 }
 
+/// The object's own access entries beside those `parent` passes on, with the same rule as `read_tree`:
+/// Windows leaves inherited entries unmarked below a folder without the auto-inherited flag (#920).
+/// An unreadable parent keeps the closed answer.
+#[cfg(any(test, feature = "copy-primitives"))]
+pub(crate) fn own_aces(file: &File, parent: &File, directory: bool) -> Observation<Vec<u8>> {
+    let kind = if directory {
+        Kind::Directory
+    } else {
+        Kind::File
+    };
+    let parent = Some(parent_security(parent).or(Err("parent_not_supplied")));
+    let security = read_security_for_parent(file, kind, parent.as_ref())?;
+    explicit_aces(&security, kind, parent.as_ref())
+}
+
 fn read_security(file: &File) -> Observation<SecurityDescriptor> {
     read_security_for_parent(file, Kind::File, None)
 }
@@ -1224,7 +1239,7 @@ fn stream_hashes(
 
 #[cfg(test)]
 #[path = "tree_acl_tests.rs"]
-mod acl_tests;
+pub(crate) mod acl_tests;
 
 #[cfg(test)]
 mod tests {

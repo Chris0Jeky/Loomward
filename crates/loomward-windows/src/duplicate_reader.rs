@@ -4,8 +4,13 @@
 pub mod directory_recheck_fixture;
 
 use crate::{enumerate::OpenedIdentity, identity::ObservedIdentity};
+#[cfg(all(windows, test, feature = "copy-primitives"))]
+pub(crate) use native::tree::acl_tests::legacy_folder;
 #[cfg(all(windows, feature = "copy-primitives"))]
-pub(crate) use native::{tree::security_metadata, CopySource};
+pub(crate) use native::{
+    tree::{own_aces, security_metadata},
+    CopySource,
+};
 #[cfg(any(windows, test))]
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
