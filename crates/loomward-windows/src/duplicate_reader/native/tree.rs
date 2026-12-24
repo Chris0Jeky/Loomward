@@ -862,6 +862,28 @@ pub(crate) fn security_metadata(file: &File) -> Observation<(Vec<u8>, Vec<u8>, b
     ))
 }
 
+/// Whether the object holds exactly the entries `parent` passes on, in order: none added, changed or
+/// missing. Windows leaves inherited entries unmarked below a folder without the auto-inherited flag
+/// (#920), so the marks cannot answer this there. An unreadable parent answers no.
+#[cfg(any(test, feature = "copy-primitives"))]
+pub(crate) fn passed_on_exactly(file: &File, parent: &File, directory: bool) -> Observation<bool> {
+    let kind = if directory {
+        Kind::Directory
+    } else {
+        Kind::File
+    };
+    let parent = parent_security(parent);
+    let security = read_security_for_parent(file, kind, Some(&parent))?;
+    let (Some(held), Some(passed)) = (
+        &security.dacl,
+        parent.as_ref().ok().and_then(|p| p.dacl.as_ref()),
+    ) else {
+        return Ok(false);
+    };
+    let passed = propagated_aces(passed, kind, &security.owner, &security.group);
+    Ok(held.len() == passed.len() && held.iter().zip(&passed).all(|(a, b)| same_ace(a, b)))
+}
+
 fn read_security(file: &File) -> Observation<SecurityDescriptor> {
     read_security_for_parent(file, Kind::File, None)
 }
@@ -1224,7 +1246,7 @@ fn stream_hashes(
 
 #[cfg(test)]
 #[path = "tree_acl_tests.rs"]
-mod acl_tests;
+pub(crate) mod acl_tests;
 
 #[cfg(test)]
 mod tests {

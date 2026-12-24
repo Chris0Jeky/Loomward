@@ -659,7 +659,7 @@ fn class(label: &str) -> &'static str {
         | "after transition:staged"
         | "before publish_intent" => "CP-11",
         "after publish_intent" => "CP-12",
-        "renamed" | "before committed" => "CP-13",
+        "renamed" | "name saved" | "before committed" => "CP-13",
         "after committed" => "CP-14",
         "before fenced" | "after fenced" => "CP-Fence",
         "before transition:cancelling"
