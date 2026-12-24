@@ -79,6 +79,11 @@
     try {
       const list = (await c.call('roots.list', {})).result.roots;
       if (mine !== ticket) return;
+      // A folder chosen a moment ago can lie on a drive that was not measured when the drives were last read.
+      if (volumes.items && list.some((r) => r.grant_state === 'active' && r.volume_id && !volumes.items!.some((v) => v.volume_id === r.volume_id && (v.capacity_bytes !== null || !v.online)))) {
+        await volumes.poll(true);
+        if (mine !== ticket) return;
+      }
       roots = list;
       await tick();
       if (!disks.some((d) => d.id === scope)) {
@@ -204,7 +209,7 @@
 {:else}
   <h2 class="say">
     {#if reading}Reading your folder.
-    {:else if !disk}{volumes.items || problem || volumes.error ? 'No drive can be shown.' : 'Looking at your drives.'}
+    {:else if !disk}{(roots && volumes.items && !disks.length) || problem || volumes.error ? 'No drive can be shown.' : 'Looking at your drives.'}
     {:else if now === null}{#if list.length}These folders would free {formatBytes(moved.toString())}.{:else}How full {@render drive()} is, is not known.{/if}
     {:else}<VisibleName name={start(name)} /> is {percentFull(now)} full.{#if list.length && then !== null}{' '}<em>Move {formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'} and it is {percentFull(then)}.</em>{/if}{/if}
   </h2>
