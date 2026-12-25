@@ -1,6 +1,6 @@
 //! `covers A B` (#1011): is every file of A present somewhere in B by content, whatever the paths?
 //! Same grants, admission and budgets as `verify-tree`; read-only on both roots.
-use super::verify_tree::{admit, root_identity, Args};
+use super::verify_tree::{admit, limits_reached, root_identity, Args};
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_operations::containment::{containment, Coverage, Item, Report};
 use std::time::Duration;
@@ -82,8 +82,17 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     json["roots"] = serde_json::json!({"a": root_identity(&a)?, "b": root_identity(&b)?});
     let totals = report.totals();
     eprintln!(
-        "loomward-native covers: {} covered, {} not covered, {} unknown",
-        totals.covered.files, totals.not_covered.files, totals.unknown.files
+        "loomward-native covers: {} covered, {} not covered, {} unknown{}",
+        totals.covered.files,
+        totals.not_covered.files,
+        totals.unknown.files,
+        limits_reached(
+            &args,
+            report.items.iter().filter_map(|i| match i.coverage {
+                Coverage::Unknown { reason, .. } => Some(reason),
+                _ => None,
+            })
+        )
     );
     Ok((json, status))
 }

@@ -208,6 +208,33 @@ pub(super) fn admit(
     Ok((engine, source, destination))
 }
 
+/// The most entries the verifier lists on one side; a larger `--max-entries` reads nothing.
+const MAX_ENTRIES: usize = 200_000;
+
+/// One line for each limit that cut a run short (LW-163): its option, its value and the way past it.
+pub(super) fn limits_reached<'a>(args: &Args, reasons: impl Iterator<Item = &'a str>) -> String {
+    let reached: BTreeSet<_> = reasons.collect();
+    let parts = format!("{MAX_ENTRIES} is the most, so check a larger folder in parts");
+    [
+        (
+            "entry_budget",
+            format!("--max-entries {}: {parts}", args.max_entries),
+        ),
+        (
+            "byte_budget",
+            format!("--budget-bytes {}: pass more", args.budget_bytes),
+        ),
+        (
+            "time_budget",
+            format!("--budget-secs {}: pass more", args.budget_secs),
+        ),
+    ]
+    .iter()
+    .filter(|(reason, _)| reached.contains(reason))
+    .map(|(_, limit)| format!("\n  cut short by {limit}"))
+    .collect()
+}
+
 /// Custody evidence (#875, docs/48 section 4.5): the destination's per-directory manifest roots over
 /// the entries this run read and hashed. A directory without a complete, equal listing reports `null`
 /// and a reason; a selected set (`--only`) is not a whole directory, so it reports no directories.
@@ -286,9 +313,10 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
         format!(" over {} selected path(s)", paths.len())
     });
     eprintln!(
-        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s)",
+        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}",
         report.differences.len(),
-        report.unknowns.len()
+        report.unknowns.len(),
+        limits_reached(&args, report.unknowns.iter().map(|u| u.reason))
     );
     Ok((json, status))
 }
@@ -296,6 +324,21 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reached_limit_names_its_option_its_value_and_its_maximum() {
+        let hint = |options: &[&str], reasons: &[&str]| {
+            let words = [&["a", "b", "--state-dir", "s"], options].concat();
+            limits_reached(&parse(&args(&words)).unwrap(), reasons.iter().copied())
+        };
+        assert_eq!(hint(&[], &["reparse_point"]), "");
+        assert_eq!(
+            hint(&[], &["entry_budget", "entry_budget", "time_budget"]),
+            "\n  cut short by --max-entries 50000: 200000 is the most, so check a larger folder in parts\
+             \n  cut short by --budget-secs 60: pass more"
+        );
+        assert!(hint(&["--budget-bytes", "7"], &["byte_budget"]).contains("--budget-bytes 7: pass"));
+    }
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).into()).collect()
