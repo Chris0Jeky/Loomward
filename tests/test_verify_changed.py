@@ -3,10 +3,15 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import random
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("verify", ROOT / "scripts" / "verify.py")
@@ -154,6 +159,30 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(scope.crates, ("engine",))
         self.assertTrue(scope.python)
 
+    def test_reader_index_agrees_with_literal_matcher_at_component_boundaries(self):
+        rng=random.Random(3)
+        parts=['docs','doc', 'a', 'ab', 'src', 'old.rs', 'b.md','charts','']
+        def fragment():return '/'.join(rng.choices(parts,k=rng.randint(1,5)))
+        reads={f'crate-{i}':({fragment() for _ in range(100)},False,False) for i in range(9)}
+        reads['explicit']=({'docs/a.md','src/setup.rs','docs/','docs////','lib.rs','foo/bar'},False,False)
+        index=verify.reader_index(reads)
+        paths=['docs/a.md','workspace/src/setup.rs','docs/inside/nested','notdocs/a.md','other/lib.rs','lib.rs','foos/bar','foo/bar/sub','/docs//a.md','docs','']
+        paths.extend(fragment() for _ in range(1000))
+        for path in paths:
+            expected={name for name,data in reads.items() if verify.names(data[0],path)}
+            self.assertEqual(verify.indexed_readers(index,path),expected,path)
+
+    def test_large_diff_uses_index_without_losing_readers_or_owner_rules(self):
+        reads={"learn":({"docs/examples/"},False,False),"engine":({"src/old.rs"},False,False)}
+        paths=("docs/examples/a.md","docs/examples/b.md","crates/windows/src/old.rs","crates/learn/src/lib.rs")
+        with mock.patch.object(verify,"reader_index",wraps=verify.reader_index) as build:
+            plan=select(paths,reads)
+        build.assert_called_once()
+        self.assertFalse(plan.full)
+        self.assertEqual(plan.crates,("engine","learn","windows"))
+        self.assertIn("also read by crate engine"," ".join(plan.reasons))
+        self.assertEqual(plan.owners,("learn","windows"))
+
     def test_tree_scanning_crate_joins_any_rust_change_but_not_a_docs_change(self):
         reads = {"windows": (set(), True, False)}
         self.assertEqual(select(["crates/learn/src/a.rs"], reads).crates, ("learn", "windows"))
@@ -267,17 +296,19 @@ class GatherScopeTests(unittest.TestCase):
         def run(cmd, **kwargs):
             calls.append(list(cmd))
             if fail and cmd[0] == fail:
-                return CompletedProcess(cmd, 1, stdout="", stderr="boom")
+                return CompletedProcess(cmd, 1, stdout=b"", stderr=b"boom")
             for key, text in outputs.items():
                 if key in " ".join(cmd):
-                    return CompletedProcess(cmd, 0, stdout=text, stderr="")
+                    return CompletedProcess(cmd, 0, stdout=text, stderr=b"")
             raise AssertionError(cmd)
         run.calls = calls
         return run
 
     def outputs(self, committed="", dirty="", untracked=""):
-        return {"...HEAD": committed, "diff --no-renames --name-only HEAD": dirty, "ls-files": untracked,
-                "cargo metadata": json.dumps(self.meta)}
+        def listing(value):
+            return value.replace("\n","\0").encode()
+        return {"...HEAD": listing(committed), "diff --no-renames --name-only -z HEAD": listing(dirty), "ls-files": listing(untracked),
+                "cargo metadata": json.dumps(self.meta).encode()}
 
     def test_union_of_committed_uncommitted_and_untracked_files(self):
         run = self.runner(self.outputs("crates/b/src/lib.rs\n", "docs/x.md\n", "tests/test_new.py\n"))
@@ -292,13 +323,37 @@ class GatherScopeTests(unittest.TestCase):
         verify.gather_scope("origin/main", run=run, root=self.root)
         diffs = [c for c in run.calls if c[:2] == ["git", "diff"]]
         self.assertEqual(len(diffs), 2)
-        self.assertTrue(all("--no-renames" in c for c in diffs))
+        self.assertTrue(all("--no-renames" in c and "-z" in c for c in diffs))
 
     def test_an_old_path_reader_is_selected_when_the_old_path_is_listed(self):
         # crate a names b's old.rs by include_str!; a rename lists old.rs, so a is selected as reader and dependent
         run = self.runner(self.outputs("crates/b/src/old.rs\n"))
         scope, _ = verify.gather_scope("HEAD~1", run=run, root=self.root)
         self.assertIn("also read by crate a", " ".join(scope.reasons))
+
+    def test_malformed_or_undecodable_git_inventory_fails_closed(self):
+        for malformed in [b"docs/no-final-null.md", b"docs/invalid-\xff.md\0", b"docs/embedded\nnewline.md\0", b"docs/ok.md\0\0"]:
+            with self.subTest(path=malformed):
+                outputs=self.outputs()
+                outputs["...HEAD"]=malformed
+                scope,why=verify.gather_scope("HEAD",run=self.runner(outputs),root=self.root)
+                self.assertIsNone(scope)
+                self.assertTrue(why)
+
+    def test_unreadable_source_subtree_and_external_metadata_fail_closed(self):
+        blocked=self.root/"crates"/"a"/"src"
+        real=os.scandir
+        def scandir(path):
+            if Path(path)==blocked:raise PermissionError("synthetic inaccessible source")
+            return real(path)
+        with mock.patch("os.scandir",side_effect=scandir):
+            scope,why=verify.gather_scope("HEAD",run=self.runner(self.outputs("docs/a.md\n")),root=self.root)
+        self.assertIsNone(scope)
+        self.assertIn("synthetic inaccessible source",why)
+        self.meta["packages"][0]["manifest_path"]=str(self.root.parent/"outside"/"Cargo.toml")
+        scope,why=verify.gather_scope("HEAD",run=self.runner(self.outputs("docs/a.md\n")),root=self.root)
+        self.assertIsNone(scope)
+        self.assertTrue(why)
 
     def test_git_failure_returns_no_scope_and_the_reason(self):
         scope, why = verify.gather_scope("nope", run=self.runner(self.outputs(), fail="git"), root=self.root)
@@ -312,10 +367,70 @@ class GatherScopeTests(unittest.TestCase):
 
     def test_unparseable_metadata_returns_no_scope(self):
         outputs = self.outputs()
-        outputs["cargo metadata"] = "not json"
+        outputs["cargo metadata"] = b"not json"
         scope, why = verify.gather_scope("origin/main", run=self.runner(outputs), root=self.root)
         self.assertIsNone(scope)
         self.assertTrue(why)
+
+    @unittest.skipUnless(shutil.which("git"), 'real Git path inventory')
+    def test_known_unicode_paths_do_not_escalate_ordinary_docs_to_every_job(self):
+        def git(*args):
+            subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True)
+        git("init", "-q")
+        git("config", "core.quotePath", "true")
+        git("add", ".")
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "base")
+        paths = ("docs/café guide.md", "docs/修正.md", "docs/über notes.md")
+        for path in paths:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("fixture", encoding="utf-8")
+        git("add", paths[0])
+        git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "committed")
+        git("add", paths[1])
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "git":
+                return subprocess.run(cmd, **kwargs)
+            self.assertEqual(cmd[0], "cargo")
+            payload = json.dumps(self.meta)
+            return CompletedProcess(cmd, 0, stdout=payload if kwargs.get("text") else payload.encode(), stderr="" if kwargs.get("text") else b"")
+
+        scope, why = verify.gather_scope("HEAD~1", run=run, root=self.root)
+        self.assertIsNone(why)
+        self.assertFalse(scope.full, scope.reasons)
+        self.assertEqual(set(scope.changed), set(paths))
+        self.assertEqual(set(scope.python), set(paths))
+        self.assertEqual(scope.crates, ())
+
+    @unittest.skipIf(os.name == "nt", "literal backslash is a POSIX name")
+    @unittest.skipUnless(shutil.which("git"), 'real Git path inventory')
+    def test_literal_backslash_cannot_masquerade_as_a_known_directory(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-qm", "base"], cwd=self.root, check=True, capture_output=True)
+        (self.root / "app\\odd.ts").write_text("fixture", encoding="utf-8")
+
+        def run(cmd, **kwargs):
+            if cmd[0] == "git":
+                return subprocess.run(cmd, **kwargs)
+            payload = json.dumps(self.meta)
+            return CompletedProcess(cmd, 0, stdout=payload if kwargs.get("text") else payload.encode(), stderr="" if kwargs.get("text") else b"")
+
+        scope, _ = verify.gather_scope("HEAD", run=run, root=self.root)
+        self.assertTrue(scope is None or scope.full, "an actual backslash in a Git name is not a Windows path separator")
+
+    def test_excluded_build_trees_are_not_even_visited(self):
+        target = self.root / "crates" / "a" / "target"
+        (target / "debug" / "build").mkdir(parents=True)
+        (target / "debug" / "build" / "generated.rs").write_text('include_str!("../../docs/generated.md");', encoding="utf-8")
+        run = self.runner(self.outputs("docs/generated.md\n"))
+        with mock.patch("os.scandir", wraps=os.scandir) as observed:
+            scope, why = verify.gather_scope("HEAD", run=run, root=self.root)
+        self.assertIsNone(why)
+        self.assertFalse(scope.full)
+        self.assertEqual(scope.crates, (), "generated sources never add readers")
+        visited = [Path(call.args[0]) for call in observed.call_args_list]
+        self.assertFalse(any(target == path or target in path.parents for path in visited), visited)
 
 
 class MainWiringTests(unittest.TestCase):
