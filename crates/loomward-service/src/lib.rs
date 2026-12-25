@@ -444,7 +444,11 @@ impl Service {
 pub(crate) fn grant_refusal(number: usize, refused: &Refused, flag_offered: bool) -> String {
     let rule = match refused {
         Refused::Rule(r) => refusal_name(*r),
-        Refused::RootLimit => "root_limit_reached".into(),
+        Refused::RootLimit => format!(
+            "root_limit_reached ({} folders are granted already, the most there can be; {})",
+            db::MAX_ACTIVE_ROOTS,
+            if flag_offered { "revoke one first" } else { "use a fresh --state-dir" }
+        ),
         Refused::IdentityUnverified if flag_offered => {
             "identity_unverified (pass --allow-identity-unverified to list it read-only)".into()
         }
