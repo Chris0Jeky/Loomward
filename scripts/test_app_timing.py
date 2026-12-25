@@ -31,6 +31,15 @@ class AppE2ETimingTests(unittest.TestCase):
                     connection = socket.create_connection(server.server_address, timeout=0.5)
                     cleanup.callback(connection.close)
 
+    def test_fake_engine_stop_releases_listener_while_fixture_is_retained(self):
+        engine = test_app_views.FakeEngine()
+        engine.start()
+        self.addCleanup(engine.server.server_close)
+        self.addCleanup(engine.stop)
+        self.assertNotEqual(engine.server.socket.fileno(), -1)
+        engine.stop()
+        self.assertEqual(engine.server.socket.fileno(), -1)
+
     def test_fake_engine_broadcasts_changes_to_each_event_stream(self):
         engine = test_app_views.FakeEngine()
         engine.start()
@@ -66,6 +75,16 @@ class AppE2ETimingTests(unittest.TestCase):
         engine.invalidate()
         for response in streams:
             self.assertEqual(frame(response)['event'], 'tree.invalidated')
+
+        # A page can still be connected when its scenario ends. Both streams must reach EOF
+        # without requiring the page to disconnect; discard an already-buffered heartbeat.
+        engine.stop()
+        for response in streams:
+            deadline = time.monotonic() + 2
+            while response.readline():
+                self.assertLess(time.monotonic(), deadline, 'stopped fixture still emits events')
+        with engine.events_lock:
+            self.assertFalse(engine.subscribers)
 
     def test_resume_waits_for_expected_id_and_rejects_bare_ids(self):
         page = Mock()
