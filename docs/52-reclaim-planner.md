@@ -154,6 +154,12 @@ A volume-root grant reports the Recycle Bin and system-managed space first and s
 A walk that is cut, by its work budget or by the read's deadline, keeps what it had found (LW-155). It opens the folder with
 the most recorded bytes first, so a cut plan is more likely to miss small stores than large ones.
 
+A cut plan also starts one walk of that root in the background, on a single thread and with a minute for each search
+in place of the read's deadline. Its rows stay in memory, and the next plan uses them in place of its own walk while nothing below the root has changed.
+After a change the plan walks again; the rows it does not reach before it is cut are listed from the last background
+walk if their folder is still there, marked `stale` and with unknown sizes. A finished scan of such a root starts a new
+walk. Nothing is written: a restart, or revoking, forgetting or losing any grant, drops the rows.
+
 The planner reads the catalogue, so it sees only owner-granted, scanned roots (invariant 2). Two reads touch the live
 volume, both metadata only and both limited to granted roots: placement's link-count pass, and the Recycle Bin size,
 which is read only when the granted root is the volume root (the bin is per volume; otherwise its size is unknown).

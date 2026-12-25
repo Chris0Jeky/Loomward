@@ -15,6 +15,7 @@
 //! No command has an effect on user files or processes (invariant 1), and no command accepts a path.
 #![forbid(unsafe_code)]
 
+mod advice;
 mod alerts;
 mod apps;
 mod ask;
@@ -165,6 +166,8 @@ pub(crate) struct Inner {
     pub(crate) ask: ask::Asks,
     /// #1106: the newest finished `coverage.result` reports (covers.rs).
     covers: covers::Results,
+    /// LW-155: space advice worked out in the background for roots too large for one read (advice.rs).
+    advice: advice::Advice,
     /// LW-160: one `worktrees.report` reads at a time (worktrees.rs).
     worktrees_busy: std::sync::atomic::AtomicBool,
     /// Three-second display hints only; native admission never trusts this cache.
@@ -188,6 +191,8 @@ impl Drop for Service {
         #[cfg(test)]
         inner.hooks.gate(Command::TelemetrySubscribe, "drop_ready");
         loop {
+            // Inside the loop: an interrupt between two statements stops neither.
+            inner.advice.stop();
             match Arc::try_unwrap(inner) {
                 Ok(inner) => {
                     #[cfg(test)]
@@ -402,6 +407,7 @@ impl Service {
             metadata_cursors: cursors::Cursors::new(16),
             ask: Default::default(),
             covers: Default::default(),
+            advice: Default::default(),
             worktrees_busy: Default::default(),
             root_presence_cache: Default::default(),
             #[cfg(test)]

@@ -30,7 +30,7 @@ mod selection;
 
 /// Detectors cap all classes together, so they read their maximum; the planner applies the
 /// request's limit per group after grouping (Codex on #959).
-const DETECTOR_CAP: usize = 200;
+pub(crate) const DETECTOR_CAP: usize = 200;
 /// docs/52 section 6.1: the observation's default wall-clock budget.
 const OBSERVE_BUDGET: Duration = Duration::from_secs(600);
 /// Names opened between cancellation and grant checks.
@@ -267,6 +267,25 @@ impl Inner {
                 coverage = "stale".into();
                 allocated = None;
             }
+            // LW-155: a walk finished in the background answers for the root until anything below it changes.
+            let kept = self.advice.kept(root.root);
+            if let Some(kept) = kept
+                .as_ref()
+                .filter(|k| !stale && k.current(&reader, root.root))
+            {
+                let (mut developer, mut machine) = (kept.developer.clone(), kept.machine.clone());
+                budget_hit |= developer.budget_hit;
+                developer.partial |= coverage != "complete";
+                machine.partial |= coverage != "complete";
+                planner.covered_roots.push(reclaim::CoveredRoot {
+                    root_id: root.root,
+                    coverage,
+                    allocated_bytes: allocated,
+                });
+                planner.developer.push(developer);
+                planner.machine.push(machine);
+                continue;
+            }
             let developer_cut = root_cut.map(|end| {
                 let now = Instant::now();
                 now + end.saturating_duration_since(now) / 2
@@ -284,6 +303,7 @@ impl Inner {
                     DeveloperClutter {
                         rules_version: 1,
                         partial: true,
+                        budget_hit: true,
                         ..Default::default()
                     }
                 }
@@ -311,6 +331,15 @@ impl Inner {
                 };
             developer.partial |= coverage != "complete";
             machine.partial |= coverage != "complete";
+            if budgeted && (developer.budget_hit || machine.budget_hit) {
+                if let Some(kept) = &kept {
+                    // The walk used up this root's share: a slice of what is left for the whole reply.
+                    let now = Instant::now();
+                    reader.set_deadline(now + deadline.saturating_duration_since(now) / 8);
+                    kept.add_older(&mut reader, &mut developer, &mut machine);
+                }
+                self.advice_want(root.root);
+            }
             if stale {
                 for c in &mut developer.candidates {
                     c.logical_bytes = None;
@@ -692,6 +721,7 @@ impl Inner {
         // A coverage report names the files of both its folders, so it ends with either grant (#1106).
         // Before the state lock: `store_coverage` takes the reports lock, then the state lock.
         self.covers.forget_grant(grant);
+        self.advice.forget();
         let conn = self.db();
         conn.execute("DELETE FROM st.reclaim_selection WHERE EXISTS(SELECT 1 FROM json_each(members) WHERE json_extract(value,'$.grant')=?1)", [grant]).map_err(sql_error)?;
         conn.execute("DELETE FROM st.reclaim_relief WHERE grant_id=?1", [grant])
