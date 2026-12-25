@@ -137,9 +137,13 @@ pub(crate) mod linux {
         let tid = receive.recv_timeout(Duration::from_secs(30)).unwrap();
         // The send returns before the thread blocks: wait until the kernel has it asleep.
         let give_up = Instant::now() + Duration::from_secs(30);
-        while state(&tid.to_string()) != "S"
-            || !read(&tid.to_string(), "wchan").starts_with("futex")
-        {
+        // Some kernels, cloud machines' among them, name no wait channel; the system call says the same there.
+        let on_a_futex = |tid: &str| {
+            let call = read(tid, "syscall");
+            read(tid, "wchan").starts_with("futex")
+                || call.split(' ').next() == Some(&libc::SYS_futex.to_string())
+        };
+        while state(&tid.to_string()) != "S" || !on_a_futex(&tid.to_string()) {
             assert!(Instant::now() < give_up, "the parked thread never blocked");
             std::thread::sleep(Duration::from_millis(10));
         }

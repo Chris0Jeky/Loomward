@@ -91,6 +91,8 @@
       }
       roots = list;
       await tick();
+      // The drives are being asked for now, so none is listed. That says nothing about this one: their answer starts this over.
+      if (!volumes.items && !volumes.error) return;
       if (!disks.some((d) => d.id === scope)) {
         const asked = new URLSearchParams(route.search).get('volume');
         what = null; // before the name changes: no plan of one drive under the name of another
