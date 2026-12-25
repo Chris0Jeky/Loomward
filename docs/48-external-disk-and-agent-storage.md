@@ -177,7 +177,7 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   (`FILE_FLAG_NO_BUFFERING`, sector-aligned, as docs/47's read-back), so a destination's bytes are read from the
   device, not from pages still in the system cache. The device's own cache stays outside that proof (docs/47
   section 4).
-- Budgets: `--max-entries` (at most 200,000, the verifier's cap), `--budget-bytes`, `--budget-secs`. Exit 0 equal,
+- Budgets: `--max-entries` (at most 200,000, the verifier's cap), `--budget-bytes`, `--budget-secs`. A run cut short names the budget on stderr, with its value and the way past it. Exit 0 equal,
   1 differences (listed), 2 unknown (budget, cap, refusal or an unsupported class), which never counts as equal.
 - `--only LIST` (#1009) compares a selected set: LIST is a UTF-8 file (other encodings are refused) with one path per
   line, relative to SOURCE, as the approved plan names them (a listed folder covers everything under it). Source entries not listed are ignored; every
