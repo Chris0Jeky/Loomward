@@ -226,13 +226,28 @@ pub(super) fn limits_reached(args: &Args, reasons: impl Iterator<Item = &'static
     let entries = args.max_entries as u64;
     [
         // The verifier's own cap (docs/48); a larger value reads nothing.
-        ("entry_budget", "--max-entries", entries, ", at most 200000"),
-        ("byte_budget", "--budget-bytes", args.budget_bytes, ""),
-        ("time_budget", "--budget-secs", args.budget_secs, ""),
+        (
+            "entry_budget",
+            "--max-entries",
+            entries,
+            "the most is 200000",
+        ),
+        (
+            "byte_budget",
+            "--budget-bytes",
+            args.budget_bytes,
+            "pass more",
+        ),
+        (
+            "time_budget",
+            "--budget-secs",
+            args.budget_secs,
+            "pass more",
+        ),
     ]
     .iter()
     .filter(|limit| reached.contains(limit.0))
-    .map(|(_, option, value, most)| format!("\n  cut short by {option} {value}: pass more{most}"))
+    .map(|(_, option, value, remedy)| format!("\n  cut short by {option} {value}: {remedy}"))
     .collect()
 }
 
@@ -333,7 +348,7 @@ mod tests {
         assert_eq!(hint(&[], &["reparse_point"]), "");
         assert_eq!(
             hint(&[], &["entry_budget", "entry_budget", "time_budget"]),
-            "\n  cut short by --max-entries 50000: pass more, at most 200000\
+            "\n  cut short by --max-entries 50000: the most is 200000\
              \n  cut short by --budget-secs 60: pass more"
         );
         assert!(hint(&["--budget-bytes", "7"], &["byte_budget"]).contains("--budget-bytes 7: pass"));
