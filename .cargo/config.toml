@@ -1,0 +1,5 @@
+# SQLite counts every byte it allocates under one lock that all connections of the process share, so reads and writes on
+# several threads wait for each other. Nothing here reads those counts, and SQLite recommends leaving them out.
+# CFLAGS rather than LIBSQLITE3_FLAGS: CI sets that one, and a value from the environment replaces the one here.
+[env]
+CFLAGS = "-DSQLITE_DEFAULT_MEMSTATUS=0"

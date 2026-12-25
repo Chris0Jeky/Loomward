@@ -858,6 +858,20 @@ mod tests {
         );
     }
 
+    /// `.cargo/config.toml` builds SQLite without its process-wide allocation counts, whose lock made threads wait.
+    #[test]
+    fn sqlite_does_not_count_its_allocations_under_a_shared_lock() {
+        let db = Connection::open_in_memory().unwrap();
+        let off: bool = db
+            .query_row(
+                "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(off, "built without the repository's .cargo/config.toml");
+    }
+
     /// #495: SQLite 3.51.0-3.51.1's unix VFS takes the process-global `unixBigLock` inside
     /// `unixLock` (via `unixIsSharingShmNode`) while holding the inode mutex, and `findReusableFd`
     /// takes them in the other order. One thread closing the last WAL connection to a file (the
