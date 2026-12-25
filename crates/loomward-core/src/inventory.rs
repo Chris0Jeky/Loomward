@@ -155,12 +155,30 @@ pub fn scan_with_probe(
 /// [`scan_with_probe`] with an optional wall-clock budget (#1190). A walk that runs out of time
 /// stops like one that reaches `max_entries`: what it saw is kept, `coverage.budget_hit` is true and
 /// the scan is not complete. With no budget the report is unchanged.
+/// The clock is read before each folder and each entry, so a single read that never returns is not
+/// cut short.
 pub fn scan_with_budget(
     root: &Path,
     max_entries: usize,
     max_depth: usize,
     probe: Option<Probe<'_>>,
     budget: Option<std::time::Duration>,
+) -> Result<Value, String> {
+    let start = Instant::now();
+    walk(root, max_entries, max_depth, probe, budget, &mut || {
+        budget.is_some_and(|b| start.elapsed() >= b)
+    })
+}
+
+/// The walk behind [`scan_with_budget`]; `spent` says whether the budget has run out, so tests can
+/// end it at a chosen check instead of racing a clock.
+fn walk(
+    root: &Path,
+    max_entries: usize,
+    max_depth: usize,
+    probe: Option<Probe<'_>>,
+    budget: Option<std::time::Duration>,
+    spent: &mut dyn FnMut() -> bool,
 ) -> Result<Value, String> {
     if budget.is_some_and(|b| b.is_zero()) {
         return Err("invalid scan budget: it must be longer than zero".into());
@@ -193,6 +211,11 @@ pub fn scan_with_budget(
     let mut hardlinked = 0_usize;
     let mut identity_unknown = 0_usize;
     while let Some((dir, depth)) = stack.pop() {
+        // Before each folder too: a run of empty folders has no entries to check the clock at.
+        if spent() {
+            budget_hit = true;
+            break;
+        }
         if excluded(&fs::symlink_metadata(&dir).map_err(|e| e.to_string())?) {
             skipped += 1;
             continue;
@@ -205,7 +228,7 @@ pub fn scan_with_budget(
             }
         };
         for entry in entries {
-            if budget.is_some_and(|b| start.elapsed() >= b) {
+            if spent() {
                 budget_hit = true;
                 break;
             }
@@ -383,6 +406,26 @@ mod tests {
         assert_eq!(s["coverage"]["complete_under_policy"], true);
         assert_eq!(s["coverage"]["budget_seconds"], 600.0);
         assert_eq!(s["summary"]["file_count"], 3);
+    }
+
+    #[test]
+    fn the_budget_is_checked_before_each_folder_not_only_between_entries() {
+        // Three empty folders: the root's three entries are three checks, and the next check comes
+        // when the first empty folder is taken off the stack, where its own entries are none.
+        let t = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir(t.path().join(name)).unwrap();
+        }
+        let mut checks = 0;
+        let budget = Some(Duration::from_secs(1));
+        let s = walk(t.path(), 1000, 64, None, budget, &mut || {
+            checks += 1;
+            checks > 4
+        })
+        .unwrap();
+        assert_eq!(s["coverage"]["budget_hit"], true, "{}", s["coverage"]);
+        assert_eq!(s["coverage"]["complete_under_policy"], false);
+        assert_eq!(s["summary"]["directory_count"], 3);
     }
 
     #[test]
