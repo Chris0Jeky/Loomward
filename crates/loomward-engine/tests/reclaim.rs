@@ -832,14 +832,23 @@ fn reclaim_a_root_judged_by_its_parent_says_that_it_was_not_checked() {
         (0, NodeKey::Dir(cache), "models".into()),
     ];
     input.recycle_bin = Some(RecycleBinSize { bytes: 5, items: 1 });
+    // Nothing is said where the rule that knows the folder may not have been asked.
+    let silent = |input: ReclaimInput, deadline| {
+        let plan = reclaim::plan_until(input, deadline).unwrap();
+        assert!(plan.groups[3]
+            .candidates
+            .iter()
+            .all(|c| c.class != "layout_not_checked"));
+    };
     let mut cut = input.clone();
     cut.machine[0].budget_hit = true;
-    let cut = reclaim::plan(cut).unwrap();
-    assert_eq!(
-        cut.groups[3].candidates.len(),
-        1,
-        "only the bin after a cut walk"
-    );
+    silent(cut, None);
+    silent(input.clone(), Some(std::time::Instant::now()));
+    for coverage in ["stale", "denied", "excluded", "unscanned", "unknown"] {
+        let mut unread = input.clone();
+        unread.covered_roots[0].coverage = coverage.into();
+        silent(unread, None);
+    }
     let plan = reclaim::plan(input).unwrap();
     // What is inside keeps its own advice.
     assert_eq!(find(&plan, NodeKey::Dir(cache)).1.provider, "npm");

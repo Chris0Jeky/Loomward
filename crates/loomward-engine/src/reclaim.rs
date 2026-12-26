@@ -102,7 +102,7 @@ pub struct ReclaimInput {
     /// Verified relief `reclaim.observe` stored for this catalogue generation (docs/52 section 6.1),
     /// already computed by [`reclaimable`] from the same candidate; unknown results are absent.
     pub observed: HashMap<NodeKey, u64>,
-    /// Scanned roots named as in [`JUDGED_BY_PARENT`]: their place in `machine`, node and name.
+    /// Scanned roots named as in [`JUDGED_BY_PARENT`]: their place in `covered_roots`, node and name.
     pub unjudged_roots: Vec<(usize, NodeKey, String)>,
     /// `loomward_windows::recycle_bin::query`, made only for a volume-root grant.
     pub recycle_bin: Option<RecycleBinSize>,
@@ -388,8 +388,13 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
     // Without a node, so that it neither takes in the advice for what is inside nor can be selected.
     let mut unjudged = BTreeMap::new();
     for (root, node, name) in &input.unjudged_roots {
-        // A walk that was cut short may not have come to the rule that knows this folder.
-        let walked = input.machine.get(*root).is_some_and(|m| !m.budget_hit);
+        // Where the root was not read or a walk was cut short, the rule that knows this folder may not have been asked.
+        let walked = !budget_hit
+            && input.machine.get(*root).is_some_and(|m| !m.budget_hit)
+            && input
+                .covered_roots
+                .get(*root)
+                .is_some_and(|r| matches!(r.coverage.as_str(), "complete" | "partial"));
         if walked && !seen.contains(node) {
             *unjudged.entry(name).or_insert(0) += 1;
         }
