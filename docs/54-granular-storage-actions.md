@@ -61,7 +61,9 @@ The source disk's own speed is not counted, and the plan still writes, approves 
   could take it back (space, name collisions, identity), writing nothing. The check itself is
   `loomward_operations::restore_check`, tested on lab folders on every platform. Still open: the native reader that
   supplies the observations, a stored manifest format (LW-136), and a command.
-  It does not check short (8.3) names or the length of the original folder's own path.
+  A clear answer covers content, the volume, names and space, and nothing else. It does not check permission to write,
+  a read-only volume, the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
+  folder there is the original one, short (8.3) names, the length of the original folder's own path, or metadata.
 - **LW-154** is accounting, as LeaseBroker is: a reservation is shown, never enforced by the operating system.
 
 ## 5. What this design deliberately does not do

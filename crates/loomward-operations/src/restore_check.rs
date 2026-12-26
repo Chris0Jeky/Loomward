@@ -12,10 +12,17 @@
 //!    seen at that place describes the original, so names and space are unknown and are not reported as clear.
 //! 3. Would the entries fit: no name already taken, and enough space with the reserve of docs/47 section 7?
 //!
-//! Whatever was not observed stays unknown. [`Verdict::Clear`] needs every answer.
+//! Whatever of these three was not observed stays unknown. [`Verdict::Clear`] needs all three answers and says
+//! nothing beyond them.
 //!
-//! Not checked: short (8.3) names already at the original location, the length its own path adds to every name,
-//! and metadata, which the manifest does not record.
+//! Not checked, so a clear answer does not cover it:
+//!
+//! - whether this user may write there, and whether the volume is read-only;
+//! - the file system's own limits, such as 4 GiB for one file on FAT32;
+//! - whether the folder is protected or synced to a cloud service;
+//! - whether it is the original folder, and not another one with its name on the same volume;
+//! - short (8.3) names already there, and the length its own path adds to every name;
+//! - metadata, named streams included, which the manifest does not record.
 use crate::manifest::{
     name_unrepresentable, round_up, units, FOLDER_BYTES, MAX_PATH_UNITS, MIN_RESERVE,
 };
@@ -120,7 +127,8 @@ pub enum Unknown {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
-    /// Nothing seen stands in the way. Not permission, and not proof that a restore works.
+    /// None of the three questions found anything in the way. Not permission, not proof that a restore works,
+    /// and silent about what this module does not check.
     Clear,
     /// At least one known obstacle, whatever else is unknown.
     Blocked,
