@@ -13,7 +13,7 @@ use std::time::Instant;
 const WORK: u64 = 64_000_000;
 /// The most folders whose names are compared at once, and the letters in them, for the memory and time they take.
 const SIBLINGS: usize = 1_000_000;
-const LETTERS: usize = 48_000_000;
+const LETTERS: usize = 24_000_000;
 /// So many folders of one kind are told however little they hold: they slow down whatever lists them.
 const CROWD: usize = 1_000;
 
@@ -48,7 +48,7 @@ pub struct Leftover {
     pub bytes: u64,
     /// Unknown when it is for any of them.
     pub allocated: Option<u64>,
-    /// Everything in them was read, so they hold no more than `bytes`.
+    /// Everything in them was read and nothing changed since, so `bytes` is right.
     pub complete: bool,
     /// When the one untouched for longest and the last touched one were changed, as a FILETIME. Unknown when it is
     /// for any of them, or a part was not read. A file in a folder that has no date itself is passed over.
@@ -57,7 +57,8 @@ pub struct Leftover {
     /// One of them had changed shortly before the scan that saw it, so its program may be running. Unknown when no
     /// known date says so and some date is not known.
     pub active: Option<bool>,
-    /// They stand in a folder called Temp or Tmp, or below one.
+    /// They stand in a folder called Temp or Tmp, or below one, as far as the root goes. Directly in one, folders
+    /// with numbers that do not follow each other are generated ones.
     pub temporary: bool,
     /// Generated folders that hold a `.git`, so they may be worktrees or clones with work that is nowhere else.
     pub repositories: u64,
@@ -68,9 +69,9 @@ pub struct Leftover {
 
 #[derive(Debug, Clone, Copy)]
 pub struct LeftoverRequest {
-    /// The least a row holds. Generated folders are also told when there are a thousand of them.
+    /// The least a row holds, the unsure folders included. Generated ones are also told when there are a thousand.
     pub floor: u64,
-    /// The least that one log holds.
+    /// The least that one log holds. A dump called `core.<number>` is told from this or `floor`, whichever is less.
     pub log_floor: u64,
     /// The fewest generated folders of one kind, and never fewer than ten.
     pub at_least: usize,
@@ -157,7 +158,7 @@ impl Steps {
 #[derive(Clone, Copy)]
 struct Place {
     root: i64,
-    /// It and all folders above it are there and were followed.
+    /// It and all folders above it were there when their folder was last listed, and were followed.
     stands: bool,
     temporary: bool,
     /// It is called Temp or Tmp itself.
@@ -187,8 +188,10 @@ impl Places<'_> {
             }
             self.steps.take(1)?;
             let mut found = self.conn.prepare_cached(
-                "SELECT parent_id,root_id,name,listing_state NOT IN ('absent_pending','excluded') AND flags & ?2 = 0
-                FROM dir WHERE id=?1",
+                "SELECT d.parent_id,d.root_id,d.name,
+                    d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0
+                        AND (p.id IS NULL OR p.listing_state='complete' OR d.seen_run=p.seen_run)
+                FROM dir d LEFT JOIN dir p ON p.id=d.parent_id WHERE d.id=?1",
             )?;
             type Row = (Option<i64>, i64, String, bool);
             let row: Row = found
@@ -201,27 +204,22 @@ impl Places<'_> {
             unknown.push((at, row));
         }
         for (at, (_, root, name, stands)) in unknown.into_iter().rev() {
+            // The catalogue may call a granted folder by another name than the disk does.
             let path = above.is_none().then(|| self.roots.get(&root)).flatten();
-            let mut steps = path.map(|path| path.trim_end_matches(SLASH).split(SLASH));
-            let over = above.unwrap_or_else(|| Place {
+            let last = path.and_then(|path| path.trim_end_matches(SLASH).split(SLASH).next_back());
+            let for_temporary = is_temporary(last.unwrap_or(&name));
+            let over = above.unwrap_or(Place {
                 root,
                 stands: path.is_some(),
-                temporary: steps
-                    .clone()
-                    .is_some_and(|mut steps| steps.any(is_temporary)),
+                temporary: false,
                 for_temporary: false,
                 told: false,
             });
-            // The catalogue may call a granted folder by another name than the disk does.
-            let last = steps
-                .as_mut()
-                .and_then(|steps| steps.next_back())
-                .unwrap_or(&name);
             let place = Place {
                 root,
                 stands: over.stands && stands,
-                temporary: over.temporary || is_temporary(last),
-                for_temporary: is_temporary(last),
+                temporary: over.temporary || for_temporary,
+                for_temporary,
                 told: over.told || self.told.contains(&at),
             };
             self.seen.insert(at, place);
@@ -451,11 +449,15 @@ fn generated(
                 let seen = places.seen_at(found[at].seen)?;
                 row.add(&found[at], &mut most, seen, ask.active_days);
             }
-            if row.bytes < ask.floor && family.names.len() < CROWD {
-                continue;
-            }
             for &at in &family.unsure {
                 row.unsure.add(1, found[at].bytes);
+            }
+            let (count, bytes) = (
+                row.count + row.unsure.files,
+                row.bytes.saturating_add(row.unsure.bytes),
+            );
+            if bytes < ask.floor && count < CROWD as u64 {
+                continue;
             }
             for &at in &family.names {
                 row.repositories +=
@@ -480,8 +482,8 @@ fn files(
 ) -> Result<()> {
     let conn = places.conn;
     // The second half passes over folders whose own files do not add up to one large file.
-    let floor =
-        i64::try_from(ask.log_floor.max(1)).map_err(|_| Error::Invalid("log size floor"))?;
+    let floor = i64::try_from(ask.log_floor.min(ask.floor).max(1))
+        .map_err(|_| Error::Invalid("log size floor"))?;
     let mut named = conn.prepare(&format!(
         "SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,0,
                 CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
@@ -509,6 +511,9 @@ fn files(
         };
         // Each half tells its own names, so none is counted twice.
         if large_only != r.get::<_, bool>(7)? {
+            continue;
+        }
+        if kind == LeftoverKind::Log && (r.get::<_, i64>(3)? as u64) < ask.log_floor {
             continue;
         }
         let dir = r.get(1)?;

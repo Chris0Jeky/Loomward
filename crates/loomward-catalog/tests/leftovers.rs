@@ -209,7 +209,10 @@ fn ten_thousand_leaked_folders_are_one_row() {
     assert_eq!((found.rows.len(), found.more, found.partial), (1, 0, false));
     let row = &found.rows[0];
     assert_eq!(row.pattern.as_deref(), Some("agent-test-*"));
-    assert_eq!((row.count, row.bytes, row.allocated), (10_000, 0, Some(0)));
+    assert_eq!(
+        (row.count + row.unsure.files, row.bytes, row.allocated),
+        (10_000, 0, Some(0))
+    );
     assert_eq!(row.oldest_ft, Some(SCAN_FT - 90 * DAY));
     assert_eq!(row.newest_ft, Some(SCAN_FT - 12 * DAY));
     assert_eq!(
@@ -354,6 +357,7 @@ fn files_are_told_by_folder_and_kind() {
                 ("wsl-crash-1-2-_usr_bin_node-6.dmp", 900 * MB, 50),
                 ("wsl-crash-1-3-_usr_bin_node-6.dmp", 700 * MB, 2),
                 ("core.4711", 40 * MB, 50),
+                ("core.4710", 9 * MB, 50),
                 ("core.4712", 400 * MB, 50),
             ],
         ),
@@ -384,7 +388,7 @@ fn files_are_told_by_folder_and_kind() {
         lab.told(root),
         [
             row("logs", "Log", 2, 4_100, true),
-            row("wsl-crashes", "CrashDump", 3, 2_000, true),
+            row("wsl-crashes", "CrashDump", 4, 2_040, true),
             row("downloads", "PartialDownload", 2, 500, false),
             row("downloads", "PartialDownload", 1, 90, false),
         ]
@@ -424,8 +428,14 @@ fn a_granted_temp_folder_is_one() {
         assert_eq!(lab.told(root), [row(at, "agent-*", 40, 20, false)]);
         assert!(lab.ask(&[root], &ASK).rows[0].temporary);
     }
-    let deeper = lab.root(r"Temp\deeper", tree);
-    assert_eq!(lab.told(deeper), []);
+    // What lies above the granted folder is not told.
+    let dumps = [("a.dmp", 30 * MB, 30)];
+    let deeper = lab.root(
+        r"Temp\deeper",
+        &[("", &dirs, &dumps), (dirs[0].0, &[], &files)],
+    );
+    let found = lab.ask(&[deeper], &ASK).rows;
+    assert_eq!((found.len(), found[0].temporary), (1, false));
     let inside: Tree = &[
         ("", &[("Tmp", 0)], &[]),
         ("Tmp", &dirs, &[("a.dmp", 30 * MB, 30)]),
@@ -579,9 +589,20 @@ fn what_a_broken_listing_did_not_see_again_is_not_told() {
     let tree: Tree = &[("", &dirs, &files), (dirs[0].0, &[], &[("x", 40 * MB, 30)])];
     let root = lab.root("work", tree);
     assert_eq!(lab.told(root).len(), 3);
+    let below = lab.root(
+        "below",
+        &[
+            ("", &[("in", 0)], &[]),
+            ("in", &[("deep", 0)], &[]),
+            ("in/deep", &[], &files),
+        ],
+    );
+    assert_eq!(lab.told(below).len(), 2);
     let broke = "UPDATE dir SET listing_state='incomplete',seen_run=seen_run+1 WHERE root_id=?1 AND parent_id IS NULL";
-    assert_eq!(lab.db().execute(broke, [root]).unwrap(), 1);
-    assert_eq!(lab.told(root), []);
+    for root in [root, below] {
+        assert_eq!(lab.db().execute(broke, [root]).unwrap(), 1);
+        assert_eq!(lab.told(root), []);
+    }
 }
 
 /// Worktrees often have made-up names, and work that is nowhere else.
@@ -633,4 +654,27 @@ fn a_root_that_was_not_read_whole_is_partial() {
         lab.db().execute(&sql, [root]).unwrap();
         assert!(lab.ask(&[root], &ASK).partial, "{change}");
     }
+}
+
+/// What only the unsure ones hold is worth a line too, with nothing of it in the figures of the others.
+#[test]
+fn a_family_is_told_for_what_its_doubtful_ones_hold() {
+    let mut lab = Lab::new();
+    let mut names = made_up("wt-", 30);
+    names.push("wt-2026010120260101".to_owned());
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let tree: Tree = &[("", &dirs, &[]), (dirs[30].0, &[], &[("x", 40 * MB, 30)])];
+    let root = lab.root("work", tree);
+    assert_eq!(lab.told(root), [row("work", "wt-*", 30, 0, false)]);
+    assert_eq!(lab.ask(&[root], &ASK).rows[0].unsure.bytes, 40 * MB);
+    // A folder's own date counts as well as those of the files in it.
+    let mut dirs = dirs.clone();
+    dirs[3].1 = 1;
+    let files = [("x", 40 * MB, 30)];
+    let root = lab.root("dated", &[("", &dirs, &[]), (dirs[3].0, &[], &files)]);
+    let found = lab.ask(&[root], &ASK);
+    assert_eq!(
+        (found.rows[0].newest_ft, found.rows[0].active),
+        (Some(SCAN_FT - DAY), Some(true))
+    );
 }
