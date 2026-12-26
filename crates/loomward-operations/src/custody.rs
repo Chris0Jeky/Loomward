@@ -510,6 +510,15 @@ mod tests {
             assert!(root_of(&roots, "sub").is_ok(), "a.txt is not under sub");
             assert_eq!(root_of(&roots, ""), Err("unknown_entry"));
 
+            // With one of each under a folder, the difference is named, as the known fact of the two.
+            report.differences.push(Difference {
+                path: "sub/b.txt".into(),
+                kind: DifferenceKind::Content,
+            });
+            let roots = tree_manifest_roots(&tree(), &report);
+            assert_eq!(root_of(&roots, "sub"), Err("differing_entry"));
+            assert_eq!(root_of(&roots, ""), Err("differing_entry"));
+
             // The root does not cover metadata, so a metadata-only difference leaves it whole.
             let mut report = Report::default();
             report.differences.push(Difference {
