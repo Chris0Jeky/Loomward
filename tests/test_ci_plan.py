@@ -101,16 +101,19 @@ class RunnerTests(unittest.TestCase):
         """(exit code, the (crate, tests) runs in order, output) with one fake test program per crate."""
         runs = []
 
-        def fake(program, env, tests=()):
-            runs.append((program[0], tests))
-            result = results.get(program[0], (0, "test result: ok. 3 passed; 0 failed"))
+        def fake(args, **kwargs):
+            if args == rust_tests.BUILD:
+                return mock.Mock(returncode=0, stdout="")
+            crate = Path(args[0]).stem
+            runs.append((crate, tuple(args[1:])))
+            result = results.get(crate, (0, "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"))
             code, text = result.pop(0) if isinstance(result, list) else result
-            return program[0], program[1], code, 0.1, text
+            kwargs["stdout"].write(text.encode("utf-8"))
+            return mock.Mock(returncode=code)
 
         out = io.StringIO()
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rust_tests, "run_program", fake), \
-                mock.patch.object(rust_tests, "TIMES", Path(tmp) / "t.json"), \
-                mock.patch.object(rust_tests.subprocess, "run", return_value=mock.Mock(returncode=0, stdout="")), \
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rust_tests, "TIMES", Path(tmp) / "t.json"), \
+                mock.patch.object(rust_tests.subprocess, "run", side_effect=fake), \
                 mock.patch.object(rust_tests, "programs", return_value=[(c, "t", f"{c}.exe", ROOT) for c in ("a", "b", "c")]), \
                 contextlib.redirect_stdout(out):
             crates, first = rust_tests.parse(args)
@@ -118,7 +121,7 @@ class RunnerTests(unittest.TestCase):
 
     def test_the_changed_crate_runs_first_and_its_failure_ends_the_run(self):
         self.assertEqual(self.run_tests(["--first=c", "a", "c"], {})[:2], (0, [("c", ()), ("a", ())]))
-        code, runs, out = self.run_tests(["--first=c", "a", "c"], {"c": (101, "test result: FAILED. 2 passed; 1 failed")})
+        code, runs, out = self.run_tests(["--first=c", "a", "c"], {"c": (101, "test result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out")})
         self.assertEqual((code, runs), (1, [("c", ())]))
         self.assertIn("STOP: 1 test programs", out)
 
@@ -128,15 +131,15 @@ class RunnerTests(unittest.TestCase):
         return (101, "running 9 tests\n" + "".join(f"test tests::{n} ... FAILED\n" for n in panics) + "\nfailures:\n\n"
                 + "".join(f"---- tests::{n} stdout ----\nthread panicked at x.rs:1:\n{m}\n\n" for n, m in panics.items())
                 + "\nfailures:\n" + "".join(f"    tests::{n}\n" for n in panics)
-                + f"\ntest result: FAILED. 7 passed; {len(panics)} failed; 0 ignored\n")
+                + f"\ntest result: FAILED. 7 passed; {len(panics)} failed; 0 ignored; 0 measured; 0 filtered out\n")
 
     def test_only_a_time_limit_failure_is_repeated_and_the_result_says_so(self):
         late = "ErrorBody { code: DeadlineExceeded, message: x }"
-        alone = (0, "test result: ok. 1 passed; 0 failed")
+        alone = (0, "test tests::slow ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
         code, runs, out = self.run_tests(["a", "b"], {"b": [self.failure(slow=late), alone]})
         self.assertEqual((code, runs), (0, [("a", ()), ("b", ()), ("b", ("--exact", "tests::slow"))]))
         self.assertIn("BUSY PC: b t ran out of time, then passed alone", out)
-        for again in (self.failure(slow=late), (0, "test result: ok. 0 passed; 0 failed")):  # fails again, or did not run
+        for again in (self.failure(slow=late), (0, "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")):  # fails again, or did not run
             self.assertEqual(self.run_tests(["b"], {"b": [self.failure(slow=late), again]})[0], 1)
         for first in (self.failure(slow="left: 1"), self.failure(slow=late, wrong="left: 1"), self.failure(copy_slow=late),
                       self.failure(forget_slow=late), (101, "test tests::slow ... FAILED\nstack overflow")):
@@ -172,19 +175,19 @@ class RunnerTests(unittest.TestCase):
 
     def test_a_late_changed_crate_that_passes_alone_lets_the_others_run(self):
         late = self.failure(slow="code: DeadlineExceeded")
-        code, runs, _ = self.run_tests(["--first=b", "a", "b"], {"b": [late, (0, "test result: ok. 1 passed; 0 failed")]})
+        code, runs, _ = self.run_tests(["--first=b", "a", "b"], {"b": [late, (0, "test tests::slow ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")]})
         self.assertEqual((code, [r[0] for r in runs]), (0, ["b", "b", "a"]))
 
     def test_named_tests_must_all_run(self):
         def ran(*names):
-            return 0, "".join(f"test m::{n} ... ok\n" for n in names) + f"test result: ok. {len(names)} passed; 0 failed"
+            return 0, "".join(f"test m::{n} ... ok\n" for n in names) + f"test result: ok. {len(names)} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
         self.assertEqual(self.run_tests(["a", "b:x,y"], {"b": ran("x", "y")})[:2], (0, [("a", ()), ("b", ("x", "y"))]))
         for other in (ran("x"), ran("x", "xy"), ran()):  # a name is also a filter: `x` runs `xy` too
             self.assertEqual(self.run_tests(["b:x,y"], {"b": other})[0], 1)
 
     def test_a_named_test_that_passes_alone_counts_as_run(self):
         late = self.failure(slow="code: DeadlineExceeded")
-        alone = (0, "test tests::slow ... ok\ntest result: ok. 1 passed; 0 failed")
+        alone = (0, "test tests::slow ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
         self.assertEqual(self.run_tests(["b:slow"], {"b": [late, alone]})[0], 0)
 
     def test_no_result_line_or_an_unknown_crate_fails(self):
