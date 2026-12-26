@@ -327,6 +327,14 @@ fn junction_never_opened_or_followed() {
                     source.open_child(&dir, &e),
                     Err(SourceError::Refused)
                 ));
+                // Where it points is read from the junction, with nothing but its attributes opened.
+                let mut read = None;
+                let accesses = record_open_accesses(|| read = source.link_target(&dir, &e));
+                assert_eq!(accesses, [0x0010_0080], "attributes and waiting, no data");
+                let read = read.unwrap();
+                assert_eq!(read.tag, crate::link_target::JUNCTION);
+                let plain = target.to_string_lossy().replace(r"\\?\", "");
+                assert_eq!(read.target.unwrap().trim_start_matches(r"\??\"), plain);
             }
             Flow::Continue
         }),

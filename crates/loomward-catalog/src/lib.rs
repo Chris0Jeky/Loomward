@@ -38,6 +38,8 @@ mod duplicates;
 mod family;
 pub use duplicates::{CandidateSpace, DuplicateCandidate, DuplicateCandidates};
 pub use family::extension_family;
+mod links;
+pub use links::{Link, Links};
 mod machine_stores;
 mod model;
 mod new_since;

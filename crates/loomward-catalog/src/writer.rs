@@ -340,6 +340,10 @@ fn validate(c: &WriteCommand) -> Result<usize> {
         WriteCommand::Compared { groups, .. } => {
             Ok(1024 + groups.iter().map(Vec::len).sum::<usize>() * 256)
         }
+        WriteCommand::Links { links, .. } => {
+            let text = links.iter().map(|link| link.name.len() + link.target.len());
+            Ok(1024 + links.len() * 64 + text.sum::<usize>())
+        }
         _ => Ok(1024),
     }
 }
@@ -1953,6 +1957,7 @@ fn apply(
                     [root],
                 )?;
                 ctx.parents.clear();
+                crate::links::forget_unseen(conn, root, *run_id)?;
             }
             conn.execute("DELETE FROM stage_entry WHERE run_id=?1", [run_id])?;
             // A failed run is an abort that must always release the root: it skips the rollup
@@ -2034,6 +2039,11 @@ fn apply(
                 None => WriteReply::Done,
             },
         ),
+        WriteCommand::Links { run_id, links } => {
+            let root = active_run(conn, LIVE, *run_id, None)?;
+            crate::links::record(conn, root, *run_id, links)?;
+            Ok(WriteReply::Done)
+        }
         WriteCommand::Repair { root_id } => {
             match rollup(conn, *root_id, false) {
                 Ok(()) => {
