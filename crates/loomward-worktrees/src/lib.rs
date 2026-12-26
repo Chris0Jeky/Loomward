@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
+pub mod caches;
+
 pub const SCHEMA: &str = "loomward.worktrees/1";
 /// The estate reaper's floor (claude-config#1522): a worktree touched in the last three days may be in use.
 pub const DEFAULT_IDLE_DAYS: f64 = 3.0;
@@ -207,6 +209,31 @@ pub fn assess_repo_in(
     out
 }
 
+const ELSEWHERE: &str = "not on a drive of this PC: not read";
+
+fn barred(path: &Path, may_open: Option<fn(&Path) -> bool>) -> bool {
+    may_open.is_some_and(|may| !may(path))
+}
+
+/// The checkout, its git folder or the repository's own lies where the caller does not reach.
+fn elsewhere(repo: &Path, may_open: Option<fn(&Path) -> bool>) -> bool {
+    may_open.is_some()
+        && (barred(repo, may_open)
+            || git_dir_of(repo).is_some_and(|dir| {
+                barred(&dir, may_open)
+                    || common_dir_within(repo, None).is_ok_and(|common| barred(&common, may_open))
+            }))
+}
+
+/// The newest change of the checkout's folder and of what Git writes there with every step of work.
+fn last_work(checkout: &Path, gitdir: Option<&Path>) -> Option<SystemTime> {
+    let records = ["HEAD", "index", "logs/HEAD"].iter();
+    records
+        .filter_map(|f| mtime(&gitdir?.join(f)))
+        .chain(mtime(checkout))
+        .max()
+}
+
 fn past(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| Instant::now() >= d)
 }
@@ -225,16 +252,9 @@ fn assess_scoped(
         error: None,
         deadline_hit: false,
     };
-    let barred = |p: &Path| options.may_open.is_some_and(|may| !may(p));
-    if options.may_open.is_some() {
-        let elsewhere = barred(repo)
-            || git_dir_of(repo).is_some_and(|dir| {
-                barred(&dir) || common_dir_within(repo, None).is_ok_and(|common| barred(&common))
-            });
-        if elsewhere {
-            out.error = Some("not on a drive of this PC: not read".into());
-            return out;
-        }
+    if elsewhere(repo, options.may_open) {
+        out.error = Some(ELSEWHERE.into());
+        return out;
     }
     if let Some(scope) = scope {
         // Decided from the checkout's own files, before git runs and before any file outside is read.
@@ -301,24 +321,25 @@ fn assess_scoped(
         }
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
-        out.worktrees.push(if barred(Path::new(&entry.path)) {
-            let mut wt = unassessed(entry, index == 0, true);
-            wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
-            wt
-        } else if outside || (late && index > 0) {
-            unassessed(entry, index == 0, outside)
-        } else {
-            let mut wt = assess_worktree(
-                entry,
-                index == 0,
-                &primary_path,
-                out.default_ref.as_deref(),
-                options,
-                now,
-            );
-            wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
-            wt
-        });
+        out.worktrees
+            .push(if barred(Path::new(&entry.path), options.may_open) {
+                let mut wt = unassessed(entry, index == 0, true);
+                wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
+                wt
+            } else if outside || (late && index > 0) {
+                unassessed(entry, index == 0, outside)
+            } else {
+                let mut wt = assess_worktree(
+                    entry,
+                    index == 0,
+                    &primary_path,
+                    out.default_ref.as_deref(),
+                    options,
+                    now,
+                );
+                wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
+                wt
+            });
     }
     out
 }
@@ -432,18 +453,8 @@ fn assess_worktree(
     let gitdir = git(&path, &["rev-parse", "--absolute-git-dir"])
         .ok()
         .map(|s| PathBuf::from(s.trim()));
-    let mut stamps: Vec<SystemTime> = [mtime(&path)].into_iter().flatten().collect();
-    if let Some(g) = &gitdir {
-        stamps.extend(
-            ["HEAD", "index", "logs/HEAD"]
-                .iter()
-                .filter_map(|f| mtime(&g.join(f))),
-        );
-    }
-    wt.idle_days = stamps
-        .iter()
-        .max()
-        .map(|t| now.duration_since(*t).unwrap_or_default().as_secs_f64() / 86_400.0);
+    wt.idle_days = last_work(&path, gitdir.as_deref())
+        .map(|t| now.duration_since(t).unwrap_or_default().as_secs_f64() / 86_400.0);
     match wt.idle_days {
         Some(d) if d < options.idle_days => keep.push(format!(
             "active {d:.1} days ago (under {} days): it may be in use",
@@ -1059,7 +1070,8 @@ pub fn walk(root: &Path, budget: usize) -> Walk {
             if dir == root && item.file_name() == ".git" {
                 continue;
             }
-            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            // On Windows the listing already carries this. Asking for it by path would open every file.
+            let Ok(meta) = item.metadata() else {
                 out.incomplete = true;
                 continue;
             };

@@ -2,6 +2,7 @@
 //! One JSON message per line each way. It only reads, keeps nothing between runs, opens no port, and ends
 //! by itself when the pipe closes or nobody has asked for a while.
 use loomward_windows::volumes::on_this_pc;
+use loomward_worktrees::caches::{self, caches_of, store_at, stores, tally_caches};
 use loomward_worktrees::{assess_repo, tally, Options, RepoReport, NOTE, SCHEMA as WORKTREES};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -33,9 +34,18 @@ enum Event {
     Unheard,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Worktrees,
+    Caches,
+}
+
 struct Look {
     id: Value,
+    kind: Kind,
     repos: Vec<PathBuf>,
+    /// For caches: also what the package tools keep once per person.
+    stores: bool,
     idle_days: f64,
     deadline: Duration,
 }
@@ -56,7 +66,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         std::io::BufReader::new(std::io::stdin()),
         std::io::stdout(),
         Duration::from_secs(idle),
-        worktrees,
+        look_at,
     );
     Ok(())
 }
@@ -76,6 +86,19 @@ fn hello() -> Value {
             "say": "Which linked Git worktrees could be retired, which must stay and why, and how much each holds.",
             "with": {"repos": "full paths of checkouts", "idle_days": "days without activity before one may go, 3 when left out"},
             "reads": "names, sizes and dates of files, and Git's own records. No file is opened for its content, except Git's and the tag that marks a cache.",
+            "effects": "none",
+            "repos_max": REPOS_CAP,
+            "deadline_ms_max": DEADLINE_MS,
+        }, {
+            "kind": "caches",
+            "schema": caches::SCHEMA,
+            "say": "Which build output and caches lie in the checkouts, how long each was not used and how it is made again, and how much the package tools keep.",
+            "with": {
+                "repos": "full paths of checkouts",
+                "idle_days": "days without use before one may go, 7 when left out",
+                "stores": "true: also the package tools' own stores of the person who runs this",
+            },
+            "reads": "names, sizes and dates of files, Git's list of tracked files, and the tag that marks a cache. No other file is opened for its content.",
             "effects": "none",
             "repos_max": REPOS_CAP,
             "deadline_ms_max": DEADLINE_MS,
@@ -102,20 +125,23 @@ fn health(waiting: usize, done: usize, failed: usize, up: Duration) -> Value {
     };
     json!({
         "state": if ok { "ok" } else { "limited" },
-        "checks": [{"id": "git", "state": if ok { "ok" } else { "failed" }, "say": say, "needed_by": ["worktrees"]}],
+        "checks": [{"id": "git", "state": if ok { "ok" } else { "failed" }, "say": say, "needed_by": ["worktrees", "caches"]}],
         "looks": {"waiting": waiting, "done": done, "failed": failed},
         "up_seconds": up.as_secs(),
     })
 }
 
 fn look(asked: &Value, id: Value) -> Result<Look, Refusal> {
-    let kind = asked["kind"].as_str().unwrap_or("");
-    if kind != "worktrees" {
-        return Err((
-            "unknown_kind",
-            "this Loomward has no such look; hello names those it has".into(),
-        ));
-    }
+    let kind = match asked["kind"].as_str() {
+        Some("worktrees") => Kind::Worktrees,
+        Some("caches") => Kind::Caches,
+        _ => {
+            return Err((
+                "unknown_kind",
+                "this Loomward has no such look; hello names those it has".into(),
+            ))
+        }
+    };
     let bad = |say: String| ("bad_request", say);
     let with = &asked["with"];
     let repos = with["repos"]
@@ -133,11 +159,18 @@ fn look(asked: &Value, id: Value) -> Result<Look, Refusal> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|()| bad("with.repos needs full paths on a drive of this PC".into()))?;
     let idle_days = match &with["idle_days"] {
+        Value::Null if kind == Kind::Caches => caches::DEFAULT_IDLE_DAYS,
         Value::Null => Options::default().idle_days,
         v => v
             .as_f64()
             .filter(|d| d.is_finite() && *d >= 0.0)
             .ok_or_else(|| bad("with.idle_days needs a number of days, zero or more".into()))?,
+    };
+    let stores = match &with["stores"] {
+        Value::Null => false,
+        v => v
+            .as_bool()
+            .ok_or_else(|| bad("with.stores needs true or false".into()))?,
     };
     let deadline = match &asked["deadline_ms"] {
         Value::Null => DEADLINE_MS,
@@ -148,14 +181,16 @@ fn look(asked: &Value, id: Value) -> Result<Look, Refusal> {
     };
     Ok(Look {
         id,
+        kind,
         repos,
+        stores,
         idle_days,
         deadline: Duration::from_millis(deadline),
     })
 }
 
 /// Each repository is told as soon as it is done, so what was found survives a look that is cut short.
-fn worktrees(look: &Look, tell: &dyn Fn(Value) -> bool) -> bool {
+fn look_at(look: &Look, tell: &dyn Fn(Value) -> bool) -> bool {
     let began = Instant::now();
     let options = Options {
         idle_days: look.idle_days,
@@ -163,6 +198,68 @@ fn worktrees(look: &Look, tell: &dyn Fn(Value) -> bool) -> bool {
         may_open: Some(on_this_pc),
         ..Options::default()
     };
+    match look.kind {
+        Kind::Worktrees => worktrees(look, began, options, tell),
+        Kind::Caches => caches(look, began, options, tell),
+    }
+}
+
+fn caches(look: &Look, began: Instant, options: Options, tell: &dyn Fn(Value) -> bool) -> bool {
+    let places = if look.stores {
+        stores(|name| std::env::var_os(name), options.may_open)
+    } else {
+        Vec::new()
+    };
+    let of = look.repos.len() + places.len();
+    let progress = |done: usize| tell(json!({"re": look.id, "progress": {"done": done, "of": of}}));
+    let mut all = Vec::with_capacity(look.repos.len());
+    for (done, repo) in look.repos.iter().enumerate() {
+        if !progress(done) {
+            return false;
+        }
+        let mut found = caches_of(repo, options, SystemTime::now());
+        if found.error.is_some() {
+            found.repo = repo.display().to_string();
+        }
+        if !tell(json!({"re": look.id, "part": &found})) {
+            return false;
+        }
+        all.push(found);
+    }
+    let (mut store_bytes, mut whole) = (0u64, true);
+    for (n, place) in places.iter().enumerate() {
+        if !progress(look.repos.len() + n) {
+            return false;
+        }
+        let store = store_at(place, options.deadline, SystemTime::now());
+        store_bytes += store.size_bytes.unwrap_or(0);
+        whole &= store.size_bytes.is_some();
+        if !tell(json!({"re": look.id, "part": &store})) {
+            return false;
+        }
+    }
+    let unread = all.iter().filter(|r| r.error.is_some()).count();
+    let searched = all.iter().all(|r| r.error.is_none() && r.unread == 0);
+    let late = began.elapsed() >= look.deadline;
+    tell(json!({"re": look.id, "answer": {
+        "schema": caches::SCHEMA,
+        "idle_days": look.idle_days,
+        "repos": look.repos.len(),
+        "repos_unread": unread,
+        "stores": places.len(),
+        "store_bytes": store_bytes,
+        "totals": tally_caches(&all),
+        "complete": searched && whole && !late,
+        "seconds": seconds(began),
+        "note": caches::NOTE,
+    }}))
+}
+
+fn seconds(began: Instant) -> f64 {
+    (began.elapsed().as_secs_f64() * 10.0).round() / 10.0
+}
+
+fn worktrees(look: &Look, began: Instant, options: Options, tell: &dyn Fn(Value) -> bool) -> bool {
     let of = look.repos.len();
     let mut all = Vec::with_capacity(of);
     for (done, repo) in look.repos.iter().enumerate() {
@@ -186,7 +283,7 @@ fn worktrees(look: &Look, tell: &dyn Fn(Value) -> bool) -> bool {
         "repos_unread": unread,
         "totals": tally(&all),
         "complete": complete(&all, began.elapsed() >= look.deadline),
-        "seconds": (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
+        "seconds": seconds(began),
         "note": NOTE,
     }}))
 }

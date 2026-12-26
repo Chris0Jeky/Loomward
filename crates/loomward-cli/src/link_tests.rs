@@ -32,7 +32,7 @@ fn ask(input: impl Into<Vec<u8>>) -> Vec<Value> {
         Cursor::new(input.into()),
         heard.clone(),
         Duration::from_secs(30),
-        worktrees,
+        look_at,
     );
     heard.lines()
 }
@@ -73,7 +73,7 @@ fn one_that_asks_and_never_listens_waits_instead_of_filling_memory() {
     let (let_go, stuck) = channel();
     let input = Endless(taken.clone());
     let served = std::thread::spawn(move || {
-        serve(input, Stuck(stuck), Duration::from_secs(30), worktrees);
+        serve(input, Stuck(stuck), Duration::from_secs(30), look_at);
     });
     std::thread::sleep(Duration::from_millis(500));
     let read = *taken.lock().unwrap();
@@ -118,6 +118,8 @@ fn hello_says_who_what_and_that_nothing_is_changed() {
     assert_eq!(hello["effects"], "none");
     assert_eq!(hello["looks"][0]["kind"], "worktrees");
     assert_eq!(hello["looks"][0]["schema"], "loomward.worktrees/1");
+    assert_eq!(hello["looks"][1]["kind"], "caches");
+    assert_eq!(hello["looks"][1]["schema"], "loomward.caches/1");
     assert!(hello["looks"]
         .as_array()
         .unwrap()
@@ -230,6 +232,34 @@ fn a_look_tells_each_repository_and_then_the_whole() {
     assert_eq!(answer["complete"], false);
 }
 
+#[test]
+fn a_look_at_caches_tells_them_for_each_repository() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir_all(repo.join("node_modules")).unwrap();
+    git(&repo, &["init", "-q"]);
+    let big = std::fs::File::create(repo.join("node_modules/x.js")).unwrap();
+    big.set_len(20_000_000).unwrap();
+    let ask_for = |with: Value| {
+        ask(json!({"id": "c", "ask": "look", "kind": "caches", "with": with}).to_string())
+    };
+    let told = ask_for(json!({"repos": [repo]}));
+    assert_eq!(told[0]["progress"], json!({"done": 0, "of": 1}));
+    let cache = &told[1]["part"]["caches"][0];
+    assert_eq!(cache["size_bytes"], 20_000_000);
+    assert_eq!(cache["verdict"], "keep");
+    let answer = &told[2]["answer"];
+    assert_eq!(answer["schema"], "loomward.caches/1");
+    assert_eq!(answer["idle_days"], 7.0);
+    assert_eq!(answer["totals"]["bytes"], 20_000_000);
+    assert_eq!(
+        (&answer["stores"], &answer["complete"]),
+        (&json!(0), &json!(true))
+    );
+    let told = ask_for(json!({"repos": [repo], "stores": "yes"}));
+    assert_eq!(code(&told[0]), "bad_request");
+}
+
 /// A pipe that stays open and says nothing more.
 struct Quiet(Cursor<Vec<u8>>);
 impl std::io::Read for Quiet {
@@ -251,7 +281,7 @@ fn it_ends_by_itself_when_nobody_asks() {
         std::io::BufReader::new(input),
         heard.clone(),
         Duration::from_millis(300),
-        worktrees,
+        look_at,
     );
     let told = heard.lines();
     assert_eq!(told.len(), 2);
@@ -276,7 +306,7 @@ fn it_ends_when_nobody_reads_the_answers() {
         std::io::BufReader::new(input),
         Gone,
         Duration::from_secs(60),
-        worktrees,
+        look_at,
     );
     assert!(began.elapsed() < Duration::from_secs(30));
 }
