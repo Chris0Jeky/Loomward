@@ -1,6 +1,7 @@
 //! Which sibling names were made up by a program: `build-tmp-x7Qk2p` beside many like it. A name that a person or an
 //! office may have given (dates, versions, chapters, invoices, number plates) is not enough, however many there are.
-//! Ids that a service gave out, of customers or videos for example, look like any other made-up name.
+//! Ids that a service gave out, of customers or videos for example, and a list of product codes of many makers look like
+//! any other made-up name.
 use std::collections::{HashMap, HashSet};
 
 /// The fewest names that can show that a part of them is random.
@@ -10,13 +11,11 @@ const RANDOM: usize = 6;
 const RANDOM_TEMPORARY: usize = 4;
 /// So many characters stand in one place of a random part. Episode and version numbers stay below it.
 const VARIED: u32 = 4;
-/// A number of so many digits is no number of an order, a person or a book. Among temporary things a process number is
-/// enough.
-const LONG: usize = 18;
+/// Among temporary things a process number of so many digits is enough. Elsewhere no number is: orders, accounts and
+/// people have long ones too.
 const LONG_TEMPORARY: usize = 4;
 
 const DIGITS: u128 = set(b'0', b'9');
-const LETTERS: u128 = set(b'a', b'z') | set(b'A', b'Z');
 /// What one alphabet of a program holds together.
 const CLASSES: [u128; 5] = [
     DIGITS,
@@ -60,10 +59,10 @@ enum Piece {
 pub(crate) struct Family {
     /// What all the names share, with a star for what differs.
     pub pattern: String,
-    /// Indexes of the names.
+    /// Indexes of the names that only a program would write.
     pub names: Vec<usize>,
-    /// Names that fit the pattern too, with a word or a plain number where the others are random. Somebody may have
-    /// given them.
+    /// Those of the others that fit the pattern, with a word, a plain number or a date where the rest is random. Most
+    /// of them came about by chance, and somebody may have given some.
     pub unsure: Vec<usize>,
 }
 
@@ -75,8 +74,8 @@ pub(crate) struct Families {
     pub cut: bool,
 }
 
-/// The families of at least `at_least` names among siblings. `temporary` is for names that stand directly in a folder
-/// for temporary things.
+/// The families of at least `at_least` names among siblings, the unsure ones included. `temporary` is for names that
+/// stand directly in a folder for temporary things.
 pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Families {
     let at_least = at_least.max(FEWEST);
     if names.len() < at_least {
@@ -92,7 +91,7 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
                 .push(at);
         }
     }
-    let mut found: Vec<(Vec<Piece>, Family)> = Vec::new();
+    let mut found: Vec<(Vec<Piece>, Vec<usize>)> = Vec::new();
     for held in alike.into_values().filter(|held| held.len() >= FEWEST) {
         for held in split(names, held, temporary) {
             if held.len() >= FEWEST {
@@ -100,13 +99,24 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
             }
         }
     }
-    found.sort_by_key(|(_, f)| (std::cmp::Reverse(f.names.len()), f.names[0]));
-    let cut = !gather(names, &mut found, temporary);
-    let mut found: Vec<_> = found
-        .into_iter()
-        .map(|(_, family)| family)
-        .filter(|family| family.names.len() >= at_least)
-        .collect();
+    found.sort_by_key(|(_, held)| (std::cmp::Reverse(held.len()), held[0]));
+    let cut = !gather(names, &mut found);
+    // Random parts of several lengths are one family.
+    let mut by: HashMap<String, Family> = HashMap::new();
+    for (pieces, held) in found {
+        let pattern = pattern(&pieces);
+        let family = by.entry(pattern.clone()).or_default();
+        family.pattern = pattern;
+        for name in held {
+            if fits(&pieces, names[name]) == Some(true) {
+                family.names.push(name);
+            } else {
+                family.unsure.push(name);
+            }
+        }
+    }
+    let told = |f: &Family| f.names.len() >= FEWEST && f.names.len() + f.unsure.len() >= at_least;
+    let mut found: Vec<_> = by.into_values().filter(told).collect();
     for family in &mut found {
         family.names.sort_unstable();
         family.unsure.sort_unstable();
@@ -117,20 +127,22 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
 
 /// Some random parts happen to look like a word or a number, and stand alone or in families of their own. They are
 /// told by what stands around them. Says whether all could be compared.
-fn gather(names: &[&str], found: &mut [(Vec<Piece>, Family)], temporary: bool) -> bool {
+fn gather(names: &[&str], found: &mut [(Vec<Piece>, Vec<usize>)]) -> bool {
     let mut owner = vec![usize::MAX; names.len()];
-    for (at, (_, family)) in found.iter().enumerate() {
-        family.names.iter().for_each(|&name| owner[name] = at);
+    for (at, (_, held)) in found.iter().enumerate() {
+        held.iter().for_each(|&name| owner[name] = at);
     }
+    let has_random = |(pieces, _): &(Vec<Piece>, Vec<usize>)| {
+        pieces.iter().any(|piece| matches!(piece, Piece::Random(_)))
+    };
     let mut sorted: Vec<usize> = (0..names.len()).collect();
     sorted.sort_unstable_by_key(|&at| names[at]);
     let mut left = names.len() * 20 + 1_000_000;
     for at in 0..found.len() {
-        let (pieces, family) = &found[at];
-        let random = |piece: &Piece| matches!(piece, Piece::Random(_));
-        if family.names.is_empty() || !pieces.iter().any(random) {
+        if !has_random(&found[at]) {
             continue;
         }
+        let pieces = &found[at].0;
         // Only names that start alike can fit.
         let start = start(&pieces[0]);
         let from = sorted.partition_point(|&name| names[name] < start.as_str());
@@ -141,32 +153,25 @@ fn gather(names: &[&str], found: &mut [(Vec<Piece>, Family)], temporary: bool) -
         };
         left = after;
         let mut fitting: HashMap<usize, Vec<usize>> = HashMap::new();
-        let mut unsure = Vec::new();
-        for &name in near.iter().filter(|&&name| owner[name] != at) {
-            match (fits(pieces, names[name], temporary), owner[name]) {
-                (Some(false), usize::MAX) => unsure.push(name),
-                (Some(_), other) => fitting.entry(other).or_default().push(name),
-                (None, _) => {}
+        for &name in near {
+            // Families that only a number told apart may belong to one with a random part.
+            let other = owner[name];
+            let free = other == usize::MAX || other != at && !has_random(&found[other]);
+            if free && fits(pieces, names[name]).is_some() {
+                fitting.entry(other).or_default().push(name);
             }
         }
         for (other, held) in fitting {
-            // A family goes over as a whole or not at all.
             if other != usize::MAX {
-                if held.len() < found[other].1.names.len() {
+                // As a whole or not at all.
+                if held.len() < found[other].1.len() {
                     continue;
                 }
-                found[other].1.names.clear();
+                found[other].1.clear();
             }
             held.iter().for_each(|&name| owner[name] = at);
-            found[at].1.names.extend(held);
+            found[at].1.extend(held);
         }
-        found[at].1.unsure = unsure;
-    }
-    // What fits two patterns is told once, and not beside a family that it belongs to.
-    let mut told = HashSet::new();
-    for (_, family) in found {
-        let own = |&name: &usize| owner[name] == usize::MAX && told.insert(name);
-        family.unsure.retain(own);
     }
     true
 }
@@ -280,7 +285,11 @@ fn split(names: &[&str], held: Vec<usize>, temporary: bool) -> Vec<Vec<usize>> {
 }
 
 /// What the names share, when some part of them can only come from a program.
-fn generated(names: &[&str], held: Vec<usize>, temporary: bool) -> Option<(Vec<Piece>, Family)> {
+fn generated(
+    names: &[&str],
+    held: Vec<usize>,
+    temporary: bool,
+) -> Option<(Vec<Piece>, Vec<usize>)> {
     let all: Vec<_> = held.iter().map(|&at| parts(names[at], temporary)).collect();
     // One value that all share, such as an account, was not made up for each.
     let several = (held.len() / 2).min(FEWEST);
@@ -294,46 +303,51 @@ fn generated(names: &[&str], held: Vec<usize>, temporary: bool) -> Option<(Vec<P
                 Piece::Guid
             }
             Part::Number(_) => {
-                let least = if temporary { LONG_TEMPORARY } else { LONG };
                 let telling: HashSet<_> = all
                     .iter()
                     .filter(|parts| {
-                        parts[at].text().len() >= least
+                        parts[at].text().len() >= LONG_TEMPORARY
                             && !in_version(parts, at)
                             && !parts.iter().any(is_date)
                     })
                     .map(|parts| parts[at].text())
                     .collect();
-                made_up |= telling.len() >= several
+                made_up |= temporary
+                    && telling.len() >= several
                     && telling.len() * 4 >= held.len()
                     && scattered(&telling);
                 Piece::Number
             }
             Part::Mixed(first) => {
                 let mut seen = vec![0u128; first.len()];
+                let mut digits = vec![0usize; first.len()];
                 for text in texts() {
-                    for (seen, byte) in seen.iter_mut().zip(text.bytes()) {
-                        *seen |= 1 << byte;
+                    for (at, byte) in text.bytes().enumerate() {
+                        seen[at] |= 1 << byte;
+                        digits[at] += usize::from(byte.is_ascii_digit());
                     }
                 }
                 let least = if temporary { RANDOM_TEMPORARY } else { RANDOM };
-                made_up |= seen.split(|s| s.count_ones() < VARIED).any(|run| {
-                    // Number plates and product codes have places for letters and places for digits.
-                    let both = |s: &&u128| *s & DIGITS != 0 && *s & LETTERS != 0;
-                    run.len() >= least && run.iter().filter(both).count() * 2 >= run.len()
-                });
+                // Number plates and product codes have places for letters and places for digits, but for a few.
+                let both =
+                    |at: &usize| digits[*at].min(held.len() - digits[*at]) * 10 >= held.len();
+                let places: Vec<usize> = (0..seen.len()).collect();
+                let mixed = places
+                    .split(|&at| seen[at].count_ones() < VARIED)
+                    .any(|run| {
+                        run.len() >= least
+                            && run.iter().filter(|at| both(at)).count() * 2 >= run.len()
+                    });
+                // Plates of several countries and ages have those in different places, and still one or two of each.
+                let jumbled = texts().filter(|text| turns(text) >= 3).count();
+                made_up |= mixed && (temporary || jumbled * 5 >= held.len());
                 Piece::Random(seen)
             }
         });
     }
     let named = |text: &str| text.chars().filter(|c| c.is_alphabetic()).count() >= 2;
     let told = temporary || pieces.iter().any(|piece| named(&start(piece)));
-    let family = Family {
-        pattern: pattern(&pieces),
-        names: held,
-        unsure: Vec::new(),
-    };
-    (made_up && told).then_some((pieces, family))
+    (made_up && told).then_some((pieces, held))
 }
 
 /// Numbers given in turn, to invoices or lessons, leave few out.
@@ -385,8 +399,8 @@ fn in_version(parts: &[Part], at: usize) -> bool {
     dotted(at) || at >= 2 && dotted(at - 2) || at >= 4 && dotted(at - 4)
 }
 
-/// Whether a name fits, and then whether it is sure to be one of them.
-fn fits(pieces: &[Piece], name: &str, temporary: bool) -> Option<bool> {
+/// Whether a name fits, and then whether only a program would write it.
+fn fits(pieces: &[Piece], name: &str) -> Option<bool> {
     let (mut rest, mut sure) = (name, true);
     for piece in pieces {
         let end = match piece {
@@ -399,7 +413,7 @@ fn fits(pieces: &[Piece], name: &str, temporary: bool) -> Option<bool> {
             Piece::Guid => rest.get(..36).filter(|text| is_guid(text)).map(|_| 36),
             Piece::Random(seen) => {
                 let text = rest.get(..seen.len())?;
-                sure &= random(seen, text, temporary)?;
+                sure &= random(seen, text)?;
                 Some(seen.len())
             }
         }?;
@@ -409,15 +423,15 @@ fn fits(pieces: &[Piece], name: &str, temporary: bool) -> Option<bool> {
 }
 
 /// Whether a text can stand where the random ones do, and then whether only a program would write it.
-fn random(seen: &[u128], text: &str, temporary: bool) -> Option<bool> {
+fn random(seen: &[u128], text: &str) -> Option<bool> {
     let changes = |seen: &u128| seen.count_ones() > 1;
     let all = seen.iter().filter(|s| changes(s)).fold(0, |all, s| all | s);
     let alphabet = CLASSES
         .iter()
         .filter(|class| *class & all != 0)
         .fold(0, |all, class| all | class);
-    // Python's names hold `_` as well, which is not seen in parts that are letters and digits alone.
-    let low = all & set(b'A', b'Z') == 0 && all & set(b'g', b'z') != 0;
+    // Some alphabets hold these as well. They are not seen in parts that are letters and digits alone.
+    let hex = all & (set(b'g', b'z') | set(b'G', b'Z')) == 0;
     let mut own = String::new();
     for (seen, byte) in seen.iter().zip(text.bytes()) {
         let bit = 1u128.checked_shl(byte.into()).unwrap_or(0);
@@ -425,23 +439,48 @@ fn random(seen: &[u128], text: &str, temporary: bool) -> Option<bool> {
             if *seen != bit {
                 return None;
             }
-        } else if alphabet & bit != 0 || low && byte == b'_' {
+        } else if alphabet & bit != 0 || !hex && matches!(byte, b'_' | b'-') {
             own.push(byte.into());
         } else {
             return None;
         }
     }
-    let digits = own.bytes().filter(u8::is_ascii_digit).count();
-    let bytes: Vec<_> = own.bytes().filter(|c| *c != b'_').collect();
-    let turns = bytes
-        .windows(2)
-        .filter(|two| two[0].is_ascii_digit() != two[1].is_ascii_digit());
-    let hex = all & (set(b'g', b'z') | set(b'G', b'Z')) == 0;
-    Some(if digits == own.len() {
-        (hex || temporary) && !is_date(&Part::Number(&own))
-    } else {
-        temporary || turns.count() >= 2 || hex && (digits > 0 || own.len() >= 8)
-    })
+    // Two words and a number, or a random part with a dash in it: only the long ones are told apart.
+    let dashed = own.len() < 10 && own.contains(['_', '-']);
+    let long = own.len() >= 12 && turns(&own) == 1;
+    Some(long || !dashed && turns(&own) >= 2 && !says_a_date(&own))
+}
+
+/// How often a text changes between letters and digits.
+fn turns(text: &str) -> usize {
+    let alnum: Vec<bool> = text
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|byte| byte.is_ascii_digit())
+        .collect();
+    alnum.windows(2).filter(|two| two[0] != two[1]).count()
+}
+
+/// Such as `2024q1` or `05dec24`.
+fn says_a_date(text: &str) -> bool {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    // In a long random part such a piece says nothing.
+    let (mut rest, mut found) = (text, false);
+    while let Some(first) = rest.chars().next() {
+        let digit = first.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digit);
+        let (run, after) = rest.split_at(end.unwrap_or(rest.len()));
+        found |= if digit {
+            is_date(&Part::Number(run))
+        } else {
+            let run = run.to_ascii_lowercase();
+            MONTHS.iter().any(|month| run.starts_with(month))
+        };
+        rest = after;
+    }
+    found && text.len() < 12
 }
 
 /// How every name starts with this piece.
@@ -540,23 +579,13 @@ mod tests {
                 many(400, |d, _| format!("tmp.{}", d.text(10, MIXED))),
             ),
             (
-                "lab-*-*",
-                100,
-                many(400, |d, at| {
-                    format!(
-                        "lab-{at}-1766{}",
-                        d.roll() % 900_000_000_000_000 + 100_000_000_000_000
-                    )
-                }),
-            ),
-            (
                 "run {*} old",
-                100,
+                90,
                 many(400, |d, _| format!("run {{{}}} old", guid(d))),
             ),
             (
                 "build-*-*.d",
-                100,
+                90,
                 many(400, |d, at| {
                     format!("build-{}-{}.d", at % 7, d.text(16, HEX))
                 }),
@@ -564,7 +593,7 @@ mod tests {
             // Among so many there are hundreds with one letter before the digits, in families of their own.
             (
                 "agent-*",
-                100,
+                90,
                 many(40_000, |d, _| format!("agent-{}", d.text(9, HEX))),
             ),
         ] {
@@ -669,6 +698,15 @@ mod tests {
             ),
             ("junit*", many(400, |d, _| format!("junit{}", d.roll()))),
             ("*", many(400, |d, _| d.text(16, HEX))),
+            (
+                "lab-*-*",
+                many(400, |d, at| {
+                    format!(
+                        "lab-{at}-1766{}",
+                        d.roll() % 900_000_000_000_000 + 100_000_000_000_000
+                    )
+                }),
+            ),
             // Windows, installers and WinRAR.
             (
                 "*",
@@ -706,7 +744,10 @@ mod tests {
             let found = told(&names, true);
             assert_eq!(found.len(), 1, "{pattern}: {found:?}");
             assert_eq!(found[0].0, pattern);
-            assert!(found[0].1 >= 340, "{found:?}");
+            assert!(
+                found[0].1 >= 150 && found[0].1 + found[0].2 == 400,
+                "{found:?}"
+            );
         }
         for names in [
             many(400, |_, at| format!("backup-{}", day(at))),
@@ -758,33 +799,109 @@ mod tests {
         ] {
             names.push(name.to_owned());
         }
-        let rows = [row("app-*", 60, 0), row("lib*", 60, 0), row("bin*", 60, 0)];
+        let rows = [row("app-*", 55, 5), row("lib*", 55, 5), row("bin*", 55, 5)];
         assert_eq!(told(&names, false), rows);
         // The same length and letters, and still a day.
         names.push("app-20260101".to_owned());
-        assert_eq!(told(&names, false)[0], row("app-*", 60, 1));
+        assert_eq!(told(&names, false)[0], row("app-*", 55, 6));
     }
 
-    /// Somebody's own folders are never counted with those that a program made, even where the names fit.
+    /// Somebody's own folders are not counted with those that a program made, even where the names fit.
     #[test]
     fn words_that_fit_are_told_apart() {
-        let random = many(60, |d, _| {
-            format!(
-                "project-{}",
-                d.text(6, "abcdefghijklmnopqrstuvwxyz0123456789")
-            )
-        });
-        let [(_, sure, unsure)] = told(&random, false)[..] else {
+        const LOW: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let own = [
+            "thesis", "family", "photos", "trip24", "200412", "123456", "2024q1", "20may1",
+            "may20a", "a-list", "a1b2_c",
+        ];
+        let other = ["Thesis", "th\u{e9}sis", "thesis2", "a b2c3"];
+        for temporary in [false, true] {
+            let mut names = many(60, |d, _| format!("project-{}", d.text(6, LOW)));
+            let [(_, sure, unsure)] = told(&names, temporary)[..] else {
+                panic!()
+            };
+            assert_eq!(sure + unsure, 60);
+            for word in own.iter().chain(&other) {
+                names.push(format!("project-{word}"));
+            }
+            let all = [row("project-*", sure, unsure + own.len())];
+            assert_eq!(told(&names, temporary), all);
+        }
+        let mut names = many(60, |d, _| format!("repo-{}", d.text(8, HEX)));
+        let [(_, sure, unsure)] = told(&names, false)[..] else {
             panic!()
         };
-        assert_eq!(sure + unsure, 60);
-        let mut names = random.clone();
-        for word in [
-            "thesis", "family", "photos", "trip24", "200412", "123456", "Thesis", "thésis",
+        let own = [
+            "12345678", "2024dec1", "05dec240", "decade80", "facade24", "19700101",
+        ];
+        names.extend(own.map(|word| format!("repo-{word}")));
+        names.push("repo-a_1b2c3d".to_owned());
+        assert_eq!(told(&names, false), [row("repo-*", sure, unsure + 6)]);
+    }
+
+    /// One plate from another country does not make a list of them the work of a program.
+    #[test]
+    fn a_few_odd_ones_prove_nothing() {
+        const CAPITAL: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        const DIGIT: &str = "0123456789";
+        let new =
+            |d: &mut Dice| [d.text(2, CAPITAL), d.text(2, DIGIT), d.text(3, CAPITAL)].concat();
+        let old =
+            |d: &mut Dice| [d.text(1, CAPITAL), d.text(3, DIGIT), d.text(3, CAPITAL)].concat();
+        let older =
+            |d: &mut Dice| [d.text(3, CAPITAL), d.text(3, DIGIT), d.text(1, CAPITAL)].concat();
+        let mut plates = many(400, |d, _| format!("job {}", new(d)));
+        plates.extend(["job 12D1234", "job 1D2D3D4"].map(str::to_owned));
+        assert_eq!(told(&plates, false), []);
+        let kinds = many(90, |d, at| format!("car {}", [new, old, older][at % 3](d)));
+        assert_eq!(told(&kinds, false), []);
+        // Long numbers of people and accounts, and one GUID that all share.
+        for names in [
+            many(60, |d, _| {
+                format!(
+                    "Employee 110101{}{}",
+                    19_500_101 + d.roll() % 400_000,
+                    d.text(4, DIGIT)
+                )
+            }),
+            many(60, |d, _| format!("Kunde DE{}", d.text(20, DIGIT))),
+            many(60, |_, at| {
+                format!("page {at} of 6f9619ff-8b86-d011-b42d-00c04fc964ff")
+            }),
         ] {
-            names.push(format!("project-{word}"));
+            assert_eq!(told(&names, false), [], "{}", names[0]);
         }
-        assert_eq!(told(&names, false), [row("project-*", sure, unsure + 6)]);
+        let clock = many(60, |d, _| {
+            format!("shot {}", 1_700_000_000 + d.roll() % 90_000_000)
+        });
+        assert_eq!(told(&clock, true), []);
+    }
+
+    /// `Math.random().toString(36)` leaves off what is zero, and nanoid has dashes in its alphabet.
+    #[test]
+    fn one_program_is_one_family_whatever_the_length() {
+        const LOW: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let names = many(400, |d, at| format!("app-{}", d.text(9 + at % 3, LOW)));
+        let [(_, sure, unsure)] = told(&names, false)[..] else {
+            panic!()
+        };
+        assert!(sure > 300 && sure + unsure == 400);
+        let nano = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let names = many(400, |d, _| format!("tmp-{}", d.text(21, nano)));
+        let [(_, sure, unsure)] = told(&names, false)[..] else {
+            panic!()
+        };
+        // One that ends or starts with a dash is of another shape.
+        assert!(sure > 370 && sure + unsure > 385);
+        // One program that puts more behind it stays a family of its own.
+        let mut names = many(200, |d, _| format!("app-{}-static", d.text(8, HEX)));
+        names.extend(many(30, |d, _| {
+            format!("app-{}-{}", d.text(8, HEX), d.text(6, LOW))
+        }));
+        names.push("app-20260101-static".to_owned());
+        let found = told(&names, false);
+        assert_eq!((found.len(), found[0].0.as_str()), (2, "app-*-static"));
+        assert_eq!(found[0].1 + found[0].2, 201);
     }
 
     /// Many shapes at once must not take the time of all pairs.
