@@ -13,8 +13,8 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 /// Folders kept of one scan. The largest is always the root, and the parent of every other is among them.
 const FOLDERS: usize = 400;
-/// Folders kept that the scan left out, inside those.
-const LEFT_OUT: usize = 400;
+/// Folders kept besides, directly inside those, for each of two reasons: not read whole, or something left out.
+const BESIDE: usize = 400;
 const HOUR: i64 = 3_600_000_000_000;
 const DAY: i64 = 24 * HOUR;
 /// The newest samples of a root all stay.
@@ -52,41 +52,48 @@ pub(crate) fn record(conn: &Connection, root: i64, run: i64, finished_at_ns: i64
         kept.push(dir);
     }
     let floor = next.peek().map_or(0, |folder| folder.0);
-    // Nothing is counted for a folder that is left out, so it stands at the end of the index.
-    let mut left_out = Vec::new();
-    let mut beside = conn.prepare_cached(
-        "SELECT id FROM dir WHERE parent_id=?1 AND sub_logical=0 AND listing_state!='absent_pending'
-            AND (listing_state='excluded' OR flags & ?2 != 0) LIMIT ?3",
-    )?;
-    for dir in &kept {
-        let room = (LEFT_OUT + 1 - left_out.len()) as i64;
-        for folder in
-            beside.query_map(params![dir, EXCLUDED_FLAGS, room], |r| r.get::<_, i64>(0))?
-        {
-            left_out.push(folder?);
-        }
-    }
-    let all = left_out.len() <= LEFT_OUT;
-    left_out.truncate(LEFT_OUT);
+    // What a folder without a row held is only known where none of those can have been cut short.
+    let odd = odd_folders(conn, root, run)?;
+    let taken: HashSet<i64> = kept.iter().copied().collect();
+    let beside = |odd: &dyn Fn(i64) -> bool, parents: &HashMap<i64, Option<i64>>| {
+        let mut beside: Vec<i64> = parents
+            .iter()
+            .filter(|(dir, parent)| {
+                parent.is_some_and(|p| taken.contains(&p)) && !taken.contains(dir) && odd(**dir)
+            })
+            .map(|(dir, _)| *dir)
+            .collect();
+        beside.sort_unstable();
+        let all = beside.len() <= BESIDE;
+        beside.truncate(BESIDE);
+        (beside, all)
+    };
+    let (gaps, gaps_kept) = beside(&|dir| odd.gaps.contains(&dir), &odd.parents);
+    let left_out = |dir: i64| odd.left_out.contains(&dir) || odd.below.contains_key(&dir);
+    let (left_out, left_out_kept) = beside(&left_out, &odd.parents);
     conn.execute(
-        "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor,left_out_kept) VALUES(?1,?2,?3,?4,?5)",
-        params![run, root, finished_at_ns, floor, all],
+        "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor,gaps_kept,left_out_kept) VALUES(?1,?2,?3,?4,?5,?6)",
+        params![run, root, finished_at_ns, floor, gaps_kept, left_out_kept],
     )?;
-    let gaps = not_read(conn, root, run)?;
     let mut insert = conn.prepare_cached(
-        "INSERT INTO size_folder(run_id,dir_id,parent_id,name,born_run,logical,allocated,own_logical,listed,coverage)
+        "INSERT INTO size_folder(run_id,dir_id,parent_id,name,born_run,logical,allocated,own_logical,listed,coverage,left_out,beside)
         SELECT ?1,id,parent_id,name,born_run,sub_logical,CASE WHEN sub_alloc_unknown=0 THEN sub_allocated END,
-            own_logical,seen_run=?1 AND listing_state='complete' AND own_errors=0,?3 FROM dir WHERE id=?2",
+            own_logical,seen_run=?1 AND listing_state='complete' AND own_errors=0,?3,?4,?5 FROM dir WHERE id=?2",
     )?;
-    for dir in kept {
-        insert.execute(params![
-            run,
-            dir,
-            if gaps.contains(&dir) { PART } else { WHOLE }
-        ])?;
-    }
-    for dir in left_out {
-        insert.execute(params![run, dir, NOT_READ])?;
+    let mut told = HashSet::new();
+    for dir in kept.into_iter().chain(gaps).chain(left_out) {
+        if !told.insert(dir) {
+            continue;
+        }
+        let coverage = if odd.left_out.contains(&dir) {
+            NOT_READ
+        } else if odd.gaps.contains(&dir) {
+            PART
+        } else {
+            WHOLE
+        };
+        let below = odd.below.get(&dir).copied().unwrap_or_default();
+        insert.execute(params![run, dir, coverage, below, !taken.contains(&dir)])?;
     }
     thin(conn, root, finished_at_ns)
 }
@@ -94,41 +101,73 @@ const PART: i64 = 0;
 const WHOLE: i64 = 1;
 const NOT_READ: i64 = 2;
 
-/// The folders with a part below them, or in them, that this run did not read whole. What it left out by
-/// rule is no such part.
-fn not_read(conn: &Connection, root: i64, run: i64) -> Result<HashSet<i64>> {
-    let mut gaps = HashSet::new();
+/// The folders of which a scan saw less than there is, and those around them.
+#[derive(Default)]
+struct Odd {
+    /// Not read whole, or with such a part below. What is left out by rule is no such part.
+    gaps: HashSet<i64>,
+    left_out: HashSet<i64>,
+    /// How many of those each folder has below it.
+    below: HashMap<i64, i64>,
+    parents: HashMap<i64, Option<i64>>,
+}
+
+fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
+    let mut odd = Odd::default();
     // Below a folder that is gone or left out nothing is read, and nothing is missing.
     let mut outside = HashSet::new();
     let mut above = conn.prepare_cached("SELECT parent_id,listing_state FROM dir WHERE id=?1")?;
     let mut stmt = conn.prepare_cached(
-        "SELECT id FROM dir WHERE root_id=?1 AND listing_state NOT IN ('absent_pending','excluded')
-            AND (seen_run!=?2 OR listing_state!='complete' OR own_errors>0)",
+        "SELECT id,parent_id,listing_state='excluded' OR flags & ?3 != 0 FROM dir
+        WHERE root_id=?1 AND listing_state!='absent_pending'
+            AND (seen_run!=?2 OR listing_state!='complete' OR own_errors>0 OR flags & ?3 != 0)",
     )?;
-    let mut rows = stmt.query([root, run])?;
+    let mut rows = stmt.query(params![root, run, EXCLUDED_FLAGS])?;
     while let Some(r) = rows.next()? {
-        let (mut path, mut at) = (Vec::new(), Some(r.get::<_, i64>(0)?));
+        let (dir, parent, left_out): (i64, Option<i64>, bool) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let mut path = Vec::new();
+        let mut at = if left_out { parent } else { Some(dir) };
         let mut inside = true;
-        while let Some(dir) = at {
-            if gaps.contains(&dir) {
-                break;
-            }
-            if outside.contains(&dir) {
+        while let Some(folder) = at {
+            if outside.contains(&folder) {
                 inside = false;
                 break;
             }
-            path.push(dir);
-            let (parent, state): (Option<i64>, String) =
-                above.query_row([dir], |r| Ok((r.get(0)?, r.get(1)?)))?;
-            if state == "absent_pending" || state == "excluded" {
-                inside = false;
-                break;
+            if !left_out && odd.gaps.contains(&folder) {
+                break; // and so is everything above it
             }
-            at = parent;
+            path.push(folder);
+            at = match odd.parents.get(&folder) {
+                Some(parent) => *parent,
+                None => {
+                    let (parent, state): (Option<i64>, String) =
+                        above.query_row([folder], |r| Ok((r.get(0)?, r.get(1)?)))?;
+                    if state == "absent_pending" || state == "excluded" {
+                        inside = false;
+                        break;
+                    }
+                    parent
+                }
+            };
         }
-        if inside { &mut gaps } else { &mut outside }.extend(path);
+        if !inside {
+            outside.extend(path);
+            continue;
+        }
+        for (n, folder) in path.iter().enumerate() {
+            odd.parents.insert(*folder, path.get(n + 1).copied().or(at));
+        }
+        if left_out {
+            odd.left_out.insert(dir);
+            odd.parents.insert(dir, parent);
+            for folder in path {
+                *odd.below.entry(folder).or_default() += 1;
+            }
+        } else {
+            odd.gaps.extend(path);
+        }
     }
-    Ok(gaps)
+    Ok(odd)
 }
 
 struct Taken {
@@ -241,7 +280,7 @@ pub enum SizeChangeKind {
     MovedIn,
     MovedOut,
     /// The earlier scan left it out and the later one read it, or the other way round, as with a cloud folder
-    /// that is now kept on the disk. Its size counts from here on, which is no growth.
+    /// that is now kept on the disk. Its size at the other scan is unknown, so this may be growth or not.
     NowRead,
     NoLongerRead,
 }
@@ -261,6 +300,9 @@ pub struct SizeChange {
     pub disk_after: Option<u64>,
     /// What this row accounts for. Rows never tell the same bytes twice.
     pub change: Between,
+    /// Something inside the folder was left out at one of the scans and perhaps not at the other, so part of the
+    /// change may be no growth or loss.
+    pub left_out: bool,
     /// `change` is not the change of the whole folder: folders inside it have rows of their own, or it was not
     /// read whole and only the files directly in it were compared.
     pub besides: bool,
@@ -291,10 +333,13 @@ struct Kept {
     own: i64,
     listed: bool,
     coverage: i64,
+    left_out: i64,
+    beside: bool,
 }
 struct Sample {
     run: i64,
     floor: i64,
+    gaps_kept: bool,
     left_out_kept: bool,
     /// There were fewer folders than places, so one without a row was not there.
     all_kept: bool,
@@ -309,12 +354,12 @@ enum Place<'a> {
 }
 impl Sample {
     fn load(conn: &Connection, run: i64) -> Result<Sample> {
-        let sample = "SELECT floor,left_out_kept FROM size_sample WHERE run_id=?1";
-        let (floor, left_out_kept) =
-            conn.query_row(sample, [run], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let sample = "SELECT floor,gaps_kept,left_out_kept FROM size_sample WHERE run_id=?1";
+        let (floor, gaps_kept, left_out_kept) =
+            conn.query_row(sample, [run], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         let folders = conn
             .prepare_cached(
-                "SELECT dir_id,parent_id,name,born_run,logical,allocated,own_logical,listed,coverage
+                "SELECT dir_id,parent_id,name,born_run,logical,allocated,own_logical,listed,coverage,left_out,beside
                 FROM size_folder WHERE run_id=?1",
             )?
             .query_map([run], |r| {
@@ -327,6 +372,8 @@ impl Sample {
                     own: r.get(6)?,
                     listed: r.get(7)?,
                     coverage: r.get(8)?,
+                    left_out: r.get(9)?,
+                    beside: r.get(10)?,
                 };
                 Ok((r.get(0)?, kept))
             })?
@@ -337,16 +384,18 @@ impl Sample {
         Ok(Sample {
             run,
             floor,
+            gaps_kept,
             left_out_kept,
-            all_kept: left_out_kept && read.count() < FOLDERS,
+            all_kept: gaps_kept && left_out_kept && read.count() < FOLDERS,
             folders,
         })
     }
     fn place(&self, child: i64, dir: i64) -> Place<'_> {
         match self.folders.get(&child) {
             None => Place::Unlisted,
-            Some(folder) if folder.parent != Some(dir) => Place::Elsewhere,
+            // Wherever it stood: nothing is known of it.
             Some(folder) if folder.coverage == NOT_READ => Place::LeftOut,
+            Some(folder) if folder.parent != Some(dir) => Place::Elsewhere,
             Some(folder) => Place::Here(folder),
         }
     }
@@ -361,9 +410,20 @@ impl Sample {
     }
     /// What a folder in `dir` without a row can have held.
     fn small(&self, dir: i64) -> Option<Between> {
-        let whole = self.folders.get(&dir)?.coverage == WHOLE;
+        let folder = self.folders.get(&dir)?;
+        // The ones not read whole have rows of their own, but only inside a folder kept for its size.
+        let known = folder.listed && self.gaps_kept && !folder.beside;
         let high = self.floor;
-        (whole && self.left_out_kept).then_some(Between { low: 0, high })
+        (folder.coverage == WHOLE || known).then_some(Between { low: 0, high })
+    }
+    /// How many folders below this one in `dir` were left out, if that is known.
+    fn left_out(&self, child: i64, dir: i64) -> Option<i64> {
+        if let Some(folder) = self.folders.get(&child) {
+            return Some(folder.left_out);
+        }
+        let around = self.folders.get(&dir)?;
+        let known = around.left_out == 0 || self.left_out_kept && !around.beside;
+        known.then_some(0)
     }
     fn path(&self, dir: i64) -> Vec<String> {
         let (mut names, mut at) = (Vec::new(), self.folders.get(&dir));
@@ -551,11 +611,17 @@ fn compare(
                 disk_before: was.disk(),
                 disk_after: is.disk(),
                 change,
+                left_out: was.left_out != is.left_out,
                 besides: within.is_some() || sizes.is_none(),
             });
         }
-        if dir == whole {
-            out.total = change.filter(|_| sizes.is_some()).map(|change| change.low);
+        if dir == whole && sizes.is_some() {
+            out.total = change.map(|change| change.low);
+            out.unexplained = if row.is_some() {
+                Some(Between::ZERO)
+            } else {
+                rest
+            };
         }
         let accounted = if row.is_some() { change } else { within };
         if let (Some(accounted), Some(parent)) = (accounted, is.parent) {
@@ -563,10 +629,6 @@ fn compare(
             *sum = sum.and(accounted);
         }
     }
-    out.unexplained = out.total.map(|total| {
-        let rows = out.rows.iter().map(|row| row.change);
-        rows.fold(Between::exactly(total), Between::less)
-    });
     // Of two that cancel each other out, as a move does, what grew comes first.
     out.rows.sort_by_key(|row| {
         let least = row.change.at_least();
@@ -656,6 +718,11 @@ fn part(
         disk_before: disk(old.place(child, dir), before),
         disk_after: disk(new.place(child, dir), after),
         change: is.less(was),
+        left_out: matches!(kind, Changed | MovedIn | MovedOut)
+            && old
+                .left_out(child, dir)
+                .zip(new.left_out(child, dir))
+                .is_none_or(|(a, b)| a != b),
         besides: false,
     }))
 }
