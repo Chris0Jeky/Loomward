@@ -490,6 +490,8 @@ fn a_cloned_disk_holds_copies_and_not_the_same_files() {
     let copies = lab.copies(&[a, b]);
     assert_eq!(lab.told(&copies), ["vsn:A = vsn:B"]);
     assert_eq!(copies.folders[0].maybe_linked, Tally::default());
+    let sides = &copies.folders[0].folders;
+    assert!(sides.iter().all(|f| f.also_linked == Tally::default()));
     lab.guid(b, "aa");
     assert_eq!(
         lab.copies(&[a, b]).folders,
@@ -600,6 +602,67 @@ fn names_that_cannot_be_compared_match_nothing_and_are_admitted() {
     let odd = lab.dir(a, "odd");
     assert_eq!(copies.folders.len(), 1);
     assert!(copies.folders[0].folders.iter().any(|f| f.dir == odd));
+}
+
+/// A little more at every level is much more in the end: the exact copy stays the answer.
+#[test]
+fn a_copy_is_not_lost_in_folders_that_each_add_a_little() {
+    let lab = Lab::new();
+    let a = [
+        ("proj/data/1.raw", 60 * MB, None),
+        ("proj/film-a.mkv", 50 * MB, None),
+    ];
+    let b = [
+        ("proj/data/1.raw", 60 * MB, None),
+        ("proj/film-b.mkv", 900 * MB, None),
+        ("notes.zip", 40 * MB, None),
+    ];
+    let (a, b) = (lab.plain("L", "one", &a), lab.plain("M", "two", &b));
+    let copies = lab.copies(&[a, b]);
+    assert_eq!(lab.told(&copies), ["one:L/proj/data = two:M/proj/data"]);
+}
+
+/// A file with two names is accounted for by the folder that holds either of them.
+#[test]
+fn a_file_told_under_its_other_name_is_not_listed_again() {
+    let lab = Lab::new();
+    let a = [
+        ("P/x.bin", 40 * MB, Some(1)),
+        ("P/big.bin", 400 * MB, None),
+        ("Q/x.bin", 40 * MB, Some(1)),
+    ];
+    let (a, b) = (
+        lab.plain("A", "one", &a),
+        lab.plain(
+            "B",
+            "two",
+            &[("R/x.bin", 40 * MB, None), ("R/more.bin", 45 * MB, None)],
+        ),
+    );
+    let copies = lab.copies(&[a, b]);
+    assert_eq!(lab.told(&copies), ["one:A/Q = two:B/R"]);
+    assert_eq!(copies.files, []);
+}
+
+/// One folder beside thousands of others: each is its own answer, and none makes the next one dearer.
+#[test]
+fn a_flat_folder_whose_files_stand_apart_elsewhere_is_answered() {
+    let lab = Lab::new();
+    let paths: Vec<(String, String, u64)> = (0..3_000u64)
+        .map(|n| (format!("flat/{n}.bin"), format!("d{n}/{n}.bin"), 2 * MB + n))
+        .collect();
+    let flat: Vec<File> = paths
+        .iter()
+        .map(|(p, _, s)| (p.as_str(), *s, None))
+        .collect();
+    let apart: Vec<File> = paths
+        .iter()
+        .map(|(_, p, s)| (p.as_str(), *s, None))
+        .collect();
+    let (a, b) = (lab.plain("A", "one", &flat), lab.plain("B", "two", &apart));
+    let mut reader = lab.catalog.reader().unwrap();
+    let copies = reader.folder_copies_with(&[a, b], MB, MB, 9, 10_000, 600_000);
+    assert_eq!(copies.unwrap().more, 3_000 - 9);
 }
 
 /// While the sums of a folder are to be made up its size is unknown, never zero, and it is measured by the

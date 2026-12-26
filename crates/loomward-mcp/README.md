@@ -53,18 +53,18 @@ Freshness comes from the service search observation; scan completion alone never
 `copies` lists folders, and single files, that look like copies on any of the granted roots and volumes,
 largest first (LW-158). It goes by name and size in the catalogue and opens no file, so `content` is always
 `not compared`: before anything is removed, compare the two (`loomward-native covers`, docs/48). Every place
-says how old that view is (`scan_state`, `scanned_at`, and `online` with `volumes`). At most six places of a set
+says how old that view is (`scan_state`, `scanned_at` for the last whole scan, and `online` with `volumes`). At most six places of a set
 are named; `copies` counts them all. The same folder can stand in several sets, so they do not add up.
 
 - **Links.** Names known to be one file are never copies of each other. `maybe_linked_bytes` could not be told apart, which
-  also says that the two are, or may be, on one volume. `also_linked_bytes` have another name somewhere and may stay
-  when that place goes.
+  also says that the two are, or may be, on one volume. `also_linked_bytes` have another name inside the grant and may
+  stay when that place goes. Names outside the grant are not mentioned.
 - **What it does not look at.** Files under 1 MiB, files of one size with different names, and copies in roots outside the
   grant, which are not hinted at. A name and size found under more than 16 names is listed as a file, and its folders are not
   compared (`files_in_folders_not_compared`). A folder kept inside its own copy is listed by its files.
 - **`partial`.** Some folder was not read or has changed since, a large file has a name that cannot be compared, or
   there were more than 200,000 large files. `more_folders` and `more_files` count what the limit, or the size of the
-  response, left out.
+  response, left out. A catalogue too large for ten seconds or for the work and memory of one answer is refused whole.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;

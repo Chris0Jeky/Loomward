@@ -2,9 +2,7 @@
 //! file is opened. Two folders are paired by the large files that stand at the same path below both with the
 //! same size. That is a reason to compare them, never a finding that they are equal.
 use crate::query::WorkGuard;
-use crate::{
-    Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED, IDENTITY_UNVERIFIED,
-};
+use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, IDENTITY_UNVERIFIED};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -20,6 +18,8 @@ const SHARE: u128 = 50;
 /// The folders above a pair say less than the pair itself when they match in nothing more and hold this many
 /// hundredths more besides.
 const BESIDES: u128 = 110;
+/// Pairs of folders held at once, for the memory they take: about half a gigabyte.
+const PAIRS: usize = 3_000_000;
 /// Steps for SQLite, and as many again for the comparison of what it returned.
 const WORK: u64 = 64_000_000;
 
@@ -32,11 +32,12 @@ pub struct FolderSide {
     pub bytes: Option<u64>,
     /// Every folder below it was listed.
     pub complete: bool,
-    /// Of the matched files, those known to have another name somewhere: without this folder they may stay.
+    /// Of the matched files, those with another name in the roots asked about: without this folder they may
+    /// stay.
     pub also_linked: Tally,
 }
 
-/// Folders of which every two match in the same number of files and bytes.
+/// Folders of which every two match in the same number of files and bytes, mostly the same files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderCopy {
     /// Two or more, the one with the fewest bytes first.
@@ -60,7 +61,7 @@ pub struct FileCopies {
 pub struct CopiedFile {
     pub row: i64,
     pub root: i64,
-    /// It is known to have another name somewhere.
+    /// It has another name in the roots asked about.
     pub also_linked: bool,
 }
 
@@ -392,7 +393,7 @@ fn large_files(
             UNION ALL SELECT d.id FROM seen s CROSS JOIN dir d ON d.parent_id=s.id
             WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0)
         SELECT f.dir_id,CASE WHEN f.name_utf16 IS NULL THEN f.name END,f.logical,d.root_id,
-            CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id,f.flags & ?6 != 0
+            CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id
         FROM seen s CROSS JOIN dir d ON d.id=s.id CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
         WHERE d.own_logical>=?2 AND f.flags & ?3 = 0
         ORDER BY f.logical DESC, f.id LIMIT ?5",
@@ -403,7 +404,6 @@ fn large_files(
         EXCLUDED_FLAGS,
         IDENTITY_UNVERIFIED,
         cap as i64 + 1,
-        HARDLINK_SUSPECTED,
     ])?;
     let mut large = Vec::new();
     let mut read = 0;
@@ -425,10 +425,29 @@ fn large_files(
             size: r.get::<_, i64>(2)? as u64,
             volume: volumes.get(&root).ok_or(Error::NotFound)?.clone(),
             object: r.get(4)?,
-            also_linked: r.get(6)?,
+            also_linked: false,
         });
     }
+    mark_linked(&mut large);
     Ok(large)
+}
+
+/// Marks the files that have another name among these. One file has one size, so both names are here, and what
+/// is outside the roots asked about stays unsaid.
+fn mark_linked(large: &mut [Large]) {
+    let mut names: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    for (n, file) in large.iter().enumerate() {
+        if let Some(object) = &file.object {
+            names.entry(object.clone()).or_default().push(n);
+        }
+    }
+    for names in names.values().filter(|names| names.len() > 1) {
+        for &n in names {
+            // The first other name decides, and a file has few numbers alike on other disks.
+            let other = |&&other: &&usize| other != n && large[other].is_also(&large[n]);
+            large[n].also_linked = names.iter().find(other).is_some();
+        }
+    }
 }
 
 /// The files of one name and size, for every name and size that at least two files have.
@@ -599,6 +618,9 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
         }
     }
     for (dirs, found) in &direct {
+        if pairs.len() > PAIRS {
+            return Err(Error::ResourceBudget);
+        }
         climb(*dirs, folders, |x, y| {
             let key = key(x, y);
             pairs.entry(key).or_default().join(found, x != key.0);
@@ -608,32 +630,47 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
     Ok(pairs)
 }
 
-/// Every two of the files are in a pair of folders already shown. `known` keeps the answer for two folders.
+/// Every two of the files are in a pair of folders already shown, under one of their names. `known` keeps the
+/// answer for two folders.
 fn accounted(
-    files: &[&Large],
+    large: &[Large],
+    group: &Group,
     kept: &HashMap<Key, Pair>,
     known: &mut HashMap<Key, bool>,
     folders: &mut Folders,
 ) -> Result<bool> {
-    for (n, a) in files.iter().enumerate() {
-        for b in &files[n + 1..] {
-            folders.steps.take()?;
-            let dirs = key(a.dir, b.dir);
-            let told = match known.get(&dirs) {
-                Some(&told) => told,
-                None => {
-                    let mut told = false;
-                    climb(dirs, folders, |x, y| {
-                        told = kept.contains_key(&key(x, y));
-                        !told
-                    })?;
-                    known.insert(dirs, told);
-                    told
+    let mut told = |dirs: Key| -> Result<bool> {
+        folders.steps.take()?;
+        if let Some(&told) = known.get(&dirs) {
+            return Ok(told);
+        }
+        let mut told = false;
+        climb(dirs, folders, |x, y| {
+            told = kept.contains_key(&key(x, y));
+            !told
+        })?;
+        known.insert(dirs, told);
+        Ok(told)
+    };
+    let names: Vec<Vec<i64>> = group
+        .files
+        .iter()
+        .map(|&file| {
+            let names = group.names.iter();
+            let names = names.filter(|&&n| n == file || large[n].is_also(&large[file]));
+            names.map(|&n| large[n].dir).collect()
+        })
+        .collect();
+    for (n, one) in names.iter().enumerate() {
+        'files: for two in &names[n + 1..] {
+            for &x in one {
+                for &y in two {
+                    if x != y && told(key(x, y))? {
+                        continue 'files;
+                    }
                 }
-            };
-            if !told {
-                return Ok(false);
             }
+            return Ok(false);
         }
     }
     Ok(true)
@@ -655,7 +692,7 @@ fn single_files(
         if further(size, files.len()) < floor {
             continue;
         }
-        if group.names.len() > CROWD || !accounted(&files, kept, &mut known, folders)? {
+        if group.names.len() > CROWD || !accounted(large, group, kept, &mut known, folders)? {
             out.push(FileCopies {
                 size,
                 rows: files
@@ -688,20 +725,29 @@ fn outermost(
     floor: u64,
     folders: &mut Folders,
 ) -> Result<HashMap<Key, Pair>> {
-    // A pair that only wraps a tighter one with the same matches, and much besides, says less than it does.
-    let mut wrappers = HashSet::new();
+    // Pairs that only wrap a tighter one with the same matches, and much besides, say less than it does. Every
+    // pair above is measured against the innermost with these matches, or a little more at each level adds up.
+    let mut wraps = HashMap::new();
+    let mut not_innermost = HashSet::new();
     for (&(x, y), pair) in &pairs {
         // The pair above, unless one of the two is inside the other.
         let up = folders.above(x, y)?.map(|(x, y)| key(x, y));
-        let Some((up, wrapper)) = up.and_then(|up| pairs.get_key_value(&up)) else {
-            continue;
-        };
-        if wrapper.matched == pair.matched {
-            let outside = folders.bytes(up.0)?.max(folders.bytes(up.1)?);
-            let inside = folders.bytes(x)?.max(folders.bytes(y)?);
-            if outside * 100 > inside * BESIDES {
-                wrappers.insert(*up);
+        let alike = |up: &Key| pairs.get(up).is_some_and(|up| up.matched == pair.matched);
+        if let Some(up) = up.filter(alike) {
+            wraps.insert((x, y), up);
+            not_innermost.insert(up);
+        }
+    }
+    let mut wrappers = HashSet::new();
+    for &(x, y) in wraps.keys().filter(|key| !not_innermost.contains(key)) {
+        let inside = folders.bytes(x)?.max(folders.bytes(y)?);
+        let mut at = (x, y);
+        while let Some(&up) = wraps.get(&at) {
+            folders.steps.take()?;
+            if folders.bytes(up.0)?.max(folders.bytes(up.1)?) * 100 > inside * BESIDES {
+                wrappers.insert(up);
             }
+            at = up;
         }
     }
     let mut kept = HashSet::new();
@@ -749,14 +795,20 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
             continue;
         }
         let mut members = vec![x, y];
-        for &other in &beside[&x] {
+        // Whoever stands with both is beside either, and one of them can have very many.
+        let few = if beside[&x].len() <= beside[&y].len() {
+            x
+        } else {
+            y
+        };
+        for &other in &beside[&few] {
             folders.steps.take()?;
             let alike = |&member: &i64| {
                 let key = key(member, other);
                 let pair_of = kept.get(&key).filter(|_| !told.contains(&key));
                 pair_of.is_some_and(|other| other.matched == pair.matched)
             };
-            if other != y && members.iter().all(alike) {
+            if other != x && other != y && members.iter().all(alike) {
                 members.push(other);
             }
         }

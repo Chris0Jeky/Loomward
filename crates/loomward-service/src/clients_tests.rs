@@ -2174,6 +2174,19 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
         .iter()
         .all(|f| f.path.is_none() && f.volume_key.is_none() && f.online.is_none()));
     assert!(ask(&[&alpha, &unread], &["size"]).unwrap().partial);
+    // A scan of one part is no whole one, and does not make the rest look fresh.
+    svc.inner
+        .db()
+        .execute_batch(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+                SELECT id,'targeted','fixture','completed',2,31536000000000000,'{\"complete\":true}','{}' FROM root",
+        )
+        .unwrap();
+    let again = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    assert_eq!(
+        again.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
     // An unplugged drive and a view that is no longer current are still told, and said to be so.
     svc.inner
         .db()

@@ -8,8 +8,8 @@ pub(super) const COPIES: u64 = 15;
 /// What the listed copies may take in the response, where the text block repeats the structured content.
 /// `stdio` refuses a whole answer that is too long.
 const ROOM: usize = 200_000;
-const BASIS: &str = "Same name and size where Loomward last saw them (scan_state, scanned_at, online); content not compared. Folders are taken together when files of 1 MiB or more match at the same place inside, and are at least half of the smaller one. The same folder can stand in several entries, so do not add them up. Not shown: files with different names, and copies outside this grant.";
-const LINKED: &str = "A file can have several names on one volume, and removing one of them frees nothing. Names known to be one file are never called copies of each other. maybe_linked_bytes could not be told apart. also_linked_bytes have another name somewhere, so they may stay when this place goes.";
+const BASIS: &str = "Same name and size where Loomward last saw them (scan_state, scanned_at, online); content not compared. Folders are taken together when files of 1 MiB or more match at the same place inside, and are at least half of the smaller one as far as sizes are known. Every two folders of an entry match in the same number of files and bytes, though not always in the same files. The same folder can stand in several entries, so do not add them up. Not shown: files with different names, and copies outside this grant.";
+const LINKED: &str = "A file can have several names on one volume, and removing one of them frees nothing. Names known to be one file are never called copies of each other. maybe_linked_bytes could not be told apart. also_linked_bytes have another name inside this grant, so they may stay when this place goes; names outside it are not known here.";
 
 impl Host {
     pub(super) fn copies(&mut self, limit: usize) -> Result<Value, String> {

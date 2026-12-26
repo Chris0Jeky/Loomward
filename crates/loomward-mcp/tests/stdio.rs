@@ -729,6 +729,8 @@ mod live {
             std::fs::hard_link(lab.join("linked.iso"), lab.join("downloads\\linked.iso")).unwrap();
         });
         let mut server = Server::start_client(&f.state, true, "all", &[]);
+        // Opening the store counts as a change of its own, so that comes first.
+        data(&mut server, &f.state, "roots", json!({}));
         let copies = data(&mut server, &f.state, "copies", json!({}));
         let sets = copies["folders"].as_array().unwrap();
         assert_eq!(sets.len(), 1, "{copies}");
@@ -774,6 +776,7 @@ mod live {
         drop(server);
         // A grant without `path` or `volumes` gets neither.
         let mut server = Server::start(&f.state, true, &[]);
+        data(&mut server, &f.state, "roots", json!({}));
         let copies = data(&mut server, &f.state, "copies", json!({"limit":1}));
         for list in ["folders", "files"] {
             let place = &copies[list][0]["places"][0];
@@ -792,7 +795,7 @@ mod live {
         }
         const MIB: u64 = 1 << 20;
         let f = fixture_with(|lab| {
-            for (side, bulk) in [("a", 900), ("b", 800)] {
+            for (side, bulk) in [("a", 130), ("b", 125)] {
                 std::fs::create_dir(lab.join(side)).unwrap();
                 let file = |name: String, mib: u64| {
                     let file = std::fs::File::create(lab.join(side).join(name)).unwrap();
@@ -812,6 +815,7 @@ mod live {
         assert_eq!(renamed.unwrap(), 30);
         drop(db);
         let mut server = Server::start_client(&f.state, true, "all", &[]);
+        data(&mut server, &f.state, "roots", json!({}));
         let copies = data(&mut server, &f.state, "copies", json!({}));
         let shown = copies["files"].as_array().unwrap().len();
         assert!((5..15).contains(&shown), "{shown}");

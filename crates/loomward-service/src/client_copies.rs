@@ -25,14 +25,14 @@ pub struct CopyPlace {
     pub volume_key: Option<String>,
     /// Whether the volume was there when Loomward last looked.
     pub online: Option<bool>,
-    /// The state of the root's scan and the end of its last whole one: what is said here is no newer.
+    /// The state of the root's scan and the end of its last whole one. Parts may have been read again since.
     pub scan_state: String,
     pub scanned_at: Option<String>,
     /// For a folder, all that is below it. Unknown while its sums are to be made up.
     pub bytes: Option<u64>,
     /// False when some folder below was not read or has changed since.
     pub complete: bool,
-    /// Bytes in matching files known to have another name somewhere: they may stay when this place goes.
+    /// Bytes in matching files with another name in the granted roots: they may stay when this place goes.
     pub also_linked_bytes: u64,
 }
 /// Copies of one folder, or of one file. Every two match alike.
@@ -138,7 +138,8 @@ impl Service {
 
     fn root_facts(&self, root: i64, volumes: bool) -> Result<RootFacts, ErrorBody> {
         let sql = "SELECT v.volume_key,v.online,r.state,
-                (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed')
+                (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed'
+                    AND mode!='targeted' AND json_extract(counters_json,'$.complete')=1)
             FROM main.root r LEFT JOIN main.volume v ON v.id=r.volume_id WHERE r.id=?1";
         let read = self.inner.db().query_row(sql, [root], |r| {
             Ok(RootFacts {
