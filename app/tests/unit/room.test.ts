@@ -52,6 +52,44 @@ describe('what fills the drive', () => {
     expect(filling([outer, { ...inner, root: at('D:\\Media 2') }]).read).toBe(BigInt(14 * GiB));
     expect(filling([outer, { ...outer, root: at('D:\\Media\\') }]).read).toBe(BigInt(10 * GiB));
   });
+  it('does not walk another unrelated root to find out whether it contains this one', () => {
+    const counts = [0, 0, 0, 0];
+    const answers = ['Labs', 'Labs2', 'Other', 'Another'].map((name, i) => {
+      const rows = slice([name, null, 2], ['Inside', 0, 1]);
+      const counted: TreeSlice = { ...rows, get nodes() { counts[i]!++; return rows.nodes; } };
+      return { root: root(0, { display_path: { text: 'D:\\' + name, truncated: false } }), slice: counted };
+    });
+    expect(filling(answers).read).toBe(BigInt(8 * GiB));
+    expect(counts).toEqual([1, 1, 1, 1]); // only the four final display walks
+  });
+  it('keeps each separate grant under an unread ancestor, but not its prefix neighbour', () => {
+    const at = (text: string, rows: TreeSlice, truncated = false) => ({ root: root(0, { display_path: { text, truncated } }), slice: rows });
+    const outer = at('D:\\Work', slice(['Work', null, 4], ['Hole', 0, null, 'denied']));
+    const first = at('d:\\WORK\\Hole\\A', slice(['A', null, 2]));
+    const second = at('D:\\Work\\Hole\\B', slice(['B', null, 3]));
+    const other = at('D:\\Work\\Hole2', slice(['Hole2', null, 1]));
+    const truncated = at('D:\\More', slice(['More', null, 1]), true);
+    const beyond = at('D:\\More\\X', slice(['X', null, 1]));
+    for (const answers of [[outer, first, second, other, truncated, beyond], [second, truncated, other, beyond, first, outer]]) {
+      const result = filling(answers);
+      expect(names(result.pieces)).toEqual(['Work', 'B', 'A', 'More', 'X']);
+      expect(result.read).toBe(BigInt(11 * GiB));
+    }
+  });
+  it('indexes the outer reading once, and never reuses its gaps after a refresh', () => {
+    let reads = 0;
+    let outer = slice(['Work', null, 3], ['Hole', 0, null, 'denied']);
+    const at = (text: string) => root(0, { display_path: { text, truncated: false } });
+    const answers = [
+      { root: at('D:\\Work'), slice: { ...outer, get nodes() { reads++; return outer.nodes; } } },
+      ...['one', 'two', 'three'].map((n) => ({ root: at('D:\\Work\\Hole\\' + n), slice: slice([n, null, 1]) })),
+    ];
+    expect(filling(answers).read).toBe(BigInt(6 * GiB));
+    expect(reads).toBe(2); // one gap index + one display walk
+    outer = slice(['Work', null, 10], ['Hole', 0, 3]);
+    expect(filling(answers).read).toBe(BigInt(10 * GiB)); // nested grants are covered this time
+    expect(reads).toBe(4);
+  });
   it('says why a folder has no size, and never calls a size exact that is not', () => {
     const rows = slice(['My stuff', null, 9, 'partial'], ['Rule', 0, 0, 'excluded'], ['Later', 0, null, 'unscanned'], ['Shut', 0, null, 'denied'], ['Film', 0, 5]);
     const by = (s: TreeSlice) => Object.fromEntries(filling([{ root: root(1), slice: s }]).pieces.map((p) => [p.name, p]));

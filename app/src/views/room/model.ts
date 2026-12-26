@@ -47,17 +47,46 @@ const bare = (r: Root) => r.display_path.text.replace(/\\+$/, '');
 /** A folder granted inside another one is a part of it, and counted there. */
 export const within = (r: Root, others: Root[]): boolean => others.some((o) => o !== r && !o.display_path.truncated && `${bare(r)}\\`.toLowerCase().startsWith(`${bare(o)}\\`.toLowerCase()) && (bare(o).length < bare(r).length || others.indexOf(o) < others.indexOf(r)));
 
+type Answer = { root: Root; slice: TreeSlice };
+
+/** Only an actual outer grant can hide a nested one. Build its unread prefixes once per snapshot,
+ * not a complete set of display paths for every pair of roots on the drive. */
+function countedAnswers(answers: Answer[]): Answer[] {
+  if (answers.length < 2) return answers;
+  const keyed = answers.map((answer) => ({ answer, key: (bare(answer.root) + '\\').toLowerCase() }));
+  const gaps = new Map<Answer, string[]>();
+  const leftOut = (outer: Answer, key: string): boolean => {
+    let prefixes = gaps.get(outer);
+    if (!prefixes) {
+      prefixes = [];
+      const nodes = outer.slice.nodes;
+      if (nodes.some((n) => n.kind === 'dir' && unread(n) !== null)) {
+        const at: string[] = [], base = bare(outer.root);
+        for (const [i, n] of nodes.entries()) {
+          at[i] = n.parent === null ? base : `${at[n.parent]}\\${n.name}`;
+          if (n.kind === 'dir' && unread(n) !== null) prefixes.push((at[i] + '\\').toLowerCase());
+        }
+      }
+      gaps.set(outer, prefixes);
+    }
+    return prefixes.some((prefix) => key.startsWith(prefix));
+  };
+  return keyed.filter(({ answer, key }) => {
+    // Keep encounter order and the original Root objects for within's equal-path tie break.
+    const possible = keyed.filter((o) => o.answer === answer || (
+      (o.answer.root === answer.root || (!o.answer.root.display_path.truncated && key.startsWith(o.key)))
+      && !leftOut(o.answer, key)
+    ));
+    return !within(answer.root, possible.map((o) => o.answer.root));
+  }).map((o) => o.answer);
+}
+
 /**
  * The granted folders of one drive, cut into what could move: the folders inside a single granted one, or the granted ones themselves.
  * The engine calls every folder partial as soon as one was refused. Where each refusal is in view, only the folders around it are.
  */
-export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
-  // Left out of the outer one, a folder granted inside it stands for itself.
-  const left = ({ root: o, slice: { nodes } }: typeof answers[number], r: Root) => {
-    const at: string[] = [], to = `${bare(r)}\\`.toLowerCase();
-    return nodes.some((n, i) => { at[i] = n.parent === null ? bare(o) : `${at[n.parent]}\\${n.name}`; return n.kind === 'dir' && unread(n) !== null && to.startsWith(`${at[i]}\\`.toLowerCase()); });
-  };
-  const read = answers.filter((a) => !within(a.root, answers.filter((x) => x === a || !left(x, a.root)).map((x) => x.root)));
+export function filling(answers: Answer[]): Filling {
+  const read = countedAnswers(answers);
   const tops: Piece[] = [], one = read.length === 1;
   let all = 0n, linked = false, unlisted = false, readAllocated = true;
   for (const { root, slice: { nodes, live } } of read) {
