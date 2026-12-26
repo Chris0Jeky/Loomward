@@ -2388,9 +2388,12 @@ fn client_leftovers_read_only_a_granted_root_and_its_fields() {
     assert_eq!(rows[0].folder.path.as_deref(), Some("Alpha"));
     let dates = rows[0].dates.as_ref().unwrap();
     assert_eq!(dates.newest.as_deref(), Some("1970-01-02T00:00:00.000Z"));
-    assert_eq!((&dates.oldest, dates.active), (&dates.newest, Some(true)));
+    assert_eq!(
+        (&dates.oldest, dates.changed_recently),
+        (&dates.newest, Some(true))
+    );
     let dates = rows[1].dates.as_ref().unwrap();
-    assert_eq!((&dates.newest, dates.active), (&None, None));
+    assert_eq!((&dates.newest, dates.changed_recently), (&None, None));
 }
 
 /// LW-159: what grew in a granted root, and nothing of one that is not granted.

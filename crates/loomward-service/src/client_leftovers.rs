@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 pub const LEFTOVER_FLOOR: u64 = 64 << 20;
 /// What a log holds at least.
 pub const LOG_FLOOR: u64 = 256 << 20;
-/// Something changed so many days before the scan may be in use.
-pub const ACTIVE_DAYS: u32 = 7;
+/// Something written so many days before the scan changed recently.
+pub const RECENT_DAYS: u32 = 7;
 const FEWEST: usize = 20;
 const TIME: Duration = Duration::from_secs(10);
 
@@ -34,7 +34,7 @@ pub struct ClientLeftover {
     pub allocated: Option<u64>,
     pub complete: bool,
     pub temporary: bool,
-    pub repositories: u64,
+    pub repositories: Option<u64>,
     pub unsure: Tally,
     /// Only with `modified`.
     pub dates: Option<LeftoverDates>,
@@ -43,7 +43,7 @@ pub struct ClientLeftover {
 pub struct LeftoverDates {
     pub oldest: Option<String>,
     pub newest: Option<String>,
-    pub active: Option<bool>,
+    pub changed_recently: Option<bool>,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientLeftovers {
@@ -87,7 +87,7 @@ impl Service {
             floor: LEFTOVER_FLOOR,
             log_floor: LOG_FLOOR,
             at_least: FEWEST,
-            active_days: ACTIVE_DAYS,
+            recent_days: RECENT_DAYS,
             limit,
         };
         let found = reader.leftovers(&[root], &ask).map_err(catalog_error)?;
@@ -114,7 +114,7 @@ impl Service {
                 dates: grant.has("modified").then(|| LeftoverDates {
                     oldest: row.oldest_ft.and_then(text),
                     newest: row.newest_ft.and_then(text),
-                    active: row.active,
+                    changed_recently: row.changed_recently,
                 }),
             });
         }

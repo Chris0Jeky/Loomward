@@ -64,8 +64,8 @@ mod worktrees;
 pub use client_copies::{ClientCopies, CopyPlace, CopySet, FILE_FLOOR as COPIES_FILE_FLOOR};
 pub use client_growth::{ClientGrowth, FolderGrowth, ScanSize, GROWTH_FLOOR};
 pub use client_leftovers::{
-    ClientLeftover, ClientLeftovers, LeftoverDates, LeftoverPlace, ACTIVE_DAYS, LEFTOVER_FLOOR,
-    LOG_FLOOR,
+    ClientLeftover, ClientLeftovers, LeftoverDates, LeftoverPlace, LEFTOVER_FLOOR, LOG_FLOOR,
+    RECENT_DAYS,
 };
 pub use client_links::{ClientLinks, IncomingLink, LinkPlace, LinkState, OutgoingLink};
 pub use client_refs::{ClientReference, ClientReferenceIds};

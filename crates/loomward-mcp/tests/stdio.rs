@@ -878,9 +878,10 @@ mod live {
             for n in 1..=30u64 {
                 let odd = n.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
                 let odd = odd.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-                write(&format!("tests\\agent-test-{odd:016x}\\out.bin"), n);
+                write(&format!("Temp\\agent-test-{odd:016x}\\out.bin"), n);
+                write(&format!("backups\\DESKTOP-{odd:016X}\\image.bin"), 2 * n);
             }
-            write("tests\\agent-test-2026010120260101\\mine.txt", 1);
+            write("Temp\\agent-test-2026010120260101\\work\\.git\\HEAD", 1);
         });
         let ask = |server: &mut Server| {
             let roots = data(server, &f.state, "roots", json!({}));
@@ -907,30 +908,33 @@ mod live {
         assert_eq!(
             told,
             [
-                ("generated_folders", "tests", 30, 465),
+                ("generated_folders", "backups", 0, 0),
+                ("generated_folders", "Temp", 30, 465),
                 ("log", "logs", 1, 300),
                 ("crash_dump", "wsl-crashes", 2, 150),
                 ("partial_download", "downloads", 1, 65),
             ],
             "{found}"
         );
-        assert_eq!(lines[0]["pattern"], "agent-test-*");
-        assert_eq!(
-            lines[0]["unsure"],
-            json!({"count":1,"bytes":MIB.to_string()})
-        );
-        assert_eq!(lines[0]["with_git"], 0);
+        assert_eq!(lines[0]["pattern"], "DESKTOP-*");
+        let all = (930 * MIB).to_string();
+        assert_eq!(lines[0]["unsure"], json!({"count":30,"bytes":all}));
+        assert_eq!(lines[1]["pattern"], "agent-test-*");
+        let one = json!({"count":1,"bytes":MIB.to_string()});
+        assert_eq!(lines[1]["unsure"], one);
+        assert_eq!(lines[0]["with_repository"], 0);
+        assert_eq!(lines[1]["with_repository"], 1);
         // Made a moment ago, so its program may be running.
         assert!(lines
             .iter()
-            .all(|l| l["active"] == true && l["complete"] == true));
+            .all(|l| l["changed_recently"] == true && l["complete"] == true));
         assert!(lines[0]["newest_change"].is_string());
-        assert_eq!(lines[3]["can_continue"], true);
+        assert_eq!(lines[4]["can_continue"], true);
         assert_eq!(
             (&found["more"], &found["partial"]),
             (&json!(0), &json!(false))
         );
-        let largest = json!({"reference":lines[2]["largest"]["reference"]});
+        let largest = json!({"reference":lines[3]["largest"]["reference"]});
         let described = data(&mut server, &f.state, "describe", largest);
         assert_eq!(described["row"]["name"], "wsl-crash-1-3-_bin_x-6.dmp");
         drop(server);
@@ -939,7 +943,7 @@ mod live {
         let found = ask(&mut server);
         let line = &found["leftovers"][0];
         assert!(line["folder"].get("path").is_none());
-        assert!(line.get("active").is_none() && line.get("newest_change").is_none());
+        assert!(line.get("changed_recently").is_none() && line.get("newest_change").is_none());
     }
 
     /// LW-159: two real scans of a lab in which one folder grew, one is new and one went.

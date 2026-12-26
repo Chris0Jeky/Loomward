@@ -84,11 +84,13 @@ stands for all of a kind in one folder, from 64 MiB or a thousand folders up; du
 opens nothing.
 
 - **No verdict.** A dump may be the only record of a failure, and a log may be in use. With `modified` a line has the
-  oldest and newest date and `active`, when something changed in the 7 days before the scan that saw it.
-- **`pattern`** is what the made-up names share, the clue to the tool. `unsure` counts folders that fit it with
-  what may be a word, a number or a date. Many came about by chance and some may have been named by a person, so never
-  select by the pattern alone. `with_git` counts folders that hold
-  a `.git`, such as worktrees.
+  oldest and newest date and `changed_recently`, when something was written in the 7 days before the scan that saw it.
+  Reading does not show there.
+- **`pattern`** is what the made-up names share, the clue to the tool. `count` and `bytes` hold only folders below a
+  Temp folder or with a name of a known tool. All others are in `unsure`, since backups by computer, volumes of
+  containers and customers by code have names just like that, so never select by the pattern alone.
+- **`with_repository`** counts folders with a clone or worktree of Git, Mercurial, Subversion or the like at any depth.
+  It is null when none was seen but not everything was looked at.
 - **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
   outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
   Not told apart from leaks: folders by customer or video id, and numbered orders kept directly in a Temp folder.
