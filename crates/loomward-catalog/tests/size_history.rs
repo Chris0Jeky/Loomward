@@ -63,7 +63,8 @@ impl Lab {
         rusqlite::Connection::open(self.temp.path().join("catalog.db")).unwrap()
     }
 
-    /// One whole scan that ended at `at`. The folders in `unread` could not be listed.
+    /// One whole scan that ended at `at`. The folders in `unread` could not be listed. Those named with a `!` are
+    /// left out by rule, as junctions and cloud folders are.
     fn scan_with(&self, at: i64, mode: &str, files: &[File], unread: &[&str]) {
         let w = self.catalog.writer();
         let WriteReply::Run(run_id) = w
@@ -97,6 +98,7 @@ impl Lab {
                 child = parent;
             }
         }
+        let left_out = |path: &str| unread.contains(&format!("!{path}").as_str());
         let db = self.db();
         let mut ids = BTreeMap::from([(String::new(), self.top)]);
         for (path, files) in below {
@@ -107,8 +109,13 @@ impl Lab {
                 dir.attrs = 0x10;
                 dir.file_id = Some(id(3, name));
                 dir.created_ft = Some(1);
+                dir.flags = if left_out(child) { 1 << 3 } else { 0 };
                 dir
             });
+            if left_out(&path) {
+                continue;
+            }
+            let skipped = children.iter().filter(|child| left_out(child)).count() as u64;
             let read = !unread.contains(&path.as_str());
             w.call(WriteCommand::DirListing(DirListing {
                 run_id,
@@ -116,7 +123,7 @@ impl Lab {
                 files: if read { files } else { vec![] },
                 dirs: if read { dirs.collect() } else { vec![] },
                 state: if read { "complete" } else { "denied" }.into(),
-                skipped: 0,
+                skipped,
                 errors: u64::from(!read),
             }))
             .unwrap();
@@ -130,7 +137,7 @@ impl Lab {
         }
         w.call(WriteCommand::EndRun {
             run_id,
-            state: if unread.is_empty() {
+            state: if unread.iter().all(|path| path.starts_with('!')) {
                 "completed"
             } else {
                 "partial"
@@ -322,7 +329,7 @@ fn a_folder_too_small_for_the_earlier_sample_has_a_least_and_a_most() {
     assert_eq!(row.path, ["C", "d599"]);
     let mb = MB as i64;
     assert_eq!(
-        row.before,
+        row.before.unwrap(),
         Between {
             low: 0,
             high: 601 * mb
@@ -353,31 +360,175 @@ fn a_folder_too_small_for_the_earlier_sample_has_a_least_and_a_most() {
     assert!(rest.low <= 0 && rest.high >= 0, "{rest:?}");
 }
 
+/// Every root of a real disk has junctions in it, and folders the system keeps to itself.
+#[test]
+fn what_is_left_out_is_no_gap_and_what_is_denied_hides_nothing_beside_it() {
+    let lab = Lab::new();
+    let mut files = vec![
+        ("Users/me/notes.txt", 1_000 * MB),
+        ("Users/me/Links/x", 1),
+        ("VMs/x", 1_000 * MB),
+    ];
+    lab.scan_with(DAY, "full", &files, &["!Users/me/Links"]);
+    files[0].1 = 30_000 * MB;
+    lab.scan_with(2 * DAY, "full", &files, &["!Users/me/Links"]);
+    let changes = lab.changes();
+    assert_eq!(told(&changes), ["C/Users/me Changed +29000"]);
+    assert_eq!(
+        (changes.total, changes.not_compared),
+        (Some(29_000 * MB as i64), 0)
+    );
+
+    // Now one folder that cannot be read, both times: the root's size is unknown, and what is new in it is not.
+    let mut files = vec![
+        ("Private/s", MB),
+        ("VMs/x", 1_000 * MB),
+        ("page.sys", 1_000 * MB),
+    ];
+    lab.scan_with(3 * DAY, "full", &files, &["Private"]);
+    files.push(("NewGame/data/x", 50_000 * MB));
+    files[2].1 = 9_000 * MB;
+    lab.scan_with(4 * DAY, "full", &files, &["Private"]);
+    let changes = lab.changes();
+    assert_eq!(
+        told(&changes),
+        ["C/NewGame New +50000", "C Changed +8000 besides"]
+    );
+    let root = &changes.rows[1];
+    assert_eq!((root.before, root.after), (None, None));
+    assert_eq!((changes.total, changes.unexplained), (None, None));
+}
+
+/// A cloud folder kept on the disk from now on counts from now on. That is no growth, and the reverse no loss.
+#[test]
+fn a_folder_left_out_only_once_is_told_as_that() {
+    let lab = Lab::new();
+    let files = [("Photos/a", 30_000 * MB), ("VMs/x", MB)];
+    lab.scan_with(DAY, "full", &files, &["!Photos"]);
+    lab.scan(2 * DAY, &files);
+    let changes = lab.changes();
+    assert_eq!(told(&changes), ["C/Photos NowRead +30000"]);
+    assert_eq!(changes.rows[0].before, None);
+    assert_eq!(changes.unexplained, Some(Between { low: 0, high: 0 }));
+    lab.scan_with(3 * DAY, "full", &files, &["!Photos"]);
+    let changes = lab.changes();
+    assert_eq!(told(&changes), ["C/Photos NoLongerRead -30000"]);
+    assert_eq!(changes.rows[0].after, None);
+}
+
+#[test]
+fn growth_and_loss_in_one_folder_do_not_hide_each_other_and_small_changes_add_up_in_it() {
+    let lab = Lab::new();
+    let mut files = vec![
+        ("Users/me/Downloads/a", 1_000 * MB),
+        ("Users/me/Cache/b", 9_000 * MB),
+        ("App/one/x", 100 * MB),
+        ("App/two/x", 100 * MB),
+    ];
+    lab.scan(DAY, &files);
+    for (n, size) in [9_000, 1_000, 106, 109].into_iter().enumerate() {
+        files[n].1 = size * MB;
+    }
+    lab.scan(2 * DAY, &files);
+    let changes = lab.changes();
+    assert_eq!(
+        told(&changes),
+        [
+            "C/Users/me/Downloads Changed +8000",
+            "C/Users/me/Cache Changed -8000",
+            // Six and nine, each below what was asked for.
+            "C/App Changed +15",
+        ]
+    );
+    assert_eq!(changes.unexplained, Some(Between { low: 0, high: 0 }));
+}
+
+/// A watcher may have changed the catalogue since the newest sample. What it did is not what the sample saw.
+#[test]
+fn a_later_run_does_not_rewrite_what_the_newest_scan_saw() {
+    let lab = Lab::new();
+    let names: Vec<String> = (0..600).map(|n| format!("d{n}/x")).collect();
+    let sized = |big: usize| -> Vec<File> {
+        let size = |n: usize| if n == big { 5_000 } else { 1_000 - n as u64 };
+        let files = names.iter().enumerate();
+        files.map(|(n, p)| (p.as_str(), size(n) * MB)).collect()
+    };
+    lab.scan(DAY, &sized(599));
+    lab.scan(2 * DAY, &sized(1_000));
+    let known = Between {
+        low: 0,
+        high: 601 * MB as i64,
+    };
+    let row = lab.changes().rows[0].clone();
+    assert_eq!(
+        (row.kind, row.after),
+        (SizeChangeKind::Changed, Some(known))
+    );
+    lab.db()
+        .execute(
+            "UPDATE dir SET listing_state='absent_pending' WHERE name='d599'",
+            [],
+        )
+        .unwrap();
+    lab.db()
+        .execute(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,counters_json,budget_json)
+                VALUES(?1,'targeted','fixture','completed',1,'{}','{}')",
+            [lab.root],
+        )
+        .unwrap();
+    let row = lab.changes().rows[0].clone();
+    assert_eq!(
+        (row.kind, row.after),
+        (SizeChangeKind::Changed, Some(known))
+    );
+}
+
+/// Two scans in one morning, a partial one after a whole one, a clock far ahead: none costs the comparison.
 #[test]
 fn samples_thin_out_with_age_and_only_whole_scans_leave_one() {
     let lab = Lab::new();
-    // Every two hours for a year.
     let start = 1_000 * DAY;
-    let every = 2 * HOUR;
-    let db = lab.db();
     lab.scan(start, &FIRST);
+    lab.scan(start + HOUR, &FIRST);
+    assert!(lab.since(None).is_some(), "an hour apart");
+    // Every two hours for a year, before the scans above.
+    let db = lab.db();
     for n in 1..(365 * 12) {
-        // The writer is asked only near the end: the rule itself does not depend on when it is applied.
-        if n < 365 * 12 - 40 {
+        db.execute(
+            "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor,left_out_kept) VALUES(?1,?2,?3,0,1)",
+            rusqlite::params![-n, lab.root, start - n * 2 * HOUR],
+        )
+        .unwrap();
+        // One in five read the whole root.
+        if n % 5 == 0 {
             db.execute(
-                "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor) VALUES(?1,?2,?3,0)",
-                rusqlite::params![-n, lab.root, start + 364 * DAY - n * every],
+                "INSERT INTO size_folder VALUES(?1,?2,NULL,'C',1,0,0,0,1,1)",
+                [-n, lab.top],
             )
             .unwrap();
         }
     }
-    drop(db);
-    lab.scan_with(start + 365 * DAY, "targeted", &[], &[]);
-    lab.scan(start + 365 * DAY, &FIRST);
+    lab.scan_with(start + 2 * HOUR, "targeted", &[], &[]);
+    lab.scan(start + 3 * HOUR, &FIRST);
     let samples = lab.samples();
-    assert!(samples.len() <= 4 + 14 + 27, "{}", samples.len());
-    assert_eq!(samples[0], start + 365 * DAY);
-    assert!(samples.iter().all(|at| *at > start + 182 * DAY));
+    assert!(
+        (40..=8 + 5 + 14 + 27).contains(&samples.len()),
+        "{}",
+        samples.len()
+    );
+    assert_eq!(samples[..3], [start + 3 * HOUR, start + HOUR, start]);
+    assert!(samples.iter().all(|at| *at > start - 182 * DAY));
+    let whole = "SELECT count(*) FROM size_sample s WHERE run_id<-60 AND NOT EXISTS(
+        SELECT 1 FROM size_folder WHERE run_id=s.run_id)";
+    let partial: i64 = db.query_row(whole, [], |r| r.get(0)).unwrap();
+    assert_eq!(partial, 0, "of a stretch, one that read the whole root");
+    lab.scan(start + 5_000 * DAY, &FIRST);
+    assert_eq!(
+        lab.samples().len(),
+        8,
+        "the newest stay whatever the clock says"
+    );
 }
 
 #[test]
