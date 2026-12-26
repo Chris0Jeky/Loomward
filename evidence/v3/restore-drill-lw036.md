@@ -46,6 +46,8 @@ an emoji, Japanese, and the same accented word composed and decomposed.
 Even the perfect drill is not reported as recovery: the repository sits beside the source and nothing is known
 about when the key expires, so `target_not_independent` and `credentials_unavailable` stay. Access lists and named
 streams were not compared, and asking for either gives `unsupported_metadata`.
+Not compared either, and nothing says so when they are lost: a file's owner and group, extended attributes, and a
+symbolic link's own time.
 
 ## Worth knowing before an adapter is built (LW-035)
 
