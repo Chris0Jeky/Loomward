@@ -39,7 +39,7 @@ mod family;
 mod folder_copies;
 pub use duplicates::{CandidateSpace, DuplicateCandidate, DuplicateCandidates};
 pub use family::extension_family;
-pub use folder_copies::{FileCopies, FolderCopies, FolderCopy, FolderSide};
+pub use folder_copies::{CopiedFile, FileCopies, FolderCopies, FolderCopy, FolderSide};
 mod machine_stores;
 mod model;
 mod new_since;

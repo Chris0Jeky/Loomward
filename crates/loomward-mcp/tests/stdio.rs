@@ -730,26 +730,26 @@ mod live {
         });
         let mut server = Server::start_client(&f.state, true, "all", &[]);
         let copies = data(&mut server, &f.state, "copies", json!({}));
-        let pairs = copies["folders"].as_array().unwrap();
-        assert_eq!(pairs.len(), 1, "{copies}");
-        let [small, large] = [&pairs[0]["folders"][0], &pairs[0]["folders"][1]];
+        let sets = copies["folders"].as_array().unwrap();
+        assert_eq!(sets.len(), 1, "{copies}");
+        assert_eq!(sets[0]["copies"], 2);
+        let [small, large] = [&sets[0]["places"][0], &sets[0]["places"][1]];
         assert_eq!(small["bytes"], (5 * MIB).to_string());
         assert_eq!(large["bytes"], (6 * MIB).to_string());
-        assert_eq!(
-            large["path"]
-                .as_str()
-                .unwrap()
-                .rsplit_once("lab")
-                .unwrap()
-                .1,
-            "\\backup\\models"
+        let path = large["path"].as_str().unwrap();
+        assert!(
+            path.ends_with("\\\\backup\\\\models"),
+            "escaped once: {path}"
         );
         assert_eq!(
-            (&small["complete"], &pairs[0]["matching_files"]),
-            (&json!(true), &json!(2))
+            (&small["complete"], &small["online"]),
+            (&json!(true), &json!(true))
         );
-        assert_eq!(pairs[0]["matching_bytes"], (5 * MIB).to_string());
-        assert_eq!(pairs[0]["maybe_linked_bytes"], "0");
+        assert_eq!(small["scan_state"], "complete");
+        assert!(small["scanned_at"].is_string());
+        assert_eq!(sets[0]["matching_files"], 2);
+        assert_eq!(sets[0]["matching_bytes"], (5 * MIB).to_string());
+        assert_eq!(sets[0]["maybe_linked_bytes"], "0");
         let files = copies["files"].as_array().unwrap();
         assert_eq!(
             files.len(),
@@ -757,35 +757,67 @@ mod live {
             "two names of one file are no copy: {copies}"
         );
         assert_eq!(files[0]["bytes_each"], (4 * MIB).to_string());
-        assert_eq!(
-            (&files[0]["copies"], &files[0]["places"][0]["name"]),
-            (&json!(2), &json!("film.mkv"))
-        );
+        assert_eq!(files[0]["copies"], 2);
+        assert_eq!(files[0]["places"][0]["name"], "film.mkv");
         assert_eq!(copies["content"], "not compared");
         assert_eq!(copies["partial"], false);
         // The references work in the other tools.
         let volume = small["volume_key"].clone();
+        let references = json!([small["reference"], files[0]["places"][0]["reference"]]);
         let plan = data(
             &mut server,
             &f.state,
             "plan_archive",
-            json!({"references":[small["reference"], files[0]["places"][0]["reference"]],"destination_volume":volume}),
+            json!({"references":references,"destination_volume":volume}),
         );
         assert_eq!(plan["total"]["bytes"], (9 * MIB).to_string());
-        // A grant without `path` or `volumes` gets neither.
         drop(server);
+        // A grant without `path` or `volumes` gets neither.
         let mut server = Server::start(&f.state, true, &[]);
         let copies = data(&mut server, &f.state, "copies", json!({"limit":1}));
-        for place in [
-            &copies["folders"][0]["folders"][0],
-            &copies["files"][0]["places"][0],
-        ] {
+        for list in ["folders", "files"] {
+            let place = &copies[list][0]["places"][0];
             assert!(place["name"].is_string() && place["reference"].is_string());
-            assert!(
-                place.get("path").is_none() && place.get("volume_key").is_none(),
-                "{place}"
-            );
+            for field in ["path", "volume_key", "online"] {
+                assert!(place.get(field).is_none(), "{place}");
+            }
         }
+    }
+
+    /// Names made to be long once escaped shorten the list, and it says by how much.
+    #[test]
+    fn copies_with_hostile_names_are_cut_to_the_response_and_counted() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let f = fixture_with(|lab| {
+            for (side, bulk) in [("a", 900), ("b", 800)] {
+                std::fs::create_dir(lab.join(side)).unwrap();
+                let file = |name: String, mib: u64| {
+                    let file = std::fs::File::create(lab.join(side).join(name)).unwrap();
+                    file.set_len(mib * MIB).unwrap();
+                };
+                file(format!("bulk-{side}.bin"), bulk);
+                (0..15).for_each(|n| file(format!("twin-{n:02}.bin"), 1 + n));
+            }
+        });
+        // Longer than a path may be here, and no longer than a name may be.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        let hidden = "\u{202e}".repeat(220);
+        let renamed = db.execute(
+            "UPDATE file SET name=name||?1 WHERE name LIKE 'twin-%'",
+            [&hidden],
+        );
+        assert_eq!(renamed.unwrap(), 30);
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let copies = data(&mut server, &f.state, "copies", json!({}));
+        let shown = copies["files"].as_array().unwrap().len();
+        assert!((5..15).contains(&shown), "{shown}");
+        assert_eq!(copies["more_files"], 15 - shown);
+        let name = copies["files"][0]["places"][0]["name"].as_str().unwrap();
+        assert!(name.starts_with("twin-14.bin\\u202E"), "{name}");
     }
 
     #[test]

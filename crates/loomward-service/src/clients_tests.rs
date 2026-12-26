@@ -2152,21 +2152,38 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
     assert_eq!(two.folders.len(), 1);
     let pair = &two.folders[0];
     assert_eq!((pair.matching_files, pair.matching_bytes), (2, 5 * MIB));
-    let mut names: Vec<_> = pair.folders.iter().map(|f| f.name.as_str()).collect();
+    let mut names: Vec<_> = pair.places.iter().map(|f| f.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["Alpha", "Beta"]);
-    for folder in &pair.folders {
+    for folder in &pair.places {
         assert_eq!(folder.path.as_deref(), Some(folder.name.as_str()));
         assert_eq!(folder.volume_key.as_deref(), Some("fixture"));
-        assert_eq!((folder.bytes, folder.complete), (5 * MIB + 7, true));
+        assert_eq!(folder.online, Some(true));
+        assert_eq!(folder.scan_state, "complete");
+        assert_eq!(
+            folder.scanned_at.as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+        assert_eq!((folder.bytes, folder.complete), (Some(5 * MIB + 7), true));
         svc.client_reference("mcp:copies", &folder.node_id).unwrap();
     }
     let bare = ask(&[&alpha, &beta, &gamma], &["size"]).unwrap();
-    assert_eq!(bare.folders.len(), 3);
-    assert!(bare
-        .folders
+    assert_eq!((bare.folders.len(), bare.folders[0].copies), (1, 3));
+    assert!(bare.folders[0]
+        .places
         .iter()
-        .flat_map(|p| &p.folders)
-        .all(|f| f.path.is_none() && f.volume_key.is_none()));
+        .all(|f| f.path.is_none() && f.volume_key.is_none() && f.online.is_none()));
     assert!(ask(&[&alpha, &unread], &["size"]).unwrap().partial);
+    // An unplugged drive and a view that is no longer current are still told, and said to be so.
+    svc.inner
+        .db()
+        .execute_batch("UPDATE volume SET online=0; UPDATE root SET state='stale'")
+        .unwrap();
+    let old = ask(&[&alpha, &beta], &["size", "volumes"]).unwrap();
+    for folder in &old.folders[0].places {
+        assert_eq!(
+            (folder.online, folder.scan_state.as_str()),
+            (Some(false), "stale")
+        );
+    }
 }

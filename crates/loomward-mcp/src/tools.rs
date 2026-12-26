@@ -38,7 +38,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "largest", command: "tree.children", description: "List at most 30 children of a required folder reference, largest logical size first." },
     Tool { name: "breakdown", command: "stats.breakdown", description: "Group a folder's recorded sizes into at most 16 extension-family, extension or age bands." },
     Tool { name: "clutter", command: "clutter.developer", description: "Inspect at most 50 build-output/cache candidates under a granted root. Never deletion advice." },
-    Tool { name: "copies", command: "", description: "List at most 15 pairs of folders and 15 groups of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
+    Tool { name: "copies", command: "", description: "List at most 15 sets of folders and 15 of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
     Tool { name: "plan_archive", command: "", description: "Compose a read-only archive plan for 1 to 64 references and a volume key from volumes. No draft, file write, approval or copy." },
 ];
 

@@ -95,7 +95,7 @@ impl Lab {
                 child = parent;
             }
         }
-        let db = rusqlite::Connection::open(self.temp.path().join("catalog.db")).unwrap();
+        let db = self.db();
         let mut ids = BTreeMap::from([(String::new(), dir_id)]);
         for (path, files) in below {
             let here = ids[&path];
@@ -144,8 +144,42 @@ impl Lab {
         self.root(name, volume, files, |_, _| {})
     }
 
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.temp.path().join("catalog.db")).unwrap()
+    }
+
+    /// The id of a folder by its name, which must be the only one.
+    fn dir(&self, root: i64, name: &str) -> i64 {
+        let sql = "SELECT id FROM dir WHERE root_id=?1 AND name=?2";
+        let db = self.db();
+        db.query_row(sql, rusqlite::params![root, name], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn set(&self, dir: i64, change: &str) {
+        let sql = format!("UPDATE dir SET {change} WHERE id=?1");
+        assert_eq!(self.db().execute(&sql, [dir]).unwrap(), 1);
+    }
+
+    /// The volume GUID that a scan records beside the serial number.
+    fn guid(&self, root: i64, guid: &str) {
+        let grant: i64 = self
+            .db()
+            .query_row("SELECT grant_id FROM root WHERE id=?1", [root], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let state = rusqlite::Connection::open(self.temp.path().join("state.db")).unwrap();
+        let sql = "UPDATE root_grant SET volume_guid=?1 WHERE id=?2";
+        assert_eq!(
+            state.execute(sql, rusqlite::params![guid, grant]).unwrap(),
+            1
+        );
+    }
+
     fn copies(&self, roots: &[i64]) -> FolderCopies {
-        let mut reader = self.catalog.reader().unwrap();
+        // As a client reads, so a test that spoils the sums finds them spoilt.
+        let mut reader = self.catalog.reader().unwrap().without_repairs();
         reader.folder_copies(roots, MB, 10 * MB, 50).unwrap()
     }
 
@@ -155,11 +189,17 @@ impl Lab {
         let mut path = |side: &FolderSide| {
             let path = reader.path(NodeKey::Dir(side.dir)).unwrap();
             let names: Vec<_> = path.ancestors.iter().map(|p| p.name.as_str()).collect();
-            format!("{}:{}", side.volume_key, names.join("/"))
+            let sql =
+                "SELECT v.volume_key FROM root r JOIN volume v ON v.id=r.volume_id WHERE r.id=?1";
+            let key: String = self.db().query_row(sql, [side.root], |r| r.get(0)).unwrap();
+            format!("{key}:{}", names.join("/"))
         };
-        let pairs = copies.pairs.iter();
-        pairs
-            .map(|p| format!("{} = {}", path(&p.folders[0]), path(&p.folders[1])))
+        let copies = copies.folders.iter();
+        copies
+            .map(|copy| {
+                let paths: Vec<String> = copy.folders.iter().map(&mut path).collect();
+                paths.join(" = ")
+            })
             .collect()
     }
 }
@@ -190,22 +230,22 @@ fn a_folder_on_two_drives_is_one_pair_wherever_it_stands() {
         lab.told(&copies),
         ["fast:Work/Assets = slow:Backup/Old/2024/Assets"]
     );
-    let pair = &copies.pairs[0];
+    let pair = &copies.folders[0];
     assert_eq!(pair.matched, tally(3, 90 * MB), "large files only");
     assert_eq!(pair.maybe_linked, Tally::default());
     assert!(pair
         .folders
         .iter()
-        .all(|f| f.complete && f.bytes == 90 * MB + 100));
+        .all(|f| f.complete && f.bytes == Some(90 * MB + 100)));
     assert!(!copies.files_left_out && copies.more == 0);
 
     // Only what is asked for is looked at.
-    assert_eq!(lab.copies(&[a]).pairs, []);
+    assert_eq!(lab.copies(&[a]).folders, []);
     let mut reader = lab.catalog.reader().unwrap();
     let none = reader.folder_copies(&[a, b], MB, 91 * MB, 50).unwrap();
-    assert_eq!(none.pairs, []);
+    assert_eq!(none.folders, []);
     let cut = reader.folder_copies(&[a, b], MB, MB, 0).unwrap();
-    assert_eq!((cut.pairs.len(), cut.more), (0, 1));
+    assert_eq!((cut.folders.len(), cut.more), (0, 1));
 }
 
 /// One changed file does not hide the folder, and the figure leaves that file out.
@@ -226,7 +266,7 @@ fn a_copy_with_a_changed_a_missing_and_an_added_file_is_still_found() {
     let copies = lab.copies(&[a, b]);
     assert_eq!(lab.told(&copies).len(), 1, "{:?}", lab.told(&copies));
     assert_eq!(lab.told(&copies), ["one:A = two:B"]);
-    assert_eq!(copies.pairs[0].matched, tally(2, 70 * MB));
+    assert_eq!(copies.folders[0].matched, tally(2, 70 * MB));
     assert_eq!(copies.files, []);
 }
 
@@ -253,7 +293,7 @@ fn a_small_folder_inside_a_large_one_is_found_and_a_loose_likeness_is_not() {
     let copies = lab.copies(&[a, b]);
     // The folder itself, not the disk that holds it among other things.
     assert_eq!(lab.told(&copies), ["one:Phone/DCIM = two:Disk/DCIM"]);
-    assert_eq!(copies.pairs[0].matched, tally(2, 101 * MB));
+    assert_eq!(copies.folders[0].matched, tally(2, 101 * MB));
     // The third copy of the film is in no pair, so the file is named with all three places.
     assert_eq!(copies.files.len(), 1);
     assert_eq!(
@@ -276,7 +316,7 @@ fn hard_links_are_no_copies_and_an_unknown_identity_says_maybe() {
         .map(|(p, s, id)| (p.as_str(), *s, Some(*id)))
         .collect();
     let a = lab.plain("Linked", "one", &linked);
-    assert_eq!(lab.copies(&[a]).pairs, []);
+    assert_eq!(lab.copies(&[a]).folders, []);
 
     let separate: Vec<File> = both
         .iter()
@@ -288,7 +328,7 @@ fn hard_links_are_no_copies_and_an_unknown_identity_says_maybe() {
         lab.told(&copies),
         ["one:Separate/project = one:Separate/store"]
     );
-    assert_eq!(copies.pairs[0].maybe_linked, Tally::default());
+    assert_eq!(copies.folders[0].maybe_linked, Tally::default());
 
     let c = lab.root("Unknown", "one", &separate, |path, file| {
         if path == "store/pkg/a.bin" {
@@ -296,8 +336,8 @@ fn hard_links_are_no_copies_and_an_unknown_identity_says_maybe() {
         }
     });
     let copies = lab.copies(&[c]);
-    assert_eq!(copies.pairs[0].matched, tally(2, 70 * MB));
-    assert_eq!(copies.pairs[0].maybe_linked, tally(1, 40 * MB));
+    assert_eq!(copies.folders[0].matched, tally(2, 70 * MB));
+    assert_eq!(copies.folders[0].maybe_linked, tally(1, 40 * MB));
 }
 
 /// A model of 5 GB in two folders that otherwise have nothing in common.
@@ -324,7 +364,7 @@ fn a_large_file_that_stands_twice_is_named_with_its_places_and_links_count_once(
         ],
     );
     let copies = lab.copies(&[a, b]);
-    assert_eq!(copies.pairs, []);
+    assert_eq!(copies.folders, []);
     assert_eq!(copies.files.len(), 1, "{copies:?}");
     let group = &copies.files[0];
     // The two names on one volume are one file; the same number on another volume is another file.
@@ -362,24 +402,257 @@ fn a_folder_is_no_copy_of_one_inside_it_and_links_and_placeholders_pair_nothing(
         }
     });
     let copies = lab.copies(&[b, c]);
-    assert_eq!((copies.pairs, copies.files), (vec![], vec![]));
+    assert_eq!((copies.folders, copies.files), (vec![], vec![]));
+}
+
+/// Up to 16 copies are one answer. Past that the folders are not compared, and the files are still named.
+#[test]
+fn many_copies_are_one_answer_and_past_a_number_only_the_files_are_named() {
+    let lab = Lab::new();
+    let paths: Vec<String> = (0..17).map(|n| format!("app {n}/model.bin")).collect();
+    let files: Vec<File> = paths.iter().map(|p| (p.as_str(), 20 * MB, None)).collect();
+    let sixteen = lab.plain("Sixteen", "one", &files[..16]);
+    let copies = lab.copies(&[sixteen]);
+    assert_eq!((copies.folders.len(), copies.more), (1, 0));
+    assert_eq!(copies.folders[0].folders.len(), 16);
+    assert_eq!(copies.folders[0].matched, tally(1, 20 * MB));
+    assert_eq!((copies.files.len(), copies.unpaired), (0, Tally::default()));
+
+    let seventeen = lab.plain("Seventeen", "two", &files);
+    let copies = lab.copies(&[seventeen]);
+    assert_eq!(copies.folders, []);
+    assert_eq!(copies.unpaired, tally(17, 17 * 20 * MB));
+    assert_eq!(copies.files[0].rows.len(), 17);
+
+    // Names known to be one file are one file, however many there are.
+    let mut linked: Vec<File> = files.iter().map(|&(p, s, _)| (p, s, Some(5))).collect();
+    let alone = lab.plain("Linked", "three", &linked);
+    assert_eq!(lab.copies(&[alone]), FolderCopies::default());
+    linked.push(("elsewhere/model.bin", 20 * MB, None));
+    let one_more = lab.plain("One more", "four", &linked);
+    let copies = lab.copies(&[one_more]);
+    assert_eq!((copies.files.len(), copies.files[0].rows.len()), (1, 2));
+    assert!(!copies.files[0].maybe_linked);
+}
+
+/// Six copies of a folder leave room for the next find, and a folder that matches in less stands apart.
+#[test]
+fn copies_of_one_folder_stand_together_and_a_partial_copy_apart() {
+    let lab = Lab::new();
+    let mut files: Vec<File> = Vec::new();
+    let paths: Vec<String> = (0..6).map(|n| format!("set {n}")).collect();
+    let inside: Vec<(String, u64)> = paths
+        .iter()
+        .flat_map(|p| {
+            [
+                (format!("{p}/a.raw"), 60 * MB),
+                (format!("{p}/b.raw"), 40 * MB),
+            ]
+        })
+        .collect();
+    files.extend(inside.iter().map(|(p, s)| (p.as_str(), *s, None)));
+    files.push(("part/a.raw", 60 * MB, None));
+    files.extend([("x/film.mkv", 90 * MB, None), ("y/film.mkv", 90 * MB, None)]);
+    let a = lab.plain("A", "one", &files);
+    let mut reader = lab.catalog.reader().unwrap();
+    let copies = reader.folder_copies(&[a], MB, MB, 2).unwrap();
+    assert_eq!(copies.folders[0].folders.len(), 6);
+    assert_eq!(copies.folders[0].matched, tally(2, 100 * MB));
+    // The part is a copy of the six in one file: that says less than the six, and more than nothing.
+    let all = lab.copies(&[a]);
+    let told: Vec<(usize, Tally)> = all
+        .folders
+        .iter()
+        .map(|c| (c.folders.len(), c.matched))
+        .collect();
+    assert_eq!(told[..2], [(6, tally(2, 100 * MB)), (2, tally(1, 90 * MB))]);
+    assert!(
+        told[2..].iter().all(|&t| t == (2, tally(1, 60 * MB))),
+        "{told:?}"
+    );
+}
+
+/// A cloned disk keeps the serial number and the file numbers. The GUID tells the two apart.
+#[test]
+fn a_cloned_disk_holds_copies_and_not_the_same_files() {
+    let lab = Lab::new();
+    let files: Vec<File> = ALBUM
+        .iter()
+        .zip(1..)
+        .map(|(&(p, s, _), n)| (p, s, Some(n)))
+        .collect();
+    let (a, b) = (lab.plain("A", "vsn", &files), lab.plain("B", "vsn", &files));
+    // Unknown whether it is one disk: both are said.
+    let unsure = lab.copies(&[a, b]);
+    assert_eq!(unsure.folders[0].maybe_linked, tally(3, 90 * MB));
+    lab.guid(a, "aa");
+    lab.guid(b, "bb");
+    let copies = lab.copies(&[a, b]);
+    assert_eq!(lab.told(&copies), ["vsn:A = vsn:B"]);
+    assert_eq!(copies.folders[0].maybe_linked, Tally::default());
+    lab.guid(b, "aa");
+    assert_eq!(
+        lab.copies(&[a, b]).folders,
+        [],
+        "one disk, one set of files"
+    );
+}
+
+/// A copy whose file has another name elsewhere may free nothing when it goes.
+#[test]
+fn a_file_with_another_name_elsewhere_is_marked_on_its_side() {
+    let lab = Lab::new();
+    let a = lab.plain(
+        "A",
+        "one",
+        &[
+            ("project/big.bin", 40 * MB, Some(3)),
+            ("store/cached-big.bin", 40 * MB, Some(3)),
+            ("project/own.bin", 20 * MB, None),
+        ],
+    );
+    let b = lab.plain(
+        "B",
+        "two",
+        &[
+            ("save/big.bin", 40 * MB, None),
+            ("save/own.bin", 20 * MB, None),
+        ],
+    );
+    let copies = lab.copies(&[a, b]);
+    assert_eq!(copies.folders[0].matched, tally(2, 60 * MB));
+    for side in &copies.folders[0].folders {
+        let linked = if side.root == a {
+            tally(1, 40 * MB)
+        } else {
+            Tally::default()
+        };
+        assert_eq!(side.also_linked, linked);
+    }
 }
 
 #[test]
-fn a_name_and_size_that_stand_everywhere_are_counted_and_pair_nothing() {
+fn names_that_differ_only_by_case_count_each_file_once() {
     let lab = Lab::new();
-    let paths: Vec<String> = (0..17).map(|n| format!("app {n}/runtime.dll")).collect();
-    let files: Vec<File> = paths.iter().map(|p| (p.as_str(), 20 * MB, None)).collect();
-    let a = lab.plain("Apps", "one", &files);
-    let copies = lab.copies(&[a]);
-    assert_eq!(copies.pairs, []);
-    assert_eq!(copies.common, tally(17, 17 * 20 * MB));
-    let fewer = lab.plain("Fewer", "two", &files[..3]);
-    assert_eq!(
-        lab.copies(&[fewer]).pairs.len(),
-        3,
-        "three copies, three pairs"
+    let files = [("d/x.bin", 40 * MB, None), ("d/X.bin", 40 * MB, None)];
+    let (a, b) = (lab.plain("A", "one", &files), lab.plain("B", "two", &files));
+    let copies = lab.copies(&[a, b]);
+    let whole = copies
+        .folders
+        .iter()
+        .find(|c| c.folders[0].root != c.folders[1].root);
+    assert_eq!(whole.unwrap().matched, tally(2, 80 * MB));
+}
+
+/// What was deleted, left out, or taken from Loomward since is no copy, and the answer says it is not whole.
+#[test]
+fn deleted_and_excluded_folders_and_revoked_roots_hold_no_copies() {
+    let lab = Lab::new();
+    let a = lab.plain("A", "one", &ALBUM);
+    let b = lab.plain("B", "two", &ALBUM);
+    let assets = lab.dir(b, "Assets");
+    for state in ["absent_pending", "excluded"] {
+        lab.set(assets, &format!("listing_state='{state}'"));
+        assert_eq!(lab.copies(&[a, b]).folders, [], "{state}");
+        assert_eq!(lab.copies(&[a, b]).files, [], "{state}");
+    }
+    lab.set(assets, "listing_state='complete',flags=flags|8");
+    assert_eq!(lab.copies(&[a, b]).folders, [], "a cloud folder");
+    lab.set(assets, "flags=0");
+    assert_eq!(lab.copies(&[a, b]).folders.len(), 1);
+    let grant: i64 = lab
+        .db()
+        .query_row("SELECT grant_id FROM root WHERE id=?1", [b], |r| r.get(0))
+        .unwrap();
+    let state = rusqlite::Connection::open(lab.temp.path().join("state.db")).unwrap();
+    let revoke = "UPDATE root_grant SET state='revoked',revoked_at_ns=9 WHERE id=?1";
+    state.execute(revoke, [grant]).unwrap();
+    let copies = lab.copies(&[a, b]);
+    assert!(copies.folders.is_empty() && copies.files.is_empty() && copies.partial);
+}
+
+/// A name that could not be kept as it is matches nothing, and the answer says it is not whole.
+#[test]
+fn names_that_cannot_be_compared_match_nothing_and_are_admitted() {
+    let lab = Lab::new();
+    let spoil = |path: &str, o: &mut Observation| {
+        if path.ends_with("odd") || path.ends_with("odd.bin") {
+            o.name_utf16 = Some(vec![0x00, 0xD8]);
+        }
+    };
+    let file = [("odd.bin", 40 * MB, None)];
+    let (a, b) = (
+        lab.root("A", "one", &file, spoil),
+        lab.root("B", "two", &file, spoil),
     );
+    let copies = lab.copies(&[a, b]);
+    assert!(copies.folders.is_empty() && copies.files.is_empty() && copies.partial);
+    // Two folders whose names only look alike hold the same things, and what is above them does not.
+    let deep = [
+        ("odd/in/x.bin", 40 * MB, None),
+        ("odd/in/y.bin", 30 * MB, None),
+    ];
+    let (a, b) = (
+        lab.root("C", "one", &deep, spoil),
+        lab.root("D", "two", &deep, spoil),
+    );
+    let copies = lab.copies(&[a, b]);
+    let odd = lab.dir(a, "odd");
+    assert_eq!(copies.folders.len(), 1);
+    assert!(copies.folders[0].folders.iter().any(|f| f.dir == odd));
+}
+
+/// While the sums of a folder are to be made up its size is unknown, never zero, and it is measured by the
+/// large files in it.
+#[test]
+fn a_folder_without_sums_has_no_size_and_still_no_loose_likeness() {
+    let lab = Lab::new();
+    let a = lab.plain("A", "one", &[("d/1.mp4", 50 * MB, None)]);
+    let files = [("d/1.mp4", 50 * MB, None), ("d/other.mp4", 700 * MB, None)];
+    let b = lab.plain("B", "two", &files);
+    assert_eq!(
+        lab.copies(&[a, b]).folders.len(),
+        1,
+        "half of the smaller one"
+    );
+    let c = lab.plain("C", "three", &files[..1]);
+    for dir in [lab.dir(c, "d"), lab.dir(c, "C")] {
+        lab.set(dir, "dirty_rev=agg_valid_rev+1,sub_logical=0");
+    }
+    let copies = lab.copies(&[a, c]);
+    let mut sides = copies.folders[0].folders.iter();
+    let side = sides.find(|f| f.root == c).unwrap();
+    assert_eq!((side.bytes, side.complete), (None, false));
+    // Neither side knows its size: 50 MB of 750 is no copy.
+    let loose = [("d/1.mp4", 50 * MB, None), ("d/more.mp4", 800 * MB, None)];
+    let e = lab.plain("E", "four", &loose);
+    for dir in [lab.dir(b, "d"), lab.dir(e, "d")] {
+        lab.set(dir, "dirty_rev=agg_valid_rev+1,sub_logical=0");
+    }
+    let copies = lab.copies(&[b, e]);
+    assert_eq!((copies.folders.len(), copies.files.len()), (0, 1));
+}
+
+/// The limits hold, and what they leave out is said. A root outside the question costs it nothing.
+#[test]
+fn limits_are_kept_and_roots_not_asked_about_cost_nothing() {
+    let lab = Lab::new();
+    let (a, b) = (lab.plain("A", "one", &ALBUM), lab.plain("B", "two", &ALBUM));
+    let mut reader = lab.catalog.reader().unwrap();
+    let mut within = |files, work| reader.folder_copies_with(&[a, b], MB, MB, 9, files, work);
+    let some = within(4, 1_000_000).unwrap();
+    assert!(some.files_left_out);
+    assert_eq!(some.folders[0].matched, tally(2, 70 * MB));
+    assert!(!within(6, 1_000_000).unwrap().files_left_out);
+    assert!(matches!(within(6, 100), Err(Error::ResourceBudget)));
+
+    let alone = within(6, 20_000).unwrap();
+    let paths: Vec<String> = (0..5_000).map(|n| format!("d{n}/x")).collect();
+    let many: Vec<File> = paths.iter().map(|p| (p.as_str(), 1, None)).collect();
+    lab.plain("Private", "three", &many);
+    let mut reader = lab.catalog.reader().unwrap();
+    let still = reader.folder_copies_with(&[a, b], MB, MB, 9, 6, 20_000);
+    assert_eq!(still.unwrap(), alone);
 }
 
 /// Counted folder by folder, like the figures shown, so a folder with parts nobody read says so.
@@ -394,11 +667,11 @@ fn a_folder_with_an_unread_part_is_shown_as_incomplete() {
     db.execute("UPDATE dir SET sub_complete=0 WHERE root_id=?1", [b])
         .unwrap();
     let copies = lab.copies(&[a, b]);
-    let complete = |volume: &str| {
-        let sides = copies.pairs[0].folders.iter();
-        sides.filter(|f| f.volume_key == volume).all(|f| f.complete)
+    let complete = |volume: i64| {
+        let mut sides = copies.folders[0].folders.iter();
+        sides.find(|f| f.root == volume).unwrap().complete
     };
-    assert!(complete("one") && !complete("two"));
+    assert!(complete(a) && !complete(b));
     assert!(copies.partial && !lab.copies(&[a]).partial);
 }
 
@@ -425,4 +698,46 @@ fn a_large_catalogue_is_answered_in_seconds() {
     println!("two copies of 1,000,000 files: {:?}", started.elapsed());
     assert_eq!(lab.told(&copies), ["one:A = two:B"]);
     assert_eq!(copies.files, []);
+}
+
+/// The most work one answer can ask for: 200,000 files in 16 copies of a tree 20 folders deep.
+#[test]
+#[ignore = "half a minute to build; run for the figures in the pull request"]
+fn sixteen_deep_copies_are_answered_or_refused_within_the_time_given() {
+    let lab = Lab::new();
+    let below = (0..18)
+        .map(|n| format!("n{n}"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let paths: Vec<(String, u64)> = (0..200_000u64)
+        .map(|n| {
+            (
+                format!("c{}/{below}/m{}/f{n}.bin", n % 16, n / 1_600),
+                n / 16,
+            )
+        })
+        .map(|(path, file)| {
+            let (dir, _) = path.rsplit_once('/').unwrap();
+            (format!("{dir}/f{file}.bin"), 2 * MB + file)
+        })
+        .collect();
+    let files: Vec<File> = paths.iter().map(|(p, s)| (p.as_str(), *s, None)).collect();
+    let a = lab.plain("A", "one", &files);
+    let mut reader = lab.catalog.reader().unwrap();
+    let started = std::time::Instant::now();
+    let copies = reader.folder_copies(&[a], MB, MB, 9).unwrap();
+    println!("sixteen deep copies: {:?}", started.elapsed());
+    assert_eq!(
+        (copies.folders.len(), copies.folders[0].folders.len()),
+        (1, 16)
+    );
+    let started = std::time::Instant::now();
+    reader.set_deadline(started + std::time::Duration::from_millis(300));
+    let late = reader.folder_copies(&[a], MB, MB, 9);
+    println!(
+        "given 0.3 s: {:?} after {:?}",
+        late.err(),
+        started.elapsed()
+    );
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
 }

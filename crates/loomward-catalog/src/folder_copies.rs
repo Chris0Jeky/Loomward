@@ -2,59 +2,73 @@
 //! file is opened. Two folders are paired by the large files that stand at the same path below both with the
 //! same size. That is a reason to compare them, never a finding that they are equal.
 use crate::query::WorkGuard;
-use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, IDENTITY_UNVERIFIED};
+use crate::{
+    Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED, IDENTITY_UNVERIFIED,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 /// The most files looked at, largest first.
 const FILES: usize = 200_000;
-/// A name and size found in more folders than this is a common part and no copy: it pairs nothing.
+/// A name and size found under more names than this pairs no folders: the pairs would be many and say little.
+/// The files themselves are still given.
 const CROWD: usize = 16;
 /// How much of the smaller of the two folders the matching files must make up, in hundredths.
 const SHARE: u128 = 50;
 /// The folders above a pair say less than the pair itself when they match in nothing more and hold this many
 /// hundredths more besides.
 const BESIDES: u128 = 110;
+/// Steps for SQLite, and as many again for the comparison of what it returned.
 const WORK: u64 = 64_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderSide {
     pub dir: i64,
     pub root: i64,
-    pub volume_key: String,
-    /// Everything recorded below the folder, small files and further names of one file included.
-    pub bytes: u64,
+    /// Everything recorded below the folder, small files and further names of one file included. Unknown
+    /// while its sums are still to be made up.
+    pub bytes: Option<u64>,
     /// Every folder below it was listed.
     pub complete: bool,
+    /// Of the matched files, those known to have another name somewhere: without this folder they may stay.
+    pub also_linked: Tally,
 }
 
+/// Folders of which every two match in the same number of files and bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderCopy {
-    /// The folder with fewer bytes first: it is the one that more of the other holds.
-    pub folders: [FolderSide; 2],
-    /// Large files at the same path below both, with the same size. Their content was not compared.
+    /// Two or more, the one with the fewest bytes first.
+    pub folders: Vec<FolderSide>,
+    /// Large files at the same path below any two of them, with the same size. Their content was not compared.
     pub matched: Tally,
-    /// Of those, files that may be one file under two names, because an identity is not known. Zero on two
-    /// volumes.
+    /// Of those, files that may be one file under two names, because an identity is not known.
     pub maybe_linked: Tally,
 }
 
-/// Files with one name and one size that no pair of folders accounts for. Their content was not compared.
+/// Files with one name and one size that the folders given do not account for. Their content was not compared.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCopies {
     pub size: u64,
     /// Catalogue file rows, further names of one file left out.
-    pub rows: Vec<i64>,
+    pub rows: Vec<CopiedFile>,
     /// Some of them may be one file under two names, because an identity is not known.
     pub maybe_linked: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CopiedFile {
+    pub row: i64,
+    pub root: i64,
+    /// It is known to have another name somewhere.
+    pub also_linked: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FolderCopies {
-    /// Most matched bytes first. Three copies of a folder make three pairs, so these do not add up.
-    pub pairs: Vec<FolderCopy>,
-    /// Pairs found beyond the ones asked for.
+    /// Most bytes in further copies first. A folder can stand in several, so these do not add up.
+    pub folders: Vec<FolderCopy>,
+    /// How many were found beyond the ones asked for.
     pub more: usize,
     /// Most bytes in further copies first.
     pub files: Vec<FileCopies>,
@@ -62,58 +76,160 @@ pub struct FolderCopies {
     pub more_files: usize,
     /// There were more large files than are looked at in one go; the smallest were left out.
     pub files_left_out: bool,
-    /// Files left out because their name and size stand in very many folders.
-    pub common: Tally,
-    /// Some folder of the roots asked about was never read, so there may be copies nobody has seen.
+    /// File rows whose name and size stand under so many names that their folders were not compared.
+    pub unpaired: Tally,
+    /// Some folder of the roots asked about was never read or changed since, or a large file has a name that
+    /// cannot be compared, so there may be copies that are not given.
     pub partial: bool,
+}
+
+/// What one answer may still cost, so that a request's deadline holds outside SQLite too.
+struct Steps {
+    left: u64,
+    deadline: Option<Instant>,
+}
+impl Steps {
+    fn take(&mut self) -> Result<()> {
+        self.left = self.left.checked_sub(1).ok_or(Error::ResourceBudget)?;
+        if self.left.is_multiple_of(4096) && self.deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
 }
 
 struct Folder {
     parent: Option<i64>,
+    /// Zero for a root.
+    depth: u32,
     root: i64,
-    name: Rc<str>,
-    bytes: u64,
+    /// Unknown when the recorded name is not the real one.
+    name: Option<Rc<str>>,
+    /// Unknown while the sums are still to be made up.
+    bytes: Option<u64>,
     complete: bool,
 }
 
 struct Folders<'a> {
     conn: &'a Connection,
+    large: &'a [Large],
     seen: HashMap<i64, Rc<Folder>>,
+    /// Bytes in large files below each folder, made when the first folder without sums is met.
+    least: Option<HashMap<i64, u64>>,
+    steps: Steps,
 }
 impl Folders<'_> {
     fn get(&mut self, id: i64) -> Result<Rc<Folder>> {
         if let Some(folder) = self.seen.get(&id) {
             return Ok(folder.clone());
         }
-        let mut found = self.conn.prepare_cached(
-            "SELECT parent_id,root_id,name,sub_logical,sub_complete FROM dir WHERE id=?1",
-        )?;
-        let found = found
-            .query_row([id], |r| {
-                Ok(Folder {
-                    parent: r.get(0)?,
-                    root: r.get(1)?,
-                    name: r.get::<_, String>(2)?.to_lowercase().into(),
-                    bytes: r.get::<_, i64>(3)? as u64,
-                    complete: r.get(4)?,
+        // Up to the first folder already known, then down again with the depths.
+        let (mut unknown, mut next, mut depth) = (Vec::new(), Some(id), 0);
+        while let Some(at) = next {
+            if let Some(folder) = self.seen.get(&at) {
+                depth = folder.depth + 1;
+                break;
+            }
+            self.steps.take()?;
+            let mut found = self.conn.prepare_cached(
+                "SELECT parent_id,root_id,CASE WHEN name_utf16 IS NULL THEN name END,
+                    CASE WHEN agg_valid_rev>=dirty_rev THEN sub_logical END,sub_complete AND agg_valid_rev>=dirty_rev
+                FROM dir WHERE id=?1",
+            )?;
+            let folder = found
+                .query_row([at], |r| {
+                    Ok(Folder {
+                        parent: r.get(0)?,
+                        depth: 0,
+                        root: r.get(1)?,
+                        name: r
+                            .get::<_, Option<String>>(2)?
+                            .map(|n| n.to_lowercase().into()),
+                        bytes: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
+                        complete: r.get(4)?,
+                    })
                 })
-            })
-            .optional()?;
-        let folder = Rc::new(found.ok_or(Error::NotFound)?);
-        self.seen.insert(id, folder.clone());
-        Ok(folder)
+                .optional()?
+                .ok_or(Error::NotFound)?;
+            next = folder.parent;
+            unknown.push((at, folder));
+        }
+        for (at, mut folder) in unknown.into_iter().rev() {
+            folder.depth = depth;
+            depth += 1;
+            self.seen.insert(at, Rc::new(folder));
+        }
+        Ok(self.seen[&id].clone())
     }
 
-    fn inside(&mut self, mut id: i64, other: i64) -> Result<bool> {
-        loop {
-            if id == other {
-                return Ok(true);
+    /// What is below the folder, or the large files of it when the sums are unknown.
+    fn bytes(&mut self, id: i64) -> Result<u128> {
+        if let Some(bytes) = self.get(id)?.bytes {
+            return Ok(bytes.into());
+        }
+        if self.least.is_none() {
+            let mut least = HashMap::new();
+            for file in self.large {
+                let mut at = Some(file.dir);
+                while let Some(dir) = at {
+                    self.steps.take()?;
+                    let sum: &mut u64 = least.entry(dir).or_default();
+                    *sum = sum.saturating_add(file.size);
+                    at = self.get(dir)?.parent;
+                }
             }
-            match self.get(id)?.parent {
-                Some(parent) => id = parent,
-                None => return Ok(false),
+            self.least = Some(least);
+        }
+        let least = self.least.as_ref().expect("made above");
+        Ok(least.get(&id).copied().unwrap_or_default().into())
+    }
+
+    /// The depth of the innermost folder that holds both, or `None` for two roots.
+    fn shared_depth(&mut self, mut x: i64, mut y: i64) -> Result<Option<u32>> {
+        let (mut at_x, mut at_y) = (self.get(x)?, self.get(y)?);
+        if at_x.root != at_y.root {
+            return Ok(None);
+        }
+        while x != y {
+            self.steps.take()?;
+            let (deep, other) = (at_x.depth, at_y.depth);
+            if deep >= other {
+                x = at_x.parent.ok_or(Error::NotFound)?;
+                at_x = self.get(x)?;
+            }
+            if other >= deep {
+                y = at_y.parent.ok_or(Error::NotFound)?;
+                at_y = self.get(y)?;
             }
         }
+        Ok(Some(at_x.depth))
+    }
+
+    /// The folders above both, when the two have the same name.
+    fn above(&mut self, x: i64, y: i64) -> Result<Option<(i64, i64)>> {
+        self.steps.take()?;
+        let (x, y) = (self.get(x)?, self.get(y)?);
+        let alike = x.name.is_some() && x.name == y.name;
+        Ok(x.parent.zip(y.parent).filter(|_| alike))
+    }
+}
+
+/// Where a file is, as far as the same file can have two names there.
+struct Volume {
+    root: i64,
+    key: String,
+    guid: Option<String>,
+}
+impl Volume {
+    /// The key is a serial number, which a cloned disk shares with its original; the GUID it does not share.
+    fn is(&self, other: &Volume) -> Option<bool> {
+        if self.root == other.root {
+            return Some(true);
+        }
+        if self.key != other.key {
+            return Some(false);
+        }
+        Some(self.guid.as_ref()? == other.guid.as_ref()?)
     }
 }
 
@@ -122,20 +238,51 @@ struct Large {
     dir: i64,
     name: String,
     size: u64,
-    volume: Rc<str>,
+    volume: Rc<Volume>,
     object: Option<Vec<u8>>,
+    also_linked: bool,
+}
+impl Large {
+    /// Two names of one file: deleting either frees nothing, so they are no copies.
+    fn is_also(&self, other: &Large) -> bool {
+        self.object.is_some()
+            && self.object == other.object
+            && self.volume.is(&other.volume) == Some(true)
+    }
+    fn may_also_be(&self, other: &Large) -> bool {
+        match self.volume.is(&other.volume) {
+            Some(false) => false,
+            Some(true) => self.object.is_none() || other.object.is_none(),
+            None => self.object.is_none() || other.object.is_none() || self.object == other.object,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Pair {
     matched: Tally,
     maybe_linked: Tally,
+    /// By side, in the order of the key.
+    also_linked: [Tally; 2],
+}
+type Key = (i64, i64);
+fn key(x: i64, y: i64) -> Key {
+    (x.min(y), x.max(y))
+}
+
+/// Files of one name and size, as indexes.
+struct Group {
+    names: Vec<usize>,
+    /// One name of each file that is known to be a file of its own.
+    files: Vec<usize>,
+    /// Some two of `files` may be one after all.
+    maybe_linked: bool,
 }
 
 impl Reader {
-    /// Pairs of folders in `roots` whose matching files of at least `file_floor` bytes add up to at least
-    /// `floor`, and make up at least half of the smaller one, with the single files of that size that no such
-    /// pair accounts for. Only the outermost of nested pairs is given.
+    /// Folders in `roots` whose matching files of at least `file_floor` bytes add up to at least `floor`, and
+    /// make up at least half of the smaller one, with the single files of that size that no such folders
+    /// account for. Only the outermost of nested folders is given.
     pub fn folder_copies(
         &mut self,
         roots: &[i64],
@@ -146,7 +293,9 @@ impl Reader {
         self.folder_copies_with(roots, file_floor, floor, limit, FILES, WORK)
     }
 
-    fn folder_copies_with(
+    /// With other limits than the usual ones: files looked at, and steps for SQLite and for the rest.
+    #[doc(hidden)]
+    pub fn folder_copies_with(
         &mut self,
         roots: &[i64],
         file_floor: u64,
@@ -157,6 +306,7 @@ impl Reader {
     ) -> Result<FolderCopies> {
         let file_floor = i64::try_from(file_floor.max(1))
             .map_err(|_| Error::Invalid("folder copy size floor"))?;
+        let floor = floor.max(1);
         let deadline = self.deadline;
         let roots = serde_json::to_string(roots).expect("integers");
         let result = self.read(|conn| {
@@ -164,56 +314,41 @@ impl Reader {
             let mut out = FolderCopies {
                 partial: conn.query_row(
                     "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
-                        SELECT 1 FROM dir WHERE root_id=asked.value AND parent_id IS NULL AND sub_complete=1))",
+                        SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
+                        WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
+                            AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
                     [&roots],
                     |r| r.get(0),
                 )?,
                 ..FolderCopies::default()
             };
-            let mut large = large_files(conn, &roots, file_floor, files + 1)?;
-            out.files_left_out = large.len() > files;
-            large.truncate(files);
+            let large = large_files(conn, &roots, file_floor, files, &mut out)?;
             let mut folders = Folders {
                 conn,
+                large: &large,
                 seen: HashMap::new(),
+                least: None,
+                steps: Steps {
+                    left: work,
+                    deadline,
+                },
             };
-            let groups = groups(&large, &mut out.common);
+            let groups = groups(&large, &mut out.unpaired);
             let pairs = pair_up(&large, &groups, &mut folders)?;
             let kept = outermost(pairs, floor, &mut folders)?;
             let mut files = single_files(&large, &groups, &kept, floor, &mut folders)?;
             out.more_files = files.len().saturating_sub(limit);
             files.truncate(limit);
             out.files = files;
-            out.more = kept.len().saturating_sub(limit);
-            for ((a, b), pair) in kept.into_iter().take(limit) {
-                let side = |id: i64, folders: &mut Folders| -> Result<FolderSide> {
-                    let folder = folders.get(id)?;
-                    let volume_key = conn.query_row(
-                        "SELECT volume_key FROM root_grant WHERE id=?1",
-                        [folder.root],
-                        |r| r.get(0),
-                    )?;
-                    Ok(FolderSide {
-                        dir: id,
-                        root: folder.root,
-                        volume_key,
-                        bytes: folder.bytes,
-                        complete: folder.complete,
-                    })
-                };
-                let mut sides = [side(a, &mut folders)?, side(b, &mut folders)?];
-                sides.sort_by_key(|side| (side.bytes, side.dir));
-                out.pairs.push(FolderCopy {
-                    folders: sides,
-                    matched: pair.matched,
-                    maybe_linked: pair.maybe_linked,
-                });
-            }
+            let mut together = gather(&kept, &mut folders)?;
+            out.more = together.len().saturating_sub(limit);
+            together.truncate(limit);
+            out.folders = together;
             Ok(out)
         });
         match result {
             Err(e) if crate::query::is_budget_interrupt(&e) => {
-                let late = deadline.is_some_and(|at| std::time::Instant::now() >= at);
+                let late = deadline.is_some_and(|at| Instant::now() >= at);
                 Err(if late {
                     Error::Cancelled
                 } else {
@@ -227,69 +362,112 @@ impl Reader {
 
 /// The largest files first. A folder whose own files do not add up to one large file is passed over, so the
 /// cost follows the folders and the large files and not every file. Links, placeholders and Loomward's own
-/// state are no copies of anything.
-fn large_files(conn: &Connection, roots: &str, floor: i64, cap: usize) -> Result<Vec<Large>> {
+/// state are no copies of anything. The walk starts at the roots asked about and sees no other.
+fn large_files(
+    conn: &Connection,
+    roots: &str,
+    floor: i64,
+    cap: usize,
+    out: &mut FolderCopies,
+) -> Result<Vec<Large>> {
+    let mut volumes: HashMap<i64, Rc<Volume>> = HashMap::new();
+    let mut named = conn.prepare(
+        "SELECT r.id,g.volume_key,g.volume_guid FROM main.root r JOIN st.root_grant g ON g.id=r.grant_id
+        WHERE r.id IN (SELECT value FROM json_each(?1))",
+    )?;
+    let mut rows = named.query([roots])?;
+    while let Some(r) = rows.next()? {
+        let volume = Volume {
+            root: r.get(0)?,
+            key: r.get(1)?,
+            guid: r.get(2)?,
+        };
+        volumes.insert(volume.root, Rc::new(volume));
+    }
     let mut stmt = conn.prepare(
-        "WITH RECURSIVE shielded(id) AS (
-            SELECT id FROM dir WHERE listing_state='excluded' OR flags & ?3 != 0
-            UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)
-        SELECT f.dir_id,f.name,f.logical,g.volume_key,CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id
-        FROM dir d CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
-        JOIN root_grant g ON g.id=d.root_id
-        WHERE d.own_logical>=?2 AND d.root_id IN (SELECT value FROM json_each(?1))
-            AND f.flags & ?3 = 0 AND f.name_utf16 IS NULL
-            AND d.id IN (SELECT id FROM visible_dir) AND d.id NOT IN (SELECT id FROM shielded)
+        "WITH RECURSIVE seen(id) AS (
+            SELECT d.id FROM dir d JOIN root_grant g ON g.id=d.root_id
+            WHERE d.root_id IN (SELECT value FROM json_each(?1)) AND d.parent_id IS NULL AND g.state='active'
+                AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
+            UNION ALL SELECT d.id FROM seen s CROSS JOIN dir d ON d.parent_id=s.id
+            WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0)
+        SELECT f.dir_id,CASE WHEN f.name_utf16 IS NULL THEN f.name END,f.logical,d.root_id,
+            CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id,f.flags & ?6 != 0
+        FROM seen s CROSS JOIN dir d ON d.id=s.id CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
+        WHERE d.own_logical>=?2 AND f.flags & ?3 = 0
         ORDER BY f.logical DESC, f.id LIMIT ?5",
     )?;
-    let mut volumes: HashMap<String, Rc<str>> = HashMap::new();
     let mut rows = stmt.query(params![
         roots,
         floor,
         EXCLUDED_FLAGS,
         IDENTITY_UNVERIFIED,
-        cap as i64
+        cap as i64 + 1,
+        HARDLINK_SUSPECTED,
     ])?;
-    let mut out = Vec::new();
+    let mut large = Vec::new();
+    let mut read = 0;
     while let Some(r) = rows.next()? {
-        let volume: String = r.get(3)?;
-        let shared = volumes
-            .entry(volume.clone())
-            .or_insert_with(|| volume.into())
-            .clone();
-        out.push(Large {
+        read += 1;
+        if read > cap {
+            out.files_left_out = true;
+            break;
+        }
+        let Some(name) = r.get::<_, Option<String>>(1)? else {
+            out.partial = true;
+            continue;
+        };
+        let root = r.get(3)?;
+        large.push(Large {
             row: r.get(5)?,
             dir: r.get(0)?,
-            name: r.get::<_, String>(1)?.to_lowercase(),
+            name: name.to_lowercase(),
             size: r.get::<_, i64>(2)? as u64,
-            volume: shared,
+            volume: volumes.get(&root).ok_or(Error::NotFound)?.clone(),
             object: r.get(4)?,
+            also_linked: r.get(6)?,
         });
     }
-    Ok(out)
+    Ok(large)
 }
 
-impl Large {
-    /// Two names of one file: deleting either frees nothing, so they are no copies.
-    fn is_also(&self, other: &Large) -> bool {
-        self.volume == other.volume && self.object.is_some() && self.object == other.object
-    }
-    fn may_also_be(&self, other: &Large) -> bool {
-        self.volume == other.volume && (self.object.is_none() || other.object.is_none())
-    }
-}
-
-/// The files of one name and size, for every name and size that stands more than once, as indexes.
-fn groups(large: &[Large], common: &mut Tally) -> Vec<Vec<usize>> {
+/// The files of one name and size, for every name and size that at least two files have.
+fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
     let mut alike: HashMap<(u64, &str), Vec<usize>> = HashMap::new();
     for (n, file) in large.iter().enumerate() {
         alike.entry((file.size, &file.name)).or_default().push(n);
     }
     let mut out = Vec::new();
-    for ((size, _), files) in alike {
-        if files.len() > CROWD {
-            common.add(files.len(), size);
-        } else if files.len() > 1 {
-            out.push(files);
+    for ((size, _), names) in alike {
+        let mut known: HashMap<&[u8], Vec<usize>> = HashMap::new();
+        let mut files: Vec<usize> = Vec::new();
+        let mut maybe_linked = false;
+        // For every root one file with an identity and one without: they stand for the others there.
+        let mut met: HashMap<(i64, bool), usize> = HashMap::new();
+        for &n in &names {
+            let file = &large[n];
+            if let Some(object) = &file.object {
+                let same = known.entry(object).or_default();
+                if same.iter().any(|&other| large[other].is_also(file)) {
+                    continue;
+                }
+                maybe_linked |= same.iter().any(|&other| large[other].may_also_be(file));
+                same.push(n);
+            }
+            maybe_linked =
+                maybe_linked || met.values().any(|&other| large[other].may_also_be(file));
+            met.insert((file.volume.root, file.object.is_some()), n);
+            files.push(n);
+        }
+        if files.len() > 1 {
+            if names.len() > CROWD {
+                unpaired.add(names.len(), size);
+            }
+            out.push(Group {
+                names,
+                files,
+                maybe_linked,
+            });
         }
     }
     out
@@ -297,156 +475,364 @@ fn groups(large: &[Large], common: &mut Tally) -> Vec<Vec<usize>> {
 
 /// The folders of two matching files, and those above them for as long as the names on both sides are the
 /// same: below each of these pairs, too, the files stand at the same path. A folder is no copy of itself, nor of
-/// one inside it.
+/// one inside it. `each` can end the climb.
 fn climb(
-    (mut x, mut y): (i64, i64),
+    (mut x, mut y): Key,
     folders: &mut Folders,
-    mut each: impl FnMut((i64, i64)),
+    mut each: impl FnMut(i64, i64) -> bool,
 ) -> Result<()> {
-    while x != y && !folders.inside(x, y)? && !folders.inside(y, x)? {
-        each((x.min(y), x.max(y)));
-        let (above_x, above_y) = (folders.get(x)?, folders.get(y)?);
-        let (Some(px), Some(py)) = (above_x.parent, above_y.parent) else {
-            break;
-        };
-        if above_x.name != above_y.name {
+    let shared = folders.shared_depth(x, y)?;
+    // Both sides of a pair are below what holds both, or one would be inside the other.
+    while folders.get(x)?.depth.min(folders.get(y)?.depth) > shared.unwrap_or_default()
+        || shared.is_none()
+    {
+        if !each(x, y) {
             break;
         }
-        (x, y) = (px, py);
+        let Some(up) = folders.above(x, y)? else {
+            break;
+        };
+        (x, y) = up;
     }
     Ok(())
 }
 
-fn pair_up(
-    large: &[Large],
-    groups: &[Vec<usize>],
-    folders: &mut Folders,
-) -> Result<HashMap<(i64, i64), Pair>> {
-    let mut pairs: HashMap<(i64, i64), Pair> = HashMap::new();
-    for files in groups {
-        for (n, &a) in files.iter().enumerate() {
-            for &b in &files[n + 1..] {
-                let (a, b) = (&large[a], &large[b]);
-                if a.is_also(b) {
-                    continue;
-                }
-                climb((a.dir, b.dir), folders, |key| {
-                    let pair = pairs.entry(key).or_default();
-                    pair.matched.add(1, a.size);
-                    if a.may_also_be(b) {
-                        pair.maybe_linked.add(1, a.size);
-                    }
-                })?;
+#[derive(Clone, Copy, Default)]
+struct Match {
+    size: u64,
+    maybe_linked: bool,
+    also_linked: [bool; 2],
+}
+impl Match {
+    /// By the order of the two files, as a pair with that order for a key has them.
+    fn of(one: &Large, two: &Large) -> Match {
+        Match {
+            size: one.size,
+            maybe_linked: one.may_also_be(two),
+            also_linked: [one.also_linked, two.also_linked],
+        }
+    }
+}
+impl Pair {
+    fn add(&mut self, found: Match, turned: bool) {
+        self.matched.add(1, found.size);
+        if found.maybe_linked {
+            self.maybe_linked.add(1, found.size);
+        }
+        for side in [0, 1] {
+            if found.also_linked[side] {
+                self.also_linked[side ^ usize::from(turned)].add(1, found.size);
             }
         }
+    }
+    fn join(&mut self, other: &Pair, turned: bool) {
+        self.matched.join(other.matched);
+        self.maybe_linked.join(other.maybe_linked);
+        for side in [0, 1] {
+            self.also_linked[side ^ usize::from(turned)].join(other.also_linked[side]);
+        }
+    }
+}
+
+/// Two folders at one path but for upper and lower case, or one and the same.
+fn twins((mut x, mut y): Key, folders: &mut Folders) -> Result<bool> {
+    while x != y {
+        let Some(up) = folders.above(x, y)? else {
+            return Ok(false);
+        };
+        (x, y) = up;
+    }
+    Ok(true)
+}
+
+/// Every pair of folders with a match at the same path below both. The files of two folders are added up first
+/// and carried upwards once: a tree that stands many times would cost far too much file by file.
+fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<HashMap<Key, Pair>> {
+    let mut pairs: HashMap<Key, Pair> = HashMap::new();
+    let mut direct: HashMap<Key, Pair> = HashMap::new();
+    let mut same_path: HashMap<Key, bool> = HashMap::new();
+    for names in groups.iter().map(|group| &group.names) {
+        if names.len() > CROWD {
+            continue;
+        }
+        let mut matches = Vec::new();
+        let mut twice = false;
+        for (n, &a) in names.iter().enumerate() {
+            for &b in &names[n + 1..] {
+                folders.steps.take()?;
+                let dirs = key(large[a].dir, large[b].dir);
+                twice |= match same_path.get(&dirs) {
+                    Some(&twins) => twins,
+                    None => {
+                        let twins = twins(dirs, folders)?;
+                        same_path.insert(dirs, twins);
+                        twins
+                    }
+                };
+                if !large[a].is_also(&large[b]) {
+                    matches.push((a, b));
+                }
+            }
+        }
+        if !twice {
+            for (a, b) in matches {
+                let (one, two) = (&large[a], &large[b]);
+                let key = key(one.dir, two.dir);
+                let pair = direct.entry(key).or_default();
+                pair.add(Match::of(one, two), one.dir != key.0);
+            }
+            continue;
+        }
+        // Names that differ only by case stand at one path: each file counts once on its side.
+        let mut told: HashSet<(Key, usize)> = HashSet::new();
+        for (a, b) in matches {
+            let (one, two) = (&large[a], &large[b]);
+            climb((one.dir, two.dir), folders, |x, y| {
+                let key = key(x, y);
+                if !told.contains(&(key, a)) && !told.contains(&(key, b)) {
+                    told.extend([(key, a), (key, b)]);
+                    let pair = pairs.entry(key).or_default();
+                    pair.add(Match::of(one, two), x != key.0);
+                }
+                true
+            })?;
+        }
+    }
+    for (dirs, found) in &direct {
+        climb(*dirs, folders, |x, y| {
+            let key = key(x, y);
+            pairs.entry(key).or_default().join(found, x != key.0);
+            true
+        })?;
     }
     Ok(pairs)
 }
 
-/// The groups in which some two files are no part of a pair already shown.
+/// Every two of the files are in a pair of folders already shown. `known` keeps the answer for two folders.
+fn accounted(
+    files: &[&Large],
+    kept: &HashMap<Key, Pair>,
+    known: &mut HashMap<Key, bool>,
+    folders: &mut Folders,
+) -> Result<bool> {
+    for (n, a) in files.iter().enumerate() {
+        for b in &files[n + 1..] {
+            folders.steps.take()?;
+            let dirs = key(a.dir, b.dir);
+            let told = match known.get(&dirs) {
+                Some(&told) => told,
+                None => {
+                    let mut told = false;
+                    climb(dirs, folders, |x, y| {
+                        told = kept.contains_key(&key(x, y));
+                        !told
+                    })?;
+                    known.insert(dirs, told);
+                    told
+                }
+            };
+            if !told {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// The groups in which some two files are in no pair of folders already shown.
 fn single_files(
     large: &[Large],
-    groups: &[Vec<usize>],
-    kept: &[Kept],
+    groups: &[Group],
+    kept: &HashMap<Key, Pair>,
     floor: u64,
     folders: &mut Folders,
 ) -> Result<Vec<FileCopies>> {
-    let shown: HashSet<(i64, i64)> = kept.iter().map(|(key, _)| *key).collect();
     let mut out = Vec::new();
-    for files in groups {
-        let mut separate: Vec<&Large> = Vec::new();
-        for file in files.iter().map(|&n| &large[n]) {
-            if !separate.iter().any(|other| other.is_also(file)) {
-                separate.push(file);
-            }
-        }
-        let size = separate[0].size;
-        if size.saturating_mul(separate.len() as u64 - 1) < floor.max(1) {
+    let mut known = HashMap::new();
+    for group in groups {
+        let files: Vec<&Large> = group.files.iter().map(|&n| &large[n]).collect();
+        let size = files[0].size;
+        if further(size, files.len()) < floor {
             continue;
         }
-        let (mut told, mut maybe_linked) = (true, false);
-        for (n, a) in separate.iter().enumerate() {
-            for b in &separate[n + 1..] {
-                let mut inside = false;
-                climb((a.dir, b.dir), folders, |key| {
-                    inside |= shown.contains(&key)
-                })?;
-                told &= inside;
-                maybe_linked |= a.may_also_be(b);
-            }
-        }
-        if !told {
+        if group.names.len() > CROWD || !accounted(&files, kept, &mut known, folders)? {
             out.push(FileCopies {
                 size,
-                rows: separate.iter().map(|file| file.row).collect(),
-                maybe_linked,
+                rows: files
+                    .iter()
+                    .map(|file| CopiedFile {
+                        row: file.row,
+                        root: file.volume.root,
+                        also_linked: file.also_linked,
+                    })
+                    .collect(),
+                maybe_linked: group.maybe_linked,
             });
         }
     }
     out.sort_by_key(|group| {
-        let further = group.size.saturating_mul(group.rows.len() as u64 - 1);
-        (std::cmp::Reverse(further), group.rows[0])
+        let further = further(group.size, group.rows.len());
+        (std::cmp::Reverse(further), group.rows[0].row)
     });
     Ok(out)
 }
 
-type Kept = ((i64, i64), Pair);
-
-/// The pair of folders right above, while the names on both sides are the same.
-fn above((x, y): (i64, i64), folders: &mut Folders) -> Result<Option<(i64, i64)>> {
-    let mut up = None;
-    let mut steps = 0;
-    climb((x, y), folders, |key| {
-        steps += 1;
-        if steps == 2 {
-            up = Some(key);
-        }
-    })?;
-    Ok(up)
+/// The bytes that all but one of the copies hold.
+fn further(bytes: u64, copies: usize) -> u64 {
+    bytes.saturating_mul(copies as u64 - 1)
 }
 
-/// The pairs worth showing, most matched bytes first, without those inside another one.
+/// The pairs worth showing, without those inside another one.
 fn outermost(
-    pairs: HashMap<(i64, i64), Pair>,
+    mut pairs: HashMap<Key, Pair>,
     floor: u64,
     folders: &mut Folders,
-) -> Result<Vec<Kept>> {
-    let larger = |(x, y), folders: &mut Folders| -> Result<u128> {
-        Ok(u128::from(folders.get(x)?.bytes.max(folders.get(y)?.bytes)))
-    };
+) -> Result<HashMap<Key, Pair>> {
     // A pair that only wraps a tighter one with the same matches, and much besides, says less than it does.
     let mut wrappers = HashSet::new();
-    for (&key, pair) in &pairs {
-        if let Some(up) = above(key, folders)? {
-            if pairs[&up].matched == pair.matched
-                && larger(up, folders)? * 100 > larger(key, folders)? * BESIDES
-            {
-                wrappers.insert(up);
+    for (&(x, y), pair) in &pairs {
+        // The pair above, unless one of the two is inside the other.
+        let up = folders.above(x, y)?.map(|(x, y)| key(x, y));
+        let Some((up, wrapper)) = up.and_then(|up| pairs.get_key_value(&up)) else {
+            continue;
+        };
+        if wrapper.matched == pair.matched {
+            let outside = folders.bytes(up.0)?.max(folders.bytes(up.1)?);
+            let inside = folders.bytes(x)?.max(folders.bytes(y)?);
+            if outside * 100 > inside * BESIDES {
+                wrappers.insert(*up);
             }
         }
     }
-    let mut kept: HashMap<(i64, i64), Pair> = HashMap::new();
-    for (key, pair) in pairs {
-        let smaller = folders.get(key.0)?.bytes.min(folders.get(key.1)?.bytes);
-        let share = u128::from(pair.matched.bytes) * 100 >= u128::from(smaller) * SHARE;
-        if pair.matched.bytes >= floor.max(1) && share && !wrappers.contains(&key) {
-            kept.insert(key, pair);
+    let mut kept = HashSet::new();
+    for (&(x, y), pair) in &pairs {
+        let smaller = folders.bytes(x)?.min(folders.bytes(y)?);
+        let share = u128::from(pair.matched.bytes) * 100 >= smaller * SHARE;
+        if pair.matched.bytes >= floor && share && !wrappers.contains(&(x, y)) {
+            kept.insert((x, y));
         }
     }
-    let mut inner = HashSet::new();
-    for &key in kept.keys() {
-        let mut first = true;
-        climb(key, folders, |up| {
-            if !first && kept.contains_key(&up) {
-                inner.insert(key);
+    let mut outer = Vec::new();
+    'pairs: for &(x, y) in &kept {
+        let mut at = (x, y);
+        while let Some((x, y)) = folders.above(at.0, at.1)? {
+            at = key(x, y);
+            if kept.contains(&at) {
+                continue 'pairs;
             }
-            first = false;
-        })?;
+            if !pairs.contains_key(&at) {
+                break;
+            }
+        }
+        outer.push((x, y));
     }
-    let mut outer: Vec<Kept> = kept
+    Ok(outer
         .into_iter()
-        .filter(|(key, _)| !inner.contains(key))
-        .collect();
-    outer.sort_by_key(|(key, pair)| (std::cmp::Reverse(pair.matched.bytes), *key));
-    Ok(outer)
+        .map(|key| (key, pairs.remove(&key).expect("one of them")))
+        .collect())
+}
+
+/// Three copies of one folder are three pairs and one answer: folders of which every two match alike stand
+/// together. Most bytes in further copies first.
+fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<FolderCopy>> {
+    let mut order: Vec<(&Key, &Pair)> = kept.iter().collect();
+    order.sort_by_key(|(key, pair)| (std::cmp::Reverse(pair.matched.bytes), **key));
+    let mut beside: HashMap<i64, Vec<i64>> = HashMap::new();
+    for (&(x, y), _) in &order {
+        beside.entry(x).or_default().push(y);
+        beside.entry(y).or_default().push(x);
+    }
+    let mut told: HashSet<Key> = HashSet::new();
+    let mut out = Vec::new();
+    for (&(x, y), pair) in order {
+        if told.contains(&(x, y)) {
+            continue;
+        }
+        let mut members = vec![x, y];
+        for &other in &beside[&x] {
+            folders.steps.take()?;
+            let alike = |&member: &i64| {
+                let key = key(member, other);
+                let pair_of = kept.get(&key).filter(|_| !told.contains(&key));
+                pair_of.is_some_and(|other| other.matched == pair.matched)
+            };
+            if other != y && members.iter().all(alike) {
+                members.push(other);
+            }
+        }
+        let mut sides = Vec::new();
+        let mut maybe_linked = Tally::default();
+        for &dir in &members {
+            let folder = folders.get(dir)?;
+            let mut also_linked = Tally::default();
+            for &other in members.iter().filter(|&&other| other != dir) {
+                let key = key(dir, other);
+                told.insert(key);
+                let pair = &kept[&key];
+                also_linked = most(also_linked, pair.also_linked[usize::from(dir != key.0)]);
+                maybe_linked = most(maybe_linked, pair.maybe_linked);
+            }
+            sides.push(FolderSide {
+                dir,
+                root: folder.root,
+                bytes: folder.bytes,
+                complete: folder.complete,
+                also_linked,
+            });
+        }
+        sides.sort_by_key(|side| (side.bytes, side.dir));
+        out.push(FolderCopy {
+            folders: sides,
+            matched: pair.matched,
+            maybe_linked,
+        });
+    }
+    out.sort_by_key(|copy| {
+        let further = further(copy.matched.bytes, copy.folders.len());
+        (std::cmp::Reverse(further), copy.folders[0].dir)
+    });
+    Ok(out)
+}
+
+fn most(a: Tally, b: Tally) -> Tally {
+    if b.bytes > a.bytes {
+        b
+    } else {
+        a
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steps_end_at_their_number_and_at_the_deadline() {
+        let mut few = Steps {
+            left: 2,
+            deadline: None,
+        };
+        assert!(few.take().is_ok() && few.take().is_ok());
+        assert!(matches!(few.take(), Err(Error::ResourceBudget)));
+        let mut late = Steps {
+            left: u64::MAX,
+            deadline: Some(Instant::now()),
+        };
+        let taken = (0..10_000).take_while(|_| late.take().is_ok()).count();
+        assert!(taken < 4096, "{taken}");
+        assert!(matches!(late.take(), Ok(()) | Err(Error::Cancelled)));
+    }
+
+    #[test]
+    fn a_serial_number_shared_by_two_disks_does_not_make_them_one() {
+        let volume = |root, guid: Option<&str>| Volume {
+            root,
+            key: "vsn_1".into(),
+            guid: guid.map(Into::into),
+        };
+        assert_eq!(volume(1, Some("a")).is(&volume(2, Some("a"))), Some(true));
+        assert_eq!(volume(1, Some("a")).is(&volume(2, Some("b"))), Some(false));
+        assert_eq!(volume(1, Some("a")).is(&volume(2, None)), None);
+        assert_eq!(volume(1, None).is(&volume(1, None)), Some(true));
+    }
 }
