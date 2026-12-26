@@ -53,6 +53,9 @@ Freshness comes from the service search observation; scan completion alone never
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;
 missing size/capacity/free-space observations produce `fits: "unknown"`. Partial directory
 sizes are unknown, not zero. Totals sum selected items; overlapping selections count separately.
+`bytes` counts every name, as a plain copy writes them; `stored_bytes` is what the item takes on its own disk with
+each linked file counted once (`null` when unknown), and `expands_on_copy` warns when the first is much larger
+(LW-164). The fit check takes `bytes`, or `stored_bytes` where that is over 1 MiB more.
 With `modified`/`attributes`, descendant details use at most 32 internal 200-row pages and five
 seconds across the plan; incomplete assessments and modified ranges are marked incomplete.
 These are observed entry timestamps, not usage evidence. Offline sources and same-volume
