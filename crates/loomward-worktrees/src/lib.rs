@@ -162,14 +162,16 @@ pub fn report(repos: &[PathBuf], options: Options) -> Report {
 
 /// Re-prove one worktree from scratch, right before the owner removes it.
 pub fn recheck(worktree: &Path, options: Options) -> Result<Worktree, String> {
-    let repo = assess_repo(worktree, options, SystemTime::now());
+    // Match the exact native root before entering any worktree. The display-oriented
+    // slash-normalized key conflates a literal backslash with a separator on Unix.
+    let want = std::fs::canonicalize(worktree).map_err(|e| format!("worktree root: {e}"))?;
+    DEADLINE.with(|d| d.set(options.deadline));
+    let mut repo = assess_scoped(worktree, options, SystemTime::now(), None, Some(&want));
     if let Some(error) = repo.error {
         return Err(error);
     }
-    let want = same_path_key(worktree);
     repo.worktrees
-        .into_iter()
-        .find(|w| same_path_key(Path::new(&w.path)) == want)
+        .pop()
         .ok_or_else(|| "not a worktree of the repository it sits in".into())
 }
 
@@ -187,7 +189,7 @@ pub fn assess_repo_in(
     scope: Option<&Path>,
 ) -> RepoReport {
     DEADLINE.with(|d| d.set(options.deadline));
-    let mut out = assess_scoped(repo, options, now, scope);
+    let mut out = assess_scoped(repo, options, now, scope, None);
     out.deadline_hit = out.error.is_some() && past(options.deadline);
     out
 }
@@ -201,6 +203,7 @@ fn assess_scoped(
     options: Options,
     now: SystemTime,
     scope: Option<&Path>,
+    only: Option<&Path>,
 ) -> RepoReport {
     let mut out = RepoReport {
         repo: repo.display().to_string(),
@@ -255,6 +258,28 @@ fn assess_scoped(
         out.error = Some("git listed no worktrees".into());
         return out;
     };
+    // Identification can resolve the listed root names, but never probes a sibling's
+    // status, history, ignored files, or directory tree. Keep the original list index:
+    // the first *selected* entry is not necessarily the primary checkout.
+    let selected = if let Some(want) = only {
+        let mut matches = entries.iter().enumerate().filter(|(_, entry)| {
+            !entry.bare && std::fs::canonicalize(&entry.path).is_ok_and(|p| p == want)
+        });
+        match (matches.next(), matches.next()) {
+            (Some((index, _)), None) => Some(index),
+            (None, _) => {
+                out.error = Some("not a worktree of the repository it sits in".into());
+                return out;
+            }
+            _ => {
+                out.error =
+                    Some("more than one listed worktree resolves to the requested root".into());
+                return out;
+            }
+        }
+    } else {
+        None
+    };
     let primary_path = first.path.clone();
     out.repo = primary_path.clone();
     if let Ok(common) = git(
@@ -270,7 +295,7 @@ fn assess_scoped(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     for (index, entry) in entries.iter().enumerate() {
-        if entry.bare {
+        if entry.bare || selected.is_some_and(|i| i != index) {
             continue;
         }
         let late = past(options.deadline);

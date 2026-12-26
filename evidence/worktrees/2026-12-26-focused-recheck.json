@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "platform": "Linux/x86_64",
+  "profile": "caller supplied binaries",
+  "git": "git version 2.56.1",
+  "warmups_per_binary": 1,
+  "measurement": "alternating untraced warm wall time; separate Git Trace2 count",
+  "results": [
+    {
+      "linked_worktrees": 1,
+      "target": "w000",
+      "paired_ms": [
+        {
+          "before": 238.983,
+          "after": 273.329
+        },
+        {
+          "after": 277.051,
+          "before": 274.555
+        },
+        {
+          "before": 277.011,
+          "after": 276.021
+        },
+        {
+          "after": 278.779,
+          "before": 368.667
+        },
+        {
+          "before": 277.031,
+          "after": 274.236
+        }
+      ],
+      "median_ms": {
+        "before": 277.011,
+        "after": 276.021
+      },
+      "trace": {
+        "before": {
+          "git_start_events": 13,
+          "status_start_events": 1
+        },
+        "after": {
+          "git_start_events": 13,
+          "status_start_events": 1
+        }
+      }
+    },
+    {
+      "linked_worktrees": 8,
+      "target": "w007",
+      "paired_ms": [
+        {
+          "before": 1771.647,
+          "after": 290.803
+        },
+        {
+          "after": 307.197,
+          "before": 1652.431
+        },
+        {
+          "before": 1708.1,
+          "after": 278.484
+        },
+        {
+          "after": 284.957,
+          "before": 1746.651
+        },
+        {
+          "before": 1701.493,
+          "after": 274.63
+        }
+      ],
+      "median_ms": {
+        "before": 1708.1,
+        "after": 284.957
+      },
+      "trace": {
+        "before": {
+          "git_start_events": 76,
+          "status_start_events": 8
+        },
+        "after": {
+          "git_start_events": 13,
+          "status_start_events": 1
+        }
+      }
+    },
+    {
+      "linked_worktrees": 16,
+      "target": "w015",
+      "paired_ms": [
+        {
+          "before": 3292.093,
+          "after": 277.945
+        },
+        {
+          "after": 312.624,
+          "before": 3251.995
+        },
+        {
+          "before": 3562.52,
+          "after": 297.853
+        },
+        {
+          "after": 283.663,
+          "before": 3226.751
+        },
+        {
+          "before": 3366.743,
+          "after": 287.375
+        }
+      ],
+      "median_ms": {
+        "before": 3292.093,
+        "after": 287.375
+      },
+      "trace": {
+        "before": {
+          "git_start_events": 148,
+          "status_start_events": 16
+        },
+        "after": {
+          "git_start_events": 13,
+          "status_start_events": 1
+        }
+      }
+    }
+  ]
+}
