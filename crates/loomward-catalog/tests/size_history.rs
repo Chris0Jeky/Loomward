@@ -597,3 +597,32 @@ fn a_forgotten_root_leaves_no_names_and_a_revoked_one_answers_nothing() {
     };
     assert_eq!((count("size_sample"), count("size_folder")), (0, 0));
 }
+
+/// A scan ends whether or not its history can be written, and the next one is compared with the last that has any.
+#[test]
+fn a_history_that_cannot_be_written_does_not_keep_a_scan_from_ending() {
+    let lab = Lab::new();
+    lab.scan(DAY, &[("a/x", 50 * MB)]);
+    let fail = "CREATE TRIGGER fail BEFORE INSERT ON size_folder WHEN NEW.name='a'
+        BEGIN SELECT RAISE(ABORT,'no'); END";
+    lab.db().execute_batch(fail).unwrap();
+    lab.scan(2 * DAY, &[("a/x", 60 * MB)]);
+    let ended = "SELECT r.state='complete' AND r.active_run IS NULL AND s.state='completed' AND s.counters_json!='{}'
+        FROM root r JOIN scan_run s ON s.id=r.generation";
+    assert!(lab
+        .db()
+        .query_row(ended, [], |r| r.get::<_, bool>(0))
+        .unwrap());
+    assert_eq!(lab.samples().len(), 1);
+    let half = "SELECT count(*) FROM size_folder WHERE run_id NOT IN (SELECT min(run_id) FROM size_sample)";
+    assert_eq!(
+        lab.db()
+            .query_row(half, [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    lab.db().execute_batch("DROP TRIGGER fail").unwrap();
+    lab.scan(3 * DAY, &[("a/x", 80 * MB)]);
+    assert_eq!(lab.samples().len(), 2);
+    assert_eq!(lab.changes().total, Some(30 * MB as i64));
+}
