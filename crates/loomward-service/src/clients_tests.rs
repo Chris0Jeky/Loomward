@@ -2117,3 +2117,127 @@ fn clients_empty_root_path_is_absent_and_archive_fields_are_service_refusals() {
         }
     }
 }
+
+/// LW-158: the largest copies on the granted roots, and not a word of the others.
+#[test]
+fn client_copies_stay_inside_the_grant_and_its_fields() {
+    const MIB: u64 = 1 << 20;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let models: &[(&str, u64)] = &[("one.bin", 3 * MIB), ("two.bin", 2 * MIB)];
+    let alpha = root(&svc, "Alpha", 91, Some(models));
+    let beta = root(&svc, "Beta", 92, Some(models));
+    let gamma = root(&svc, "Gamma", 93, Some(models));
+    let unread = root(&svc, "Unread", 94, None);
+    let ask = |roots: &[&RootId], fields: &[&str]| {
+        let roots: Vec<RootId> = roots.iter().map(|&r| r.clone()).collect();
+        svc.grant_client("mcp:copies", &roots, fields, None)
+            .unwrap();
+        svc.client_copies("mcp:copies", 5)
+    };
+    assert_eq!(
+        svc.client_copies("mcp:copies", 5).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        &*ask(&[&alpha, &beta], &["path", "volumes"])
+            .unwrap_err()
+            .message,
+        "this grant does not disclose sizes"
+    );
+    let alone = ask(&[&alpha], &["size"]).unwrap();
+    assert!(alone.folders.is_empty() && alone.files.is_empty() && !alone.partial);
+    let two = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    assert!(!format!("{two:?}").contains("Gamma"));
+    assert_eq!(two.folders.len(), 1);
+    let pair = &two.folders[0];
+    assert_eq!((pair.matching_files, pair.matching_bytes), (2, 5 * MIB));
+    let mut names: Vec<_> = pair.places.iter().map(|f| f.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Alpha", "Beta"]);
+    for folder in &pair.places {
+        assert_eq!(folder.path.as_deref(), Some(folder.name.as_str()));
+        assert_eq!(folder.volume_key.as_deref(), Some("fixture"));
+        assert_eq!(folder.online, Some(true));
+        assert_eq!(folder.scan_state, "complete");
+        assert_eq!(
+            folder.scanned_at.as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+        assert_eq!((folder.bytes, folder.complete), (Some(5 * MIB + 7), true));
+        svc.client_reference("mcp:copies", &folder.node_id).unwrap();
+    }
+    for folder in &pair.places {
+        // The seven bytes are in a file that nobody looked at.
+        assert_eq!(folder.not_looked_at.map(|other| other.bytes), Some(7));
+        assert_eq!(
+            (folder.unmatched, &folder.newest_change),
+            (Some(Default::default()), &None)
+        );
+    }
+    assert_eq!(pair.dates, None);
+    let day = 116_444_736_000_000_000i64 + 864_000_000_000;
+    let dated =
+        "UPDATE file SET modified_ft=?1+CASE WHEN name='one.bin' THEN 30000000*dir_id ELSE 0 END";
+    svc.inner.db().execute(dated, [day]).unwrap();
+    let sums = "UPDATE dir SET sub_newest_ft=?1";
+    svc.inner.db().execute(sums, [day]).unwrap();
+    let found = ask(&[&alpha, &beta], &["size", "modified"]).unwrap();
+    assert_eq!(found.folders[0].dates, Some((1, 1)));
+    let newest = found.folders[0].places[0].newest_change.as_deref();
+    assert_eq!(newest, Some("1970-01-02T00:00:00.000Z"));
+    let bare = ask(&[&alpha, &beta, &gamma], &["size"]).unwrap();
+    assert_eq!((bare.folders.len(), bare.folders[0].copies), (1, 3));
+    assert!(bare.folders[0]
+        .places
+        .iter()
+        .all(|f| f.path.is_none() && f.volume_key.is_none() && f.online.is_none()));
+    assert!(ask(&[&alpha, &unread], &["size"]).unwrap().partial);
+    // A scan of one part is no whole one, and does not make the rest look fresh.
+    svc.inner
+        .db()
+        .execute_batch(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+                SELECT id,'targeted','fixture','completed',2,31536000000000000,'{\"complete\":true}','{}' FROM root",
+        )
+        .unwrap();
+    svc.inner
+        .db()
+        .execute_batch(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+                SELECT id,'full','fixture','completed',2,86400000000000,'{\"complete\":false}','{}' FROM root
+            UNION ALL SELECT id,'full','fixture','cancelled',2,96400000000000,'{}','{}' FROM root",
+        )
+        .unwrap();
+    let again = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    let last = again.folders[0].places[0].last_scan_at.as_deref();
+    assert_eq!(last, Some("1970-01-02T00:00:00.000Z"));
+    assert_eq!(
+        again.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
+    // Junctions and cloud folders that it left out do not make the last scan any less whole.
+    svc.inner
+        .db()
+        .execute_batch(
+            "UPDATE scan_run SET counters_json='{\"complete\":false}' WHERE mode!='targeted'",
+        )
+        .unwrap();
+    let linked = ask(&[&alpha, &beta], &["size"]).unwrap();
+    assert_eq!(
+        linked.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
+    // An unplugged drive and a view that is no longer current are still told, and said to be so.
+    svc.inner
+        .db()
+        .execute_batch("UPDATE volume SET online=0; UPDATE root SET state='stale'")
+        .unwrap();
+    let old = ask(&[&alpha, &beta], &["size", "volumes"]).unwrap();
+    for folder in &old.folders[0].places {
+        assert_eq!(
+            (folder.online, folder.scan_state.as_str()),
+            (Some(false), "stale")
+        );
+    }
+}

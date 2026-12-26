@@ -22,6 +22,7 @@ mod ask_summary;
 mod backups;
 mod changes;
 mod client_commands;
+mod client_copies;
 mod client_refs;
 mod clients;
 mod clutter;
@@ -57,6 +58,7 @@ mod tests;
 mod web_notes;
 mod worktrees;
 
+pub use client_copies::{ClientCopies, CopyPlace, CopySet, FILE_FLOOR as COPIES_FILE_FLOOR};
 pub use client_refs::{ClientReference, ClientReferenceIds};
 pub use clients::CLIENT_FIELDS;
 use loomward_catalog::{
