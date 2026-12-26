@@ -202,6 +202,13 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
         assert_eq!(the_one(&lab.after(30)).verdict, CacheVerdict::Keep, "{is}");
     }
 
+    // A file where Cargo has a folder.
+    let lab = Lab::new();
+    file(lab.target("target").join("release"), 5);
+    let found = lab.after(30);
+    assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
+    assert!(the_one(&found).reasons[0].ends_with(": release"));
+
     // It holds more than the build made: at its top, hidden, or beside the profiles of another target folder in it.
     for (stranger, told) in [
         ("evidence/run.log", "evidence"),
@@ -238,9 +245,12 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
     let found = lab.after(30);
     assert_eq!(the_one(&found).verdict, CacheVerdict::ClearCandidate);
     file(python.join("original.zip"), 1);
+    // Also when it looks like an environment.
+    file(python.join("pyvenv.cfg"), 1);
+    std::fs::write(lab.repo.join("requirements.txt"), "x\n").unwrap();
     let found = lab.after(30);
     assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
-    assert!(the_one(&found).reasons[0].ends_with(": original.zip"));
+    assert!(the_one(&found).reasons[0].ends_with(": original.zip, pyvenv.cfg"));
 
     // Nothing beside it says what it was made from.
     let lab = Lab::new();
@@ -377,6 +387,46 @@ fn a_checkout_that_is_away_is_named_and_one_that_is_gone_is_not() {
     let found = lab.after(30);
     assert_eq!(found.unread.len(), 1);
     assert!(found.unread[0].ends_with("/away"));
+
+    // On a drive that this PC does not have now.
+    #[cfg(windows)]
+    {
+        let drive = ('D'..='Z').find(|d| !Path::new(&format!("{d}:/")).exists());
+        let drive = drive.expect("a free letter");
+        let record = lab.repo.join(".git/worktrees/gone/gitdir");
+        std::fs::write(record, format!("{drive}:/there/.git\n")).unwrap();
+        assert_eq!(lab.after(30).unread.len(), 2);
+    }
+}
+
+#[test]
+fn what_git_does_not_tell_is_unread_and_its_caches_unknown() {
+    let lab = Lab::new();
+    lab.target("target");
+    std::fs::write(lab.repo.join(".git/index"), "not an index").unwrap();
+    let found = lab.after(30);
+    assert_eq!(the_one(&found).verdict, CacheVerdict::Unknown);
+    assert!(the_one(&found).size_bytes.is_some());
+    assert_eq!(found.unread.len(), 1);
+}
+
+/// It would be read before anybody knew where it leads.
+#[cfg(unix)]
+#[test]
+fn a_link_where_git_keeps_the_way_to_the_repository_is_not_followed() {
+    let lab = Lab::new();
+    sh(&lab.repo, &["worktree", "add", "-q", "-b", "odd", "../odd"]);
+    let record = lab.repo.join(".git/worktrees/odd/commondir");
+    let moved = lab.tmp.path().join("moved");
+    std::fs::rename(&record, &moved).unwrap();
+    link(&record, &moved);
+    let options = Options {
+        may_open: Some(|_| true),
+        ..Options::default()
+    };
+    let found = caches_of(&lab.repo, options, SystemTime::now());
+    assert_eq!(found.unread.len(), 1, "{:?}", found.error);
+    assert!(found.unread[0].ends_with("/odd"));
 }
 
 #[test]
@@ -388,8 +438,17 @@ fn what_does_not_fit_in_the_list_is_in_the_totals() {
     let found = lab.after(30);
     assert_eq!((found.caches.len(), found.more), (200, 3));
     // Asked for by two of its checkouts, it still counts once.
-    let totals = tally_caches(&[found.clone(), found]);
+    let totals = tally_caches(&[found.clone(), found.clone()]);
     assert_eq!((totals.caches, totals.bytes), (203, 203 * BIG));
+    // And the reading that worked is the one that counts.
+    let mut failed = caches_of(
+        &lab.tmp.path().join("none"),
+        Options::default(),
+        SystemTime::now(),
+    );
+    assert!(failed.error.is_some());
+    failed.repo = found.repo.clone();
+    assert_eq!(tally_caches(&[failed, found]).caches, 203);
 }
 
 #[test]
@@ -428,6 +487,8 @@ fn a_store_is_found_where_its_tool_keeps_it_and_where_a_person_moved_it() {
     file(home.join("local/npm-cache/git/.git/b"), 2);
     file(away.join("packages/b"), 7);
     file(away.join("models/c"), 11);
+    file(away.join("go/pkg/mod/d"), 13);
+    file(home.join("go/pkg/mod/old"), 100);
     std::fs::create_dir_all(home.join(".lmstudio")).unwrap();
     link(&home.join(".lmstudio/models"), &away.join("models"));
     // Named by its variable, so what lies at the usual place is not its store.
@@ -437,6 +498,8 @@ fn a_store_is_found_where_its_tool_keeps_it_and_where_a_person_moved_it() {
             "LOCALAPPDATA" => Some(home.join("local").into()),
             "USERPROFILE" => Some(home.clone().into()),
             "NUGET_PACKAGES" => Some(away.join("packages").into()),
+            // The first of the two is where Go keeps it.
+            "GOPATH" => std::env::join_paths([away.join("go"), away.join("models")]).ok(),
             // Not a full path: it would depend on where Loomward was started.
             "PIP_CACHE_DIR" => Some("somewhere".into()),
             _ => None,
@@ -456,20 +519,21 @@ fn a_store_is_found_where_its_tool_keeps_it_and_where_a_person_moved_it() {
         [
             ("npm", "package_cache", Some(5), true),
             ("NuGet", "package_cache", Some(7), true),
+            ("Go modules", "package_cache", Some(13), true),
             ("LM Studio", "model_store", Some(11), false),
         ]
     );
     // The place it takes room in is the one that is told.
-    assert!(found[2].path.ends_with("away/models"), "{}", found[2].path);
+    assert!(found[3].path.ends_with("away/models"), "{}", found[3].path);
     assert!(found[0].idle_days.unwrap() > 2.9);
 
     // What may not be opened is named, and never touched: here the place that a link leads to.
     let barred = stores(var, Some(|p| !p.ends_with("away/models")));
     let seen: Vec<_> = barred.iter().map(|p| store_at(p, None, now)).collect();
-    assert_eq!(seen.len(), 3);
-    assert_eq!((seen[2].store, seen[2].size_bytes), ("LM Studio", None));
-    assert!(seen[2].path.ends_with(".lmstudio/models"));
-    assert!(seen[2].say.starts_with("Not looked at"));
+    assert_eq!(seen.len(), 4);
+    assert_eq!((seen[3].store, seen[3].size_bytes), ("LM Studio", None));
+    assert!(seen[3].path.ends_with(".lmstudio/models"));
+    assert!(seen[3].say.starts_with("Not looked at"));
     assert_eq!(seen[0].size_bytes, Some(5));
 
     // More files than are read between two looks at the clock.

@@ -70,14 +70,16 @@ taken for a cache because of its size or its name alone. A nested checkout is re
 | `owner_step` | The command for the owner, only for a candidate: `cargo clean` where that is the tool, otherwise the system's own removal of one folder, which removes a link and never what it leads to. There is none for a path with a character that a shell could read as more than a name |
 
 Caches under 10 MB are only counted together (`small`), and at most 200 are listed: `more` says how many were left out, and
-`totals` holds them all. `unread` names the checkouts that were not searched, or not to their end, and those on a drive that
-is away. One whose folder is gone holds nothing and is left out.
+`totals` holds them all. `unread` names the checkouts that were not searched, or not to their end, those where Git could not
+say what it tracks, and those on a drive that is away. One whose folder is gone holds nothing and is left out; for a disk
+that is mounted in a folder and away, `git worktree lock` is what tells the two apart.
 
 With `stores` it also measures what package tools keep once per person: npm, pnpm, Yarn, Bun, pip, uv, NuGet, Cargo,
 Gradle, Go, Playwright and Puppeteer, each with the tool's own command where it has one. Hugging Face, LM Studio and Ollama
 are `model_store`: a person chose those, so there is a size and no command. Only these known places on Windows are
 looked at, where the tool's own variable or a link may have moved them. One that may not or could not be opened is told
-without a size and without a command, and its `say` says so.
+without a size and without a command, and its `say` says so. A tool's command clears its store where the
+tool's own settings have it: a settings file may name another place than the variables do.
 
 ## Rules
 

@@ -111,13 +111,20 @@ pub fn caches_of(repo: &Path, options: Options, now: SystemTime) -> RepoCaches {
                 // Asked first: already whether it is there would reach over the network.
                 if elsewhere(path, options.may_open) || past(options.deadline) {
                     out.unread.push(entry.path.clone());
-                } else if path.is_dir() {
-                    in_checkout(entry, index == 0, options, now, &mut out);
-                } else if entry.locked.is_some()
-                    || !path.ancestors().last().is_some_and(Path::is_dir)
-                {
-                    // On a drive that is not here now. One that is merely gone holds nothing.
-                    out.unread.push(entry.path.clone());
+                    continue;
+                }
+                match std::fs::metadata(path) {
+                    Ok(there) if there.is_dir() => {
+                        in_checkout(entry, index == 0, options, now, &mut out)
+                    }
+                    // One that is merely gone holds nothing.
+                    Ok(_) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && entry.locked.is_none()
+                            && path.ancestors().last().is_some_and(Path::is_dir) => {}
+                    // On a drive that is not here now, or closed to us.
+                    Err(_) => out.unread.push(entry.path.clone()),
                 }
             }
         }
@@ -140,10 +147,7 @@ fn in_checkout(
     out: &mut RepoCaches,
 ) {
     let root = Path::new(&entry.path);
-    let (found, whole) = find(root, options.walk_budget);
-    if !whole {
-        out.unread.push(entry.path.clone());
-    }
+    let (found, mut whole) = find(root, options.walk_budget);
     let worked = last_work(root, git_dir_of(root).as_deref());
     let mut large = Vec::new();
     for dir in found {
@@ -160,6 +164,7 @@ fn in_checkout(
     }
     for some in large.chunks(ASKED_AT_ONCE) {
         let tracked = tracked_in(root, some.iter().map(|(dir, _)| dir.as_path()));
+        whole &= tracked.is_ok();
         for (dir, read) in some {
             let tracked = tracked.as_ref().map(|t| t.contains(dir));
             let kind = kind_of(dir, root);
@@ -173,6 +178,9 @@ fn in_checkout(
                 entry, primary, dir, read, last, kind, tracked, options, now,
             ));
         }
+    }
+    if !whole {
+        out.unread.push(entry.path.clone());
     }
 }
 
@@ -428,7 +436,7 @@ fn kind_of(dir: &Path, root: &Path) -> Kind {
         strangers: Vec::new(),
         programs: Vec::new(),
     };
-    if plain(dir.join("pyvenv.cfg")) {
+    if name != "__pycache__" && plain(dir.join("pyvenv.cfg")) {
         out.rebuild = lock(&[
             ("uv.lock", "`uv sync`"),
             ("poetry.lock", "`poetry install`"),
@@ -524,7 +532,8 @@ fn strangers(target: &Path) -> Vec<String> {
                 out.push(format!("{before}{name}"));
                 continue;
             };
-            if CARGOS.contains(&name.as_str()) {
+            // Its files are the ones with a dot in their name.
+            if CARGOS.contains(&name.as_str()) && meta.is_dir() != name.contains('.') {
                 continue;
             }
             if profile(&p.join("debug"))
@@ -621,7 +630,7 @@ pub struct Store {
 struct Known {
     store: &'static str,
     kind: &'static str,
-    /// The variable that moves it, and what follows that.
+    /// The variable that moves it, and what follows that. Of a list of folders it is the first.
     moved: (&'static str, &'static str),
     /// Where it is otherwise: a variable that Windows sets, and what follows that.
     usual: (&'static str, &'static str),
@@ -698,14 +707,15 @@ pub fn stores(
 ) -> Vec<Place> {
     let at = |(name, rest): (&str, &str)| {
         var(name)
-            .map(PathBuf::from)
+            .and_then(|v| std::env::split_paths(&v).next())
             .filter(|p| p.is_absolute())
             .map(|p| if rest.is_empty() { p } else { p.join(rest) })
     };
     STORES
         .iter()
         .filter_map(|k| {
-            let path = at(k.moved).or_else(|| at(k.usual))?;
+            let go = || at(("GOPATH", "pkg/mod")).filter(|_| k.store == "Go modules");
+            let path = at(k.moved).or_else(go).or_else(|| at(k.usual))?;
             real_dir(path, may_open).map(|(path, seen)| Place(k, path, seen))
         })
         .collect()
