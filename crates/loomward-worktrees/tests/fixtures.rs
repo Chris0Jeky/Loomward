@@ -123,6 +123,36 @@ fn clean_pushed_idle_worktree_is_a_candidate_with_a_plain_remove() {
 }
 
 #[test]
+fn a_worktree_says_how_much_it_holds_and_how_much_of_it_is_cache() {
+    let lab = Lab::new();
+    let wt = lab.add("sized");
+    let before = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(before.cache_bytes, Some(0));
+    // A folder named target is a cache only with its marker inside; without one it is work like any other.
+    std::fs::create_dir_all(wt.join("node_modules/pkg/target")).unwrap();
+    std::fs::write(wt.join("node_modules/pkg/target/x.js"), [0u8; 1000]).unwrap();
+    std::fs::create_dir(wt.join("target")).unwrap();
+    std::fs::write(wt.join("target/kept.bin"), [0u8; 30]).unwrap();
+    let after = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(after.cache_bytes, Some(1000));
+    assert_eq!(after.size_bytes, before.size_bytes.map(|b| b + 1030));
+}
+
+#[test]
+fn a_size_that_was_not_measured_to_the_end_is_not_told() {
+    let lab = Lab::new();
+    let wt = lab.add("cut");
+    let options = Options {
+        walk_budget: 1,
+        ..now_ok()
+    };
+    let w = lab.find(&lab.report(options), &wt);
+    assert_eq!((w.size_bytes, w.cache_bytes), (None, None));
+    // The primary is not walked at all.
+    assert_eq!(lab.report(now_ok()).worktrees[0].size_bytes, None);
+}
+
+#[test]
 fn the_primary_is_never_a_candidate() {
     let lab = Lab::new();
     let r = lab.report(now_ok());
