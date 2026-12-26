@@ -2,7 +2,8 @@
 //! client's grant discloses and nothing of any other root, not even that a copy exists there. The one read a
 //! client has beside the commands of `clients::open_to_clients`; it checks the live grant the same way.
 use crate::{catalog_error, db, fail, sql_error, ts_ns, Service};
-use loomward_catalog::{FolderSide, NodeKey, Reader};
+use loomward_catalog::SAME_TIME;
+use loomward_catalog::{CopiedFile, FolderSide, NodeKey, Reader, Tally};
 use loomward_protocol::{ErrorBody, ErrorCode};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -28,6 +29,14 @@ pub struct CopyPlace {
     /// The state of the root's scan and the end of its last whole one. Parts may have been read again since.
     pub scan_state: String,
     pub scanned_at: Option<String>,
+    /// The end of the last scan of the root that was not of one part only, whole or not.
+    pub last_scan_at: Option<String>,
+    /// Only with `modified`: when the file, or a file below the folder, was last known to be written.
+    pub newest_change: Option<String>,
+    /// Large files below the folder that match nothing in the others.
+    pub unmatched: Tally,
+    /// Smaller files below the folder. Nobody looked whether the others have them. Unknown as `bytes` is.
+    pub smaller: Option<Tally>,
     /// For a folder, all that is below it. Unknown while its sums are to be made up.
     pub bytes: Option<u64>,
     /// False when some folder below was not read or has changed since.
@@ -43,6 +52,9 @@ pub struct CopySet {
     pub places: Vec<CopyPlace>,
     pub matching_files: u64,
     pub matching_bytes: u64,
+    /// Only with `modified`: matching files written at the same time on both sides, and those known to have other
+    /// dates. Of the rest a date is unknown.
+    pub dates: Option<(u64, u64)>,
     /// Of those bytes, what may be one file under two names.
     pub maybe_linked_bytes: u64,
 }
@@ -65,6 +77,7 @@ struct RootFacts {
     online: Option<bool>,
     scan_state: String,
     scanned_at: Option<String>,
+    last_scan_at: Option<String>,
 }
 
 impl Service {
@@ -88,9 +101,12 @@ impl Service {
             let facts = self.root_facts(root, grant.has("volumes"))?;
             roots.insert(root, facts);
         }
-        let mut place = |side: &FolderSide, key: NodeKey| {
+        let dated = grant.has("modified");
+        let mut place = |side: &FolderSide, key: NodeKey| -> Result<CopyPlace, ErrorBody> {
             let facts = roots.get(&side.root).ok_or_else(unknown)?;
-            self.copy_place(&mut reader, side, key, facts, grant.has("path"))
+            let mut place = self.copy_place(&mut reader, side, key, facts, grant.has("path"))?;
+            place.newest_change = side.newest_ft.filter(|_| dated).and_then(file_time);
+            Ok(place)
         };
         let mut folders = Vec::new();
         for copy in &found.folders {
@@ -101,6 +117,7 @@ impl Service {
                 places: places.collect::<Result<_, _>>()?,
                 matching_files: copy.matched.files,
                 matching_bytes: copy.matched.bytes,
+                dates: dated.then_some((copy.same_date.files, copy.other_date.files)),
                 maybe_linked_bytes: copy.maybe_linked.bytes,
             });
         }
@@ -113,7 +130,10 @@ impl Service {
                     root: file.root,
                     bytes: Some(group.size),
                     complete: true,
-                    also_linked: Default::default(),
+                    also_linked: Tally::default(),
+                    alone: Tally::default(),
+                    small: None,
+                    newest_ft: file.modified_ft,
                 };
                 side.also_linked.bytes = if file.also_linked { group.size } else { 0 };
                 places.push(place(&side, NodeKey::File(file.row))?);
@@ -123,6 +143,7 @@ impl Service {
                 places,
                 matching_files: 1,
                 matching_bytes: group.size,
+                dates: dated.then(|| file_dates(&group.rows)),
                 maybe_linked_bytes: if group.maybe_linked { group.size } else { 0 },
             });
         }
@@ -141,7 +162,8 @@ impl Service {
         let sql = "SELECT v.volume_key,v.online,r.state,
                 (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed'
                     AND mode!='targeted' AND (json_extract(counters_json,'$.complete')=1
-                        OR r.state='complete' AND id=r.generation))
+                        OR r.state='complete' AND id=r.generation)),
+                (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND mode!='targeted')
             FROM main.root r LEFT JOIN main.volume v ON v.id=r.volume_id WHERE r.id=?1";
         let read = self.inner.db().query_row(sql, [root], |r| {
             Ok(RootFacts {
@@ -149,6 +171,7 @@ impl Service {
                 online: r.get::<_, Option<bool>>(1)?.filter(|_| volumes),
                 scan_state: r.get(2)?,
                 scanned_at: r.get::<_, Option<i64>>(3)?.map(|at| ts_ns(at).to_string()),
+                last_scan_at: r.get::<_, Option<i64>>(4)?.map(|at| ts_ns(at).to_string()),
             })
         });
         read.map_err(sql_error)
@@ -179,11 +202,33 @@ impl Service {
             online: facts.online,
             scan_state: facts.scan_state.clone(),
             scanned_at: facts.scanned_at.clone(),
+            last_scan_at: facts.last_scan_at.clone(),
+            newest_change: None,
+            unmatched: side.alone,
+            smaller: side.small,
             bytes: side.bytes,
             complete: side.complete,
             also_linked_bytes: side.also_linked.bytes,
         })
     }
+}
+
+/// A FILETIME as text, or `None` for a day that nobody could mean.
+fn file_time(ft: i64) -> Option<String> {
+    let ns = ft.checked_sub(116_444_736_000_000_000)?.checked_mul(100)?;
+    Some(ts_ns(ns).to_string())
+}
+
+/// For single files: whether all were written at one time, and whether some two are known not to be.
+fn file_dates(rows: &[CopiedFile]) -> (u64, u64) {
+    let known = || rows.iter().filter_map(|row| row.modified_ft);
+    let (first, last) = (known().min(), known().max());
+    // As between two folders.
+    let other = first
+        .zip(last)
+        .is_some_and(|(a, b)| a.abs_diff(b) > SAME_TIME);
+    let same = !other && known().count() == rows.len();
+    (same.into(), other.into())
 }
 
 fn unknown() -> ErrorBody {

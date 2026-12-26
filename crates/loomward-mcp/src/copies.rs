@@ -8,7 +8,7 @@ pub(super) const COPIES: u64 = 15;
 /// What the listed copies may take in the response, where the text block repeats the structured content.
 /// `stdio` refuses a whole answer that is too long.
 const ROOM: usize = 200_000;
-const BASIS: &str = "Same name and size where Loomward last saw them (scan_state, scanned_at, online); content not compared. Folders are taken together when files of 1 MiB or more match at the same place inside, and are at least half of the smaller one as far as sizes are known. Every two folders of an entry match in the same number of files and bytes, though not always in the same files. The same folder can stand in several entries, so do not add them up. Not shown: files with different names, and copies outside this grant.";
+const BASIS: &str = "Same name and size where Loomward last saw them (scan_state, scanned_at for the last whole scan, last_scan_at for the last one of any reach, online); this tool compares no content. Pairs that an earlier comparison found to differ are left out. Same name and size is also what an older version of a database or a saved game has: other_date_files counts matching files that were written at different times on the two sides, same_date_files those written at the same time, and of the rest a date is unknown. Folders are taken together when files of 1 MiB or more match at the same place inside, and are at least half of the smaller one as far as sizes are known. All folders of an entry match in the same files. unmatched_files of a place match nothing in the others and would be lost with it. smaller_files were not looked at, so nobody knows whether the others have them. The same folder can stand in several entries, so do not add them up. Not shown: files with different names, and copies outside this grant.";
 const LINKED: &str = "A file can have several names on one volume, and removing one of them frees nothing. Names known to be one file are never called copies of each other. maybe_linked_bytes could not be told apart. also_linked_bytes have another name inside this grant, so they may stay when this place goes; names outside it are not known here.";
 
 impl Host {
@@ -57,8 +57,16 @@ impl Host {
         if folder {
             out["matching_files"] = json!(set.matching_files);
             out["matching_bytes"] = json!(set.matching_bytes.to_string());
+            if let Some((same, other)) = set.dates {
+                out["same_date_files"] = json!(same);
+                out["other_date_files"] = json!(other);
+            }
         } else {
             out["bytes_each"] = json!(set.matching_bytes.to_string());
+            if let Some((same, other)) = set.dates {
+                // Unknown when a date is missing and the others agree.
+                out["same_date"] = json!((same + other > 0).then_some(same > 0));
+            }
         }
         Ok(out)
     }
@@ -67,6 +75,7 @@ impl Host {
         let mut out = json!({
             "reference":self.remember(&place.node_id)?, "name":place.name,
             "scan_state":place.scan_state, "scanned_at":place.scanned_at,
+            "last_scan_at":place.last_scan_at,
             "also_linked_bytes":place.also_linked_bytes.to_string(),
         });
         if let Some(path) = &place.path {
@@ -78,7 +87,14 @@ impl Host {
         if let Some(online) = place.online {
             out["online"] = json!(online);
         }
+        if let Some(at) = &place.newest_change {
+            out["newest_change"] = json!(at);
+        }
         if folder {
+            out["unmatched_files"] = json!(place.unmatched.files);
+            out["unmatched_bytes"] = json!(place.unmatched.bytes.to_string());
+            out["smaller_files"] = json!(place.smaller.map(|small| small.files));
+            out["smaller_bytes"] = json!(place.smaller.map(|small| small.bytes.to_string()));
             out["bytes"] = json!(place.bytes.map(|bytes| bytes.to_string()));
             out["complete"] = json!(place.complete);
         }

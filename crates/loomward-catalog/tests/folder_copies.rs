@@ -804,3 +804,172 @@ fn sixteen_deep_copies_are_answered_or_refused_within_the_time_given() {
     );
     assert!(started.elapsed() < std::time::Duration::from_millis(500));
 }
+
+/// What a comparison of the contents found to be different is no copy, whatever its name and size say.
+#[test]
+fn files_known_to_differ_are_no_copies() {
+    let lab = Lab::new();
+    let files = [("d/1.raw", 60 * MB, Some(1)), ("d/2.raw", 40 * MB, Some(2))];
+    let date = |_: &str, file: &mut Observation| {
+        (file.modified_ft, file.changed_ft) = (Some(50), Some(60));
+    };
+    let a = lab.root("A", "one", &files, date);
+    let b = lab.root("B", "two", &files, date);
+    let c = lab.root("C", "three", &files, date);
+    let compared = |root: i64, number: u64, size: u64, part: u32| ComparedFile {
+        root,
+        file_id: lab.id(Some(number)),
+        size,
+        modified: 50,
+        changed: 60,
+        found: Found::Part(part),
+    };
+    let record = |group: Vec<ComparedFile>| {
+        let groups = WriteCommand::Compared {
+            groups: vec![group],
+            round: None,
+            at_ns: 9,
+        };
+        lab.catalog.writer().call(groups).unwrap();
+    };
+    let short = |found: &FolderCopies| -> Vec<(usize, Tally)> {
+        let folders = found.folders.iter();
+        folders
+            .map(|copy| (copy.folders.len(), copy.matched))
+            .collect()
+    };
+    assert_eq!(short(&lab.copies(&[a, b])), [(2, tally(2, 100 * MB))]);
+    record(vec![compared(a, 1, 60 * MB, 0), compared(b, 1, 60 * MB, 1)]);
+    assert_eq!(short(&lab.copies(&[a, b])), [], "40 of 100 is no copy");
+    let small = lab.copies(&[a, b]).files;
+    assert_eq!(
+        (small.len(), small[0].size, small[0].rows.len()),
+        (1, 40 * MB, 2)
+    );
+    // The third one was not read, so it may be a copy of either.
+    let found = lab.copies(&[a, b, c]);
+    assert_eq!(short(&found), [(2, tally(2, 100 * MB)); 2]);
+    // Found equal, in a later round.
+    record(vec![
+        compared(a, 1, 60 * MB, 0),
+        compared(b, 1, 60 * MB, 1),
+        compared(c, 1, 60 * MB, 1),
+    ]);
+    let found = lab.copies(&[a, b, c]);
+    assert_eq!(short(&found), [(2, tally(2, 100 * MB))]);
+    let roots: BTreeSet<_> = found.folders[0]
+        .folders
+        .iter()
+        .map(|side| side.root)
+        .collect();
+    assert_eq!(roots, BTreeSet::from([b, c]));
+    record(vec![compared(a, 2, 40 * MB, 0), compared(b, 2, 40 * MB, 1)]);
+    assert_eq!(lab.copies(&[a, b]), FolderCopies::default());
+    // A file written since is another one, and nobody has read that.
+    let written = "UPDATE file SET changed_ft=61 WHERE name='1.raw'";
+    assert_eq!(lab.db().execute(written, []).unwrap(), 3);
+    assert_eq!(short(&lab.copies(&[a, b])), [(2, tally(1, 60 * MB))]);
+}
+
+/// The exact copy is named, not the folder that holds it beside other things, and what a side has alone is counted.
+#[test]
+fn the_innermost_copy_is_named_and_what_has_no_partner_is_counted() {
+    let lab = Lab::new();
+    let photos = [
+        ("Me/Photos/1.raw", 60 * MB, None),
+        ("Me/Photos/2.raw", 40 * MB, None),
+        ("Me/Photos/list.txt", 9, None),
+    ];
+    let a = lab.plain("A", "one", &photos);
+    let with = |more: File<'static>| {
+        let mut files = photos.to_vec();
+        files.push(more);
+        files
+    };
+    let b = lab.plain("B", "two", &with(("Me/tax/2024.pdf", 9 * MB, None)));
+    let copies = lab.copies(&[a, b]);
+    assert_eq!(lab.told(&copies), ["one:A/Me/Photos = two:B/Me/Photos"]);
+    for side in &copies.folders[0].folders {
+        assert_eq!((side.alone, side.small), (tally(0, 0), Some(tally(1, 9))));
+    }
+    let c = lab.plain("C", "three", &with(("Me/Photos/new.raw", 9 * MB, None)));
+    let copies = lab.copies(&[a, c]);
+    let sides = &copies.folders[0].folders;
+    assert_eq!((sides[0].root, sides[0].alone), (a, tally(0, 0)));
+    assert_eq!((sides[1].root, sides[1].alone), (c, tally(1, 9 * MB)));
+    // Without sums only the large files are known.
+    lab.set(lab.dir(c, "Photos"), "dirty_rev=agg_valid_rev+1");
+    let copies = lab.copies(&[a, c]);
+    let side = copies.folders[0].folders.iter().find(|side| side.root == c);
+    let side = side.unwrap();
+    assert_eq!((side.alone, side.small), (tally(1, 9 * MB), None));
+}
+
+/// A database written on after its backup keeps its size.
+#[test]
+fn other_dates_are_told() {
+    let lab = Lab::new();
+    let files = [
+        ("d/old.db", 60 * MB, None),
+        ("d/same.db", 40 * MB, None),
+        ("d/close.db", 30 * MB, None),
+        ("d/undated.db", 20 * MB, None),
+    ];
+    let root = |name: &str, volume: &str, dates: [Option<i64>; 4]| {
+        lab.root(name, volume, &files, |path, file| {
+            let at = files.iter().position(|file| file.0 == path);
+            file.modified_ft = at.and_then(|at| dates[at]);
+        })
+    };
+    let day = 864_000_000_000;
+    let a = root("A", "one", [Some(day), Some(5), Some(day), None]);
+    let b = root(
+        "B",
+        "two",
+        [Some(300 * day), Some(5), Some(day + 20_000_000), Some(7)],
+    );
+    let copies = lab.copies(&[a, b]);
+    let copy = &copies.folders[0];
+    assert_eq!(copy.matched, tally(4, 150 * MB));
+    assert_eq!(copy.same_date, tally(2, 70 * MB));
+    assert_eq!(copy.other_date, tally(1, 60 * MB));
+    let newest = |root| {
+        copy.folders
+            .iter()
+            .find(|side| side.root == root)
+            .unwrap()
+            .newest_ft
+    };
+    assert_eq!((newest(a), newest(b)), (Some(day), Some(300 * day)));
+    let c = lab.root(
+        "C",
+        "three",
+        &[("x/old.db", 60 * MB, None), ("x/much.bin", 900 * MB, None)],
+        |_, file| {
+            file.modified_ft = Some(9);
+        },
+    );
+    let mut rows = lab.copies(&[a, c]).files.remove(0).rows;
+    rows.sort_by_key(|row| row.root);
+    let dates: Vec<_> = rows.iter().map(|row| row.modified_ft).collect();
+    assert_eq!(dates, [Some(day), Some(9)]);
+}
+
+/// Of three folders each two share another file: that is no folder that stands three times.
+#[test]
+fn folders_stand_together_only_for_the_same_files() {
+    let lab = Lab::new();
+    let file = |path| (path, 50 * MB, None);
+    let a = lab.plain(
+        "A",
+        "one",
+        &["x/1", "x/2", "y/2", "y/3", "z/1", "z/3"].map(file),
+    );
+    let copies = lab.copies(&[a]);
+    let sets: Vec<_> = copies
+        .folders
+        .iter()
+        .map(|c| (c.folders.len(), c.matched))
+        .collect();
+    assert_eq!(sets, [(2, tally(1, 50 * MB)); 3]);
+}

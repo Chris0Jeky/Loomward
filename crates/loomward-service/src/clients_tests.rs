@@ -2167,6 +2167,22 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
         assert_eq!((folder.bytes, folder.complete), (Some(5 * MIB + 7), true));
         svc.client_reference("mcp:copies", &folder.node_id).unwrap();
     }
+    for folder in &pair.places {
+        // The seven bytes are in a file that nobody looked at.
+        assert_eq!(folder.smaller.map(|small| small.bytes), Some(7));
+        assert_eq!((folder.unmatched.files, &folder.newest_change), (0, &None));
+    }
+    assert_eq!(pair.dates, None);
+    let day = 116_444_736_000_000_000i64 + 864_000_000_000;
+    let dated =
+        "UPDATE file SET modified_ft=?1+CASE WHEN name='one.bin' THEN 30000000*dir_id ELSE 0 END";
+    svc.inner.db().execute(dated, [day]).unwrap();
+    let sums = "UPDATE dir SET sub_newest_ft=?1";
+    svc.inner.db().execute(sums, [day]).unwrap();
+    let found = ask(&[&alpha, &beta], &["size", "modified"]).unwrap();
+    assert_eq!(found.folders[0].dates, Some((1, 1)));
+    let newest = found.folders[0].places[0].newest_change.as_deref();
+    assert_eq!(newest, Some("1970-01-02T00:00:00.000Z"));
     let bare = ask(&[&alpha, &beta, &gamma], &["size"]).unwrap();
     assert_eq!((bare.folders.len(), bare.folders[0].copies), (1, 3));
     assert!(bare.folders[0]
@@ -2182,7 +2198,16 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
                 SELECT id,'targeted','fixture','completed',2,31536000000000000,'{\"complete\":true}','{}' FROM root",
         )
         .unwrap();
+    svc.inner
+        .db()
+        .execute_batch(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+                SELECT id,'full','fixture','cancelled',2,86400000000000,'{}','{}' FROM root",
+        )
+        .unwrap();
     let again = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    let last = again.folders[0].places[0].last_scan_at.as_deref();
+    assert_eq!(last, Some("1970-01-02T00:00:00.000Z"));
     assert_eq!(
         again.folders[0].places[0].scanned_at,
         pair.places[0].scanned_at
