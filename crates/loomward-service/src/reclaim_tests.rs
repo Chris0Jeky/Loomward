@@ -2661,12 +2661,18 @@ fn reclaim_plan_says_when_a_granted_folder_can_only_be_judged_by_its_parent() {
             [],
         )
         .unwrap();
-    let notes = notes();
-    assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0]["name"], "models");
-    assert!(notes[0]["node_id"].is_null() && notes[0]["allocated_bytes"].is_null());
-    assert!(notes[0]["owner_step"]
+    let found = notes();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["name"], "models");
+    assert!(found[0]["node_id"].is_null() && found[0]["allocated_bytes"].is_null());
+    assert!(found[0]["owner_step"]
         .as_str()
         .unwrap()
         .contains("add the folder above"));
+    // Before its first scan nothing was looked at, so there is nothing to say either.
+    svc.inner
+        .db()
+        .execute("UPDATE main.root SET generation=NULL", [])
+        .unwrap();
+    assert!(notes().is_empty());
 }

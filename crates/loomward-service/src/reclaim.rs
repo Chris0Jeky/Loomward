@@ -246,10 +246,11 @@ impl Inner {
                     .map(|(row, _)| row);
                 match inspect {
                     Ok(detail) => {
-                        if reclaim::JUDGED_BY_PARENT.contains(&detail.name.as_str()) {
-                            planner
-                                .unjudged_roots
-                                .push((NodeKey::Dir(dir), detail.name));
+                        if root.generation.is_some()
+                            && reclaim::JUDGED_BY_PARENT.contains(&detail.name.as_str())
+                        {
+                            let unjudged = (i, NodeKey::Dir(dir), detail.name);
+                            planner.unjudged_roots.push(unjudged);
                         }
                         coverage = detail.coverage;
                         if coverage == "complete" && root.subtree_complete {

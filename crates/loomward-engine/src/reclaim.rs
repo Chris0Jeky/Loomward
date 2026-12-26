@@ -38,8 +38,8 @@ const BIN_STEP: &str =
 const BIN_UNCERTAINTY: &str = "Recycling on this volume frees nothing here until the bin is emptied, and its contents and recoverability are unverified. This is advice, never a disposability claim.";
 /// Names of folders that a machine-store rule knows only by what stands above them (LW-163).
 pub const JUDGED_BY_PARENT: [&str; 2] = ["models", "common"];
-const LAYOUT_NOT_CHECKED: &str = "layout not checked: the folder above this one is not added";
-const LAYOUT_STEP: &str = "Layout not checked: add the folder above this one to Loomward instead and scan it, to see which tool these files belong to.";
+const LAYOUT_NOT_CHECKED: &str = "layout not checked: the folder above this one is not granted";
+const LAYOUT_STEP: &str = "Layout not checked: revoke this folder in Loomward, add the folder above it instead and scan that, to see which tool these files belong to. A user profile or a tool's own folder is refused there; then judge this one by hand.";
 const LAYOUT_UNCERTAINTY: &str = "Nothing is known about whose files these are, and some may exist nowhere else. This is advice, never a disposability claim.";
 const DEVELOPER_UNCERTAINTY: &str = "Names only: contents may contain unique source or datasets. Prerequisites, offline availability, active builds and rebuild cost are unknown. This is advice, never a disposability claim.";
 
@@ -102,8 +102,8 @@ pub struct ReclaimInput {
     /// Verified relief `reclaim.observe` stored for this catalogue generation (docs/52 section 6.1),
     /// already computed by [`reclaimable`] from the same candidate; unknown results are absent.
     pub observed: HashMap<NodeKey, u64>,
-    /// Granted folders named as in [`JUDGED_BY_PARENT`]: their node and name.
-    pub unjudged_roots: Vec<(NodeKey, String)>,
+    /// Scanned roots named as in [`JUDGED_BY_PARENT`]: their place in `machine`, node and name.
+    pub unjudged_roots: Vec<(usize, NodeKey, String)>,
     /// `loomward_windows::recycle_bin::query`, made only for a volume-root grant.
     pub recycle_bin: Option<RecycleBinSize>,
     /// The volume the owner might relocate stores to (docs/07 tiers), when one is known.
@@ -138,7 +138,7 @@ pub struct Relocation {
 /// One candidate rendered as facts, never as a verdict.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReclaimCandidate {
-    /// Catalogue reference, absent for the Windows-reported Recycle Bin.
+    /// Catalogue reference, absent for the Windows-reported Recycle Bin and a layout that was not checked.
     pub node_id: Option<String>,
     /// Display name.
     pub name: Option<String>,
@@ -387,8 +387,10 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
     }
     // Without a node, so that it neither takes in the advice for what is inside nor can be selected.
     let mut unjudged = BTreeMap::new();
-    for (node, name) in &input.unjudged_roots {
-        if !seen.contains(node) {
+    for (root, node, name) in &input.unjudged_roots {
+        // A walk that was cut short may not have come to the rule that knows this folder.
+        let walked = input.machine.get(*root).is_some_and(|m| !m.budget_hit);
+        if walked && !seen.contains(node) {
             *unjudged.entry(name).or_insert(0) += 1;
         }
     }
@@ -409,7 +411,7 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 owner_step: LAYOUT_STEP,
                 relocation: None,
                 evidence: vec![format!(
-                    "{roots} added folder{} the name \"{name}\", which model and game tools use. Only the folder above shows which tool it is.",
+                    "{roots} granted folder{} the name \"{name}\", which model and game tools use. Only the folder above shows which tool it is.",
                     if roots == 1 { " has" } else { "s have" }
                 )],
                 uncertainty: LAYOUT_UNCERTAINTY,

@@ -825,13 +825,21 @@ fn reclaim_a_root_judged_by_its_parent_says_that_it_was_not_checked() {
     let mut input = lab.input();
     let (first, second) = (NodeKey::Dir(lab.dir), NodeKey::Dir(lab.dir + 1000));
     input.unjudged_roots = vec![
-        (first, "models".into()),
-        (second, "models".into()),
-        (NodeKey::Dir(lab.dir + 1001), "common".into()),
+        (0, first, "models".into()),
+        (0, second, "models".into()),
+        (0, NodeKey::Dir(lab.dir + 1001), "common".into()),
         // A rule knew this one by its own children.
-        (NodeKey::Dir(cache), "models".into()),
+        (0, NodeKey::Dir(cache), "models".into()),
     ];
     input.recycle_bin = Some(RecycleBinSize { bytes: 5, items: 1 });
+    let mut cut = input.clone();
+    cut.machine[0].budget_hit = true;
+    let cut = reclaim::plan(cut).unwrap();
+    assert_eq!(
+        cut.groups[3].candidates.len(),
+        1,
+        "only the bin after a cut walk"
+    );
     let plan = reclaim::plan(input).unwrap();
     // What is inside keeps its own advice.
     assert_eq!(find(&plan, NodeKey::Dir(cache)).1.provider, "npm");
@@ -843,12 +851,14 @@ fn reclaim_a_root_judged_by_its_parent_says_that_it_was_not_checked() {
     assert_eq!(plan.groups[3].candidates.len(), 3, "both notes and the bin");
     assert_eq!(notes.len(), 2);
     for (note, name, evidence) in [
-        (notes[0], "common", "1 added folder has"),
-        (notes[1], "models", "2 added folders have"),
+        (notes[0], "common", "1 granted folder has"),
+        (notes[1], "models", "2 granted folders have"),
     ] {
         assert_eq!(note.name.as_deref(), Some(name));
         assert!(note.node_id.is_none() && note.reclaimable_bytes.is_none());
-        assert!(note.owner_step.contains("add the folder above"));
+        assert!(note
+            .owner_step
+            .contains("revoke this folder in Loomward, add the folder above"));
         assert!(
             note.evidence[0].starts_with(evidence),
             "{:?}",

@@ -496,10 +496,9 @@ fn validate_roots_inner(
             )),
             Err(r) => {
                 return Err(format!(
-                    "grant root #{} refused: {} ({})",
+                    "grant root #{} refused: {}",
                     i + 1,
-                    rule(r),
-                    refusal_remedy(r)
+                    crate::refusal_text(r)
                 ))
             }
         }
@@ -510,16 +509,16 @@ fn validate_roots_inner(
 /// What to do about a refused root (LW-163). It names no path. The desktop picker words the same rules itself.
 pub(crate) fn refusal_remedy(refusal: Refusal) -> &'static str {
     match refusal {
-        Refusal::VolumeRoot => "a whole drive; name a folder on it, or add the drive in the desktop app",
-        Refusal::ReparseOrPlaceholder => "a link, a junction or an online-only cloud folder; name the folder it leads to",
+        Refusal::VolumeRoot => "a whole drive; name a folder on it",
+        Refusal::ReparseOrPlaceholder => "a link, a junction or an online-only cloud folder; name the folder a link leads to, or have the cloud program keep the folder on this PC",
         Refusal::NotADirectory => "missing, unreadable or not a folder; check the path and that its drive is connected",
         Refusal::ContainsStateDir => "it holds Loomward's own state folder; name a folder beside that, or move --state-dir",
         Refusal::InsideStateDir => "it is part of Loomward's own state folder; name another folder",
         Refusal::AlreadyGranted => "this folder, or one inside or around it, is named or granted already; name each place once",
-        Refusal::NetworkOrRemovableUnsupported => "network and removable drives are not read; name a folder on a drive of this PC",
+        Refusal::NetworkOrRemovableUnsupported => "a network drive, or one that Windows calls removable; name a folder on a fixed drive of this PC",
         Refusal::ProtectedProfileOrStore => "a whole user profile, a credential or browser store, or a tool folder such as AppData, .cargo or .npm outside its cache; name one folder of the profile, or the cache folder itself, such as AppData\\Local\\npm-cache or .cargo\\registry",
-        Refusal::IdentityUnavailable => "Windows did not give the folder's identity; run without administrator rights, or name a folder on an NTFS drive",
-        Refusal::SyntheticSessionRequiresLabRoot => "a synthetic session takes registered lab folders only; use a personal session for real folders",
+        Refusal::IdentityUnavailable => "Loomward could not make sure which folder this is; if it runs as administrator, start it without that, and check that the drive is there and is NTFS",
+        Refusal::SyntheticSessionRequiresLabRoot => "a synthetic session takes registered lab folders only; for your own folders start with --dataset personal --allow-personal",
     }
 }
 
