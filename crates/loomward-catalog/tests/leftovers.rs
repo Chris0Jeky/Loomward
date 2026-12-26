@@ -237,7 +237,7 @@ fn a_family_says_how_much_it_holds_and_whether_it_is_in_use() {
         (20, Some(false)),
         (3, Some(true)),
         (7, Some(true)),
-        (-1, Some(false)),
+        (-1, None),
     ] {
         let [_, (path, mb, at)] = tree(days);
         let root = lab.root(
@@ -677,4 +677,67 @@ fn a_family_is_told_for_what_its_doubtful_ones_hold() {
         (found.rows[0].newest_ft, found.rows[0].active),
         (Some(SCAN_FT - DAY), Some(true))
     );
+}
+
+/// Sums of a folder hold the dates of files only. A folder made deep inside says as well that something is going on.
+#[test]
+fn a_folder_made_deep_inside_counts_as_a_change() {
+    let mut lab = Lab::new();
+    let names = made_up("run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let (one, two) = (names[4].as_str(), format!("{}/in", names[4]));
+    let files = [("x", 30 * MB, 30)];
+    let tree: Tree = &[
+        ("", &dirs, &[]),
+        (one, &[("in", 30)], &files),
+        (&two, &[("new", 1)], &[]),
+    ];
+    let root = lab.root("work", tree);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!(
+        (row.newest_ft, row.active),
+        (Some(SCAN_FT - DAY), Some(true))
+    );
+    let tree: Tree = &[
+        ("", &dirs, &[]),
+        (one, &[("in", 30)], &files),
+        (&two, &[("new", -1)], &[]),
+    ];
+    let root = lab.root("undated", tree);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!(
+        (row.newest_ft, row.active, row.complete),
+        (None, None, true)
+    );
+}
+
+#[test]
+fn a_file_with_several_names_in_a_family_is_counted_once() {
+    let mut lab = Lab::new();
+    let names = made_up("run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let files = [
+        ("same", 30 * MB, 30),
+        ("also same", 30 * MB, 30),
+        ("own", 5 * MB, 30),
+    ];
+    let tree: Tree = &[
+        ("", &dirs, &[]),
+        (dirs[1].0, &[], &files),
+        (dirs[2].0, &[], &files),
+    ];
+    let link = |seen: &mut Observation| {
+        if seen.name.ends_with("same") {
+            seen.file_id = Some(vec![9; 16]);
+        }
+    };
+    let root = lab.root_with("work", tree, link);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!((row.bytes, row.allocated), (40 * MB, Some(40 * MB)));
+    // Too little once each file is counted once.
+    let asked = LeftoverRequest {
+        floor: 41 * MB,
+        ..ASK
+    };
+    assert_eq!(lab.ask(&[root], &asked).rows, []);
 }
