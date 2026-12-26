@@ -137,9 +137,11 @@ impl Service {
     }
 
     fn root_facts(&self, root: i64, volumes: bool) -> Result<RootFacts, ErrorBody> {
+        // A scan that left out links or cloud folders was a whole one all the same: the root is complete by it.
         let sql = "SELECT v.volume_key,v.online,r.state,
                 (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed'
-                    AND mode!='targeted' AND json_extract(counters_json,'$.complete')=1)
+                    AND mode!='targeted' AND (json_extract(counters_json,'$.complete')=1
+                        OR r.state='complete' AND id=r.generation))
             FROM main.root r LEFT JOIN main.volume v ON v.id=r.volume_id WHERE r.id=?1";
         let read = self.inner.db().query_row(sql, [root], |r| {
             Ok(RootFacts {

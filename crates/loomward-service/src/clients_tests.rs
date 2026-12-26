@@ -2187,6 +2187,18 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
         again.folders[0].places[0].scanned_at,
         pair.places[0].scanned_at
     );
+    // Junctions and cloud folders that it left out do not make the last scan any less whole.
+    svc.inner
+        .db()
+        .execute_batch(
+            "UPDATE scan_run SET counters_json='{\"complete\":false}' WHERE mode!='targeted'",
+        )
+        .unwrap();
+    let linked = ask(&[&alpha, &beta], &["size"]).unwrap();
+    assert_eq!(
+        linked.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
     // An unplugged drive and a view that is no longer current are still told, and said to be so.
     svc.inner
         .db()
