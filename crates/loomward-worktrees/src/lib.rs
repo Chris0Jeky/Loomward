@@ -38,6 +38,9 @@ pub struct Options {
     pub walk_budget: usize,
     /// Past this instant no further worktree is assessed (each becomes `unknown`) and no git call outlives it.
     pub deadline: Option<Instant>,
+    /// Asked before a folder is opened, when set: a checkout, its git folder or a listed worktree it says no to is
+    /// not read. For a caller that must not reach over the network.
+    pub may_open: Option<fn(&Path) -> bool>,
 }
 
 impl Default for Options {
@@ -46,6 +49,7 @@ impl Default for Options {
             idle_days: DEFAULT_IDLE_DAYS,
             walk_budget: DEFAULT_WALK_BUDGET,
             deadline: None,
+            may_open: None,
         }
     }
 }
@@ -90,6 +94,11 @@ pub struct Worktree {
     pub links_inside: Vec<String>,
     /// Folders inside holding their own `.git`: another repository's or worktree's work.
     pub nested_checkouts: Vec<String>,
+    /// The sizes of all files inside added up, without links and nested checkouts. A file with several names here
+    /// counts once for each. None when the walk was not made or not finished: the true number is not known then.
+    pub size_bytes: Option<u64>,
+    /// The part of `size_bytes` that lies in recognised caches.
+    pub cache_bytes: Option<u64>,
     pub verdict: Verdict,
     pub reasons: Vec<String>,
     /// The owner's command, only for a retire candidate. Plain remove: no `--force`, branch kept.
@@ -137,6 +146,18 @@ deletes the worktree's ignored files. Branches, folders outside the worktree and
 pub fn report(repos: &[PathBuf], options: Options) -> Report {
     let now = SystemTime::now();
     let repos: Vec<RepoReport> = repos.iter().map(|r| assess_repo(r, options, now)).collect();
+    let totals = tally(&repos);
+    Report {
+        schema: SCHEMA,
+        idle_days: options.idle_days,
+        repos,
+        totals,
+        note: NOTE,
+    }
+}
+
+/// How many linked worktrees got each verdict. A primary checkout is never counted.
+pub fn tally(repos: &[RepoReport]) -> Totals {
     let mut totals = Totals::default();
     for wt in repos
         .iter()
@@ -151,13 +172,7 @@ pub fn report(repos: &[PathBuf], options: Options) -> Report {
             Verdict::Unknown => totals.unknown += 1,
         }
     }
-    Report {
-        schema: SCHEMA,
-        idle_days: options.idle_days,
-        repos,
-        totals,
-        note: NOTE,
-    }
+    totals
 }
 
 /// Re-prove one worktree from scratch, right before the owner removes it.
@@ -210,6 +225,17 @@ fn assess_scoped(
         error: None,
         deadline_hit: false,
     };
+    let barred = |p: &Path| options.may_open.is_some_and(|may| !may(p));
+    if options.may_open.is_some() {
+        let elsewhere = barred(repo)
+            || git_dir_of(repo).is_some_and(|dir| {
+                barred(&dir) || common_dir_within(repo, None).is_ok_and(|common| barred(&common))
+            });
+        if elsewhere {
+            out.error = Some("not on a drive of this PC: not read".into());
+            return out;
+        }
+    }
     if let Some(scope) = scope {
         // Decided from the checkout's own files, before git runs and before any file outside is read.
         let refusal = match common_dir_within(repo, Some(scope)) {
@@ -275,7 +301,11 @@ fn assess_scoped(
         }
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
-        out.worktrees.push(if outside || (late && index > 0) {
+        out.worktrees.push(if barred(Path::new(&entry.path)) {
+            let mut wt = unassessed(entry, index == 0, true);
+            wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
+            wt
+        } else if outside || (late && index > 0) {
             unassessed(entry, index == 0, outside)
         } else {
             let mut wt = assess_worktree(
@@ -366,6 +396,8 @@ fn assess_worktree(
         ignored_other: Vec::new(),
         links_inside: Vec::new(),
         nested_checkouts: Vec::new(),
+        size_bytes: None,
+        cache_bytes: None,
         verdict: Verdict::Keep,
         reasons: Vec::new(),
         owner_step: None,
@@ -527,6 +559,9 @@ fn assess_worktree(
     let walk = walk(&path, options.walk_budget);
     wt.links_inside = walk.links;
     wt.nested_checkouts = walk.nested;
+    if !walk.incomplete {
+        (wt.size_bytes, wt.cache_bytes) = (Some(walk.bytes), Some(walk.cache_bytes));
+    }
     if !wt.nested_checkouts.is_empty() {
         keep.push("another checkout or worktree lives inside it".into());
     }
@@ -693,6 +728,8 @@ fn unassessed(entry: &ListEntry, primary: bool, outside: bool) -> Worktree {
         ignored_other: Vec::new(),
         links_inside: Vec::new(),
         nested_checkouts: Vec::new(),
+        size_bytes: None,
+        cache_bytes: None,
         verdict: if primary {
             Verdict::Keep
         } else {
@@ -950,8 +987,15 @@ pub fn is_cache_dir(path: &Path) -> bool {
     if !MARKED_CACHE_NAMES.contains(&name) {
         return false;
     }
-    if path.join("pyvenv.cfg").is_file() {
+    // A marker is a file of its own: a link is not followed, since it can lead anywhere.
+    let plain = |name: &str| {
+        std::fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.is_file() && !is_link(&m))
+    };
+    if plain("pyvenv.cfg") {
         return true;
+    }
+    if !plain("CACHEDIR.TAG") {
+        return false;
     }
     let mut head = [0u8; 43];
     std::fs::File::open(path.join("CACHEDIR.TAG"))
@@ -964,6 +1008,8 @@ pub fn is_cache_dir(path: &Path) -> bool {
 pub struct Walk {
     pub links: Vec<String>,
     pub nested: Vec<String>,
+    pub bytes: u64,
+    pub cache_bytes: u64,
     pub incomplete: bool,
 }
 
@@ -983,8 +1029,8 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 pub fn walk(root: &Path, budget: usize) -> Walk {
     let mut out = Walk::default();
     let mut seen = 0usize;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut stack = vec![(root.to_path_buf(), false)];
+    while let Some((dir, cached)) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
             out.incomplete = true;
             continue;
@@ -1023,7 +1069,13 @@ pub fn walk(root: &Path, budget: usize) -> Walk {
                 if std::fs::symlink_metadata(p.join(".git")).is_ok() {
                     out.nested.push(rel());
                 } else {
-                    stack.push(p);
+                    let cached = cached || is_cache_dir(&p);
+                    stack.push((p, cached));
+                }
+            } else {
+                out.bytes = out.bytes.saturating_add(meta.len());
+                if cached {
+                    out.cache_bytes = out.cache_bytes.saturating_add(meta.len());
                 }
             }
         }
@@ -1101,6 +1153,9 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
+    if past(DEADLINE.with(|d| d.get())) {
+        return Err("stopped at the time budget".into());
+    }
     let mut child = git_command(dir, args)
         .spawn()
         .map_err(|e| format!("git did not start: {e}"))?;

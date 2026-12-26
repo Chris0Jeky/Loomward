@@ -123,6 +123,76 @@ fn clean_pushed_idle_worktree_is_a_candidate_with_a_plain_remove() {
 }
 
 #[test]
+fn a_worktree_says_how_much_it_holds_and_how_much_of_it_is_cache() {
+    let lab = Lab::new();
+    let wt = lab.add("sized");
+    let before = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(before.cache_bytes, Some(0));
+    // A folder named target is a cache only with its marker inside; without one it is work like any other.
+    std::fs::create_dir_all(wt.join("node_modules/pkg/target")).unwrap();
+    std::fs::write(wt.join("node_modules/pkg/target/x.js"), [0u8; 1000]).unwrap();
+    std::fs::create_dir(wt.join("target")).unwrap();
+    std::fs::write(wt.join("target/kept.bin"), [0u8; 30]).unwrap();
+    let after = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(after.cache_bytes, Some(1000));
+    assert_eq!(after.size_bytes, before.size_bytes.map(|b| b + 1030));
+}
+
+#[test]
+fn a_cache_marker_that_is_a_link_is_not_followed() {
+    let lab = Lab::new();
+    let real = lab.root.join("marker");
+    std::fs::write(&real, "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    let (own, linked) = (lab.root.join("own/target"), lab.root.join("linked/target"));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::copy(&real, own.join("CACHEDIR.TAG")).unwrap();
+    assert!(loomward_worktrees::is_cache_dir(&own));
+    let tag = linked.join("CACHEDIR.TAG");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, tag).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, tag).is_ok();
+    // On Windows a link needs a right that not every account has.
+    assert!(made || cfg!(windows));
+    assert!(!loomward_worktrees::is_cache_dir(&linked));
+}
+
+#[test]
+fn a_size_that_was_not_measured_to_the_end_is_not_told() {
+    let lab = Lab::new();
+    let wt = lab.add("cut");
+    let options = Options {
+        walk_budget: 1,
+        ..now_ok()
+    };
+    let w = lab.find(&lab.report(options), &wt);
+    assert_eq!((w.size_bytes, w.cache_bytes), (None, None));
+    // The primary is not walked at all.
+    assert_eq!(lab.report(now_ok()).worktrees[0].size_bytes, None);
+}
+
+#[test]
+fn what_may_not_be_opened_is_named_and_left_alone() {
+    let lab = Lab::new();
+    let wt = lab.add("far");
+    let options = Options {
+        may_open: Some(|p| !p.to_string_lossy().contains("far")),
+        ..now_ok()
+    };
+    let w = lab.find(&lab.report(options), &wt);
+    assert_eq!(w.verdict, Verdict::Unknown);
+    assert_eq!((w.dirty, w.size_bytes), (None, None));
+    assert!(w.reasons[0].contains("not inspected"), "{:?}", w.reasons);
+    let none = Options {
+        may_open: Some(|_| false),
+        ..now_ok()
+    };
+    let report = assess_repo(&lab.primary, none, SystemTime::now());
+    assert!(report.error.is_some() && report.worktrees.is_empty());
+}
+
+#[test]
 fn the_primary_is_never_a_candidate() {
     let lab = Lab::new();
     let r = lab.report(now_ok());
