@@ -27,3 +27,7 @@ python3 scripts/bench_worktree_recheck.py --before /path/to/base-binary --after 
 ```
 
 Both new CLI tests failed on the base and passed on the candidate. The candidate passed the worktree crate’s 3 unit and 27 fixture tests. These warm, small synthetic checkouts establish the change in work done; they do not predict production elapsed time, cold disk, Windows/NTFS, or speedups in the all-worktrees report.
+
+## Workspace verification
+
+On this Linux VM `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` exited 0 (Cargo emitted two manifest warnings for `loomward-lab`). `cargo test --locked --workspace` exited 0: **2,110 passed, 0 failed, 5 ignored**, summed across 111 test-result summaries, including docs. This does not exercise the Windows-only build or hosted CI.
