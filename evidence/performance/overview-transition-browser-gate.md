@@ -77,3 +77,13 @@ transport slowdown from those two measurements: this change does not touch Atlas
 
 The unchanged stock transport candidate completed the full mock gate (**778 PASS**, `ALL PASS`)
 in this qualification. That baseline result is compatible with its earlier intermittent failure.
+
+The **final combined transport + test candidate** completed the entire unfiltered mock gate
+serially: **780 PASS**, `ALL PASS`, plus all 8 timing-harness unit tests run by the gate.
+The two additional PASS lines are the duration-envelope check in each motion setting.
+The return reported one 500 ms stage in normal motion and no requests in reduced motion.
+Atlas measured 40.8 ms (median of five, cap 50 ms); the browser reported no console/page
+errors, and requests stayed on loopback. Compare the stock **778**, not the number of
+control cases. This is a single whole-gate success for each tested build, not a flake-rate
+estimate or a CPU-speed comparison. No Windows/WebView, native-service rerun, hosted CI or
+deployment is claimed for this test-only increment.
