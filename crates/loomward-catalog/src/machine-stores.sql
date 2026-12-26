@@ -24,6 +24,14 @@ huggingface_cache AS NOT MATERIALIZED (
       AND EXISTS(SELECT 1 FROM safe g WHERE g.parent_id=c.id AND g.name='blobs')
       AND EXISTS(SELECT 1 FROM safe g WHERE g.parent_id=c.id AND g.name='snapshots'))
 ),
+-- A Cargo output folder with no manifest beside it. Its cache tag is asked for where this is used.
+shared_target AS NOT MATERIALIZED (
+  SELECT d.id FROM dir d JOIN dir p ON p.id=d.parent_id
+  WHERE p.listing_state='complete' AND coalesce(p.listing_outcome,'complete')='complete'
+    AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.id AND f.name='.rustc_info.json')
+    AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name IN ('debug','release'))
+    AND NOT EXISTS(SELECT 1 FROM file f WHERE f.dir_id=p.id AND f.name='Cargo.toml')
+),
 comfyui_child AS NOT MATERIALIZED (
   SELECT d.id FROM safe d JOIN dir p ON p.id=d.parent_id
   WHERE p.name='models'
@@ -53,7 +61,7 @@ rules AS NOT MATERIALIZED (
       -- empty folders are omitted; a stale root or running scan cannot establish emptiness.
       WHEN EXISTS(SELECT 1 FROM comfyui_child c WHERE c.id=d.id)
         AND NOT EXISTS(SELECT 1 FROM huggingface_cache h WHERE h.id=d.id)
-        AND NOT (NOT ?4 AND d.listing_state='complete' AND coalesce(d.listing_outcome,'complete')='complete'
+        AND NOT (NOT ?3 AND d.listing_state='complete' AND coalesce(d.listing_outcome,'complete')='complete'
           AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev
           AND d.sub_files=0 AND d.sub_dirs=0 AND d.sub_logical=0
           AND NOT EXISTS(SELECT 1 FROM file f WHERE f.dir_id=d.id)
@@ -130,13 +138,11 @@ rules AS NOT MATERIALIZED (
           AND c.listing_state IN ('complete','incomplete')
           AND coalesce(c.listing_outcome,'complete') NOT IN ('stale','excluded','denied','unscanned')
           AND EXISTS(SELECT 1 FROM safe g WHERE g.parent_id=c.id AND g.name='files')) THEN 'pnpm'
-        WHEN p.listing_state='complete' AND coalesce(p.listing_outcome,'complete')='complete'
-          AND NOT EXISTS(SELECT 1 FROM file f WHERE f.dir_id=d.parent_id AND f.name='Cargo.toml')
-          AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.id AND f.name='CACHEDIR.TAG')
-          AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.id AND f.name='.rustc_info.json')
-          AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name IN ('debug','release')) THEN 'cargo-target'
+        -- The cache tag is asked for first, and once: few folders have one.
         WHEN EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.id AND f.name='CACHEDIR.TAG')
-          AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name GLOB 'archive-v*') THEN 'uv'
+          AND (EXISTS(SELECT 1 FROM shared_target s WHERE s.id=d.id)
+            OR EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name GLOB 'archive-v*')) THEN CASE
+          WHEN EXISTS(SELECT 1 FROM shared_target s WHERE s.id=d.id) THEN 'cargo-target' ELSE 'uv' END
         WHEN EXISTS(SELECT 1 FROM huggingface_cache h WHERE h.id=d.id) THEN CASE
           WHEN EXISTS(SELECT 1 FROM comfyui_child c WHERE c.id=d.id) THEN 'huggingface-comfyui'
           ELSE 'huggingface' END
@@ -145,30 +151,34 @@ rules AS NOT MATERIALIZED (
     END rule
   FROM safe d LEFT JOIN dir p ON p.id=d.parent_id LEFT JOIN dir g ON g.id=p.parent_id
 ),
-tree(id,rule) AS (
-  SELECT id,rule FROM rules WHERE id=?1
+-- The queue hands over what matches first and then opens the folder with the most recorded bytes, so a cut walk has
+-- found the large stores rather than the shallow ones.
+tree(id,rule,bytes) AS (
+  SELECT r.id,r.rule,0 FROM rules r WHERE r.id=?1
   UNION ALL
-  SELECT d.id,r.rule FROM tree t JOIN dir p ON p.id=t.id
+  SELECT d.id,r.rule,d.sub_logical FROM tree t JOIN dir p ON p.id=t.id
     JOIN safe d ON d.parent_id=t.id JOIN rules r ON r.id=d.id
   WHERE t.rule IS NULL AND p.listing_state IN ('complete','incomplete')
     AND coalesce(p.listing_outcome,'complete') NOT IN ('stale','excluded','denied','unscanned')
-),
-candidates(id,kind,rule,logical,allocation_unknown) AS (
-  SELECT d.id,0,t.rule,
-    CASE WHEN d.sub_complete=1 AND d.listing_state='complete'
-      AND coalesce(d.listing_outcome,'complete')='complete'
-      AND d.agg_valid_rev>=d.dirty_rev AND NOT ?4 THEN d.sub_logical END,
-    d.sub_alloc_unknown
-  -- CROSS JOIN pins the order: without statistics SQLite scans all of dir and file, then probes tree.
-  FROM tree t CROSS JOIN dir d ON d.id=t.id WHERE t.rule IS NOT NULL AND t.rule!='pruned'
-  UNION ALL
-  SELECT f.id,1,
-    CASE WHEN f.name='ext4.vhdx' THEN 'wsl'
-      ELSE 'docker' END,
-    CASE WHEN NOT ?4 THEN f.logical END, f.allocated IS NULL
-  FROM tree t CROSS JOIN files f ON f.dir_id=t.id
-  WHERE t.rule IS NULL AND (f.name='ext4.vhdx'
-    OR f.name COLLATE NOCASE IN ('docker_data.vhdx','Docker.vhdx'))
+  ORDER BY 2 DESC,3 DESC
 )
-SELECT id,kind,rule,max(logical IS NULL OR allocation_unknown!=0) OVER ()
-FROM candidates ORDER BY logical DESC,id,kind LIMIT ?3
+-- One reference to `tree` and no sort here, so rows arrive as the walk meets them, and a walk
+-- that is cut keeps what it had found. The caller sorts, caps and assesses. CROSS JOIN pins the order: without
+-- statistics SQLite scans all of dir and file, then probes tree.
+SELECT coalesce(f.id,d.id),f.id IS NOT NULL,
+  CASE WHEN f.id IS NULL THEN t.rule WHEN f.name='ext4.vhdx' THEN 'wsl' ELSE 'docker' END,
+  CASE WHEN f.id IS NOT NULL THEN CASE WHEN NOT ?3 THEN f.logical END
+    WHEN d.sub_complete=1 AND d.listing_state='complete'
+      AND coalesce(d.listing_outcome,'complete')='complete'
+      AND d.agg_valid_rev>=d.dirty_rev AND NOT ?3 THEN d.sub_logical END,
+  CASE WHEN f.id IS NULL THEN d.sub_alloc_unknown!=0 ELSE f.allocated IS NULL END
+FROM tree t CROSS JOIN dir d ON d.id=t.id
+  -- A virtual disk in a folder the walk goes on through, under the rules of `files` above. The rule is part of the key:
+  -- as a condition of its own it would be asked for each file of a folder the walk stops at.
+  LEFT JOIN file f ON f.dir_id=CASE WHEN t.rule IS NULL THEN t.id END
+    AND (f.name='ext4.vhdx' OR f.name COLLATE NOCASE IN ('docker_data.vhdx','Docker.vhdx'))
+    AND f.flags & ?2=0 AND f.attrs & 1024=0
+    AND d.listing_state IN ('complete','incomplete')
+    AND coalesce(d.listing_outcome,'complete') NOT IN ('stale','excluded','denied','unscanned')
+    AND (d.listing_state='complete' OR f.seen_run=d.seen_run)
+WHERE t.rule!='pruned' OR f.id IS NOT NULL

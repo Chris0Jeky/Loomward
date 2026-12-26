@@ -274,8 +274,11 @@ impl Inner {
             if let Some(end) = developer_cut {
                 reader.set_deadline(end);
             }
-            let mut developer = match reader.developer_clutter(root.root, DETECTOR_CAP) {
-                Ok(found) => found,
+            let mut developer = match reader.developer_clutter_so_far(root.root, DETECTOR_CAP) {
+                Ok(found) => {
+                    budget_hit |= found.budget_hit;
+                    found
+                }
                 Err(e) if detector_budget(&e, developer_cut) => {
                     budget_hit = true;
                     DeveloperClutter {

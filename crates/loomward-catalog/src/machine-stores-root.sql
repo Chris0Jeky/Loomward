@@ -77,21 +77,20 @@ candidates(id,kind,rule,logical,allocation_unknown) AS (
   SELECT id,0,rule,
     CASE WHEN sub_complete=1 AND listing_state='complete'
       AND coalesce(listing_outcome,'complete')='complete'
-      AND agg_valid_rev>=dirty_rev AND NOT ?4 THEN sub_logical END,
+      AND agg_valid_rev>=dirty_rev AND NOT ?3 THEN sub_logical END,
     sub_alloc_unknown
   FROM directories
   UNION ALL
-  SELECT f.id,1,'system',CASE WHEN NOT ?4 THEN f.logical END,f.allocated IS NULL
+  SELECT f.id,1,'system',CASE WHEN NOT ?3 THEN f.logical END,f.allocated IS NULL
   FROM root r JOIN file f ON f.dir_id=r.id
   WHERE f.name IN ('hiberfil.sys','pagefile.sys','swapfile.sys')
     AND f.flags & ?2=0 AND f.attrs & 1024=0
     AND (r.listing_state='complete' OR f.seen_run=r.seen_run)
   UNION ALL
-  SELECT f.id,1,'memory-dump',CASE WHEN NOT ?4 THEN f.logical END,f.allocated IS NULL
+  SELECT f.id,1,'memory-dump',CASE WHEN NOT ?3 THEN f.logical END,f.allocated IS NULL
   FROM windows w CROSS JOIN file f ON f.dir_id=w.id
   WHERE f.name COLLATE NOCASE='MEMORY.DMP'
     AND f.flags & ?2=0 AND f.attrs & 1024=0
     AND (w.listing_state='complete' OR f.seen_run=w.seen_run)
 )
-SELECT id,kind,rule,max(logical IS NULL OR allocation_unknown!=0) OVER ()
-FROM candidates ORDER BY logical DESC,id,kind LIMIT ?3
+SELECT id,kind,rule,logical,allocation_unknown!=0 FROM candidates

@@ -391,6 +391,11 @@ fn real_catalogue_publication_supplies_aggregates_without_reading_project_paths(
 
 const SQL_V1: &str = include_str!("fixtures/developer-clutter-v1.sql");
 const SQL_NOW: &str = include_str!("../src/developer-clutter.sql");
+/// The walk's own rows, sorted and capped as the reader does it, with the first version's parameters.
+fn sorted_now() -> String {
+    let walk = SQL_NOW.replace("?3", "?4");
+    format!("SELECT * FROM ({walk}) ORDER BY 5 DESC, 1 LIMIT ?3")
+}
 const FLAGS: i64 = EXCLUDED_FLAGS as i64 | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9);
 type Row = (i64, i64, String, String);
 
@@ -489,7 +494,7 @@ fn wide_directory_and_large_node_modules_stay_inside_the_work_budget() {
     let (lab, expected) = wide_lab();
     let root = lab.dir;
     let (old, old_steps, old_time) = run_sql(&lab.db, SQL_V1, root, 200, 30_000_000);
-    let (new, new_steps, new_time) = run_sql(&lab.db, SQL_NOW, root, 200, 100_000_000);
+    let (new, new_steps, new_time) = run_sql(&lab.db, &sorted_now(), root, 200, 100_000_000);
     println!(
         "wide lab: v1 {} after {old_steps} steps in {old_time:?}; now {} rows after {new_steps} steps in {new_time:?}",
         old.as_ref().map_or("aborted".to_string(), |r| format!("{} rows", r.len())),
@@ -516,7 +521,7 @@ fn wide_directory_and_large_node_modules_stay_inside_the_work_budget() {
 #[ignore = "1M-row synthetic scale benchmark; run explicitly with --ignored --nocapture"]
 fn million_row_output_interiors_do_not_increase_detector_work() {
     let (lab, expected) = wide_lab();
-    let (before, before_steps, _) = run_sql(&lab.db, SQL_NOW, lab.dir, 200, 2_000_000);
+    let (before, before_steps, _) = run_sql(&lab.db, &sorted_now(), lab.dir, 200, 2_000_000);
     let rows = || {
         lab.db
             .query_row(
@@ -543,10 +548,10 @@ fn million_row_output_interiors_do_not_increase_detector_work() {
     println!(
         "v1 plan: {:#?}\ncurrent plan: {:#?}",
         plan(&lab.db, SQL_V1),
-        plan(&lab.db, SQL_NOW)
+        plan(&lab.db, &sorted_now())
     );
     for _ in 0..3 {
-        let (after, steps, elapsed) = run_sql(&lab.db, SQL_NOW, lab.dir, 200, 2_000_000);
+        let (after, steps, elapsed) = run_sql(&lab.db, &sorted_now(), lab.dir, 200, 2_000_000);
         println!("1M-row detector: {steps} VM steps in {elapsed:?}");
         assert_eq!(after, before);
         assert_eq!(steps, before_steps, "output interiors must not be visited");
@@ -646,7 +651,7 @@ fn rewritten_detector_matches_the_original_on_random_trees() {
         });
         for cap in [3, 200] {
             let (old, _, _) = run_sql(&lab.db, SQL_V1, lab.dir, cap, u64::MAX);
-            let (new, _, _) = run_sql(&lab.db, SQL_NOW, lab.dir, cap, u64::MAX);
+            let (new, _, _) = run_sql(&lab.db, &sorted_now(), lab.dir, cap, u64::MAX);
             let (old, new) = (old.unwrap(), new.unwrap());
             assert_eq!(old, new, "seed {seed} cap {cap}");
             found += new.len();
@@ -669,9 +674,36 @@ fn plan(db: &Connection, sql: &str) -> Vec<String> {
 }
 
 #[test]
+fn a_cut_walk_is_an_error_unless_what_it_found_is_asked_for() {
+    let lab = Lab::new();
+    lab.manifest(lab.dir, "Cargo.toml");
+    let target = lab.directory(lab.dir, "target", 10);
+    let wide = lab.directory(lab.dir, "wide", 0);
+    lab.db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30000)
+        INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
+        SELECT ?1,?2,'synthetic-'||i,'path_observation','none',2,16,0,'complete',1,1,1 FROM n", params![lab.root, wide]).unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    let full = reader.developer_clutter_so_far(lab.root, 200).unwrap();
+    assert!(!full.budget_hit);
+    reader.detector_steps = 500_000;
+    assert!(matches!(
+        reader.developer_clutter(lab.root, 200),
+        Err(Error::ResourceBudget)
+    ));
+    let cut = reader.developer_clutter_so_far(lab.root, 200).unwrap();
+    assert!(cut.budget_hit && cut.partial && !cut.truncated);
+    assert_eq!(cut.candidates.len(), 1);
+    assert_eq!(cut.candidates[0].directory, NodeKey::Dir(target));
+}
+
+#[test]
 fn query_plan_reads_the_tree_only_through_indexed_lookups() {
     let lab = Lab::new();
-    let plan = plan(&lab.db, SQL_NOW);
+    // Rows must arrive while the walk goes on: a cut walk keeps only what it has handed over.
+    let walk = plan(&lab.db, &SQL_NOW.replace("?3", "?4"));
+    assert!(walk.iter().any(|l| l == "CO-ROUTINE tree"), "{walk:#?}");
+    assert!(!walk.iter().any(|l| l.contains("TEMP B-TREE")), "{walk:#?}");
+    let plan = plan(&lab.db, &sorted_now());
     // v1 scanned all of `dir` and probed `file` through an automatic index per candidate pair.
     let scans: Vec<_> = plan.iter().filter(|l| l.starts_with("SCAN ")).collect();
     assert_eq!(scans, ["SCAN t", "SCAN t"], "{plan:#?}");

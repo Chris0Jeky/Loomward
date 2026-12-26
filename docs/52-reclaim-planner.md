@@ -151,6 +151,8 @@ crate is owned by the external-disk lane, so this is proposed there as an issue,
 ## 6. Coverage: which roots the planner sees
 
 A volume-root grant reports the Recycle Bin and system-managed space first and still returns them when the walk runs out of budget (`budget_hit`).
+A walk that is cut, by its work budget or by the read's deadline, keeps what it had found (LW-155). It opens the folder with
+the most recorded bytes first, so a cut plan is more likely to miss small stores than large ones.
 
 The planner reads the catalogue, so it sees only owner-granted, scanned roots (invariant 2). Two reads touch the live
 volume, both metadata only and both limited to granted roots: placement's link-count pass, and the Recycle Bin size,
