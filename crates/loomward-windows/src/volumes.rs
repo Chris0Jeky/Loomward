@@ -116,6 +116,27 @@ pub fn classify(_: &std::path::Path) -> io::Result<Classification> {
     ))
 }
 
+/// Whether a full path lies on a drive of this PC. A server's share does not, whichever way its slashes lean, nor does a
+/// drive letter that stands for one. Windows is asked about the letter only: nothing on the drive is opened.
+#[cfg(windows)]
+pub fn on_this_pc(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // Removable, fixed, optical and memory drives. Not remote (4), unknown (0) or absent (1).
+    path.is_absolute() && matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+#[cfg(not(windows))]
+pub fn on_this_pc(path: &std::path::Path) -> bool {
+    path.is_absolute()
+}
+
 /// Detachability is a device fact, not the scan/grant root fence.
 #[cfg(windows)]
 pub fn is_removable(path: &std::path::Path) -> io::Result<bool> {
@@ -702,6 +723,27 @@ mod native {
             availability,
         };
         Ok(settle(result))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod on_this_pc_tests {
+    #[test]
+    fn a_share_is_not_on_this_pc_however_it_is_written() {
+        let on = |p: &str| super::on_this_pc(std::path::Path::new(p));
+        assert!(super::on_this_pc(&std::env::temp_dir()));
+        for share in [
+            r"\\server\share\a",
+            "//server/share/a",
+            r"\/server/share/a",
+            r"/\server\share\a",
+            r"\\?\UNC\server\share\a",
+        ] {
+            assert!(!on(share), "{share}");
+        }
+        for not_full in ["a", r"C:a", r"\a", ""] {
+            assert!(!on(not_full), "{not_full}");
+        }
     }
 }
 

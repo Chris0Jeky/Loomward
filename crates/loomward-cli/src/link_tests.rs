@@ -1,5 +1,6 @@
 use super::*;
 use std::io::Cursor;
+use std::path::Path;
 use std::process::Command;
 
 #[derive(Clone, Default)]
@@ -31,6 +32,7 @@ fn ask(input: impl Into<Vec<u8>>) -> Vec<Value> {
         Cursor::new(input.into()),
         heard.clone(),
         Duration::from_secs(30),
+        worktrees,
     );
     heard.lines()
 }
@@ -129,6 +131,10 @@ fn a_look_is_refused_when_it_names_no_place_on_this_pc() {
             "\"kind\":\"worktrees\",\"with\":{\"repos\":[\"\\\\\\\\server\\\\share\"]}".into(),
             "bad_request",
         ),
+        (
+            "\"kind\":\"worktrees\",\"with\":{\"repos\":[\"\\\\/server/share/a\"]}".into(),
+            "bad_request",
+        ),
         (format!("{good},\"deadline_ms\":0"), "bad_request"),
         (format!("{good},\"deadline_ms\":600001"), "bad_request"),
         (good.replace("]}", "],\"idle_days\":-1}"), "bad_request"),
@@ -196,6 +202,7 @@ fn it_ends_by_itself_when_nobody_asks() {
         std::io::BufReader::new(input),
         heard.clone(),
         Duration::from_millis(300),
+        worktrees,
     );
     let told = heard.lines();
     assert_eq!(told.len(), 2);
@@ -220,6 +227,7 @@ fn it_ends_when_nobody_reads_the_answers() {
         std::io::BufReader::new(input),
         Gone,
         Duration::from_secs(60),
+        worktrees,
     );
     assert!(began.elapsed() < Duration::from_secs(30));
 }
@@ -235,4 +243,86 @@ fn its_only_option_is_how_long_to_wait() {
     ] {
         assert!(run(args).is_err(), "{args:?}");
     }
+}
+
+fn looks(ids: &[&str]) -> Vec<u8> {
+    let here = std::env::temp_dir();
+    ids.iter()
+        .map(|id| {
+            let ask =
+                json!({"id": id, "ask": "look", "kind": "worktrees", "with": {"repos": [here]}});
+            format!("{ask}\n")
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn until(mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < Duration::from_secs(20), "it never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn one_look_runs_four_wait_and_the_next_is_refused() {
+    let heard = Heard::default();
+    let seen = heard.clone();
+    serve(
+        Cursor::new(looks(&["1", "2", "3", "4", "5", "6"])),
+        heard.clone(),
+        Duration::from_secs(30),
+        move |look, tell| {
+            until(|| seen.lines().iter().any(|l| code(l) == "busy"));
+            tell(json!({"re": look.id, "answer": {}}))
+        },
+    );
+    let told = heard.lines();
+    let busy: Vec<_> = told.iter().filter(|l| code(l) == "busy").collect();
+    assert_eq!(busy.len(), 1);
+    assert_eq!(busy[0]["re"], "6");
+    let answered: Vec<_> = told.iter().filter(|l| l["answer"].is_object()).collect();
+    assert_eq!(answered.len(), 5);
+}
+
+#[test]
+fn it_does_not_fall_asleep_during_a_look() {
+    let heard = Heard::default();
+    serve(
+        std::io::BufReader::new(Quiet(Cursor::new(looks(&["1"])))),
+        heard.clone(),
+        Duration::from_millis(100),
+        |look, tell| {
+            std::thread::sleep(Duration::from_millis(700));
+            tell(json!({"re": look.id, "answer": {}}))
+        },
+    );
+    let told = heard.lines();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(told[0]["re"], "1");
+    assert_eq!(told[1]["event"], "asleep");
+}
+
+#[test]
+fn a_look_that_breaks_is_told_and_the_next_one_still_runs() {
+    let heard = Heard::default();
+    serve(
+        Cursor::new(looks(&["1", "2"])),
+        heard.clone(),
+        Duration::from_secs(30),
+        |look, tell| {
+            assert_ne!(look.id, "1", "broken on purpose");
+            tell(json!({"re": look.id, "answer": {}}))
+        },
+    );
+    let told = heard.lines();
+    assert_eq!((code(&told[0]), &told[0]["re"]), ("failed", &json!("1")));
+    assert!(told[1]["answer"].is_object());
+}
+
+#[test]
+fn a_look_that_ran_out_of_time_is_never_complete() {
+    assert!(complete(&[], false));
+    assert!(!complete(&[], true));
 }

@@ -38,6 +38,9 @@ pub struct Options {
     pub walk_budget: usize,
     /// Past this instant no further worktree is assessed (each becomes `unknown`) and no git call outlives it.
     pub deadline: Option<Instant>,
+    /// Asked before a folder is opened, when set: a checkout, its git folder or a listed worktree it says no to is
+    /// not read. For a caller that must not reach over the network.
+    pub may_open: Option<fn(&Path) -> bool>,
 }
 
 impl Default for Options {
@@ -46,6 +49,7 @@ impl Default for Options {
             idle_days: DEFAULT_IDLE_DAYS,
             walk_budget: DEFAULT_WALK_BUDGET,
             deadline: None,
+            may_open: None,
         }
     }
 }
@@ -221,6 +225,17 @@ fn assess_scoped(
         error: None,
         deadline_hit: false,
     };
+    let barred = |p: &Path| options.may_open.is_some_and(|may| !may(p));
+    if options.may_open.is_some() {
+        let elsewhere = barred(repo)
+            || git_dir_of(repo).is_some_and(|dir| {
+                barred(&dir) || common_dir_within(repo, None).is_ok_and(|common| barred(&common))
+            });
+        if elsewhere {
+            out.error = Some("not on a drive of this PC: not read".into());
+            return out;
+        }
+    }
     if let Some(scope) = scope {
         // Decided from the checkout's own files, before git runs and before any file outside is read.
         let refusal = match common_dir_within(repo, Some(scope)) {
@@ -286,7 +301,11 @@ fn assess_scoped(
         }
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
-        out.worktrees.push(if outside || (late && index > 0) {
+        out.worktrees.push(if barred(Path::new(&entry.path)) {
+            let mut wt = unassessed(entry, index == 0, true);
+            wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
+            wt
+        } else if outside || (late && index > 0) {
             unassessed(entry, index == 0, outside)
         } else {
             let mut wt = assess_worktree(

@@ -153,6 +153,26 @@ fn a_size_that_was_not_measured_to_the_end_is_not_told() {
 }
 
 #[test]
+fn what_may_not_be_opened_is_named_and_left_alone() {
+    let lab = Lab::new();
+    let wt = lab.add("far");
+    let options = Options {
+        may_open: Some(|p| !p.to_string_lossy().contains("far")),
+        ..now_ok()
+    };
+    let w = lab.find(&lab.report(options), &wt);
+    assert_eq!(w.verdict, Verdict::Unknown);
+    assert_eq!((w.dirty, w.size_bytes), (None, None));
+    assert!(w.reasons[0].contains("not inspected"), "{:?}", w.reasons);
+    let none = Options {
+        may_open: Some(|_| false),
+        ..now_ok()
+    };
+    let report = assess_repo(&lab.primary, none, SystemTime::now());
+    assert!(report.error.is_some() && report.worktrees.is_empty());
+}
+
+#[test]
 fn the_primary_is_never_a_candidate() {
     let lab = Lab::new();
     let r = lab.report(now_ok());

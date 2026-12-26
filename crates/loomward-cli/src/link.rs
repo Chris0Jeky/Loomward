@@ -1,11 +1,12 @@
 //! `link` (docs/57): answers another program on this PC over the pipe that program started it with.
 //! One JSON message per line each way. It only reads, keeps nothing between runs, opens no port, and ends
 //! by itself when the pipe closes or nobody has asked for a while.
-use loomward_worktrees::{assess_repo, tally, Options, NOTE, SCHEMA as WORKTREES};
+use loomward_windows::volumes::on_this_pc;
+use loomward_worktrees::{assess_repo, tally, Options, RepoReport, NOTE, SCHEMA as WORKTREES};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -53,6 +54,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         std::io::BufReader::new(std::io::stdin()),
         std::io::stdout(),
         Duration::from_secs(idle),
+        worktrees,
     );
     Ok(())
 }
@@ -71,7 +73,7 @@ fn hello() -> Value {
             "schema": WORKTREES,
             "say": "Which linked Git worktrees could be retired, which must stay and why, and how much each holds.",
             "with": {"repos": "full paths of checkouts", "idle_days": "days without activity before one may go, 3 when left out"},
-            "reads": "names, sizes and dates of files, and Git's own records. No file is opened for its content, except Git's.",
+            "reads": "names, sizes and dates of files, and Git's own records. No file is opened for its content, except Git's and the tag that marks a cache.",
             "effects": "none",
             "repos_max": REPOS_CAP,
             "deadline_ms_max": DEADLINE_MS,
@@ -120,7 +122,12 @@ fn look(asked: &Value, id: Value) -> Result<Look, Refusal> {
         .ok_or_else(|| bad(format!("with.repos needs 1 to {REPOS_CAP} paths")))?;
     let repos = repos
         .iter()
-        .map(|r| r.as_str().and_then(local).ok_or(()))
+        .map(|r| {
+            r.as_str()
+                .map(PathBuf::from)
+                .filter(|p| on_this_pc(p))
+                .ok_or(())
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(|()| bad("with.repos needs full paths on a drive of this PC".into()))?;
     let idle_days = match &with["idle_days"] {
@@ -145,19 +152,13 @@ fn look(asked: &Value, id: Value) -> Result<Look, Refusal> {
     })
 }
 
-/// A full path on a drive of this PC. A share is refused: a look never reaches over the network.
-fn local(path: &str) -> Option<PathBuf> {
-    let p = Path::new(path);
-    let share = path.starts_with("\\\\") || path.starts_with("//");
-    (p.is_absolute() && !share).then(|| p.to_path_buf())
-}
-
 /// Each repository is told as soon as it is done, so what was found survives a look that is cut short.
-fn worktrees(look: &Look, tell: &impl Fn(Value) -> bool) -> bool {
+fn worktrees(look: &Look, tell: &dyn Fn(Value) -> bool) -> bool {
     let began = Instant::now();
     let options = Options {
         idle_days: look.idle_days,
         deadline: Some(began + look.deadline),
+        may_open: Some(on_this_pc),
         ..Options::default()
     };
     let of = look.repos.len();
@@ -175,9 +176,6 @@ fn worktrees(look: &Look, tell: &impl Fn(Value) -> bool) -> bool {
         }
         all.push(found);
     }
-    let cut = all
-        .iter()
-        .any(|r| r.deadline_hit || r.worktrees.iter().any(|w| w.deadline_hit));
     let unread = all.iter().filter(|r| r.error.is_some()).count();
     tell(json!({"re": look.id, "answer": {
         "schema": WORKTREES,
@@ -185,10 +183,16 @@ fn worktrees(look: &Look, tell: &impl Fn(Value) -> bool) -> bool {
         "repos": of,
         "repos_unread": unread,
         "totals": tally(&all),
-        "complete": !cut && unread == 0,
+        "complete": complete(&all, began.elapsed() >= look.deadline),
         "seconds": (began.elapsed().as_secs_f64() * 10.0).round() / 10.0,
         "note": NOTE,
     }}))
+}
+
+/// Whether everything asked for was read. A look that ran out of time never says so, even when every worktree has a
+/// verdict: one that must stay for another reason may still hold a check that was cut.
+fn complete(all: &[RepoReport], late: bool) -> bool {
+    !late && all.iter().all(|r| r.error.is_none())
 }
 
 /// One line without its end. A line over the cap is read to its end and refused, so the next one is whole again.
@@ -224,10 +228,11 @@ fn next_line(input: &mut impl BufRead) -> Option<Result<String, &'static str>> {
     })
 }
 
-fn serve<R, W>(mut input: R, output: W, idle: Duration)
+fn serve<R, W, L>(mut input: R, output: W, idle: Duration, look_at: L)
 where
     R: BufRead + Send + 'static,
     W: Write + Send + 'static,
+    L: Fn(&Look, &dyn Fn(Value) -> bool) -> bool + Send + 'static,
 {
     let (events, inbox) = channel();
     let output = Arc::new(Mutex::new(output));
@@ -259,7 +264,7 @@ where
     std::thread::spawn(move || {
         for look in queue {
             // A look that breaks must still end, or this program would wait for it for ever.
-            let told = catch_unwind(AssertUnwindSafe(|| worktrees(&look, &tell_look)));
+            let told = catch_unwind(AssertUnwindSafe(|| look_at(&look, &tell_look)));
             if told.is_err() {
                 tell_look(
                     json!({"re": look.id, "error": {"code": "failed", "say": "the look broke; what it told so far stands"}}),

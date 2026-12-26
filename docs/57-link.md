@@ -19,7 +19,7 @@ loomward-native link [--idle-seconds N]
 The other program starts it and talks over its standard input and output: one JSON object per line, UTF-8, at most 64 KiB
 for a question. Nothing is kept between runs. To ask once, write the questions and close the pipe: what was asked is still
 answered, then it ends. To stay in touch, keep the pipe open. It ends by itself when nobody has asked for `N` seconds (120,
-or 1 to 86400), when the pipe closes, or when nobody reads its answers.
+or 1 to 86400), when the pipe closes, or when the other program closes the end it reads from.
 
 ## Questions
 
@@ -35,7 +35,8 @@ Every question has an `id`, a text of 1 to 64 bytes, and every line that belongs
 {"id":"1","ask":"look","kind":"worktrees","with":{"repos":["C:/work/project"],"idle_days":3},"deadline_ms":60000}
 ```
 
-A look tells its findings as it goes, so what was found survives one that is cut short:
+A look tells its findings as it goes, one `part` per repository in the order asked, so what was found survives one that is
+cut short:
 
 | Line | Meaning |
 |---|---|
@@ -54,7 +55,8 @@ ends for want of questions.
 - Within a version, a field is only ever added. Readers ignore what they do not know. A new kind of look is a new entry in
   `looks`, with a schema of its own.
 - Unknown is null, or an error in words, never zero and never left out.
-- `with.repos` takes 1 to 64 full paths on a drive of this PC. A relative path or a network share is refused.
+- `with.repos` takes 1 to 64 full paths on a drive of this PC. A relative path, a network share or a drive letter that
+  stands for one is refused, and a worktree or git folder that lies on one is named and left unread.
 - A program that asks is not an approval. Nothing here can carry one: what a look finds is evidence, and what follows from it
   stays with the owner ([56](56-worktree-retirement.md)).
 
