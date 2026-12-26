@@ -29,8 +29,8 @@ pub struct Links {
     pub rows: Vec<Link>,
     /// There are more than these.
     pub more: bool,
-    /// Every folder known in the root was listed to its end when it was last looked at, and no scan is running.
-    /// Otherwise there may be links nobody has seen.
+    /// Every folder known in the root was read when it was last looked at, and the newest scan has ended. Otherwise
+    /// there may be links nobody has seen.
     pub whole: bool,
 }
 
@@ -70,8 +70,8 @@ pub(crate) fn forget(conn: &Connection, root: i64) -> Result<()> {
 }
 
 impl Reader {
-    /// Every link that stands in the granted `root` now, with what was read of it. Placeholders and other kinds of reparse
-    /// points are no links; one whose kind the listing did not tell is, unread.
+    /// Every link that stands in the granted `root` now, with what was read of it. Placeholders and other kinds of
+    /// reparse points are no links. One that Linux tools made, or whose kind the listing did not tell, is unread.
     pub fn links(&mut self, root: i64) -> Result<Links> {
         let deadline = self.deadline;
         let result = self.read_observations(|conn| {
@@ -93,9 +93,18 @@ impl Reader {
     }
 }
 
-/// A reparse point that is a junction, a symbolic link or of an untold kind, and no placeholder.
+/// A reparse point that is a junction, a symbolic link of Windows or of Linux tools, or of an untold kind, and no
+/// placeholder. Only the first two are ever read.
 const IS_LINK: &str = "attrs & 1024 != 0 AND attrs & 4460544 = 0
-    AND (reparse_tag IS NULL OR reparse_tag IN (0xA0000003,0xA000000C))";
+    AND (reparse_tag IS NULL OR reparse_tag IN (0xA0000003,0xA000000C,0xA000001D))";
+
+/// Whether links may stand in the root that nobody has seen: a folder was not listed to its end, held one that could
+/// not be opened, or was left out though it is no link, as a cloud folder is; or the newest scan was stopped, which
+/// may have moved folders out of sight. Loomward's own folders (flag 32) hold no one's links.
+const WHOLE: &str = "SELECT r.active_run IS NULL
+    AND (SELECT state='completed' FROM scan_run WHERE root_id=r.id ORDER BY id DESC LIMIT 1) IS 1
+    AND NOT EXISTS(SELECT 1 FROM dir WHERE root_id=r.id AND listing_state!='absent_pending'
+        AND (listing_state!='complete' OR own_errors!=0) AND NOT (listing_state='excluded' AND (flags & 32 != 0 OR ";
 
 fn links(conn: &Connection, root: i64) -> Result<Links> {
     // Only a folder whose listing left something out can hold a link: no other folder's files are looked at.
@@ -115,8 +124,7 @@ fn links(conn: &Connection, root: i64) -> Result<Links> {
     let mut parents = Standing::default();
     let mut out = Links {
         whole: conn.query_row(
-            "SELECT active_run IS NULL AND NOT EXISTS(SELECT 1 FROM dir WHERE root_id=?1
-                AND listing_state NOT IN ('complete','excluded','absent_pending')) FROM root WHERE id=?1",
+            &format!("{WHOLE}{IS_LINK}))) FROM root r WHERE r.id=?1"),
             [root],
             |r| r.get(0),
         )?,
