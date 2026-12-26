@@ -251,6 +251,26 @@ across its reads.
   cancelled and drained; synchronous metadata calls and cancellation draining still depend on the
   filesystem driver returning. A terminal cancelled job has no detached coverage reader behind it.
 
+#### Checking an archive whose originals are gone
+
+`loomward-native restore-check ARCHIVE ORIGINAL --manifest FILE --state-dir DIR [--max-entries N] [--budget-bytes N]
+[--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything: does the archive still
+hold what it held, and could it go back to where it came from?
+
+- FILE is a kept report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that
+  Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
+- ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
+  `extra`, `not_the_same_kind` or `link`. An extra entry does not block: everything recorded is still there.
+- ORIGINAL is only listed, never read. It may be gone: then the nearest folder above it says which volume it is on.
+  The report gives that volume (`same`, `replaced`, `offline` or `unknown`), whether it is read-only, the space needed
+  with the reserve of docs/47, and the names already taken there.
+- `verdict` and exit code: `clear` 0, `blocked` 1, `unknown` 2. Whatever was not seen is listed under `unknown`, and a
+  run cut short names its budget. Exit 2 with nothing on standard output means a refusal; stderr names it.
+- `clear` is not permission and not proof that a restore works (that is G9 of docs/47), and docs/54 section 4 lists
+  what it does not check. Loomward has no restore command.
+- The two folders are granted into the scratch state folder exactly as `verify-tree` does. Folders that Loomward may not
+  read (a whole user profile, a credential store, a network path, a link) are refused.
+
 ## 5. What may live on the external disk
 
 Location-insensitive data can move to `H:` once copying is open; location-sensitive data stays. Agents propose,

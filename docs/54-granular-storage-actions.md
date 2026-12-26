@@ -60,10 +60,10 @@ The source disk's own speed is not counted, and the plan still writes, approves 
 - **LW-152** is read-only: it compares an archive tree with its manifest and reports whether the original location
   could take it back (space, name collisions, identity), writing nothing. The check itself is
   `loomward_operations::restore_check`, tested on lab folders on every platform. The manifest it needs is kept
-  from `verify-tree --archive-manifest` (docs/48 section 4.5). Still open: the command that reads a kept manifest and
-  both folders.
-  A clear answer covers content, the volume, names and space, and nothing else. It does not check permission to write,
-  a read-only volume, the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
+  from `verify-tree --archive-manifest` (docs/48 section 4.5). The command is
+  `restore-check` (docs/48 section 4.5).
+  A clear answer covers content, the volume (the same one, and not read-only), names and space, and nothing else. It does not check permission to write,
+  the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
   folder there is the original one, short (8.3) names, the length of the original folder's own path, or metadata.
 - **LW-154** is accounting, as LeaseBroker is: a reservation is shown, never enforced by the operating system.
 

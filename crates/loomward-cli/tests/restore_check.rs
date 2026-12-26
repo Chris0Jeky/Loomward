@@ -1,0 +1,264 @@
+//! LW-152: `restore-check` as a person runs it. Invented files in temporary folders only.
+use std::process::Command;
+
+#[test]
+fn usage_errors_and_a_bad_manifest_exit_two_and_make_no_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = temp.path().join("state");
+    let manifest = temp.path().join("manifest.json");
+    std::fs::write(&manifest, "{}").unwrap();
+    for (manifest, reason) in [
+        (manifest.as_path(), "not an archive manifest"),
+        (&temp.path().join("absent.json"), "--manifest: "),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_loomward-native"))
+            .arg("restore-check")
+            .args([temp.path(), &temp.path().join("original")])
+            .arg("--manifest")
+            .arg(manifest)
+            .arg("--state-dir")
+            .arg(&state)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains(reason), "{said}");
+        assert!(!state.exists());
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_loomward-native"))
+        .args(["restore-check", "archive", "original", "--state-dir", "s"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("restore-check ARCHIVE ORIGINAL"));
+}
+
+#[cfg(windows)]
+mod native {
+    use loomward_operations::stored_manifest;
+    use serde_json::Value;
+    use std::cell::Cell;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    const BIN: &str = env!("CARGO_BIN_EXE_loomward-native");
+    const ODD: &str = "na\u{ef}ve \u{1f600}.raw";
+
+    struct Lab {
+        temp: tempfile::TempDir,
+        runs: Cell<u32>,
+    }
+
+    impl Lab {
+        /// An original, its copy and the kept report, or `None` when this process is elevated.
+        fn new() -> Option<Lab> {
+            if loomward_windows::enumerate::skip_elevated_test() {
+                return None;
+            }
+            let temp = tempfile::tempdir_in(loomward_service::paths::test_roots_base()).unwrap();
+            let lab = Lab {
+                temp,
+                runs: Cell::new(0),
+            };
+            for root in [lab.original(), lab.archive()] {
+                std::fs::create_dir_all(root.join("album/empty")).unwrap();
+                std::fs::write(root.join("album/one.raw"), b"first picture").unwrap();
+                std::fs::write(root.join("album").join(ODD), b"second").unwrap();
+                std::fs::write(root.join("notes.txt"), b"about the pictures").unwrap();
+            }
+            // As a person keeps it: redirected by Windows PowerShell, which re-encodes what it writes.
+            let quoted = |path: &Path| format!("'{}'", path.display());
+            let script = format!(
+                "& {} verify-tree {} {} --state-dir {} --archive-manifest > {}",
+                quoted(Path::new(BIN)),
+                quoted(&lab.original()),
+                quoted(&lab.archive()),
+                quoted(&lab.state()),
+                quoted(&lab.kept()),
+            );
+            let output = Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                .output()
+                .unwrap();
+            assert!(lab.kept().exists(), "{output:?}");
+            Some(lab)
+        }
+        fn original(&self) -> PathBuf {
+            self.temp.path().join("original")
+        }
+        fn archive(&self) -> PathBuf {
+            self.temp.path().join("archive")
+        }
+        fn kept(&self) -> PathBuf {
+            self.temp.path().join("kept.json")
+        }
+        /// A state folder of its own for every run: a store used twice may hold ambiguous grants.
+        fn state(&self) -> PathBuf {
+            self.runs.set(self.runs.get() + 1);
+            self.temp.path().join(format!("state-{}", self.runs.get()))
+        }
+        fn output(&self, original: &Path, extra: &[&str]) -> Output {
+            Command::new(BIN)
+                .arg("restore-check")
+                .args([&self.archive(), original])
+                .arg("--manifest")
+                .arg(self.kept())
+                .arg("--state-dir")
+                .arg(self.state())
+                .args(extra)
+                .output()
+                .unwrap()
+        }
+        fn check(&self, original: &Path, extra: &[&str]) -> (Option<i32>, Value) {
+            let output = self.output(original, extra);
+            let json = serde_json::from_slice(&output.stdout);
+            (
+                output.status.code(),
+                json.unwrap_or_else(|_| panic!("{output:?}")),
+            )
+        }
+    }
+
+    #[test]
+    fn a_deleted_original_could_come_back_from_an_intact_archive() {
+        let Some(lab) = Lab::new() else { return };
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(0), "{json}");
+        assert_eq!(json["verdict"], "clear");
+        assert_eq!(json["original"]["found"], "nothing");
+        assert_eq!(json["original"]["volume"], "same");
+        assert_eq!(json["original"]["read_only"], false);
+        assert_eq!(json["original"]["space"]["answer"], "fits");
+        assert_eq!(json["archive"]["recorded_entries"], 5);
+        assert!(!lab.original().exists(), "a check brings nothing back");
+        // Two folders above it gone as well: the volume is still found.
+        let deeper = lab.original().join("two").join("three");
+        let (code, json) = lab.check(&deeper, &[]);
+        assert_eq!(code, Some(0), "{json}");
+    }
+
+    #[test]
+    fn a_damaged_archive_is_found_after_the_original_is_gone() {
+        let Some(lab) = Lab::new() else { return };
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        // Same length, one letter: a look at names and sizes finds nothing.
+        std::fs::write(lab.archive().join("album").join(ODD), b"secone").unwrap();
+        std::fs::remove_file(lab.archive().join("notes.txt")).unwrap();
+        std::fs::write(lab.archive().join("new.txt"), b"added since").unwrap();
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        let findings = json["archive"]["findings"]["items"].as_array().unwrap();
+        let mut found: Vec<_> = findings
+            .iter()
+            .map(|f| (f["finding"].as_str().unwrap(), f["path"].as_str().unwrap()))
+            .collect();
+        found.sort_unstable();
+        let odd = format!("album/{ODD}");
+        assert_eq!(
+            found,
+            [
+                ("changed", odd.as_str()),
+                ("extra", "new.txt"),
+                ("missing", "notes.txt")
+            ]
+        );
+        // Cut short, it knows less and never more: nothing is called intact that was not read.
+        let (code, json) = lab.check(&lab.original(), &["--budget-bytes", "0"]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_ne!(json["unknown"]["count"], 0);
+    }
+
+    #[test]
+    fn what_stands_at_the_original_place_is_reported_and_left_alone() {
+        let Some(lab) = Lab::new() else { return };
+        // The original as it was: every file is still there.
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(json["original"]["found"], "folder");
+        assert_eq!(json["original"]["names_taken"]["count"], 3);
+
+        // Only one is, in another case, beside a file of its own.
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        std::fs::create_dir(lab.original()).unwrap();
+        std::fs::write(lab.original().join("NOTES.TXT"), b"newer notes").unwrap();
+        std::fs::write(lab.original().join("other.txt"), b"unrelated").unwrap();
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(
+            json["original"]["names_taken"]["items"],
+            serde_json::json!(["notes.txt"])
+        );
+        assert_eq!(
+            std::fs::read(lab.original().join("NOTES.TXT")).unwrap(),
+            b"newer notes"
+        );
+
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        std::fs::write(lab.original(), b"a file now").unwrap();
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(json["original"]["found"], "not_a_folder");
+        assert_eq!(json["original"]["names_taken"]["count"], 2);
+    }
+
+    #[test]
+    fn a_drive_that_is_not_there_and_another_volume_are_told_apart() {
+        let Some(lab) = Lab::new() else { return };
+        let absent = (b'D'..=b'Z')
+            .rev()
+            .map(|letter| PathBuf::from(format!("{}:\\", letter as char)))
+            .find(|root| std::fs::symlink_metadata(root).is_err())
+            .unwrap();
+        let (code, json) = lab.check(&absent.join("pictures"), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(json["original"]["volume"], "offline");
+
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        let bytes = std::fs::read(lab.kept()).unwrap();
+        let units = bytes[2..].chunks_exact(2);
+        let units: Vec<u16> = units.map(|p| u16::from_le_bytes([p[0], p[1]])).collect();
+        assert_eq!(bytes[..2], [0xff, 0xfe], "PowerShell 5 writes UTF-16");
+        let report: Value = serde_json::from_str(&String::from_utf16(&units).unwrap()).unwrap();
+        let mut manifest = stored_manifest::read(report["archive_manifest"].clone()).unwrap();
+        manifest.volume = manifest.volume.map(|volume| volume ^ 1);
+        let other = stored_manifest::write(&manifest).unwrap();
+        std::fs::write(lab.kept(), other.to_string()).unwrap();
+        let (code, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(code, Some(1), "{json}");
+        assert_eq!(json["original"]["volume"], "replaced");
+    }
+
+    #[test]
+    fn places_that_make_no_sense_are_refused_without_a_report() {
+        let Some(lab) = Lab::new() else { return };
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        for (original, reason) in [
+            (lab.archive().join("gone"), "inside the archive"),
+            (lab.archive().join("album"), "already_granted"),
+            (
+                PathBuf::from(r"\\localhost\share\pictures"),
+                "network_or_removable_unsupported",
+            ),
+        ] {
+            let output = lab.output(&original, &[]);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(output.stdout.is_empty(), "{output:?}");
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains(reason), "{original:?}: {said}");
+        }
+        // Making this state folder would make the original place too.
+        let output = Command::new(BIN)
+            .arg("restore-check")
+            .args([lab.archive(), lab.original()])
+            .arg("--manifest")
+            .arg(lab.kept())
+            .arg("--state-dir")
+            .arg(lab.original().join("state"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(!lab.original().exists());
+    }
+}

@@ -178,15 +178,28 @@ pub(super) fn admit(
         &[args.source.clone(), args.destination.clone()],
         Some(&args.state_dir),
     )
-    .map_err(|reason| {
-        if reason.contains("protected_profile_or_store") {
-            "whole user-profile folders, credential or browser stores, and tool stores outside their known cache \
-             folders are not eligible"
-                .into()
-        } else {
-            reason
-        }
-    })?;
+    .map_err(plain_refusal)?;
+    let (engine, granted) = grant(&roots, &args.state_dir, &names)?;
+    let [source, destination] = granted.try_into().map_err(|_| "two roots were granted")?;
+    Ok((engine, source, destination))
+}
+
+pub(super) fn plain_refusal(reason: String) -> String {
+    if reason.contains("protected_profile_or_store") {
+        "whole user-profile folders, credential or browser stores, and tool stores outside their known cache \
+         folders are not eligible"
+            .into()
+    } else {
+        reason
+    }
+}
+
+/// Grants validated folders into the scratch state folder and resolves each to its durable grant.
+pub(super) fn grant(
+    roots: &[PathBuf],
+    state_dir: &std::path::Path,
+    names: &[&str],
+) -> Result<(Engine, Vec<GrantedRoot>), String> {
     // The shared Windows fence uses OS known folders; also honour the explicit USERPROFILE folder.
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         let profile = PathBuf::from(profile)
@@ -200,21 +213,22 @@ pub(super) fn admit(
     }
     // As with --grant-root, consent is durable in state.db. No server or command transport starts.
     let service = Service::open_for_verification(Config {
-        state_dir: args.state_dir.clone(),
+        state_dir: state_dir.to_path_buf(),
         dataset: DatasetClass::Personal,
         allow_personal: true,
-        grant_roots: roots.clone(),
+        grant_roots: roots.to_vec(),
         allow_identity_unverified: false,
     })?;
     drop(service);
     let engine = Engine::open(EngineConfig::new(
-        args.state_dir.clone(),
+        state_dir.to_path_buf(),
         DatasetClass::Personal,
     ))
     .map_err(|e| e.to_string())?;
-    let source = granted_root(&engine, &roots[0], names[0])?;
-    let destination = granted_root(&engine, &roots[1], names[1])?;
-    Ok((engine, source, destination))
+    let granted = roots.iter().zip(names);
+    let granted = granted.map(|(root, name)| granted_root(&engine, root, name));
+    let granted = granted.collect::<Result<Vec<_>, _>>()?;
+    Ok((engine, granted))
 }
 
 /// Why parts of a tree were not read. A report can turn these into what follows from them.

@@ -58,6 +58,7 @@ fn what_is_kept_reads_back_as_the_same_manifest_and_matches_the_archive() {
     let nothing_there = Original {
         volume: Ok(Some(0x1111)),
         space: Err("not_asked"),
+        read_only: Ok(false),
         tree: Tree {
             nodes: [(PathBuf::new(), Ok(node(Kind::Directory, 0, 0)))].into(),
         },

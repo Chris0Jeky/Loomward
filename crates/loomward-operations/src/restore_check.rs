@@ -10,14 +10,15 @@
 //! 1. Is the archive what its manifest says? Names, kinds, sizes and SHA-256, by the tree verifier.
 //! 2. Is the original volume the one that is there now? If it is offline or another volume answers, nothing
 //!    seen at that place describes the original, so names and space are unknown and are not reported as clear.
-//! 3. Would the entries fit: no name already taken, and enough space with the reserve of docs/47 section 7?
+//! 3. Would the entries fit: a volume that is not read-only, no name already taken, and enough space with the
+//!    reserve of docs/47 section 7?
 //!
 //! Whatever of these three was not observed stays unknown. [`Verdict::Clear`] needs all three answers and says
 //! nothing beyond them.
 //!
 //! Not checked, so a clear answer does not cover it:
 //!
-//! - whether this user may write there, and whether the volume is read-only;
+//! - whether this user may write there;
 //! - the file system's own limits, such as 4 GiB for one file on FAT32;
 //! - whether the folder is protected or synced to a cloud service;
 //! - whether it is the original folder, and not another one with its name on the same volume;
@@ -75,6 +76,8 @@ pub struct Original {
     /// The volume GUID there. `Ok(None)` when no volume is mounted there.
     pub volume: Observation<Option<u128>>,
     pub space: Observation<OriginalSpace>,
+    /// Whether that volume takes no writes at all.
+    pub read_only: Observation<bool>,
     /// The folder the entries would return to. Names, kinds, listing completeness and reparse points
     /// are used. If that
     /// folder is known to be gone, a listed root with nothing in it; if nobody looked, an empty tree.
@@ -147,6 +150,7 @@ pub struct DryRun {
     /// Entries whose names differ only in case, which cannot return to one folder together.
     pub same_but_for_case: Vec<String>,
     pub space: Space,
+    pub read_only: Observation<bool>,
     pub unknowns: Vec<Unknown>,
 }
 
@@ -154,8 +158,9 @@ impl DryRun {
     pub fn verdict(&self) -> Verdict {
         let damaged = |d: &Difference| d.kind != DifferenceKind::Extra;
         // On a volume nobody could identify, a taken name or too little space may not be the original's.
-        let obstacle_there =
-            !self.collisions.is_empty() || matches!(self.space, Space::Short { .. });
+        let obstacle_there = !self.collisions.is_empty()
+            || matches!(self.space, Space::Short { .. })
+            || self.read_only == Ok(true);
         if self.archive.iter().any(damaged)
             || !self.same_but_for_case.is_empty()
             || matches!(self.volume, Volume::Offline | Volume::Replaced)
@@ -165,6 +170,7 @@ impl DryRun {
         } else if !self.unknowns.is_empty()
             || matches!(self.volume, Volume::Unknown(_))
             || matches!(self.space, Space::Unknown(_))
+            || self.read_only.is_err()
         {
             Verdict::Unknown
         } else {
@@ -212,14 +218,14 @@ pub fn dry_run(
         (Ok(Some(_)), Some(_)) => Volume::Replaced,
     };
     let mut collisions = Vec::new();
-    let space = if matches!(volume, Volume::Offline | Volume::Replaced) {
+    let (space, read_only) = if matches!(volume, Volume::Offline | Volume::Replaced) {
         // Whatever was seen there belongs to another volume, or to none.
         const ABSENT: &str = "original_volume_absent";
         unknowns.extend(manifest.entries.iter().map(|e| Unknown::Original {
             name: e.name.clone(),
             reason: ABSENT,
         }));
-        Space::Unknown(ABSENT)
+        (Space::Unknown(ABSENT), Err(ABSENT))
     } else {
         for (entry, place) in places(manifest, &original.tree) {
             match place {
@@ -231,7 +237,7 @@ pub fn dry_run(
                 Place::Free | Place::Folder(_) => {}
             }
         }
-        space(manifest, original.space)
+        (space(manifest, original.space), original.read_only)
     };
     Ok(DryRun {
         archive: differences,
@@ -239,6 +245,7 @@ pub fn dry_run(
         collisions,
         same_but_for_case: same_but_for_case(manifest),
         space,
+        read_only,
         unknowns,
     })
 }

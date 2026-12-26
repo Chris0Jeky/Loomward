@@ -113,6 +113,7 @@ impl Lab {
                 total: 200 << 30,
                 cluster: 4096,
             }),
+            read_only: Ok(false),
             tree: observe(&self.home()),
         }
     }
@@ -208,6 +209,7 @@ fn an_offline_or_replaced_original_is_never_clear_and_its_names_and_space_stay_u
         });
         assert_eq!(run.volume, expected);
         assert_eq!(run.space, Space::Unknown("original_volume_absent"));
+        assert_eq!(run.read_only, Err("original_volume_absent"));
         assert_eq!(run.unknowns.len(), lab.manifest.entries.len());
         assert_eq!(run.verdict(), Verdict::Blocked);
     }
@@ -541,4 +543,23 @@ fn a_very_deep_archive_is_answered() {
     }
     let run = dry_run(&manifest, &archive, &lab.original()).unwrap();
     assert_eq!(run.verdict(), Verdict::Clear);
+}
+
+#[test]
+fn a_read_only_original_blocks_and_one_nobody_asked_about_is_unknown() {
+    let lab = Lab::new();
+    for (read_only, volume, verdict) in [
+        (Ok(false), Ok(Some(HOME)), Verdict::Clear),
+        (Ok(true), Ok(Some(HOME)), Verdict::Blocked),
+        (Err("not_asked"), Ok(Some(HOME)), Verdict::Unknown),
+        // On a volume nobody could identify it says nothing about the original.
+        (Ok(true), Err("volume_query_failed"), Verdict::Unknown),
+    ] {
+        let run = lab.against(&Original {
+            volume,
+            read_only,
+            ..lab.original()
+        });
+        assert_eq!(run.verdict(), verdict, "{read_only:?} {volume:?}");
+    }
 }
