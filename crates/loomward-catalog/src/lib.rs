@@ -22,6 +22,7 @@ mod developer_clutter;
 mod projects;
 pub use projects::{ProjectCandidate, ProjectPage};
 mod evidence_facts;
+mod links;
 #[cfg(feature = "test-hooks")]
 pub use crashpoint::CRASH_EXIT;
 /// Crash points for the stores other crates write (q-39); no-ops without `test-hooks`.
@@ -31,6 +32,7 @@ pub use developer_clutter::{DeveloperClutter, DeveloperClutterCandidate};
 pub use evidence_facts::{
     EvidenceExtension, EvidenceFacts, EvidenceFamily, EvidenceMedia, EvidenceTime,
 };
+pub use links::{Link, Links};
 mod db;
 #[cfg(feature = "test-hooks")]
 pub use db::take_integrity_checks;
@@ -38,8 +40,6 @@ mod duplicates;
 mod family;
 pub use duplicates::{CandidateSpace, DuplicateCandidate, DuplicateCandidates};
 pub use family::extension_family;
-mod links;
-pub use links::{Link, Links};
 mod machine_stores;
 mod model;
 mod new_since;
