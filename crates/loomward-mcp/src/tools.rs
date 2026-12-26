@@ -12,6 +12,12 @@ use std::time::{Duration, Instant};
 
 #[path = "archive.rs"]
 mod archive;
+#[path = "copies.rs"]
+mod copies;
+use copies::COPIES;
+#[path = "growth.rs"]
+mod growth;
+use growth::{DAYS, GROWN};
 
 const UNKNOWN: &str = "unknown reference; call find again";
 const BUSY: &str = "busy: Loomward is open on this machine; try again after it closes";
@@ -35,6 +41,8 @@ const TOOLS: &[Tool] = &[
     Tool { name: "largest", command: "tree.children", description: "List at most 30 children of a required folder reference, largest logical size first." },
     Tool { name: "breakdown", command: "stats.breakdown", description: "Group a folder's recorded sizes into at most 16 extension-family, extension or age bands." },
     Tool { name: "clutter", command: "clutter.developer", description: "Inspect at most 50 build-output/cache candidates under a granted root. Never deletion advice." },
+    Tool { name: "copies", command: "", description: "List at most 15 sets of folders and 15 of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
+    Tool { name: "growth", command: "", description: "Say which folders under a granted root account for its change in size since an earlier scan, at most 50, largest change first. With days, the newest scan at least that old, or the oldest kept: read earlier.scanned_at. Without, the scan before the newest. From recorded sizes; no scan or file read. Never deletion advice." },
     Tool { name: "plan_archive", command: "", description: "Compose a read-only archive plan for 1 to 64 references and a volume key from volumes. No draft, file write, approval or copy." },
 ];
 
@@ -61,6 +69,14 @@ fn schema(name: &str) -> Value {
         ),
         "clutter" => (
             json!({"root_reference":reference,"limit":{"type":"integer","minimum":1,"maximum":50}}),
+            json!(["root_reference"]),
+        ),
+        "copies" => (
+            json!({"limit":{"type":"integer","minimum":1,"maximum":COPIES}}),
+            json!([]),
+        ),
+        "growth" => (
+            json!({"root_reference":reference,"days":{"type":"integer","minimum":1,"maximum":DAYS},"limit":{"type":"integer","minimum":1,"maximum":GROWN}}),
             json!(["root_reference"]),
         ),
         "plan_archive" => (
@@ -137,6 +153,14 @@ fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
             {
                 return Err("by must be extension_family, extension or age_band".into());
             }
+        }
+        "copies" => {
+            limit(args, COPIES)?;
+        }
+        "growth" => {
+            string(args, "root_reference", 32)?;
+            limit(args, GROWN)?;
+            growth::days(args)?;
         }
         "plan_archive" => {
             let refs = args["references"]
@@ -383,8 +407,11 @@ impl Host {
             checked?;
         }
         self.last_call = Instant::now();
-        if name == "plan_archive" {
-            return self.plan_archive(args);
+        match name {
+            "plan_archive" => return self.plan_archive(args),
+            "growth" => return self.growth(args),
+            "copies" => return self.copies(limit(args, COPIES)? as usize),
+            _ => {}
         }
         let payload = match name {
             "find" => {

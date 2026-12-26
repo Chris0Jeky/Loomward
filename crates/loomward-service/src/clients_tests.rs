@@ -2117,3 +2117,207 @@ fn clients_empty_root_path_is_absent_and_archive_fields_are_service_refusals() {
         }
     }
 }
+
+/// LW-158: the largest copies on the granted roots, and not a word of the others.
+#[test]
+fn client_copies_stay_inside_the_grant_and_its_fields() {
+    const MIB: u64 = 1 << 20;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let models: &[(&str, u64)] = &[("one.bin", 3 * MIB), ("two.bin", 2 * MIB)];
+    let alpha = root(&svc, "Alpha", 91, Some(models));
+    let beta = root(&svc, "Beta", 92, Some(models));
+    let gamma = root(&svc, "Gamma", 93, Some(models));
+    let unread = root(&svc, "Unread", 94, None);
+    let ask = |roots: &[&RootId], fields: &[&str]| {
+        let roots: Vec<RootId> = roots.iter().map(|&r| r.clone()).collect();
+        svc.grant_client("mcp:copies", &roots, fields, None)
+            .unwrap();
+        svc.client_copies("mcp:copies", 5)
+    };
+    assert_eq!(
+        svc.client_copies("mcp:copies", 5).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        &*ask(&[&alpha, &beta], &["path", "volumes"])
+            .unwrap_err()
+            .message,
+        "this grant does not disclose sizes"
+    );
+    let alone = ask(&[&alpha], &["size"]).unwrap();
+    assert!(alone.folders.is_empty() && alone.files.is_empty() && !alone.partial);
+    let two = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    assert!(!format!("{two:?}").contains("Gamma"));
+    assert_eq!(two.folders.len(), 1);
+    let pair = &two.folders[0];
+    assert_eq!((pair.matching_files, pair.matching_bytes), (2, 5 * MIB));
+    let mut names: Vec<_> = pair.places.iter().map(|f| f.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Alpha", "Beta"]);
+    for folder in &pair.places {
+        assert_eq!(folder.path.as_deref(), Some(folder.name.as_str()));
+        assert_eq!(folder.volume_key.as_deref(), Some("fixture"));
+        assert_eq!(folder.online, Some(true));
+        assert_eq!(folder.scan_state, "complete");
+        assert_eq!(
+            folder.scanned_at.as_deref(),
+            Some("1970-01-01T00:00:00.000Z")
+        );
+        assert_eq!((folder.bytes, folder.complete), (Some(5 * MIB + 7), true));
+        svc.client_reference("mcp:copies", &folder.node_id).unwrap();
+    }
+    let bare = ask(&[&alpha, &beta, &gamma], &["size"]).unwrap();
+    assert_eq!((bare.folders.len(), bare.folders[0].copies), (1, 3));
+    assert!(bare.folders[0]
+        .places
+        .iter()
+        .all(|f| f.path.is_none() && f.volume_key.is_none() && f.online.is_none()));
+    assert!(ask(&[&alpha, &unread], &["size"]).unwrap().partial);
+    // A scan of one part is no whole one, and does not make the rest look fresh.
+    svc.inner
+        .db()
+        .execute_batch(
+            "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+                SELECT id,'targeted','fixture','completed',2,31536000000000000,'{\"complete\":true}','{}' FROM root",
+        )
+        .unwrap();
+    let again = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    assert_eq!(
+        again.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
+    // Junctions and cloud folders that it left out do not make the last scan any less whole.
+    svc.inner
+        .db()
+        .execute_batch(
+            "UPDATE scan_run SET counters_json='{\"complete\":false}' WHERE mode!='targeted'",
+        )
+        .unwrap();
+    let linked = ask(&[&alpha, &beta], &["size"]).unwrap();
+    assert_eq!(
+        linked.folders[0].places[0].scanned_at,
+        pair.places[0].scanned_at
+    );
+    // An unplugged drive and a view that is no longer current are still told, and said to be so.
+    svc.inner
+        .db()
+        .execute_batch("UPDATE volume SET online=0; UPDATE root SET state='stale'")
+        .unwrap();
+    let old = ask(&[&alpha, &beta], &["size", "volumes"]).unwrap();
+    for folder in &old.folders[0].places {
+        assert_eq!(
+            (folder.online, folder.scan_state.as_str()),
+            (Some(false), "stale")
+        );
+    }
+}
+
+/// LW-159: what grew in a granted root, and nothing of one that is not granted.
+#[test]
+fn client_growth_reads_only_a_granted_root_and_needs_sizes() {
+    const MIB: u64 = 1 << 20;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let alpha = root(&svc, "Alpha", 95, Some(&[("disk.vhdx", 100 * MIB)]));
+    let beta = root(&svc, "Beta", 96, Some(&[("disk.vhdx", 100 * MIB)]));
+    let ask = |root: &RootId, days| svc.client_growth("mcp:growth", root.as_ref(), days, 9);
+    let grant = |fields: &[&str]| {
+        let roots = std::slice::from_ref(&alpha);
+        svc.grant_client("mcp:growth", roots, fields, None).unwrap();
+    };
+    let denied = ErrorCode::PermissionDenied;
+    assert_eq!(ask(&alpha, None).unwrap_err().code, denied);
+    grant(&["path"]);
+    assert_eq!(ask(&alpha, None).unwrap_err().code, denied);
+    grant(&["size"]);
+    assert_eq!(ask(&alpha, None).unwrap(), None, "one scan");
+    assert_eq!(ask(&beta, None).unwrap_err().code, ErrorCode::NotFound);
+
+    let row = svc.inner.root_row(alpha.as_ref()).unwrap();
+    let sql =
+        "SELECT r.grant_id,d.id,(SELECT id FROM main.dir WHERE parent_id=d.id) FROM main.root r
+        JOIN main.dir d ON d.root_id=r.id AND d.parent_id IS NULL WHERE r.id=?1";
+    let (grant_id, top, sub): (i64, i64, i64) = svc
+        .inner
+        .db()
+        .query_row(sql, [row], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    let w = svc.inner.catalog.writer();
+    let WriteReply::Run(run_id) = w
+        .call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 2,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut folder = Observation::file("report drafts", 0, Some(0));
+    folder.family = "none".into();
+    for (dir_id, files, dirs) in [
+        (top, vec![file("disk.vhdx", 400 * MIB)], vec![folder]),
+        (sub, vec![file("report outline.txt", 200 * MIB)], vec![]),
+    ] {
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id,
+            files,
+            dirs,
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+    }
+    w.call(WriteCommand::EndRun {
+        run_id,
+        state: "completed".into(),
+        finished_at_ns: 86_400_000_000_000,
+    })
+    .unwrap();
+
+    let grown = ask(&alpha, Some(3)).unwrap().unwrap();
+    assert_eq!(grown.after.scanned_at, "1970-01-02T00:00:00.000Z");
+    assert_eq!(grown.total, Some(500 * MIB as i64 - 7));
+    let lines: Vec<_> = grown
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.change.low, f.besides))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("Alpha", 300 * MIB as i64, true),
+            ("report drafts", 200 * MIB as i64 - 7, false)
+        ]
+    );
+    for folder in &grown.folders {
+        assert_eq!(folder.path, None);
+        let node = folder.node_id.as_deref().unwrap();
+        svc.client_reference("mcp:growth", node).unwrap();
+    }
+    grant(&["size", "path"]);
+    let grown = ask(&alpha, None).unwrap().unwrap();
+    assert_eq!(
+        grown.folders[1].path.as_deref(),
+        Some("Alpha\\report drafts")
+    );
+    // A watcher found the folder gone since. The scans still say what they saw, and there is nothing to refer to.
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET listing_state='absent_pending' WHERE id=?1",
+            [sub],
+        )
+        .unwrap();
+    let grown = ask(&alpha, None).unwrap().unwrap();
+    assert_eq!(grown.folders[1].node_id, None);
+    assert_eq!(grown.folders[1].change.low, 200 * MIB as i64 - 7);
+    assert_eq!(
+        grown.folders[1].path.as_deref(),
+        Some("Alpha\\report drafts")
+    );
+}

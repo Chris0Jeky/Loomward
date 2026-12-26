@@ -53,6 +53,10 @@ impl Tally {
         self.files += files as u64;
         self.bytes = self.bytes.saturating_add(size.saturating_mul(files as u64));
     }
+    pub(crate) fn join(&mut self, other: Tally) {
+        self.files += other.files;
+        self.bytes = self.bytes.saturating_add(other.bytes);
+    }
 }
 /// Every visible file, in exactly one place, but for the further names of one in `lone`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
