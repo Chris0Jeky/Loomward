@@ -1124,3 +1124,64 @@ fn what_the_last_look_did_not_come_by_is_no_copy() {
     assert_eq!(bytes, [20 * MB]);
     assert_eq!(found.files, []);
 }
+
+/// A comparison that a file missed, because its disk was away, does not make it forgotten that two were found to differ,
+/// nor what follows from it: B is not like C when C was found equal to A.
+#[test]
+fn a_later_comparison_that_missed_a_file_forgets_nothing() {
+    let lab = Lab::new();
+    let date = |_: &str, file: &mut Observation| {
+        (file.modified_ft, file.changed_ft) = (Some(50), Some(60));
+    };
+    let one = |number: u64| [("d/1.raw", 60 * MB, Some(number))];
+    let roots = ["A", "B", "C"].map(|name| lab.root(name, name, &one(1), date));
+    let round = |parts: [Option<Found>; 3], modified: i64| {
+        let files = roots.iter().zip(parts).filter_map(|(&root, found)| {
+            Some(ComparedFile {
+                root,
+                file_id: lab.id(Some(1)),
+                size: 60 * MB,
+                modified,
+                changed: 60,
+                found: found?,
+            })
+        });
+        let groups = WriteCommand::Compared {
+            groups: vec![files.collect()],
+            round: None,
+            at_ns: 9,
+        };
+        lab.catalog.writer().call(groups).unwrap();
+    };
+    let told = |found: &FolderCopies| -> Vec<BTreeSet<i64>> {
+        let sides = found.folders.iter().map(|copy| &copy.folders);
+        let mut told: Vec<_> = sides
+            .map(|sides| sides.iter().map(|side| side.root).collect())
+            .collect();
+        told.sort();
+        told
+    };
+    let part = |n| Some(Found::Part(n));
+    let [a, b, c] = roots;
+    round([part(0), part(1), None], 50);
+    assert_eq!(told(&lab.copies(&roots)), [[a, c].into(), [b, c].into()]);
+    round([part(0), None, part(0)], 50);
+    assert_eq!(told(&lab.copies(&roots)), [[a, c].into()]);
+    // Nor one that could not read it.
+    round([part(0), Some(Found::Refused("gone".into())), part(0)], 50);
+    assert_eq!(told(&lab.copies(&roots)), [[a, c].into()]);
+    assert_eq!(lab.copies(&roots).files, []);
+
+    // What was told of an older content says nothing, and what is forgotten here is forgotten there.
+    let kept = |root: i64| -> i64 {
+        let sql = "SELECT count(*) FROM compared_before WHERE root_id=?1";
+        lab.db().query_row(sql, [root], |r| r.get(0)).unwrap()
+    };
+    assert_eq!((kept(a), kept(b), kept(c)), (2, 1, 1));
+    for _ in 0..10 {
+        round([part(0), None, None], 50);
+    }
+    assert_eq!(kept(a), 7);
+    round([part(0), None, None], 51);
+    assert_eq!(kept(a), 0);
+}

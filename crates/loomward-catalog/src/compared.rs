@@ -295,6 +295,9 @@ impl Reader {
     }
 }
 
+/// So many earlier rounds are kept for a file.
+const ROUNDS_BEFORE: i64 = 7;
+
 /// Writer side: a new round for each group, or the rest of the group that `round` was given to. A root that is no
 /// longer granted keeps nothing. Answers the last round.
 pub(crate) fn record(
@@ -311,6 +314,16 @@ pub(crate) fn record(
         "INSERT OR REPLACE INTO compared(root_id,file_id,size,modified_ft,changed_ft,round,part,refusal,at_ns)
         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9 WHERE EXISTS(SELECT 1 FROM root r JOIN st.root_grant g ON g.id=r.grant_id
             WHERE r.id=?1 AND g.state='active')",
+    )?;
+    // What is about to be replaced is kept while it still speaks of this content.
+    let mut keep = conn.prepare_cached(
+        "INSERT OR REPLACE INTO compared_before(root_id,file_id,size,modified_ft,changed_ft,round,part)
+        SELECT root_id,file_id,size,modified_ft,changed_ft,round,part FROM compared
+        WHERE root_id=?1 AND file_id=?2 AND size=?3 AND modified_ft=?4 AND changed_ft=?5 AND round<>?6 AND part IS NOT NULL",
+    )?;
+    let mut drop = conn.prepare_cached(
+        "DELETE FROM compared_before WHERE root_id=?1 AND file_id=?2 AND (size<>?3 OR modified_ft<>?4 OR changed_ft<>?5
+            OR round NOT IN (SELECT round FROM compared_before WHERE root_id=?1 AND file_id=?2 ORDER BY round DESC LIMIT ?6))",
     )?;
     for group in groups {
         let this = match given {
@@ -329,6 +342,10 @@ pub(crate) fn record(
                 Found::Refused(why) => (None, Some(why)),
             };
             let size = i64::try_from(file.size).map_err(|_| Error::Invalid("compared size"))?;
+            let content = (file.root, &file.file_id, size, file.modified, file.changed);
+            let (root, id, size, modified, changed) = content;
+            keep.execute(params![root, id, size, modified, changed, this])?;
+            drop.execute(params![root, id, size, modified, changed, ROUNDS_BEFORE])?;
             insert.execute(params![
                 file.root,
                 file.file_id,

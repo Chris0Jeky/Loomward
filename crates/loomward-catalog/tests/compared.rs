@@ -339,13 +339,16 @@ fn an_ended_grant_hides_its_files_and_forgetting_it_deletes_what_was_compared() 
         rusqlite::Connection::open(f._temp.path().join("catalog.db"))
             .unwrap()
             .query_row(
-                "SELECT count(*) FROM compared WHERE root_id=?1",
+                "SELECT (SELECT count(*) FROM compared WHERE root_id=?1)
+                    +10*(SELECT count(*) FROM compared_before WHERE root_id=?1)",
                 [root],
                 |r| r.get(0),
             )
             .unwrap()
     };
     assert_eq!((kept(a), kept(b)), (2, 1));
+    f.settle(100, &[(b, 3, Found::Part(0))]);
+    assert_eq!((kept(a), kept(b)), (2, 11));
     let w = f.catalog.writer();
     w.call(WriteCommand::RevokeGrant {
         grant_id: grant,
@@ -377,10 +380,11 @@ fn a_store_from_before_comparisons_gains_the_table_and_keeps_it() {
     };
     rusqlite::Connection::open(&db)
         .unwrap()
-        .execute_batch("DROP TABLE compared")
+        .execute_batch("DROP TABLE compared; DROP TABLE compared_before")
         .unwrap();
     drop(Catalog::open(temp.path(), "synthetic").unwrap());
     assert_eq!(one("SELECT count(*) FROM compared"), 0);
+    assert_eq!(one("SELECT count(*) FROM compared_before"), 0);
     assert_eq!(
         one("SELECT user_version FROM pragma_user_version"),
         SCHEMA_VERSION

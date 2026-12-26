@@ -60,8 +60,9 @@ says how old that view is (`scan_state`, `scanned_at` for the last whole scan, `
 may have missed parts, and `online` with `volumes`). At most six places of a set
 are named; `copies` counts them all. The same folder can stand in several sets, so they do not add up.
 
-- **Not the same after all.** Files that the latest comparison of their size found to differ are not called copies. With `modified` an entry says
-  how many matching files have one date on both sides (`same_date_files`) and how many do not (`other_date_files`): a
+- **Not the same after all.** Files that a comparison found to differ are not called copies while both are unchanged,
+  also when a later one missed one of them (the last eight of each file are kept). With `modified` an entry says how
+  many matching files have one date on both sides (`same_date_files`) and how many do not (`other_date_files`): a
   database written on after its backup keeps its name and size. For single files that is `same_date`, null when a date
   is missing.
 - **What a place has alone.** `unmatched_files` are 1 MiB or more and were not matched at the same place in the others.
@@ -119,11 +120,14 @@ several links, and opens nothing. Links are noted from the first scan with a bui
   and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
 - **None seen is not none.** `links_unknown` may lead here: they could not be read, were made by Linux tools, or are
   written with a short name such as `PROGRA~1`, a device name, a drive letter that stands for more than one granted
-  disk, or, where the top folder of an NTFS disk mounted in a folder is granted, a letter that may be that disk's. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
-  with a part that no scan has read, cloud folders included, or whose newest scan was stopped. Links made or moved
-  after `oldest_whole_scan` may be missing; when it is null some root was never read whole, so any may.
+  disk, or a letter that may be that of a disk mounted in a folder. `too_many_links` says that more than 200,000 links
+  stand in the grant. `roots_not_whole` counts granted roots with a part that no scan has read, cloud folders
+  included, or whose newest scan was stopped. Links made or moved after `oldest_whole_scan` may be missing; when it is
+  null some root was never read whole, so any may.
 - **Not seen at all:** links outside the grant, links that go on through one outside it, network shares, substituted
-  drive letters, disks whose letter was changed since they were granted, hard links, shortcuts, settings and programs
+  drive letters, disks whose letter was changed since they were granted, the letter of a disk that is also mounted in a
+  folder (seen only when its top folder is granted and it is NTFS, or when something else on the drive around it is
+  granted beside it), hard links, shortcuts, settings and programs
   that know the path.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,

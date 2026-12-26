@@ -137,7 +137,8 @@ struct Volumes {
     /// turn, or a volume is mounted in a folder of another. Then nobody knows which one a link means by the letter.
     letters: HashMap<char, Vec<Option<String>>>,
     roots: Vec<Folded>,
-    /// A granted folder is where a volume is mounted, so that volume may go by a letter that nobody told of.
+    /// A granted folder is, or stands in, a volume that is mounted in a folder, so that volume may go by a letter that
+    /// nobody told of.
     mounted: bool,
 }
 impl Volumes {
@@ -150,6 +151,9 @@ impl Volumes {
             if !held.contains(&guid) {
                 held.push(guid);
             }
+            // One letter for two volumes: one of them is mounted in a folder of the other, unless the letter went from
+            // one disk to another.
+            self.mounted |= held.iter().flatten().nth(1).is_some();
         }
     }
 
@@ -735,6 +739,12 @@ mod tests {
         // A volume mounted in a folder, of which only a part is granted.
         let mounted = volumes(&[(r"C:\mnt\data\store", Some("0b"))]);
         assert_eq!(mounted.place(&guid("0b", r"store\eng"), ""), None);
+        // A letter that leads to two volumes: one of them is mounted below, and may have a letter too.
+        let both = volumes(&[(r"C:\work", Some("0a")), (r"C:\mnt\data\store", Some("0b"))]);
+        assert_eq!(both.place(r"\??\E:\store\eng", ""), None);
+        let one = volumes(&[(r"C:\work", Some("0a")), (r"C:\play", Some("0a"))]);
+        let elsewhere = one.place(r"\??\E:\store\eng", "");
+        assert_eq!(elsewhere.as_deref(), Some(r"E:\STORE\ENG"));
         // A granted folder whose volume was never noted.
         let unnamed = volumes(&[(r"D:\", None)]);
         assert_eq!(unnamed.place(&guid("0d", "store"), ""), None);

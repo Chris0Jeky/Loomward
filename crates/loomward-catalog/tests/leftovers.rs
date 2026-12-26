@@ -756,6 +756,11 @@ fn outside_a_temp_folder_only_known_tools_are_sure() {
         ("tmp-smith-", false, true),
         ("DESKTOP-", false, false),
         ("pvc-", false, false),
+        // A person's own code can start with it, and something may stand before the name of a computer.
+        ("TMP", false, true),
+        ("backup-DESKTOP-", false, false),
+        ("old_pvc-", false, false),
+        ("agent-darwin-", false, true),
         ("pip-install-", true, true),
         ("tmp", true, true),
     ] {

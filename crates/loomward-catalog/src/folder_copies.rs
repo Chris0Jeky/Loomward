@@ -4,7 +4,7 @@
 use crate::query::WorkGuard;
 use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, IDENTITY_UNVERIFIED};
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -273,14 +273,28 @@ struct Large {
     object: Option<Vec<u8>>,
     also_linked: bool,
     modified: Option<i64>,
-    /// Round and part of a comparison of its content that still speaks of it.
-    settled: Option<(i64, i64)>,
+    /// What comparisons of its content told that still speak of it.
+    content: Option<Rc<Content>>,
+}
+/// One content: every file that was found equal to one of these is one of them.
+#[derive(Default)]
+struct Content {
+    /// By round, the part that these files were in. A round of which two parts are given says nothing.
+    parts: HashMap<i64, Option<i64>>,
+}
+impl Content {
+    /// Files of both were read against each other, and their bytes differ.
+    fn differs(&self, other: &Content) -> bool {
+        self.parts.iter().any(|(round, part)| {
+            let both = part.zip(other.parts.get(round).copied().flatten());
+            both.is_some_and(|(one, two)| one != two)
+        })
+    }
 }
 impl Large {
-    /// Both were read against each other, and their bytes differ.
     fn differs(&self, other: &Large) -> bool {
-        let both = self.settled.zip(other.settled);
-        both.is_some_and(|(one, two)| one.0 == two.0 && one.1 != two.1)
+        let both = self.content.as_ref().zip(other.content.as_ref());
+        both.is_some_and(|(one, two)| !Rc::ptr_eq(one, two) && one.differs(two))
     }
     fn same_date(&self, other: &Large) -> Option<bool> {
         let (one, two) = self.modified.zip(other.modified)?;
@@ -458,6 +472,7 @@ fn large_files(
         cap as i64 + 1,
     ])?;
     let mut large = Vec::new();
+    let mut told = Vec::new();
     let mut read = 0;
     while let Some(r) = rows.next()? {
         read += 1;
@@ -479,11 +494,72 @@ fn large_files(
             object: r.get(4)?,
             also_linked: false,
             modified: r.get(6)?,
-            settled: r.get::<_, Option<i64>>(7)?.zip(r.get(8)?),
+            content: None,
         });
+        if let (Some(round), Some(part)) = (r.get(7)?, r.get(8)?) {
+            told.push((large.len() - 1, round, part));
+        }
     }
+    told_before(conn, roots, &large, &mut told)?;
+    contents(&mut large, &told);
     mark_linked(&mut large);
     Ok(large)
+}
+
+/// Adds what earlier rounds told of these files.
+fn told_before(
+    conn: &Connection,
+    roots: &str,
+    large: &[Large],
+    told: &mut Vec<(usize, i64, i64)>,
+) -> Result<()> {
+    let any = "SELECT EXISTS(SELECT 1 FROM compared_before WHERE root_id IN (SELECT value FROM json_each(?1)))";
+    if !conn.query_row(any, [roots], |r| r.get(0))? {
+        return Ok(());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT c.round,c.part FROM file f CROSS JOIN compared_before c ON c.root_id=?2 AND c.file_id=f.file_id
+            AND c.size=f.logical AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft WHERE f.id=?1",
+    )?;
+    for (n, file) in large.iter().enumerate() {
+        let mut rows = stmt.query([file.row, file.volume.root])?;
+        while let Some(r) = rows.next()? {
+            told.push((n, r.get(0)?, r.get(1)?));
+        }
+    }
+    Ok(())
+}
+
+/// Puts together the files that were found equal, one way or another. `told` has rounds and parts of files.
+fn contents(large: &mut [Large], told: &[(usize, i64, i64)]) {
+    // Each file leads to one found equal to it, up to one that stands for them all.
+    let mut to: Vec<usize> = (0..large.len()).collect();
+    fn top(to: &mut [usize], mut n: usize) -> usize {
+        while to[n] != n {
+            to[n] = to[to[n]];
+            n = to[n];
+        }
+        n
+    }
+    let mut first: HashMap<(u64, i64, i64), usize> = HashMap::new();
+    for &(n, round, part) in told {
+        let other = *first.entry((large[n].size, round, part)).or_insert(n);
+        let (n, other) = (top(&mut to, n), top(&mut to, other));
+        to[n.max(other)] = n.min(other);
+    }
+    let mut parts: HashMap<usize, Content> = HashMap::new();
+    for &(n, round, part) in told {
+        let content = parts.entry(top(&mut to, n)).or_default();
+        let kept = content.parts.entry(round).or_insert(Some(part));
+        if *kept != Some(part) {
+            *kept = None;
+        }
+    }
+    let parts: HashMap<usize, Rc<Content>> =
+        parts.into_iter().map(|(n, c)| (n, Rc::new(c))).collect();
+    for &(n, ..) in told {
+        large[n].content = parts.get(&top(&mut to, n)).cloned();
+    }
 }
 
 /// Marks the files that have another name among these. One file has one size, so both names are here, and what
@@ -547,35 +623,134 @@ fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
     out
 }
 
-/// Two or more files at a time of which none is known to differ from another, by the newest comparison that found any
-/// to differ. One that it did not read may be a copy of any. And whether that would be told over and over, for very many
-/// different ones, and is not.
+/// Two or more files at a time of which none is known to differ from another: every such set that no larger one holds.
+/// And whether some are not told, because there are very many of them.
 fn apart(large: &[Large], files: Vec<usize>) -> (Vec<Vec<usize>>, bool) {
-    let mut rounds: BTreeMap<i64, BTreeMap<i64, Vec<usize>>> = BTreeMap::new();
+    // Nobody compared these, so each may be a copy of any other.
+    let mut free: Vec<usize> = Vec::new();
+    let mut contents: Vec<(&Rc<Content>, Vec<usize>)> = Vec::new();
+    let mut at: HashMap<*const Content, usize> = HashMap::new();
     for &n in &files {
-        if let Some((round, part)) = large[n].settled {
-            let parts = rounds.entry(round).or_default();
-            parts.entry(part).or_default().push(n);
+        match &large[n].content {
+            None => free.push(n),
+            Some(content) => {
+                let at = *at.entry(Rc::as_ptr(content)).or_insert(contents.len());
+                if at == contents.len() {
+                    contents.push((content, Vec::new()));
+                }
+                contents[at].1.push(n);
+            }
         }
     }
-    let told_apart = rounds.into_iter().rfind(|(_, parts)| parts.len() > 1);
-    let Some((round, parts)) = told_apart else {
+    if contents.len() < 2 {
         let sets = if files.len() > 1 { vec![files] } else { vec![] };
         return (sets, false);
-    };
-    let in_round = |n: &usize| large[*n].settled.is_some_and(|settled| settled.0 == round);
-    let others: Vec<usize> = files.into_iter().filter(|n| !in_round(n)).collect();
-    let many = parts.len() > CROWD;
-    let mut sets = if many { vec![others.clone()] } else { vec![] };
-    for mut part in parts.into_values() {
-        if !many {
-            part.extend(&others);
-            part.sort_unstable();
-        }
-        sets.push(part);
     }
-    sets.retain(|set| set.len() > 1);
-    (sets, many && !others.is_empty())
+    let sets = |chosen: Vec<Vec<usize>>| {
+        let with_free = chosen.into_iter().map(|mut set| {
+            set.extend(&free);
+            set.sort_unstable();
+            set
+        });
+        with_free.filter(|set| set.len() > 1).collect::<Vec<_>>()
+    };
+    let alike = |one: usize, two: usize| !contents[one].0.differs(contents[two].0);
+    let files_of = |chosen: &[usize]| -> Vec<usize> {
+        let files = chosen.iter().flat_map(|&n| &contents[n].1);
+        files.copied().collect()
+    };
+    if let Some(chosen) = largest_sets(contents.len(), alike) {
+        let bits = |set: u64| (0..contents.len()).filter(move |n| set >> n & 1 == 1);
+        let chosen = chosen.into_iter().map(|set| bits(set).collect::<Vec<_>>());
+        return (sets(chosen.map(|set| files_of(&set)).collect()), false);
+    }
+    // Too many to tell them all, so each content in one at least.
+    if let Some(chosen) = few_sets(contents.len(), alike) {
+        return (sets(chosen.iter().map(|set| files_of(set)).collect()), true);
+    }
+    // Those known to be equal, and those nobody compared.
+    let one_round = |round: &i64| {
+        let mut parts = contents.iter().map(|(content, _)| content.parts.get(round));
+        parts.all(|part| part.is_some_and(Option::is_some))
+    };
+    let all_differ = contents[0].0.parts.keys().any(one_round);
+    let left_out = !free.is_empty() || !all_differ;
+    let equal = contents.into_iter().map(|(_, files)| files);
+    (
+        equal.chain([free]).filter(|set| set.len() > 1).collect(),
+        left_out,
+    )
+}
+
+/// A few sets of which every two are alike, with each thing in one of them. `None` when it takes more than a few.
+fn few_sets(things: usize, alike: impl Fn(usize, usize) -> bool) -> Option<Vec<Vec<usize>>> {
+    if things > 1_000 {
+        return None;
+    }
+    let mut told = vec![false; things];
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    while let Some(first) = told.iter().position(|told| !told) {
+        if out.len() == CROWD {
+            return None;
+        }
+        let mut set = vec![first];
+        // Those in no set yet come first.
+        let (new, old): (Vec<_>, Vec<_>) = (0..things).partition(|&n| !told[n]);
+        for n in new.into_iter().chain(old).filter(|&n| n != first) {
+            if set.iter().all(|&other| alike(other, n)) {
+                set.push(n);
+            }
+        }
+        set.iter().for_each(|&n| told[n] = true);
+        out.push(set);
+    }
+    Some(out)
+}
+
+/// Of so many things the sets of which every two are alike and that no larger one holds, as bits. `None` when they are
+/// more than a few, or it takes long to tell.
+fn largest_sets(things: usize, alike: impl Fn(usize, usize) -> bool) -> Option<Vec<u64>> {
+    if things > 64 {
+        return None;
+    }
+    let mut beside = vec![0u64; things];
+    for one in 0..things {
+        for two in 0..one {
+            if alike(one, two) {
+                beside[one] |= 1 << two;
+                beside[two] |= 1 << one;
+            }
+        }
+    }
+    let all = u64::MAX >> (64 - things);
+    let (mut out, mut left) = (Vec::new(), 10_000);
+    // The set so far, what may still join it, and what was tried before.
+    let mut open = vec![(0u64, all, 0u64)];
+    while let Some((set, mut join, mut tried)) = open.pop() {
+        left -= 1;
+        if left == 0 || out.len() > CROWD {
+            return None;
+        }
+        if join == 0 {
+            if tried == 0 {
+                out.push(set);
+            }
+            continue;
+        }
+        // Whatever is alike to this one is met beside it.
+        let pivot = (0..things)
+            .filter(|n| (join | tried) >> n & 1 == 1)
+            .max_by_key(|&n| (join & beside[n]).count_ones())?;
+        for n in 0..things {
+            let bit = 1u64 << n;
+            if join & bit != 0 && beside[pivot] & bit == 0 {
+                open.push((set | bit, join & beside[n], tried & beside[n]));
+                join &= !bit;
+                tried |= bit;
+            }
+        }
+    }
+    (out.len() <= CROWD).then_some(out)
 }
 
 /// The folders of two matching files, and those above them for as long as the names on both sides are the

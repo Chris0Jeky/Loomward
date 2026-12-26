@@ -182,14 +182,19 @@ const TOOLS: [&str; 11] = [
     "puppeteer_dev_chrome_profile-*",
     "puppeteer_dev_firefox_profile-*",
 ];
-/// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes.
+/// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes. More
+/// may stand before them, as in `backup-DESKTOP-...`.
 const NAMED: [&str; 4] = ["desktop-", "laptop-", "win-", "pvc-"];
 
-/// Whether the made-up names of a family can only be those of leftovers.
+/// Whether the made-up names of a family can only be those of leftovers. The tools write their names in lower case, and
+/// `TMP` and a code can be a person's.
 fn is_sure(pattern: &str, place: Place) -> bool {
-    let pattern = pattern.to_lowercase();
-    let named = NAMED.iter().any(|start| pattern.starts_with(start));
-    !named && (place.temporary || TOOLS.contains(&pattern.as_str()))
+    let lower = pattern.to_lowercase();
+    let word = |at: usize| !lower[..at].ends_with(char::is_alphanumeric);
+    let named = NAMED
+        .iter()
+        .any(|start| lower.match_indices(start).any(|(at, _)| word(at)));
+    !named && (place.temporary || TOOLS.contains(&pattern))
 }
 
 /// The extensions among them that tell the kind of a file of any size.
