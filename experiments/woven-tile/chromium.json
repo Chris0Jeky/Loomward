@@ -1,0 +1,374 @@
+{
+  "base": "c06587045c32fd3ff120309622d2841fbc1056a8",
+  "browser": "151.0.7922.34",
+  "backends": {
+    "OffscreenCanvas": {
+      "parity": {
+        "tiles": 1296,
+        "rgba_bytes_compared": 11612160
+      },
+      "timing": {
+        "tiles96": {
+          "pairs_ms": [
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 83.7,
+              "after": 71.3
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 50.1,
+              "before": 70.1
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 80.8,
+              "after": 68.4
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 64.9,
+              "before": 103.1
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 89,
+              "after": 75.6
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 66.3,
+              "before": 105.7
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 120.4,
+              "after": 67.5
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 64.3,
+              "before": 78
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 110.2,
+              "after": 170.3
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 65.4,
+              "before": 91.8
+            }
+          ],
+          "median_ms": {
+            "before": 90.4,
+            "after": 66.9
+          }
+        },
+        "legend18": {
+          "pairs_ms": [
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 9.9,
+              "after": 5.7
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 8.3,
+              "before": 7.1
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 8,
+              "after": 7.2
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 6.2,
+              "before": 8.8
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 7,
+              "after": 4.5
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 4.2,
+              "before": 5.8
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 7.4,
+              "after": 6.9
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 9.5,
+              "before": 17.4
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 10.4,
+              "after": 6.8
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 7.1,
+              "before": 10.8
+            }
+          ],
+          "median_ms": {
+            "before": 8.4,
+            "after": 6.85
+          }
+        }
+      }
+    },
+    "HTMLCanvasElement": {
+      "parity": {
+        "tiles": 1296,
+        "rgba_bytes_compared": 11612160
+      },
+      "timing": {
+        "tiles96": {
+          "pairs_ms": [
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 104.8,
+              "after": 79.1
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 67.8,
+              "before": 117.8
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 96.3,
+              "after": 62.1
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 60.9,
+              "before": 93
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 105,
+              "after": 63.3
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 64.4,
+              "before": 95.2
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 87.7,
+              "after": 59.5
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 90.5,
+              "before": 130.2
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 97.7,
+              "after": 74.6
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 103.4,
+              "before": 452.7
+            }
+          ],
+          "median_ms": {
+            "before": 101.25,
+            "after": 66.1
+          }
+        },
+        "legend18": {
+          "pairs_ms": [
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 10.2,
+              "after": 5.8
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 5.6,
+              "before": 29.5
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 10.8,
+              "after": 6.8
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 7.4,
+              "before": 11.1
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 11,
+              "after": 7.2
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 11,
+              "before": 10.7
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 13.7,
+              "after": 9.6
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 10.3,
+              "before": 16.2
+            },
+            {
+              "order": [
+                "before",
+                "after"
+              ],
+              "before": 17.1,
+              "after": 8.5
+            },
+            {
+              "order": [
+                "after",
+                "before"
+              ],
+              "after": 9.5,
+              "before": 14
+            }
+          ],
+          "median_ms": {
+            "before": 12.399999999999999,
+            "after": 7.95
+          }
+        }
+      }
+    }
+  }
+}

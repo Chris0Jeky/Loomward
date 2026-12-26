@@ -70,41 +70,71 @@ export function weaveTile(dpr, warp, weft, o) {
     if (warp.pattern === 'mixed' && i % 2 === 1) return /** @type {string} */ (warp.alt);
     return warp.colour;
   };
+  // Canvas gradients live in the current context's coordinate space. A warp highlight
+  // depends only on the column; a weft highlight and the two shadows only on the row.
+  // Never share them between tiles (DPR, colour, or context can change).
+  /** @type {CanvasGradient[]} */
+  const wefts = [];
+  /** @type {CanvasGradient[]} */
+  const starts = [];
+  /** @type {CanvasGradient[]} */
+  const ends = [];
+  /** @param {number} from @param {number} to */
+  const shadow = (from, to) => {
+    const gradient = g.createLinearGradient(0, from, 0, to);
+    gradient.addColorStop(0, 'rgba(0,0,0,.55)');
+    gradient.addColorStop(1, 'rgba(0,0,0,0)');
+    return gradient;
+  };
   for (let i = 0; i < n; i++) {
+    const wc = warpColour(i);
+    /** @type {CanvasGradient | undefined} */
+    let warpHighlight;
     for (let j = 0; j < n; j++) {
       const x = i * p, y = j * p;
       const looseRow = o.loose && j % 2 === 1;
       const weftHere = showWeft && !looseRow && weft.pattern !== 'missing';
       const wTop = showWarp && (warpOn(i, j) || !weftHere);
-      const wc = warpColour(i);
       const broken = warpBreak(warp.pattern, i, j);
       if (weftHere && solidWeft && wTop) { g.fillStyle = shade(/** @type {string} */ (weft.colour), -0.62); g.fillRect(x, y, p, p); }
       // a broken crossing leaves no meaning thread at all: neither the top nor the under strand
       if (showWarp && !broken && (!wTop || !solidWeft)) { g.fillStyle = shade(wc, -0.66); g.fillRect(x + p * 0.18, y, p * 0.64, p); }
       if (wTop && !broken) {
-        const k = jit(i, 1);
-        const gr = g.createLinearGradient(x, 0, x + p, 0);
-        gr.addColorStop(0, shade(wc, -0.55 + k));
-        gr.addColorStop(0.32, shade(wc, 0.06 + k));
-        gr.addColorStop(0.5, shade(wc, 0.2 + k));
-        gr.addColorStop(0.72, shade(wc, -0.04 + k));
-        gr.addColorStop(1, shade(wc, -0.58 + k));
-        g.fillStyle = gr;
+        if (!warpHighlight) {
+          const k = jit(i, 1);
+          const gr = g.createLinearGradient(x, 0, x + p, 0);
+          gr.addColorStop(0, shade(wc, -0.55 + k));
+          gr.addColorStop(0.32, shade(wc, 0.06 + k));
+          gr.addColorStop(0.5, shade(wc, 0.2 + k));
+          gr.addColorStop(0.72, shade(wc, -0.04 + k));
+          gr.addColorStop(1, shade(wc, -0.58 + k));
+          warpHighlight = gr;
+        }
+        g.fillStyle = warpHighlight;
         g.fillRect(x + p * 0.1, y, p * 0.8, p);
         if (weftHere) {
-          if (!warpOn(i, j - 1)) { const s = g.createLinearGradient(0, y, 0, y + p * 0.4); s.addColorStop(0, 'rgba(0,0,0,.55)'); s.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = s; g.fillRect(x + p * 0.1, y, p * 0.8, p * 0.4); }
-          if (!warpOn(i, j + 1)) { const s = g.createLinearGradient(0, y + p, 0, y + p * 0.6); s.addColorStop(0, 'rgba(0,0,0,.55)'); s.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = s; g.fillRect(x + p * 0.1, y + p * 0.6, p * 0.8, p * 0.4); }
+          if (!warpOn(i, j - 1)) {
+            g.fillStyle = starts[j] ??= shadow(y, y + p * 0.4);
+            g.fillRect(x + p * 0.1, y, p * 0.8, p * 0.4);
+          }
+          if (!warpOn(i, j + 1)) {
+            g.fillStyle = ends[j] ??= shadow(y + p, y + p * 0.6);
+            g.fillRect(x + p * 0.1, y + p * 0.6, p * 0.8, p * 0.4);
+          }
         }
       } else if (weftHere && solidWeft) {
-        const col = /** @type {string} */ (weft.colour);
-        const k = jit(j, 2);
-        const gr = g.createLinearGradient(0, y, 0, y + p);
-        gr.addColorStop(0, shade(col, -0.55 + k));
-        gr.addColorStop(0.32, shade(col, 0.04 + k));
-        gr.addColorStop(0.5, shade(col, 0.16 + k));
-        gr.addColorStop(0.72, shade(col, -0.06 + k));
-        gr.addColorStop(1, shade(col, -0.6 + k));
-        g.fillStyle = gr;
+        if (!wefts[j]) {
+          const col = /** @type {string} */ (weft.colour);
+          const k = jit(j, 2);
+          const gr = g.createLinearGradient(0, y, 0, y + p);
+          gr.addColorStop(0, shade(col, -0.55 + k));
+          gr.addColorStop(0.32, shade(col, 0.04 + k));
+          gr.addColorStop(0.5, shade(col, 0.16 + k));
+          gr.addColorStop(0.72, shade(col, -0.06 + k));
+          gr.addColorStop(1, shade(col, -0.6 + k));
+          wefts[j] = gr;
+        }
+        g.fillStyle = /** @type {CanvasGradient} */ (wefts[j]);
         g.fillRect(x, y + p * 0.1, p, p * 0.8);
       } else if (weftHere && weft.pattern === 'hollow') {
         g.strokeStyle = shade(/** @type {string} */ (weft.colour), 0, 0.85);

@@ -1,0 +1,83 @@
+{
+  "browser": "151.0.7922.34",
+  "pairs": [
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "frames": 1,
+        "median_frame_ms": 66.80999999999949,
+        "fps_median": 14.967819188744315
+      },
+      "after": {
+        "frames": 2,
+        "median_frame_ms": 33.34599999999955,
+        "fps_median": 29.98860433035487
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "frames": 0,
+        "median_frame_ms": null,
+        "fps_median": null
+      },
+      "before": {
+        "frames": 1,
+        "median_frame_ms": 33.35400000000027,
+        "fps_median": 29.981411524854348
+      }
+    },
+    {
+      "order": [
+        "before",
+        "after"
+      ],
+      "before": {
+        "frames": 0,
+        "median_frame_ms": null,
+        "fps_median": null
+      },
+      "after": {
+        "frames": 0,
+        "median_frame_ms": null,
+        "fps_median": null
+      }
+    },
+    {
+      "order": [
+        "after",
+        "before"
+      ],
+      "after": {
+        "frames": 11,
+        "median_frame_ms": 16.699999999999818,
+        "fps_median": 59.88023952095874
+      },
+      "before": {
+        "frames": 1,
+        "median_frame_ms": 33.34600000000046,
+        "fps_median": 29.988604330354054
+      }
+    }
+  ],
+  "summary": {
+    "before": {
+      "measurable": 3,
+      "attempted": 4,
+      "met_50_fps": 0,
+      "median_measurable_fps": 29.981411524854348
+    },
+    "after": {
+      "measurable": 2,
+      "attempted": 4,
+      "met_50_fps": 1,
+      "median_measurable_fps": 44.93442192565681
+    }
+  }
+}
