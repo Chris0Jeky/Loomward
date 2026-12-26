@@ -443,6 +443,41 @@ fn growth_and_loss_in_one_folder_do_not_hide_each_other_and_small_changes_add_up
     assert_eq!(changes.unexplained, Some(Between { low: 0, high: 0 }));
 }
 
+/// A drive of many folders with one that is locked, as every real one has. A small folder that swells is named, and so is
+/// one that was only small because its files were in the cloud.
+#[test]
+fn a_locked_folder_and_a_cloud_one_leave_the_small_ones_comparable() {
+    let lab = Lab::new();
+    let names: Vec<String> = (0..450).map(|n| format!("d{n}/x")).collect();
+    let many: Vec<File> = names.iter().map(|p| (p.as_str(), 100 * MB)).collect();
+    let more = |games, photos: &'static str, unread: &[&str], at| {
+        let mut files = many.clone();
+        files.extend([("Games/x", games), ("Private/s", 0), (photos, 30_000 * MB)]);
+        files.push(("OneDrive/note.txt", 1));
+        lab.scan_with(at, "full", &files, unread);
+    };
+    let inside = "OneDrive/Photos/a";
+    more(MB, inside, &["Private", "!OneDrive/Photos"], DAY);
+    more(80_000 * MB, inside, &["Private"], 2 * DAY);
+    let changes = lab.changes();
+    let rows = told(&changes);
+    assert_eq!(
+        rows,
+        ["C/Games Changed +79900", "C/OneDrive/Photos Changed +29900"]
+    );
+    let left_out: Vec<bool> = changes.rows.iter().map(|row| row.left_out).collect();
+    assert_eq!(left_out, [false, true]);
+    // Left out in one place and read in another is no move: what it held is not known.
+    let lab = Lab::new();
+    let (one, two) = (
+        [("a/Photos/x", 500 * MB), ("b/y", 1)],
+        [("b/Photos/x", 500 * MB), ("b/y", 1)],
+    );
+    lab.scan_with(DAY, "full", &one, &["!a/Photos"]);
+    lab.scan(2 * DAY, &two);
+    assert_eq!(told(&lab.changes()), ["C/b/Photos NowRead +500"]);
+}
+
 /// A watcher may have changed the catalogue since the newest sample. What it did is not what the sample saw.
 #[test]
 fn a_later_run_does_not_rewrite_what_the_newest_scan_saw() {
@@ -496,14 +531,14 @@ fn samples_thin_out_with_age_and_only_whole_scans_leave_one() {
     let db = lab.db();
     for n in 1..(365 * 12) {
         db.execute(
-            "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor,left_out_kept) VALUES(?1,?2,?3,0,1)",
+            "INSERT INTO size_sample(run_id,root_id,finished_at_ns,floor,gaps_kept,left_out_kept) VALUES(?1,?2,?3,0,1,1)",
             rusqlite::params![-n, lab.root, start - n * 2 * HOUR],
         )
         .unwrap();
         // One in five read the whole root.
         if n % 5 == 0 {
             db.execute(
-                "INSERT INTO size_folder VALUES(?1,?2,NULL,'C',1,0,0,0,1,1)",
+                "INSERT INTO size_folder VALUES(?1,?2,NULL,'C',1,0,0,0,1,1,0,0)",
                 [-n, lab.top],
             )
             .unwrap();
