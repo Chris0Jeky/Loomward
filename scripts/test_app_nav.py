@@ -122,11 +122,66 @@ def run_find(new_page, check) -> None:
         page.context.close()
 
 
+def observe_overview(page: Page) -> None:
+    """Remember evidence on the native transition that produced it, even if the driver reads it later."""
+    page.evaluate("""() => {
+        const runs = window.overviewRuns = [];
+        const handles = window.overviewHandles = [];
+        const start = document.startViewTransition.bind(document);
+        document.startViewTransition = (...args) => {
+            const previous = runs.at(-1);
+            const obs = { interrupted: !!previous && !previous.finished, finished: false, stage: null };
+            const run = start(...args);
+            runs.push(obs);
+            handles.push(run);
+            run.ready.then(() => {
+                const stage = document.getAnimations().filter(
+                    a => a.effect?.pseudoElement === '::view-transition-group(stage)');
+                obs.stage = stage.length;
+                obs.open = document.querySelector('dialog[aria-labelledby="all-views"]').open;
+                obs.durationMs = Math.max(0, ...stage.map(a => a.effect.getComputedTiming().duration));
+                obs.endMs = Math.max(0, ...stage.map(a => a.effect.getComputedTiming().endTime));
+            }, () => { obs.skipped = true; });
+            run.finished.then(() => { obs.finished = true; }, () => { obs.failed = true; });
+            return run;
+        };
+    }""")
+
+
+def overview_settled(page: Page) -> None:
+    # Chromium may not have taken its first snapshot when the DOM focus changes. A bounded
+    # driver watchdog is not an animation-duration budget; endMs above measures the latter.
+    page.evaluate("""async () => {
+        let timer;
+        try {
+            await Promise.race([Promise.all(window.overviewHandles.map(h => h.finished)), new Promise((_, fail) => {
+                timer = setTimeout(() => fail(new Error('overview transitions did not settle')), 8000);
+            })]);
+        } finally { clearTimeout(timer); }
+    }""")
+
+
+def interrupted_return(page: Page, wall, tile: str, motion: str, check) -> None:
+    """Escape cancels an in-flight opening. An earlier opening must not stand in for the return."""
+    initial = page.evaluate('window.overviewRuns.length')
+    page.keyboard.press('m')
+    expect(wall.get_by_role('link', name=tile, exact=True)).to_be_focused()
+    before = page.evaluate('window.overviewRuns.length')
+    page.keyboard.press('Escape')
+    expect(wall).to_have_count(0)  # don't infer success from no animation before the key was handled
+    overview_settled(page)
+    runs = page.evaluate('i => window.overviewRuns.slice(i)', before)
+    good_return = (before == initial + 1 and len(runs) == 1 and runs[0].get('interrupted') and runs[0].get('open') is False
+                   and (runs[0].get('stage') or 0) > 0 and runs[0]['durationMs'] >= 120 and runs[0]['endMs'] <= 700)
+    check(good_return if motion == 'no-preference' else before == initial and not runs,
+          f'overview ({motion}): interrupted return has its own stage; return transitions: {runs}')
+
+
 def run_overview(new_page, check) -> None:
     """All views at once: M or the wordmark, arrows between the tiles, and the way back."""
     for motion in ('no-preference', 'reduce'):
         page = new_page(1280, 800, reduced_motion=motion)
-        page.evaluate("""() => { window.moves = 0; const start = document.startViewTransition.bind(document); document.startViewTransition = (f) => { window.moves++; return start(f); }; }""")
+        observe_overview(page)
         wall = page.get_by_role('dialog', name='All views')
         start = page.get_by_role('link', name='Files over 4 GiB', exact=True)
         start.focus()
@@ -147,9 +202,11 @@ def run_overview(new_page, check) -> None:
         page.keyboard.press('Enter')
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
         expect(wall).to_have_count(0)
-        page.wait_for_timeout(700)
+        overview_settled(page)
         check(page.evaluate("document.querySelectorAll('[style*=view-transition-name]').length") == 0, f'overview ({motion}): nothing is left marked for a movement')
-        moves = page.evaluate('window.moves')
+        check(page.evaluate('window.overviewRuns.every(r => (r.endMs ?? 0) <= 700)'),
+              f'overview ({motion}): stage movements fit the 700 ms envelope')
+        moves = page.evaluate('window.overviewRuns.length')
         check(moves == (4 if motion == 'no-preference' else 0), f'overview ({motion}): {moves} movements for four steps')
         # the view already on show, by mouse; and M again is the way back
         page.get_by_role('button', name='Loomward, all views').click()
@@ -164,15 +221,7 @@ def run_overview(new_page, check) -> None:
         page.keyboard.press('Escape')
         page.wait_for_timeout(900)
         check(wall.count() == 0, f'overview ({motion}): Escape right after M is not lost')
-        # Escape while the page still shrinks: the way back is a movement of its own, from the tile
-        page.keyboard.press('m')
-        expect(wall.get_by_role('link', name='Duplicates', exact=True)).to_be_focused()
-        page.keyboard.press('Escape')
-        page.wait_for_timeout(120)
-        stage = page.evaluate("document.getAnimations().filter((a) => a.effect.pseudoElement === '::view-transition-group(stage)').length")
-        check((stage > 0) == (motion == 'no-preference'), f'overview ({motion}): a way back that cuts the way in short still moves the page ({stage})')
-        expect(wall).to_have_count(0)
-        page.wait_for_timeout(700)
+        interrupted_return(page, wall, 'Duplicates', motion, check)
         # Escape right after M on a link of a drawer takes the opening back, not only the drawer
         page.keyboard.press('2')
         page.keyboard.press('m')
