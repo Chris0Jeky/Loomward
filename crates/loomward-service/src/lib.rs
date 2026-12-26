@@ -24,6 +24,7 @@ mod changes;
 mod client_commands;
 mod client_copies;
 mod client_growth;
+mod client_links;
 mod client_refs;
 mod clients;
 mod clutter;
@@ -61,9 +62,10 @@ mod worktrees;
 
 pub use client_copies::{ClientCopies, CopyPlace, CopySet, FILE_FLOOR as COPIES_FILE_FLOOR};
 pub use client_growth::{ClientGrowth, FolderGrowth, ScanSize, GROWTH_FLOOR};
+pub use client_links::{ClientLinks, IncomingLink, LinkPlace, LinkState, OutgoingLink};
 pub use client_refs::{ClientReference, ClientReferenceIds};
 pub use clients::CLIENT_FIELDS;
-pub use loomward_catalog::{Between, SizeChangeKind};
+pub use loomward_catalog::{Between, LinkPoint, SizeChangeKind};
 use loomward_catalog::{
     Catalog, CatalogOptions, NodeKey, RootObservation, WriteCommand, WriteReply,
 };

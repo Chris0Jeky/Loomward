@@ -23,6 +23,7 @@ mod projects;
 pub use projects::{ProjectCandidate, ProjectPage};
 mod evidence_facts;
 mod links;
+mod links_around;
 #[cfg(feature = "test-hooks")]
 pub use crashpoint::CRASH_EXIT;
 /// Crash points for the stores other crates write (q-39); no-ops without `test-hooks`.
@@ -33,6 +34,7 @@ pub use evidence_facts::{
     EvidenceExtension, EvidenceFacts, EvidenceFamily, EvidenceMedia, EvidenceTime,
 };
 pub use links::{Link, Links};
+pub use links_around::{LinkEnd, LinkIn, LinkOut, LinkPoint, LinksAround};
 mod db;
 #[cfg(feature = "test-hooks")]
 pub use db::take_integrity_checks;

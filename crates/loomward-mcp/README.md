@@ -1,6 +1,6 @@
 # loomward-mcp
 
-Native, local stdio MCP host over the live Loomward catalogue. Ten read-only tools are
+Native, local stdio MCP host over the live Loomward catalogue. Eleven read-only tools are
 advertised and accepted. Each read calls the service as the launch-fixed `mcp:NAME` principal; the
 owner must already have issued that client a root/field disclosure grant. A client cannot grant
 itself access. Metadata returned to an MCP host may be forwarded to that host's model.
@@ -31,6 +31,7 @@ Tools take strict objects; unknown fields and tool names are refused:
 | `clutter` | `root_reference`, optional `limit` (1..50) | `clutter.developer` |
 | `copies` | optional `limit` (1..15) | `Service::client_copies` over every granted root |
 | `growth` | `root_reference`, optional `days` (1..180) and `limit` (1..50) | `Service::client_growth` |
+| `links` | folder `reference`, optional `limit` (1..50, for each list) | `Service::client_links` over every granted root |
 | `plan_archive` | distinct `references` (1..64), `destination_volume` (a `volume_key` from `volumes`), optional `folder_name` | composition of the reads above |
 
 The service owns every scope and field check. Space reads require `size`; volumes require
@@ -74,6 +75,23 @@ one before the newest. It reads the sizes that such scans left behind and scans 
 (`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
 `folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back,
 also for a grant that is younger than that.
+
+`links` says who may use a folder through a junction or symbolic link, and where the links in it lead (LW-157): ask it
+before calling a folder unused. Scans note what is written in each link; the tool follows that on paper, also through
+several links, and opens nothing. Links are noted from the first scan with a build that has this on.
+
+- **`links_in`** stand elsewhere in the grant. `points` is `here`, `inside` (at something in the folder) or `around` (at a
+  folder that holds it, a whole drive for example, so the folder may be used by it).
+- **`links_out`** stand in the folder and lead out of it. A folder that was moved to another drive shows up here. With
+  `size`, the largest target comes first, with its `bytes`: at least that much when `complete` is false, null when not
+  known. Without it they are in the order of their places. Otherwise `target.state` is `outside` (not in this grant,
+  and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
+- **None seen is not none.** `links_unknown` may lead here: they could not be read, or their target is written with a short name
+  such as `PROGRA~1`, a device name, or a drive letter or volume that stands for more than one granted disk.
+  `too_many_links` says that more than 200,000 links stand in the grant, `roots_not_whole` counts granted roots with a
+  part that no scan has read, and links made after `oldest_whole_scan` may be missing. Not seen at all: links outside the
+  grant, links that go on through one outside it, network shares, substituted drive letters, hard links, shortcuts,
+  settings and programs that know the path.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;

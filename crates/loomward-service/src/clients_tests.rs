@@ -3,8 +3,10 @@
 //! between list and explain. Synthetic names only.
 
 use crate::tests::temp_root;
-use crate::{Config, Service};
-use loomward_catalog::{DirListing, Observation, RootObservation, WriteCommand, WriteReply};
+use crate::{Config, LinkState, Service};
+use loomward_catalog::{
+    DirListing, LinkPoint, NodeKey, Observation, RootObservation, WriteCommand, WriteReply,
+};
 use loomward_protocol::*;
 use serde_json::{json, Value};
 
@@ -2320,4 +2322,99 @@ fn client_growth_reads_only_a_granted_root_and_needs_sizes() {
         grown.folders[1].path.as_deref(),
         Some("Alpha\\report drafts")
     );
+}
+
+/// LW-157: links in roots outside the grant are not told of, and neither is a target there.
+#[test]
+fn client_links_tells_only_of_granted_roots_and_sizes_only_with_the_field() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let alpha = root(&svc, "Alpha", 95, Some(&[("disk.vhdx", 700)]));
+    let beta = root(&svc, "Beta", 96, Some(&[]));
+    let gamma = root(&svc, "Gamma", 97, Some(&[]));
+    // Beta and Gamma each hold a link to Alpha's folder and one to each other's.
+    let top = |id: &RootId| -> (i64, i64, i64, String) {
+        let row = svc.inner.root_row(id.as_ref()).unwrap();
+        let sql = "SELECT r.id,d.id,r.grant_id,g.display_path FROM main.root r JOIN main.dir d ON d.root_id=r.id
+            AND d.parent_id IS NULL JOIN st.root_grant g ON g.id=r.grant_id WHERE r.id=?1";
+        let db = svc.inner.db();
+        db.query_row(sql, [row], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })
+        .unwrap()
+    };
+    let (_, alpha_dir, _, _) = top(&alpha);
+    for (id, letter) in [(&alpha, 'A'), (&beta, 'B'), (&gamma, 'G')] {
+        let grant = top(id).2;
+        let path = format!(r"{letter}:\Synthetic");
+        svc.inner
+            .db()
+            .execute(
+                "UPDATE st.root_grant SET display_path=?2 WHERE id=?1",
+                rusqlite::params![grant, path],
+            )
+            .unwrap();
+    }
+    for (id, other) in [(&beta, 'G'), (&gamma, 'B')] {
+        let (root, dir, _, _) = top(id);
+        let db = svc.inner.db();
+        for (name, target) in [
+            ("disk", r"\??\A:\Synthetic\DISK.vhdx".to_owned()),
+            ("other", format!(r"\??\{other}:\Synthetic\report drafts")),
+        ] {
+            db.execute(
+                "INSERT INTO main.file(dir_id,name,logical,changed_ft,attrs,reparse_tag,flags,born_run,seen_run)
+                VALUES(?1,?2,0,7,1024,0xA000000C,16,1,1)",
+                rusqlite::params![dir, name],
+            )
+            .unwrap();
+            db.execute(
+                "INSERT INTO main.link_target VALUES(?1,?2,?3,7,?4,1)",
+                rusqlite::params![root, dir, name, target],
+            )
+            .unwrap();
+        }
+        db.execute("UPDATE main.dir SET own_skipped=2 WHERE id=?1", [dir])
+            .unwrap();
+    }
+    let node = |dir: i64| {
+        let born = crate::db::born_runs(&svc.inner.db(), "dir", &[dir]).unwrap()[0].1;
+        let ids = &svc.inner.ids;
+        ids.seal(NodeKey::Dir(dir), born, &svc.inner.instance)
+    };
+    let ask = |dir: i64| svc.client_links("mcp:links", &node(dir), 9);
+    assert_eq!(
+        ask(alpha_dir).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    let grant = |roots: &[RootId], fields: &[&str]| {
+        svc.grant_client("mcp:links", roots, fields, None).unwrap();
+    };
+    grant(&[alpha.clone(), beta.clone()], &["size", "path"]);
+    let found = ask(alpha_dir).unwrap();
+    assert_eq!(found.into.len(), 1, "nothing of Gamma, not even a count");
+    assert_eq!((found.unknown, found.roots_not_whole), (0, 0));
+    assert_eq!(found.into[0].link.path.as_deref(), Some(r"Beta\disk"));
+    assert_eq!(found.into[0].points, LinkPoint::Inside);
+    let out = ask(top(&beta).1).unwrap().out_of;
+    assert_eq!(out.len(), 2);
+    assert_eq!(
+        (out[0].state, out[0].bytes),
+        (LinkState::File, Some((Some(700), true)))
+    );
+    let target = out[0].target.as_ref().unwrap();
+    assert_eq!(target.path.as_deref(), Some(r"Alpha\disk.vhdx"));
+    assert_eq!((out[1].state, &out[1].target), (LinkState::Outside, &None));
+    assert_eq!(
+        ask(top(&gamma).1).unwrap_err().code,
+        ErrorCode::NotFound,
+        "a folder outside the grant"
+    );
+    grant(std::slice::from_ref(&alpha), &[]);
+    let found = ask(alpha_dir).unwrap();
+    assert!(found.into.is_empty());
+    assert!(found.oldest_scan.is_some());
+    grant(&[alpha.clone(), beta.clone()], &["path"]);
+    let out = ask(top(&beta).1).unwrap().out_of;
+    assert!(out.iter().all(|link| link.bytes.is_none()));
 }

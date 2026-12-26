@@ -109,7 +109,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn both_eras_discover_and_list_ten_read_tools_without_opening_state() {
+fn both_eras_discover_and_list_eleven_read_tools_without_opening_state() {
     let tmp = tempfile::tempdir().unwrap();
     for modern in [false, true] {
         let state = tmp.path().join(if modern { "modern" } else { "legacy" });
@@ -134,6 +134,7 @@ fn both_eras_discover_and_list_ten_read_tools_without_opening_state() {
                 "clutter",
                 "copies",
                 "growth",
+                "links",
                 "plan_archive"
             ]
         );
@@ -697,7 +698,7 @@ mod live {
 
     fn data(server: &mut Server, state: &Path, name: &str, args: Value) -> Value {
         let before = dump(&state.join("state.db"));
-        let catalog = ["copies", "growth", "plan_archive"]
+        let catalog = ["copies", "growth", "links", "plan_archive"]
             .contains(&name)
             .then(|| dump(&state.join("catalog.db")));
         let value = server.tool(name, args);
@@ -915,6 +916,92 @@ mod live {
         let mut server = Server::start(&f.state, true, &[]);
         let growth = ask(&mut server);
         assert!(growth["folders"][0].get("path").is_none());
+    }
+
+    /// LW-157: a real junction in one place of the lab to a folder in another, and one out of the lab.
+    #[test]
+    fn links_say_who_uses_a_folder_and_where_a_moved_one_went() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        let junction = |at: &Path, to: &Path| {
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                .arg(at)
+                .arg(to)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        let f = fixture_with(|lab| {
+            for folder in ["store\\engine", "work\\one", "work\\two"] {
+                std::fs::create_dir_all(lab.join(folder)).unwrap();
+            }
+            std::fs::write(lab.join("store\\engine\\big.pak"), [1; 3_000]).unwrap();
+            junction(&lab.join("work\\one\\engine"), &lab.join("store\\engine"));
+            junction(&lab.join("work\\two\\away"), lab.parent().unwrap());
+        });
+        let ask = |server: &mut Server, name: &str| {
+            let found = data(server, &f.state, "find", json!({"text":name}));
+            let rows = found["rows"].as_array().unwrap();
+            // The junction has the folder's name: the folder is the one with something in it.
+            let row = rows.iter().filter(|r| r["row"]["name"] == name);
+            let answers: Vec<Value> = row
+                .map(|r| {
+                    data(
+                        server,
+                        &f.state,
+                        "links",
+                        json!({"reference":r["reference"]}),
+                    )
+                })
+                .collect();
+            answers
+        };
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let engine = ask(&mut server, "engine");
+        let used: Vec<_> = engine
+            .iter()
+            .filter(|a| a["links_in"][0]["points"] == "here")
+            .collect();
+        assert_eq!(used.len(), 1, "{engine:?}");
+        let by = &used[0]["links_in"][0];
+        assert_eq!(
+            (&by["name"], &by["points"]),
+            (&json!("engine"), &json!("here"))
+        );
+        assert!(by["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("\\work\\one\\engine"));
+        assert_eq!(used[0]["links_unknown"], 0);
+        assert_eq!(used[0]["roots_not_whole"], 0);
+        assert!(used[0]["oldest_whole_scan"].is_string());
+        // `away` leads to a folder around the lab: whoever uses it may use the folder too.
+        assert_eq!(used[0]["links_in"][1]["points"], "around");
+        let work = &ask(&mut server, "work")[0];
+        let out = work["links_out"].as_array().unwrap();
+        assert_eq!(out.len(), 2, "{work}");
+        assert_eq!(out[0]["target"]["state"], "folder");
+        assert_eq!(out[0]["target"]["bytes"], "3000");
+        assert_eq!(out[0]["target"]["complete"], true);
+        assert!(out[0]["target"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("\\store\\engine"));
+        assert_eq!(
+            out[1]["target"],
+            json!({"state":"outside"}),
+            "no word of where"
+        );
+        drop(server);
+        // This grant has neither sizes nor paths.
+        let mut server = Server::start_client(&f.state, true, "names", &[]);
+        let work = &ask(&mut server, "work")[0];
+        assert!(work["links_out"][0].get("path").is_none());
+        let target = &work["links_out"][0]["target"];
+        assert_eq!(target["name"], "engine");
+        assert!(target.get("bytes").is_none() && target.get("complete").is_none());
     }
 
     #[test]
@@ -1155,6 +1242,8 @@ mod live {
             ("growth", json!({"root_reference":root,"limit":51})),
             ("growth", json!({"root_reference":root,"days":0})),
             ("growth", json!({"days":3})),
+            ("links", json!({"reference":root,"limit":51})),
+            ("links", json!({"root_reference":root})),
             ("copies", json!({"reference":root})),
             ("roots", json!({"root_id":"rt_forged"})),
             ("volumes", json!({"anything":true})),
@@ -1782,6 +1871,19 @@ mod live {
             );
             assert_eq!(inserted.unwrap(), 1);
         }
+        // And links with such names that lead to the folder `target`.
+        db.execute_batch("UPDATE dir SET own_skipped=1 WHERE parent_id IS NULL")
+            .unwrap();
+        for (n, name) in stored.iter().take(40).enumerate() {
+            let name = format!("{}~link{n}", name.split("~hz").next().unwrap());
+            for sql in [
+                "INSERT INTO file(dir_id,name,logical,changed_ft,attrs,reparse_tag,flags,born_run,seen_run)
+                    SELECT id,?1,0,7,1024,0xA000000C,16,seen_run,seen_run FROM dir WHERE parent_id IS NULL",
+                r"INSERT INTO link_target SELECT root_id,id,?1,7,'TARGET\build.bin',seen_run FROM dir WHERE parent_id IS NULL",
+            ] {
+                assert_eq!(db.execute(sql, [&name]).unwrap(), 1);
+            }
+        }
         drop(db);
         let state_before = dump(&f.state.join("state.db"));
         let mut exercised = std::collections::BTreeSet::new();
@@ -1886,6 +1988,11 @@ mod live {
         let root = roots["roots"][0]["reference"].clone();
         let volumes = assert_inert("volumes", &server.tool("volumes", json!({})), Some(false));
         let volume = volumes["volumes"][0]["volume_key"].clone();
+        let children = server.tool("largest", json!({"reference":root,"limit":30}));
+        let children = assert_inert("largest", &children, Some(false));
+        let children = children["rows"].as_array().unwrap();
+        let target = children.iter().find(|r| r["row"]["name"] == "target");
+        let target = target.unwrap()["reference"].clone();
         for tool in &tools {
             let calls: Vec<Value> = match tool.as_str() {
                 "find" | "describe" => continue, // above, once per hostile row
@@ -1898,6 +2005,7 @@ mod live {
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
                 "copies" => vec![json!({}), json!({"limit":1})],
                 "growth" => vec![json!({"root_reference":root})],
+                "links" => vec![json!({"reference":target}), json!({"reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
                     json!({"references":mine[..2],"destination_volume":volume,"folder_name":"Archive; rm -rf x"}),
@@ -1913,6 +2021,10 @@ mod live {
                 let out = assert_inert(tool, &response, must_succeed.then_some(false));
                 if tool == "growth" {
                     assert!(out["folders"].as_array().unwrap().len() >= 40, "{out}");
+                }
+                if tool == "links" && n == 0 {
+                    assert_eq!(out["links_in"].as_array().unwrap().len(), 40, "{out}");
+                    assert_eq!(out["links_in"][0]["points"], "inside");
                 }
                 exercised.insert(tool.as_str());
             }

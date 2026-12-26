@@ -97,7 +97,7 @@ impl Reader {
 const IS_LINK: &str = "attrs & 1024 != 0 AND attrs & 4460544 = 0
     AND (reparse_tag IS NULL OR reparse_tag IN (0xA0000003,0xA000000C))";
 
-fn links(conn: &Connection, root: i64) -> Result<Links> {
+pub(crate) fn links(conn: &Connection, root: i64) -> Result<Links> {
     // Only a folder whose listing left something out can hold a link: no other folder's files are looked at.
     let mut folders = conn.prepare(
         "SELECT id FROM dir WHERE root_id=?1 AND (own_skipped>0 OR listing_state!='complete')
