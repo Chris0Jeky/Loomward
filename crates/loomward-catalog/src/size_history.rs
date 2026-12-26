@@ -24,8 +24,20 @@ const KEPT: [(i64, i64); 3] = [(DAY, 6 * HOUR), (14 * DAY, DAY), (182 * DAY, 7 *
 const WORK: u64 = 8_000_000;
 
 /// Writes the sample of a full-root run that just ended, and drops the ones it makes superfluous. The sums of
-/// the root are up to date here.
+/// the root are up to date here. History is worth less than the scan: where it cannot be written there is none of
+/// this run, and the scan ends as it would have.
 pub(crate) fn record(conn: &Connection, root: i64, run: i64, finished_at_ns: i64) -> Result<()> {
+    conn.execute_batch("SAVEPOINT size_history")?;
+    let undo = match sample(conn, root, run, finished_at_ns) {
+        Ok(()) => "",
+        // SQLite has ended the whole transaction, so nothing of the scan's end is left to keep.
+        Err(e) if conn.is_autocommit() => return Err(e),
+        Err(_) => "ROLLBACK TO size_history;",
+    };
+    Ok(conn.execute_batch(&format!("{undo}RELEASE size_history"))?)
+}
+
+fn sample(conn: &Connection, root: i64, run: i64, finished_at_ns: i64) -> Result<()> {
     let whole_root = "SELECT mode IN ('full','refresh') FROM scan_run WHERE id=?1";
     if !conn.query_row(whole_root, [run], |r| r.get::<_, bool>(0))? {
         return Ok(());
