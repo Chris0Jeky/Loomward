@@ -25,7 +25,7 @@ use std::{
 };
 
 /// The plan's recogniser rules version (docs/52 section 3).
-pub const RULES_VERSION: u32 = 5;
+pub const RULES_VERSION: u32 = 6;
 /// Reason for unknown relief when the link-count pass did not verify every identity.
 pub const RELIEF_UNOBSERVED: &str = "hard links outside the candidate, or not observed";
 const SIZES_UNKNOWN: &str =
@@ -348,13 +348,17 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 evidence.extend(input.recycle_bin.map(bin_fact));
             }
             let kind = match (c.class, c.provider) {
-                ("shared_build_output", _) => GroupKind::ToolOwnedCleanup,
+                ("shared_build_output" | "project_build_output" | "engine_cache", _) => {
+                    GroupKind::ToolOwnedCleanup
+                }
                 // Cargo's cache cleanup tools are third-party: no supported command.
                 ("package_cache", "cargo") => GroupKind::Relocate,
                 ("package_cache", _) => GroupKind::ToolOwnedCleanup,
                 ("model_store", _) => GroupKind::Relocate,
                 // Steam's supported step is Move install folder; uninstall stays the owner's call.
                 ("game_library", _) => GroupKind::Relocate,
+                // The launcher's own setting moves its vault; no clean-up command is known.
+                ("launcher_vault", _) => GroupKind::Relocate,
                 // Windows' own leftovers: the owner step names Windows' tool or a manual review.
                 ("windows_leftover", _) => GroupKind::ToolOwnedCleanup,
                 // No supported cleanup command (crash dumps, driver installer payloads): the
