@@ -759,7 +759,7 @@ fn lab_tree_is_copied_verified_published_and_c1_agrees() {
 
 /// The restore of docs/47 section 10 without the power cut: with the originals gone, the same
 /// operation copies a committed copy back into a new folder, and what comes back equals what C1 saw of
-/// the originals before they were lost, in content and in every section 6 class.
+/// the originals before they were lost, in content and in every class section 6 preserves.
 #[test]
 fn a_committed_copy_comes_back_equal_after_the_originals_are_lost() {
     for crash in [false, true] {
@@ -850,9 +850,9 @@ fn a_copy_damaged_in_between_commits_when_copied_back_and_differs_from_the_origi
         report
             .differences
             .iter()
-            .map(|d| d.path.as_path())
+            .map(|d| (d.path.as_path(), &d.kind))
             .collect::<Vec<_>>(),
-        [Path::new("odd.bin")],
+        [(Path::new("odd.bin"), &tree::DifferenceKind::Content)],
         "{report:#?}"
     );
 }
