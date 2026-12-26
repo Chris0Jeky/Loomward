@@ -12,7 +12,7 @@ const ASK: LeftoverRequest = LeftoverRequest {
     floor: 10 * MB,
     log_floor: 100 * MB,
     at_least: 20,
-    active_days: 7,
+    recent_days: 7,
     limit: 50,
 };
 
@@ -172,7 +172,7 @@ impl Lab {
                 kind => format!("{kind:?}").split(' ').next().unwrap().to_owned(),
             };
             let dir = self.name("dir", row.dir);
-            (dir, what, row.count, row.bytes / MB, row.active)
+            (dir, what, row.count, row.bytes / MB, row.changed_recently)
         };
         self.ask(&[root], &ASK).rows.iter().map(short).collect()
     }
@@ -199,7 +199,7 @@ fn row(
 #[test]
 fn ten_thousand_leaked_folders_are_one_row() {
     let mut lab = Lab::new();
-    let names = made_up("agent-test-", 10_000);
+    let names = made_up("cargo-install-", 10_000);
     let mut dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 40)).collect();
     (dirs[7].1, dirs[8].1) = (90, 12);
     dirs.extend([("notes", 1), ("agent-test", 1)]);
@@ -208,7 +208,7 @@ fn ten_thousand_leaked_folders_are_one_row() {
     let found = lab.ask(&[root], &ASK);
     assert_eq!((found.rows.len(), found.more, found.partial), (1, 0, false));
     let row = &found.rows[0];
-    assert_eq!(row.pattern.as_deref(), Some("agent-test-*"));
+    assert_eq!(row.pattern.as_deref(), Some("cargo-install-*"));
     assert_eq!(
         (row.count + row.unsure.files, row.bytes, row.allocated),
         (10_000, 0, Some(0))
@@ -216,7 +216,7 @@ fn ten_thousand_leaked_folders_are_one_row() {
     assert_eq!(row.oldest_ft, Some(SCAN_FT - 90 * DAY));
     assert_eq!(row.newest_ft, Some(SCAN_FT - 12 * DAY));
     assert_eq!(
-        (row.active, row.complete, row.temporary),
+        (row.changed_recently, row.complete, row.temporary),
         (Some(false), true, false)
     );
 }
@@ -224,7 +224,7 @@ fn ten_thousand_leaked_folders_are_one_row() {
 #[test]
 fn a_family_says_how_much_it_holds_and_whether_it_is_in_use() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 40);
+    let names = made_up("go-build-", 40);
     let old: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let deep = names[5].as_str();
     let tree = |days| {
@@ -252,7 +252,7 @@ fn a_family_says_how_much_it_holds_and_whether_it_is_in_use() {
         let row = &found.rows[0];
         assert_eq!(found.rows.len(), 1);
         assert_eq!(
-            (row.count, row.bytes, row.active),
+            (row.count, row.bytes, row.changed_recently),
             (40, mb * MB, active),
             "{days}"
         );
@@ -292,7 +292,7 @@ fn names_that_only_look_alike_are_not_folded() {
 #[test]
 fn only_the_outermost_family_is_told() {
     let mut lab = Lab::new();
-    let (outer, inner) = (made_up("job-", 25), made_up("step-", 30));
+    let (outer, inner) = (made_up("pip-install-", 25), made_up("pip-req-build-", 30));
     let outer: Vec<_> = outer.iter().map(|name| (name.as_str(), 30)).collect();
     let inner: Vec<_> = inner.iter().map(|name| (name.as_str(), 30)).collect();
     let one = format!("jobs/{}", outer[0].0);
@@ -313,7 +313,7 @@ fn only_the_outermost_family_is_told() {
     assert_eq!(
         lab.told(root),
         [
-            row("jobs", "job-*", 25, 500, false),
+            row("jobs", "pip-install-*", 25, 500, false),
             row("work", "CrashDump", 1, 20, false)
         ],
         "steps hold nothing"
@@ -450,7 +450,7 @@ fn a_granted_temp_folder_is_one() {
 #[test]
 fn what_was_not_followed_or_not_asked_about_is_left_out() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [
         ("a.dmp", 20 * MB, 30),
@@ -493,11 +493,11 @@ fn what_is_not_known_is_said() {
     let row = &lab.ask(&[root], &ASK).rows[0];
     assert_eq!((row.count, row.bytes, row.allocated), (2, 50 * MB, None));
     assert_eq!(
-        (row.oldest_ft, row.newest_ft, row.active),
+        (row.oldest_ft, row.newest_ft, row.changed_recently),
         (None, None, None)
     );
 
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let path = names[4].as_str();
     let root = lab.root(
@@ -511,21 +511,21 @@ fn what_is_not_known_is_said() {
     let row = &found.rows[0];
     assert!(!row.complete);
     assert_eq!(
-        (row.allocated, row.newest_ft, row.active),
+        (row.allocated, row.newest_ft, row.changed_recently),
         (None, None, None)
     );
     let never = lab.ask(&[root + 100], &ASK);
     assert!(never.partial && never.rows.is_empty());
 }
 fn row_(dir: &str, mb: u64) -> (String, String, u64, u64, Option<bool>) {
-    row(dir, "run-*", 30, mb, false)
+    row(dir, "go-build-*", 30, mb, false)
 }
 
 /// A folder that could not be read may hold something newer and larger, and so may one with a date that nobody knows.
 #[test]
 fn what_was_not_read_leaves_dates_open() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let path = names[4].as_str();
     for (days, active) in [(30, None), (2, Some(true))] {
@@ -542,7 +542,7 @@ fn what_was_not_read_leaves_dates_open() {
         let row = &lab.ask(&[root], &ASK).rows[0];
         assert!(!row.complete);
         assert_eq!(
-            (row.oldest_ft, row.newest_ft, row.active),
+            (row.oldest_ft, row.newest_ft, row.changed_recently),
             (None, None, active)
         );
     }
@@ -553,14 +553,14 @@ fn what_was_not_read_leaves_dates_open() {
     ] {
         let root = lab.root(files[0].0, &[("", &[], &files)]);
         let row = &lab.ask(&[root], &ASK).rows[0];
-        assert_eq!((row.newest_ft, row.active), (None, Some(true)));
+        assert_eq!((row.newest_ft, row.changed_recently), (None, Some(true)));
     }
     let ages = LeftoverRequest {
-        active_days: u32::MAX,
+        recent_days: u32::MAX,
         ..ASK
     };
     let root = lab.root("old", &[("", &[], &[("a.dmp", 20 * MB, 900)])]);
-    assert_eq!(lab.ask(&[root], &ages).rows[0].active, Some(true));
+    assert_eq!(lab.ask(&[root], &ages).rows[0].changed_recently, Some(true));
 }
 
 #[test]
@@ -583,7 +583,7 @@ fn a_file_with_several_names_is_counted_once() {
 #[test]
 fn what_a_broken_listing_did_not_see_again_is_not_told() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [("a.dmp", 20 * MB, 30), ("b.log", 300 * MB, 30)];
     let tree: Tree = &[("", &dirs, &files), (dirs[0].0, &[], &[("x", 40 * MB, 30)])];
@@ -609,8 +609,8 @@ fn what_a_broken_listing_did_not_see_again_is_not_told() {
 #[test]
 fn worktrees_and_doubtful_names_are_counted_apart() {
     let mut lab = Lab::new();
-    let mut names = made_up("wt-", 30);
-    names.push(format!("wt-{}", "20260101".repeat(2)));
+    let mut names = made_up("go-build-", 30);
+    names.push(format!("go-build-{}", "20260101".repeat(2)));
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let git = [(".git", 0, 30), ("big", 40 * MB, 30)];
     let own = [("work", 70 * MB, 30)];
@@ -622,7 +622,10 @@ fn worktrees_and_doubtful_names_are_counted_apart() {
     ];
     let root = lab.root("work", tree);
     let row = &lab.ask(&[root], &ASK).rows[0];
-    assert_eq!((row.count, row.bytes / MB, row.repositories), (30, 40, 2));
+    assert_eq!(
+        (row.count, row.bytes / MB, row.repositories),
+        (30, 40, Some(3))
+    );
     assert_eq!(
         row.unsure,
         Tally {
@@ -637,7 +640,7 @@ fn worktrees_and_doubtful_names_are_counted_apart() {
 fn a_crowd_is_told_however_little_it_holds() {
     let mut lab = Lab::new();
     for (n, rows) in [(999, 0), (1_000, 1)] {
-        let names = made_up("run-", n);
+        let names = made_up("go-build-", n);
         let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
         let root = lab.root(&format!("work {n}"), &[("", &dirs, &[])]);
         assert_eq!(lab.told(root).len(), rows);
@@ -660,12 +663,12 @@ fn a_root_that_was_not_read_whole_is_partial() {
 #[test]
 fn a_family_is_told_for_what_its_doubtful_ones_hold() {
     let mut lab = Lab::new();
-    let mut names = made_up("wt-", 30);
-    names.push("wt-2026010120260101".to_owned());
+    let mut names = made_up("go-build-", 30);
+    names.push("go-build-2026010120260101".to_owned());
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let tree: Tree = &[("", &dirs, &[]), (dirs[30].0, &[], &[("x", 40 * MB, 30)])];
     let root = lab.root("work", tree);
-    assert_eq!(lab.told(root), [row("work", "wt-*", 30, 0, false)]);
+    assert_eq!(lab.told(root), [row("work", "go-build-*", 30, 0, false)]);
     assert_eq!(lab.ask(&[root], &ASK).rows[0].unsure.bytes, 40 * MB);
     // A folder's own date counts as well as those of the files in it.
     let mut dirs = dirs.clone();
@@ -674,7 +677,7 @@ fn a_family_is_told_for_what_its_doubtful_ones_hold() {
     let root = lab.root("dated", &[("", &dirs, &[]), (dirs[3].0, &[], &files)]);
     let found = lab.ask(&[root], &ASK);
     assert_eq!(
-        (found.rows[0].newest_ft, found.rows[0].active),
+        (found.rows[0].newest_ft, found.rows[0].changed_recently),
         (Some(SCAN_FT - DAY), Some(true))
     );
 }
@@ -683,7 +686,7 @@ fn a_family_is_told_for_what_its_doubtful_ones_hold() {
 #[test]
 fn a_folder_made_deep_inside_counts_as_a_change() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let (one, two) = (names[4].as_str(), format!("{}/in", names[4]));
     let files = [("x", 30 * MB, 30)];
@@ -695,7 +698,7 @@ fn a_folder_made_deep_inside_counts_as_a_change() {
     let root = lab.root("work", tree);
     let row = &lab.ask(&[root], &ASK).rows[0];
     assert_eq!(
-        (row.newest_ft, row.active),
+        (row.newest_ft, row.changed_recently),
         (Some(SCAN_FT - DAY), Some(true))
     );
     let tree: Tree = &[
@@ -706,7 +709,7 @@ fn a_folder_made_deep_inside_counts_as_a_change() {
     let root = lab.root("undated", tree);
     let row = &lab.ask(&[root], &ASK).rows[0];
     assert_eq!(
-        (row.newest_ft, row.active, row.complete),
+        (row.newest_ft, row.changed_recently, row.complete),
         (None, None, true)
     );
 }
@@ -714,7 +717,7 @@ fn a_folder_made_deep_inside_counts_as_a_change() {
 #[test]
 fn a_file_with_several_names_in_a_family_is_counted_once() {
     let mut lab = Lab::new();
-    let names = made_up("run-", 30);
+    let names = made_up("go-build-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [
         ("same", 30 * MB, 30),
@@ -740,4 +743,90 @@ fn a_file_with_several_names_in_a_family_is_counted_once() {
         ..ASK
     };
     assert_eq!(lab.ask(&[root], &asked).rows, []);
+}
+
+/// Outside a Temp folder a name says nothing sure: backups by computer, volumes, patients by code and leaked folders
+/// all look the same. The rest of the row speaks of them all the same.
+#[test]
+fn outside_a_temp_folder_only_known_tools_are_sure() {
+    let mut lab = Lab::new();
+    for (start, plain, temp) in [
+        ("agent-run-", false, true),
+        ("patient-", false, true),
+        ("tmp-smith-", false, true),
+        ("DESKTOP-", false, false),
+        ("pvc-", false, false),
+        ("pip-install-", true, true),
+        ("tmp", true, true),
+    ] {
+        let names = made_up(start, 30);
+        let mut dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+        dirs[3].1 = 2;
+        let files = [("x", 40 * MB, 30), ("a.dmp", 20 * MB, 30)];
+        for (at, sure) in [("work", plain), ("Temp", temp)] {
+            let at = format!(r"{start}\{at}");
+            let root = lab.root(&at, &[("", &dirs, &[]), (dirs[4].0, &[], &files)]);
+            let found = lab.ask(&[root], &ASK).rows;
+            assert_eq!(found.len(), 1, "{at}");
+            let row = &found[0];
+            let held = (
+                row.count,
+                row.bytes / MB,
+                row.unsure.files,
+                row.unsure.bytes / MB,
+            );
+            let want = if sure { (30, 60, 0, 0) } else { (0, 0, 30, 60) };
+            assert_eq!(held, want, "{at}");
+            assert_eq!(lab.name("dir", row.largest), names[4]);
+            assert_eq!((row.changed_recently, row.complete), (Some(true), true));
+            assert_eq!(row.oldest_ft, Some(SCAN_FT - 30 * DAY));
+        }
+    }
+}
+
+/// Agents leave clones below the folder they made, and what was never pushed is only there.
+#[test]
+fn a_repository_is_noticed_at_any_depth() {
+    let mut lab = Lab::new();
+    let names = made_up("agent-run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let big = [("x", 40 * MB, 30)];
+    let at = |n: usize, below: &str| format!("{}{below}", names[n]);
+    let (git, hg, svn) = (at(0, "/repo"), at(1, "/a"), at(2, "/s"));
+    let (deep, tree_, bare) = (at(1, "/a/b"), at(3, "/w"), at(4, "/r.git"));
+    let half = at(5, "/half");
+    let tree: Tree = &[
+        ("", &dirs, &[]),
+        (&names[0], &[("repo", 30)], &big),
+        (&git, &[(".git", 30)], &[]),
+        (&names[1], &[("a", 30)], &[]),
+        (&hg, &[("b", 30)], &[]),
+        (&deep, &[(".hg", 30)], &[]),
+        (&names[2], &[("s", 30)], &[]),
+        (&svn, &[(".SVN", 30)], &[]),
+        (&names[3], &[("w", 30)], &[]),
+        (&tree_, &[], &[(".git", 0, 30)]),
+        (&names[4], &[("r.git", 30)], &[]),
+        (&bare, &[("objects", 30), ("refs", 30)], &[]),
+        (&names[5], &[("half", 30)], &[]),
+        (
+            &half,
+            &[("objects", 30), (".github", 30)],
+            &[(".gitignore", 0, 30)],
+        ),
+    ];
+    let root = lab.root("work", tree);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!((row.repositories, row.complete), (Some(5), true));
+    // None seen is no answer when a part was not looked at.
+    let unread =
+        "UPDATE dir SET listing_state='denied',sub_complete=0 WHERE root_id=?1 AND name=?2";
+    let one = lab.root("none", &[("", &dirs, &[]), (dirs[0].0, &[], &big)]);
+    assert_eq!(lab.ask(&[one], &ASK).rows[0].repositories, Some(0));
+    for (root, known) in [(root, Some(5)), (one, None)] {
+        let args = rusqlite::params![root, names[9]];
+        assert_eq!(lab.db().execute(unread, args).unwrap(), 1);
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        assert_eq!((row.repositories, row.complete), (known, false));
+    }
 }
