@@ -11,7 +11,8 @@ class ServerTests(unittest.TestCase):
         self.tmp=tempfile.TemporaryDirectory()
         self.app=App(Path(self.tmp.name)/'state.db',demo=True)
         self.server=Server(('127.0.0.1',0),self.app,token='test-token')
-        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True); self.thread.start()
+        # Poll for fixture shutdown promptly; keep request timeouts and thread joins unchanged.
+        self.thread=threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05},daemon=True); self.thread.start()
     def tearDown(self):
         self.server.shutdown(); self.server.server_close(); self.thread.join(); self.tmp.cleanup()
     def request(self,method,path,body=None,headers=None,auth=True):
