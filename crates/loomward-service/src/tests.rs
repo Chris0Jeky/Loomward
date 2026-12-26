@@ -103,6 +103,8 @@ pub(crate) struct Hooks {
     pub reclaim_elevated: std::sync::atomic::AtomicBool,
     /// #954: refuse the next reclaim root inspection without consuming detector budgets.
     pub reclaim_inspect_budget: std::sync::atomic::AtomicBool,
+    /// LW-155: a cut plan starts the background walk, as outside tests.
+    pub background_advice: std::sync::atomic::AtomicBool,
     /// Non-zero replaces the advice detectors' step budget.
     pub detector_steps: std::sync::atomic::AtomicU64,
     /// #939: the observation's wall-clock budget instead of ten minutes.

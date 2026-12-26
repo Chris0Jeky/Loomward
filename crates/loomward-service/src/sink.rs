@@ -1007,6 +1007,9 @@ impl ScanSink for CatalogScanSink {
                 );
             }
             inner.freshness_finish(grant, scope, settled);
+            if settled {
+                inner.advice_settled(grant);
+            }
         }
         self.invalidated(root, true);
         receipts?;

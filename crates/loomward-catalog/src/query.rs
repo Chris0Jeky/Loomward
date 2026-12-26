@@ -490,6 +490,17 @@ pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     )
 }
 
+/// The state of one root's catalogue, for an answer kept between reads: any change below the root moves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootStamp {
+    instance: String,
+    generation: Option<i64>,
+    subtree_rev: i64,
+    // A cancelled run takes these back without a new revision.
+    state: String,
+    complete: bool,
+}
+
 impl Reader {
     /// Statement execution trace for synthetic performance probes only.
     #[cfg(feature = "test-hooks")]
@@ -538,6 +549,27 @@ impl Reader {
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// None while a scan of the root runs or its totals await a rollup: nothing read then is worth calling current later.
+    pub fn root_stamp(&self, root: i64) -> Result<Option<RootStamp>> {
+        let (valid, subtree_rev, complete, state): (bool, i64, bool, String) =
+            self.conn.query_row(
+                "SELECT d.agg_valid_rev>=d.dirty_rev,d.subtree_rev,d.sub_complete,r.state
+             FROM dir d JOIN root r ON r.id=d.root_id WHERE d.root_id=?1 AND d.parent_id IS NULL",
+                [root],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        if !valid || live(&self.conn, root)? {
+            return Ok(None);
+        }
+        Ok(Some(RootStamp {
+            instance: instance(&self.conn)?,
+            generation: revisions(&self.conn, Some(root))?[0].1,
+            subtree_rev,
+            state,
+            complete,
+        }))
     }
 
     /// Every later read sees the catalogue of this moment, however much is written meanwhile: for an answer put

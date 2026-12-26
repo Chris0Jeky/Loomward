@@ -440,6 +440,14 @@ fn reclaim_exhausted_detector_budget_is_explicit_and_partial() {
     assert_eq!(plan["partial"], true);
 }
 
+fn names(plan: &Value) -> Vec<String> {
+    let groups = plan["groups"].as_array().unwrap().iter();
+    groups
+        .flat_map(|g| g["candidates"].as_array().unwrap())
+        .map(|c| c["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 #[test]
 fn reclaim_keeps_what_a_cut_walk_had_found() {
     let tmp = temp_root();
@@ -464,13 +472,6 @@ fn reclaim_keeps_what_a_cut_walk_had_found() {
     )
     .unwrap();
     drop(conn);
-    let names = |plan: &Value| -> Vec<String> {
-        let groups = plan["groups"].as_array().unwrap().iter();
-        groups
-            .flat_map(|g| g["candidates"].as_array().unwrap())
-            .map(|c| c["name"].as_str().unwrap().to_owned())
-            .collect()
-    };
     let finished = reclaim(&svc);
     assert_eq!(finished["budget_hit"], false);
     let whole = names(&finished);
@@ -485,6 +486,119 @@ fn reclaim_keeps_what_a_cut_walk_had_found() {
         (&true.into(), &true.into())
     );
     assert_eq!(names(&cut), whole);
+}
+
+/// LW-155: the plan's own walk is cut, one background walk of the root finishes, and the next plans use its rows.
+#[test]
+fn reclaim_uses_a_walk_finished_in_the_background_until_the_root_changes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let root = fixture(&svc);
+    let row = svc.inner.root_row(&root).unwrap();
+    let whole = reclaim(&svc);
+    assert_eq!(whole["budget_hit"], false);
+    // Two steps cut both walks before their first find.
+    svc.inner.hooks.detector_steps.store(2, SeqCst);
+    let cut = reclaim(&svc);
+    assert_eq!(cut["budget_hit"], true);
+    assert_eq!(names(&cut), [""; 0]);
+
+    svc.inner.hooks.background_advice.store(true, SeqCst);
+    reclaim(&svc);
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while svc.inner.advice.kept(row).is_none() {
+        assert!(Instant::now() < give_up, "the background walk never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    svc.inner.hooks.background_advice.store(false, SeqCst);
+    assert_eq!(reclaim(&svc), whole);
+
+    let change = |sql: &str| {
+        svc.inner.db().execute(sql, [row]).unwrap();
+        reclaim(&svc)
+    };
+    // A run cancelled before its first folder takes the root's completeness back and moves no revision.
+    let partial =
+        change("UPDATE main.dir SET sub_complete=0 WHERE root_id=?1 AND parent_id IS NULL");
+    assert_eq!(partial["budget_hit"], true);
+    let again = change("UPDATE main.dir SET sub_complete=1 WHERE root_id=?1 AND parent_id IS NULL");
+    assert_eq!(again, whole);
+
+    // A change anywhere below the root: what the cut walk misses is listed as stale.
+    let after = change(
+        "UPDATE main.dir SET subtree_rev=subtree_rev+1 WHERE root_id=?1 AND parent_id IS NULL",
+    );
+    assert_eq!(
+        (&after["budget_hit"], &after["partial"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(names(&after), names(&whole));
+    for c in after["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|g| g["candidates"].as_array().unwrap())
+    {
+        assert_eq!(c["coverage"], "stale", "{c}");
+        assert!(
+            c["logical_bytes"].is_null() && c["allocated_bytes"].is_null(),
+            "{c}"
+        );
+    }
+
+    // A folder that has gone is not listed, nor one that is no longer beside its project file.
+    let after = change("UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='registry'");
+    assert_eq!(names(&after), ["target"]);
+    let after = change(
+        "UPDATE main.dir SET parent_id=(SELECT id FROM main.dir WHERE root_id=?1 AND name='.cargo')
+         WHERE root_id=?1 AND name='target'",
+    );
+    assert_eq!(names(&after), [""; 0]);
+}
+
+/// LW-155: rows name folders of the root, so they go with the grant, and a walk that began before cannot bring them back.
+#[test]
+fn reclaim_background_rows_end_with_the_grant() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let root = fixture(&svc);
+    let row = svc.inner.root_row(&root).unwrap();
+    let walk = || {
+        svc.inner
+            .hooks
+            .background_advice
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        svc.inner.advice_want(row);
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while svc.inner.advice.busy() {
+            assert!(Instant::now() < give_up, "the background walk never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    walk();
+    assert!(svc.inner.advice.kept(row).is_some());
+    assert!(svc.inner.advice_walk(row, 0).is_some());
+    svc.inner.advice.forget();
+    assert!(
+        svc.inner.advice_walk(row, 0).is_none(),
+        "a walk from before the rows were dropped went on"
+    );
+    walk();
+    ok(
+        "roots.revoke",
+        call(
+            &svc,
+            "roots.revoke",
+            json!({"root_id": root, "purge_catalog": false}),
+        ),
+    );
+    assert!(svc.inner.advice.kept(row).is_none());
+    walk();
+    assert!(
+        svc.inner.advice.kept(row).is_none(),
+        "a revoked root was walked"
+    );
 }
 
 /// LW-155's synthetic catalogue: 20 roots, 2 million files, 210,000 folders. Every root has one store and one build
@@ -527,7 +641,21 @@ fn reclaim_twenty_large_roots_measurement() {
          COMMIT;",
     ).unwrap();
     let volume = volume_id(&svc);
-    for seconds in [1, 5, 30] {
+    svc.inner
+        .hooks
+        .background_advice
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for (seconds, changed) in [(1, false), (1, false), (5, false), (1, true), (30, false)] {
+        if changed {
+            // Every root changed since its background walk.
+            svc.inner
+                .db()
+                .execute(
+                    "UPDATE main.dir SET subtree_rev=subtree_rev+1 WHERE parent_id IS NULL",
+                    [],
+                )
+                .unwrap();
+        }
         let req = request("reclaim.plan", json!({"volume_id": volume, "limit": 200}));
         let work = crate::ReadWork {
             deadline: Instant::now() + Duration::from_secs(seconds),
@@ -542,10 +670,22 @@ fn reclaim_twenty_large_roots_measurement() {
             .map(|g| g["candidates"].as_array().unwrap().len())
             .sum();
         eprintln!(
-            "deadline_s={seconds} took_s={took:.2} listed={listed}/80 budget_hit={}",
+            "deadline_s={seconds} changed={changed} took_s={took:.2} listed={listed}/80 budget_hit={}",
             plan["budget_hit"]
         );
+        let start = Instant::now();
+        while svc.inner.advice.busy() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("background_s={:.2}", start.elapsed().as_secs_f64());
     }
+    svc.inner.advice.forget();
+    for row in 1..=20 {
+        svc.inner.advice_want(row);
+    }
+    let start = Instant::now();
+    drop(svc);
+    eprintln!("drop_during_walk_s={:.2}", start.elapsed().as_secs_f64());
 }
 
 #[cfg(windows)]

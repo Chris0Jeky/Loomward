@@ -1161,6 +1161,8 @@ impl Inner {
         let _delivery = self.engine.suspend_event_delivery();
         reply_delivery = self.reply_delivery.suspend();
         history_delivery = self.history_delivery.suspend();
+        // A background walk's read would hold the log this purge cuts.
+        self.advice.forget();
         let written = self.catalog.writer().call(WriteCommand::ForgetGrant {
             grant_id: grant,
             forgotten_at_ns: at,

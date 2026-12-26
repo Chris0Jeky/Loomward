@@ -213,7 +213,7 @@
     <p class="empty">{loading ? 'Looking at recorded space' : error ? 'Reclaim plan unavailable.' : 'Choose a volume to look at.'}</p>
   {:else}
     <p class="muted">Capacity: {formatBytes(report.volume.capacity_bytes)} · Free: {formatBytes(report.volume.free_bytes)} · Reserve: {formatBytes(report.volume.reserve_bytes)} · Bus: {report.volume.bus_type ?? 'unknown'}</p>
-    {#if report.budget_hit}<p class="note warn" role="status"><strong>The search ran out of budget.</strong> Only the evidence reached is shown. An empty group says nothing about what this volume holds.</p>{/if}
+    {#if report.budget_hit}<p class="note warn" role="status"><strong>The search ran out of budget.</strong> Only the evidence reached is shown. An empty group says nothing about what this volume holds. The search goes on in the background, so Look again in a minute may show more.</p>{/if}
     {#if report.partial}<p class="note warn" role="status"><strong>This volume is not fully known.</strong> Coverage or measurements are partial, stale or unknown. Candidates may be missing.</p>{/if}
     {#if report.truncated}<p class="note warn" role="status">More candidates exist than are shown. Up to 50 per group are listed in recorded order.</p>{/if}
     {#each report.groups as group (group.kind)}
