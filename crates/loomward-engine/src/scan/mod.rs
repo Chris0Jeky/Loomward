@@ -323,6 +323,59 @@ impl Engine {
         Ok((report, right))
     }
 
+    /// Read-only LW-152 evidence for `restore_check::dry_run`: the archive read and hashed in full, then the
+    /// folder its entries would return to listed without any content, so that a folder there is seen as late as
+    /// possible. The same q-10 admission and final gate as `compare_trees`, under one shared time budget.
+    pub fn observe_restore(
+        &self,
+        archive: &GrantedRoot,
+        original: Option<&GrantedRoot>,
+        budget: loomward_windows::duplicate_reader::Budget,
+        max_entries: usize,
+    ) -> EngineResult<(
+        loomward_operations::tree::Tree,
+        Option<loomward_operations::tree::Tree>,
+    )> {
+        use loomward_windows::duplicate_reader::{read_tree_wanting, Budget};
+        let started = std::time::Instant::now();
+        let read = |side: &str, root: &GrantedRoot, cancel, bytes: u64, content: bool| {
+            read_tree_wanting(
+                root.path(),
+                root.expected.as_ref().unwrap(),
+                Budget {
+                    bytes,
+                    time: budget.time.saturating_sub(started.elapsed()),
+                },
+                max_entries,
+                cancel,
+                &|_, _| content,
+                &|_, _| false,
+            )
+            .map(|(tree, _)| tree)
+            .map_err(|reason| EngineError::PermissionDenied {
+                message: tree_refusal(reason, side, root.path()),
+            })
+        };
+        // Both are admitted before either is read, so a refusal costs nothing.
+        let mut admitted = vec![(archive, self.duplicate_read_admission(archive)?)];
+        if let Some(original) = original {
+            admitted.push((original, self.duplicate_read_admission(original)?));
+        }
+        let archived = read(
+            "archive",
+            archive,
+            admitted[0].1.clone(),
+            budget.bytes,
+            true,
+        )?;
+        let there = match admitted.get(1) {
+            Some((root, cancel)) => Some(read("original", root, cancel.clone(), 0, false)?),
+            None => None,
+        };
+        self.finish_tree_reads(&admitted)?;
+        Ok((archived, there))
+    }
+
     /// Read-only #1011 evidence for `containment(a, b)`: the same q-10 admission and final gate as
     /// `compare_trees`, under one shared budget. B is listed without content first; A is hashed
     /// only for sizes B has; B is then hashed only for sizes among A's hashed files, so a B file

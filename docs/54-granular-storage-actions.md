@@ -3,7 +3,7 @@
 Status: **design, proposed 2026-12-03** by the granular-moves driver session. It adds no file or process effect and
 opens no gate: AGENTS.md invariants 1, 2 and 7, the copy gate of [47](47-copy-and-verify.md) section 11 and the
 retirement gate of LW-135 stand as written. It ranks what Loomward lacked during a real cold-data migration and mints
-LW-147 to LW-154. Only LW-147 has an implemented slice so far (section 3).
+LW-147 to LW-154. LW-147 has an implemented slice (section 3) and LW-152 has its pure check (section 4).
 
 ## 1. What happened
 
@@ -58,7 +58,14 @@ The source disk's own speed is not counted, and the plan still writes, approves 
 - **LW-151** is the retirement half of a move and stays behind C8 and LW-135. Its read-only parts (the manifest
   verifier and the not-before and hold checks as pure functions) may land on synthetic roots first.
 - **LW-152** is read-only: it compares an archive tree with its manifest and reports whether the original location
-  could take it back (space, name collisions, identity), writing nothing.
+  could take it back (space, name collisions, identity), writing nothing. The check itself is
+  `loomward_operations::restore_check`, tested on lab folders on every platform. The manifest it needs is kept
+  from `verify-tree --archive-manifest` (docs/48 section 4.5). The command is
+  `restore-check` (docs/48 section 4.5).
+  A clear answer covers content, the volume (the same one, and not read-only), names and space, and nothing else. It does not check permission to write,
+  the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
+  folder there is the original one, short (8.3) names, the length of the original folder's own path, or metadata.
+  It speaks of what this record holds: when that is only chosen paths of the original, it says so with their number.
 - **LW-154** is accounting, as LeaseBroker is: a reservation is shown, never enforced by the operating system.
 
 ## 5. What this design deliberately does not do

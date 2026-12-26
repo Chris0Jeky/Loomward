@@ -253,7 +253,7 @@ pub struct Preview {
     pub hard_link_names: u64,
 }
 
-fn units(s: &str) -> usize {
+pub(crate) fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
@@ -310,7 +310,7 @@ fn folds(s: &str) -> [String; 2] {
     ]
 }
 
-fn round_up(n: u64, cluster: u64) -> u64 {
+pub(crate) fn round_up(n: u64, cluster: u64) -> u64 {
     n.div_ceil(cluster).saturating_mul(cluster)
 }
 
