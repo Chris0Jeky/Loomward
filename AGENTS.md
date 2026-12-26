@@ -48,8 +48,11 @@ blocked by execution policy).
    writes only the previewed, redacted bytes, to a new file or an owner-confirmed overwrite chosen in the Rust-side
    save dialog; the path never crosses IPC; it is not a general write capability. Copy-and-verify (LW-124, detail in
    `docs/47`) writes, renames and (only when enabled) removes its own staging, only for synthetic sessions on
-   registered lab roots (#522). Personal sessions are refused in code (`copy_effect_gated`); agents never open
-   personal copying: gate C8 needs C6, G5, G9, the owner's Q1-Q3 answers and the owner's own decision.
+   registered lab roots (#522), and for the owner's own trial: a desktop the owner starts with `--copy-trial`, one
+   native question per copy (docs/47 G7). Every other personal session is refused in code (`copy_effect_gated`,
+   `copy_personal_approval_http`).
+   Agents never start that trial on personal folders and never open personal copying: gate C8 needs C6, G5, G7, G9,
+   the owner's Q1-Q3 answers and the owner's own decision.
 2. **No silent reach.** No automatic cloud requests, model downloads, installers, global config changes, elevation
    or whole-disk scans. Real-disk scans take an explicit root, non-elevated, metadata only, state outside it; a path
    seen in a doc is not a grant. Owner grant (q-4): an agent may pick a big real folder for a read-only stress test

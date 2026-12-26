@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from playwright.sync_api import Page, expect
@@ -25,6 +26,9 @@ class CopyEngine(FakeEngine):
         self.state = 'draft'
         self.refused = True
         self.personal = False
+        self.trial = False
+        self.answer_status = threading.Event()  # cleared: the next status read stays unanswered
+        self.answer_status.set()
 
     def result(self, req):
         command = req['command']
@@ -34,6 +38,8 @@ class CopyEngine(FakeEngine):
         if command == 'session.hello':
             result = super().result(req)
             result['dataset_class'] = 'personal' if self.personal else 'synthetic'
+            if self.trial:
+                result['features']['owner_copy_trial'] = True
             return result
         if command == 'tree.children':
             result = super().result(req)
@@ -43,6 +49,8 @@ class CopyEngine(FakeEngine):
         if not command.startswith('copy.'):
             return super().result(req)
         self.calls.append(req)
+        if command == 'copy.status':
+            self.answer_status.wait(20)
         if command == 'copy.preview':
             self.state = 'refused' if self.refused else 'draft'
             return {'operation_id': 'cp_scripted', 'state': self.state, 'digest': DIGEST,
@@ -117,16 +125,28 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
         expect(refresh).to_be_focused()
         ok(True, 'copy: read-only progress polling never steals keyboard focus')
-        page.get_by_role('button', name='Cancel copy').click()
-        expect(page.get_by_role('heading', name='Receipt', exact=True)).to_be_visible()
-        ok(engine.calls[-1]['command'] == 'copy.cancel', 'copy: keyboard start and cancellation retain the engine outcome')
+        # Refresh, then Cancel, pressed while a background read is unanswered, even after leaving the view and coming back:
+        # Refresh joins that read, Cancel waits for it and still counts.
+        engine.answer_status.clear()
+        before = len(engine.calls)
+        wait_until(page, lambda: any(r['command'] == 'copy.status' for r in engine.calls[before:]))
+        page.evaluate("location.hash = '#/explorer'")
+        expect(page.get_by_role('heading', name='Copy & verify', level=1)).to_have_count(0)
+        page.evaluate("location.hash = '#/copy'")
+        page.get_by_role('button', name='Refresh copy status').click(timeout=5000)
+        page.get_by_role('button', name='Cancel copy').click(timeout=5000)
+        ok([r['command'] for r in engine.calls[before:]] == ['copy.status'], 'copy: nothing overtakes an unanswered status read')
+        engine.answer_status.set()
+        expect(page.get_by_role('heading', name='cancelled', exact=True)).to_be_focused()
+        ok([r['command'] for r in engine.calls[before:]] == ['copy.status', 'copy.cancel'], 'copy: a cancel pressed during a status read is not lost, and runs once')
         page.get_by_role('button', name='Build preview').click()
         page.get_by_role('button', name='Approve this preview').click()
         page.get_by_role('button', name='Start copying').click()
         expect(page.get_by_role('heading', name='copying', exact=True)).to_be_focused()
         engine.state = 'blocked'
         page.get_by_role('button', name='Refresh copy status').click()
-        expect(page.get_by_role('button', name='Confirm resume')).to_be_visible()
+        expect(operation).to_contain_text('A stopped copy does not continue')
+        expect(page.get_by_role('button', name='Approve this preview')).to_have_count(0)
         page.get_by_role('button', name='Abandon operation').click()
         expect(page.get_by_role('heading', name='Receipt', exact=True)).to_be_visible()
         page.get_by_role('button', name='Build preview').click()
@@ -165,6 +185,17 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         expect(page.get_by_role('button', name='Approve this preview')).to_be_disabled()
         expect(operation).to_contain_text('Personal approval is unavailable over HTTP')
         ok(True, 'copy: personal HTTP sessions cannot invoke synthetic consent')
+        expect(page.get_by_role('heading', name='Trial copy of your own files')).to_have_count(0)
+        engine.trial = True
+        page.goto(f'{engine.base}/?personal-test=2#token={TOKEN}')
+        page.evaluate("location.hash = '#/copy'")
+        expect(page.get_by_role('heading', name='Trial copy of your own files')).to_be_visible()
+        expect(page.get_by_role('heading', name='Copying is not enabled yet')).to_have_count(0)
+        for width in (1280, 390):
+            page.set_viewport_size({'width': width, 'height': 900})
+            ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'copy: the trial note fits at {width}px')
+            if shots:
+                page.screenshot(path=str(shots / f'copy-trial-{width}.png'), full_page=True)
     finally:
         engine.stop()
         page.set_viewport_size({'width': 1360, 'height': 900})

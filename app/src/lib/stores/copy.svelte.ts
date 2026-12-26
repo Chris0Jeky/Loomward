@@ -14,12 +14,12 @@ const REASONS: Record<CopyRefusalCode, string> = {
   too_many_streams: 'An item exceeds the limit of 64 named data streams.',
   special_file: 'This item is not an ordinary disk file.',
   source_changed: 'The source changed. Abandon this operation and make a new preview.',
-  staging_name_taken: 'An entry Loomward did not record occupies a staging name. It is left untouched; remove it outside Loomward. A run that needs attention can then resume; a refused one needs a new preview.',
-  staging_in_use: 'Another program has a staged file open for writing. Close it before resuming.',
+  staging_name_taken: 'Something Loomward did not create already has a name this copy needs, or lies in its temporary folder. It is not part of this copy and is left untouched: keep it. Abandon this copy and make a new preview, which uses a new temporary folder.',
+  staging_in_use: 'Another program has a staged file open for writing. Close it, abandon this copy and make a new preview.',
   changed_after_verification: 'The published copy changed after verification. It is kept, but is not verified.',
-  source_in_use: 'Another program is writing to the source. Close it before resuming.',
-  access_denied: 'The source cannot be read or the destination cannot be written. Check access before resuming.',
-  insufficient_space: 'The destination lacks the required space and reserve. Make room before resuming.',
+  source_in_use: 'Another program is writing to the source. Close it, abandon this copy and make a new preview.',
+  access_denied: 'The source cannot be read or the destination cannot be written. Check access, abandon this copy and make a new preview.',
+  insufficient_space: 'The destination lacks the required space and reserve. Make room, abandon this copy and make a new preview.',
   destination_inside_source: 'The destination parent is inside a selected source folder.',
   destination_cloud_synced: 'The destination is cloud synced; this operation requires a local destination.',
   destination_unsupported_volume: 'The destination is removable, networked, or not on a supported NTFS or ReFS volume.',
@@ -29,7 +29,7 @@ const REASONS: Record<CopyRefusalCode, string> = {
   case_collision: 'Two source names collide under the destination’s case rules.',
   name_unrepresentable: 'A source name cannot be represented safely at the destination.',
   path_too_long: 'A final destination path exceeds the supported path length.',
-  publish_in_use: 'Another program is holding the staged copy open. Close it before resuming.',
+  publish_in_use: 'Another program is holding the staged copy open. Close it, abandon this copy and make a new preview.',
   verification_mismatch: 'Bytes or metadata failed verification. The copy is not verified.',
   grant_revoked: 'Permission was revoked or emergency stop was requested. A new grant needs a new preview.',
   elevated: 'Copying is refused while Loomward is running with elevated privileges.',
@@ -39,7 +39,10 @@ const REASONS: Record<CopyRefusalCode, string> = {
 };
 export const refusalReason = (code: CopyRefusalCode): string => REASONS[code] ?? 'The engine refused this operation. No verified result is available.';
 const EDITABLE = new Set(['draft', 'approved', 'committed', 'cancelled', 'refused', 'expired']);
-const RESUMABLE = new Set<CopyRefusalCode>(['staging_name_taken', 'staging_in_use', 'source_in_use', 'access_denied', 'insufficient_space', 'publish_in_use']);
+/** States that prove nothing was started. */
+const NOT_STARTED = new Set(['draft', 'approved', 'refused', 'expired']);
+/** Every folder and file is looked at again, and approval may wait for the owner's Windows question. */
+const COPY_WAIT = { deadlineMs: 60_000 };
 
 /** UI consent only: native identities, authority and every effect remain the engine's responsibility. */
 export class CopyFlow {
@@ -49,21 +52,28 @@ export class CopyFlow {
   approval = $state<CopyApproval | null>(null);
   status = $state<CopyStatus | null>(null);
   busy = $state(false);
+  /** The status read under way: a second refresh joins it and Cancel waits for it, so no press is swallowed. */
+  reading = $state.raw<Promise<void> | null>(null);
   problem = $state('');
   notice = $state('');
   gated = $state(false);
   error = $state<unknown>(null);
   uncertain = $state(false);
   private missing = $state(false);
+  /** A start was requested for this preview: only then can its outcome be unknown. */
+  private asked = false;
+  /** The engine answered an abandon and keeps the published folder: this page is free again. */
+  private kept = $state(false);
   private engineRestarts = 0;
   private generation = 0;
   private action = '';
   private epoch: number | null = null;
 
-  get locked(): boolean { return this.uncertain || (!!this.status && !EDITABLE.has(this.status.state)); }
+  get locked(): boolean { return this.uncertain || (!!this.status && !EDITABLE.has(this.status.state) && !this.kept); }
   get canApprove(): boolean {
     if (this.busy || this.uncertain || this.gated || this.approval || !this.preview || this.preview.refusal_count !== 0 || this.preview.refusals.length) return false;
-    if (this.status && !['draft', 'approved'].includes(this.status.state)) return ['blocked', 'needs_attention'].includes(this.status.state) && !!this.status.refusal && RESUMABLE.has(this.status.refusal.code);
+    // A stopped copy never continues (#526): abandon it and make a new preview.
+    if (this.status && !['draft', 'approved'].includes(this.status.state)) return false;
     return this.preview.state === 'draft';
   }
   get canStart(): boolean {
@@ -72,14 +82,14 @@ export class CopyFlow {
   }
   get canCancel(): boolean { return !this.uncertain && !!this.status && ['approved', 'preparing', 'copying', 'staged', 'blocked'].includes(this.status.state); }
   get canAbandon(): boolean {
-    return !this.busy && !!this.preview && (this.missing || (!this.uncertain && (!this.status || ['draft', 'approved', 'refused', 'expired', 'blocked', 'needs_attention'].includes(this.status.state))));
+    return !this.busy && !!this.preview && !this.kept && (this.missing || (!this.uncertain && (!this.status || ['draft', 'approved', 'refused', 'expired', 'blocked', 'needs_attention', 'cancelling'].includes(this.status.state))));
   }
 
   private invalidate(): void {
     if (this.preview || this.approval || this.busy) this.notice = 'Approval invalidated: the selection or destination changed. Build a new preview.';
     this.generation++; this.preview = null; this.approval = null; this.status = null;
     this.problem = ''; this.error = null; this.gated = false;
-    this.missing = false;
+    this.missing = false; this.asked = false; this.kept = false;
   }
   select(items: CopyItem[]): boolean {
     if (this.locked || (this.busy && this.action !== 'preview')) return false;
@@ -92,6 +102,8 @@ export class CopyFlow {
     this.invalidate(); this.parent = parent; return true;
   }
   invalidateObservations(): void {
+    // The new folder is itself a change in a watched folder. What an ended copy came to stays on screen until the next one.
+    if (this.asked && this.status && ['committed', 'cancelled', 'needs_attention'].includes(this.status.state)) return;
     this.generation++;
     this.approval = null;
     if (this.locked) this.notice = 'Observations changed. Refresh status; nothing resumes automatically.';
@@ -120,10 +132,10 @@ export class CopyFlow {
   async review(client: Client): Promise<void> {
     if (this.locked || !this.items.length || !this.parent) return;
     await this.run('preview', async () => {
-      this.approval = null; this.preview = null; this.status = null;
+      this.approval = null; this.preview = null; this.status = null; this.asked = false; this.kept = false;
       const generation = ++this.generation;
       const engineRestarts = session.engineRestarts;
-      const { result } = await client.call('copy.preview', { sources: this.items.map(i => i.node_id), destination_node_id: this.parent!.node_id });
+      const { result } = await client.call('copy.preview', { sources: this.items.map(i => i.node_id), destination_node_id: this.parent!.node_id }, COPY_WAIT);
       if (generation === this.generation) { this.preview = result; this.engineRestarts = engineRestarts; this.notice = 'Preview ready. Review every refusal before approving.'; }
     });
   }
@@ -133,7 +145,7 @@ export class CopyFlow {
       this.approval = null;
       const p = this.preview!;
       const generation = this.generation;
-      const { result } = await client.call('copy.approve', { operation_id: p.operation_id, digest: p.digest });
+      const { result } = await client.call('copy.approve', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT);
       if (generation !== this.generation) return;
       if (result.operation_id !== p.operation_id || result.digest !== p.digest || !(Date.parse(result.expires_at) > Date.now())) throw new Error('Approval does not match this preview or has expired. Preview and approve again.');
       this.approval = result; this.notice = 'Approved for this digest only. Start copying when ready; approval is single use.';
@@ -149,12 +161,33 @@ export class CopyFlow {
     const generation = this.generation;
     await this.run('start', async () => {
       const p = this.preview!;
-      this.approval = null; this.uncertain = true;
-      const { result } = await client.call('copy.start', { operation_id: p.operation_id, digest: p.digest });
-      if (generation === this.generation) this.accept(result);
+      this.approval = null; this.uncertain = true; this.asked = true;
+      try {
+        const { result } = await client.call('copy.start', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT);
+        if (generation === this.generation) this.accept(result);
+      } catch (error) {
+        // The engine answered with a refusal: ask it whether anything started instead of leaving the outcome unknown.
+        if (error instanceof LoomwardError && error.code !== 'capability_unavailable' && generation === this.generation) {
+          try {
+            const { result } = await client.call('copy.status', { operation_id: p.operation_id });
+            if (generation === this.generation) {
+              this.accept(result);
+              const late = error.code === 'deadline_exceeded';
+              if (!NOT_STARTED.has(result.state)) { if (late) return; }
+              else if (late) { this.uncertain = true; this.notice = 'The engine did not answer in time, so whether the copy starts is not known yet. Refresh status before anything else.'; }
+              else this.notice = 'The copy did not start and nothing was written. Build a new preview.';
+            }
+          } catch { /* Still unknown: the start's own refusal is shown. */ }
+        }
+        throw error;
+      }
     }, () => generation !== this.generation);
   }
-  async refresh(client: Client): Promise<void> {
+  refresh(client: Client): Promise<void> {
+    this.reading ??= this.readStatus(client).finally(() => { this.reading = null; });
+    return this.reading;
+  }
+  private async readStatus(client: Client): Promise<void> {
     if (!this.preview) return;
     const generation = this.generation;
     const restarted = this.engineRestarts !== session.engineRestarts;
@@ -167,20 +200,33 @@ export class CopyFlow {
       this.notice = 'The restarted engine has no record of this operation. Its outcome is not verified. Abandon operation to reset this selection locally; no files will be changed.';
     }
   }
-  async cancel(client: Client): Promise<void> { if (this.canCancel) await this.stop(client, 'copy.cancel'); }
+  async cancel(client: Client): Promise<void> {
+    if (this.reading) await this.reading;
+    if (this.canCancel) await this.stop(client, 'copy.cancel');
+  }
   async abandon(client: Client): Promise<void> {
     if (!this.canAbandon) return;
     if (this.missing) {
       this.uncertain = false; this.invalidate(); this.items = []; this.parent = null;
       this.notice = 'Selection reset locally. The missing operation was not verified; no files were changed by this reset. Select again and build a new preview.';
-    } else await this.stop(client, 'copy.abandon');
+      return;
+    }
+    const generation = this.generation;
+    await this.stop(client, 'copy.abandon');
+    if (generation !== this.generation) return;
+    if (!this.asked && this.error instanceof LoomwardError && this.error.code === 'not_found') {
+      this.invalidate(); this.notice = 'This copy was never started; nothing was written. Build a new preview.';
+    } else if (!this.error && this.status?.state === 'needs_attention') {
+      this.kept = true;
+      this.notice = 'Loomward leaves what it wrote in place and has not confirmed it. Look inside in Explorer, with hidden items shown: delete it only if it holds nothing but copies. You can prepare another copy here.';
+    }
   }
   private async stop(client: Client, command: 'copy.cancel' | 'copy.abandon'): Promise<void> {
     if (this.busy) return;
     const generation = this.generation;
     await this.run('stop', async () => {
-      this.approval = null; this.uncertain = true;
-      const { result } = await client.call(command, { operation_id: this.preview!.operation_id });
+      this.approval = null; this.uncertain = this.asked;
+      const { result } = await client.call(command, { operation_id: this.preview!.operation_id }, COPY_WAIT);
       if (generation === this.generation) this.accept(result);
     }, () => generation !== this.generation);
     // A refused stop does not confirm the last status, so it is cleared rather than shown as current (as a refused start is).

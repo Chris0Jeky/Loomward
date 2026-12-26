@@ -440,7 +440,8 @@ mod lab_copy {
         );
         assert_eq!(
             status["state"],
-            if published { "committed" } else { "copying" }
+            if published { "committed" } else { "blocked" },
+            "nothing runs after a restart, so the copy is stopped, never still copying"
         );
     }
 
@@ -828,14 +829,23 @@ mod lab_copy {
             // Exercise handler concurrency directly, without the adapter's idempotency lock.
             let waiting = scope.spawn(|| {
                 svc.inner
-                    .copy_start(&request("copy.start", consent.clone()))
+                    .copy_start(&request("copy.start", consent.clone()), None)
             });
             wait.recv_timeout(Duration::from_secs(60)).unwrap();
-            // The first start consumed its approval but has not registered. A new approval lets
-            // another caller pass the initial lookup and win the mutation lock.
-            ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+            // The first start consumed its approval but has not registered. No second approval is given
+            // meanwhile; one planted here still shows that the check before journaling holds alone.
+            let e = err(call(svc, "copy.approve", consent.clone()));
+            assert_eq!(reason(&e), Some("copy_already_started"), "{e:?}");
             svc.inner
-                .copy_start(&request("copy.start", consent.clone()))
+                .copies
+                .pending
+                .lock()
+                .unwrap()
+                .get_mut(&op)
+                .unwrap()
+                .plant_approval(crate::now_ns() / 1_000_000);
+            svc.inner
+                .copy_start(&request("copy.start", consent.clone()), None)
                 .unwrap();
             release.send(()).unwrap();
             let e = waiting
@@ -870,6 +880,163 @@ mod lab_copy {
         // The approval was consumed by that attempt (single use).
         let e = err(call(svc, "copy.start", consent));
         assert_eq!(reason(&e), Some("approval_required"));
+        // The page can learn that nothing started, instead of an unknown outcome (G8 review).
+        assert_eq!(copy_state(svc, "copy.status", &p), "draft");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        let op = p["operation_id"].as_str().unwrap();
+        assert!(!svc.inner.copies.pending.lock().unwrap().contains_key(op));
+    }
+
+    fn copy_state(svc: &Service, command: &str, p: &Payload) -> String {
+        let (s, _) = ok(
+            command,
+            call(svc, command, json!({"operation_id": p["operation_id"]})),
+        );
+        assert_eq!(s["digest"], p["digest"]);
+        s["state"].as_str().unwrap().to_owned()
+    }
+
+    /// G8 review: a preview that never started has a status, and abandoning it ends it together with
+    /// its unused approval.
+    #[test]
+    fn a_copy_that_never_started_can_be_abandoned_with_its_approval() {
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        assert_eq!(copy_state(svc, "copy.status", &p), "draft");
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        assert_eq!(copy_state(svc, "copy.status", &p), "approved");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        let e = err(call(svc, "copy.start", consent));
+        assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+        assert_eq!(std::fs::read_dir(lab.path.join("b")).unwrap().count(), 0);
+    }
+
+    /// The same while `copy.start` is still reading the sources again: abandoned means it never starts.
+    #[test]
+    fn abandoning_during_the_start_walk_stops_the_start() {
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        let inner = Arc::downgrade(&svc.inner);
+        let id = p["operation_id"].clone();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let states = seen.clone();
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point: &str| {
+            if point == "prepared" {
+                let inner = inner.upgrade().unwrap();
+                let payload = json!({"operation_id": id});
+                for out in [
+                    inner.copy_status(&request("copy.status", payload.clone())),
+                    inner.copy_cancel(&request("copy.abandon", payload.clone())),
+                ] {
+                    let state = out.ok().unwrap().result["state"].clone();
+                    states.lock().unwrap().push(state);
+                }
+            }
+        }));
+        let e = err(call(svc, "copy.start", consent));
+        assert_eq!(e.code, ErrorCode::NotFound, "{e:?}");
+        assert_eq!(*seen.lock().unwrap(), ["preparing", "cancelled"]);
+        assert_eq!(std::fs::read_dir(lab.path.join("b")).unwrap().count(), 0);
+        let store = svc.inner.copies.store.as_ref().unwrap().lock().unwrap();
+        assert!(store.operations().unwrap().is_empty());
+    }
+
+    /// G8 review: a worker that ends without journaling why (a full journal disk) is reported stopped,
+    /// and abandoning works once the journal takes records again.
+    #[test]
+    fn a_worker_stopped_by_its_journal_is_reported_blocked_not_copying() {
+        use loomward_operations::store::fault::{Kind, Stage};
+        use loomward_operations::Record;
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        let full = std::sync::atomic::AtomicBool::new(false);
+        let set_fault = |fault| {
+            svc.inner
+                .copies
+                .store
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .set_fault(fault)
+        };
+        set_fault(Some(Box::new(move |record, stage| {
+            use std::sync::atomic::Ordering::SeqCst;
+            if matches!(record, Record::Identities { .. }) {
+                full.store(true, SeqCst);
+                return None;
+            }
+            (full.load(SeqCst) && stage == Stage::Row).then_some(Kind::Full)
+        })));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let op = p["operation_id"].as_str().unwrap();
+        let stopped = settle_copy(svc, op);
+        assert_eq!(stopped["state"], "blocked", "{stopped:?}");
+        set_fault(None);
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        assert!(!lab.path.join("b/a").exists());
+    }
+
+    /// Second G8 review: stopped after the publish was announced and before the rename, with nothing
+    /// journaled about why. The state must not stay `publishing`, which offers no way out.
+    #[test]
+    fn a_worker_stopped_before_the_rename_is_reported_blocked_not_publishing() {
+        use crate::copy::{Flow, Point};
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(|p, _| {
+            if p == Point::BeforePublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        }));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let stopped = settle_copy(svc, p["operation_id"].as_str().unwrap());
+        assert_eq!(stopped["state"], "blocked", "{stopped:?}");
+        assert_eq!(copy_state(svc, "copy.abandon", &p), "cancelled");
+        assert!(!lab.path.join("b/a").exists());
+    }
+
+    /// Stopped after the rename: the folder is there, so the copy is never shown as merely stopped,
+    /// not even when its stored plan cannot be read and nobody can look for the folder.
+    #[test]
+    fn a_worker_stopped_after_the_rename_needs_attention_with_or_without_its_plan() {
+        use crate::copy::{Flow, Point};
+        let Some((lab, a, b)) = scanned() else { return };
+        let svc = &lab.svc;
+        let p = preview(svc, &a, &b);
+        let consent = json!({"operation_id": p["operation_id"], "digest": digest(&p)});
+        ok("copy.approve", call(svc, "copy.approve", consent.clone()));
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(|p, _| {
+            if p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        }));
+        ok("copy.start", call(svc, "copy.start", consent));
+        let stopped = settle_copy(svc, p["operation_id"].as_str().unwrap());
+        assert_eq!(stopped["state"], "needs_attention", "{stopped:?}");
+        assert!(lab.path.join("b/a").exists());
+        svc.inner
+            .db()
+            .execute_batch(
+                "DROP TRIGGER st.op_plan_no_update; UPDATE st.op_plan SET plan='unreadable';",
+            )
+            .unwrap();
+        assert_eq!(copy_state(svc, "copy.status", &p), "needs_attention");
     }
 
     #[test]
@@ -1926,4 +2093,476 @@ fn every_effectful_command_is_a_mutation() {
         }
     }
     assert_eq!(effectful, 4);
+}
+
+/// docs/47 G7: the owner's trial desktop. Invented folders only.
+#[cfg(windows)]
+mod owner_trial {
+    use super::*;
+
+    /// Answers every copy question as told and keeps what was asked.
+    struct Owner {
+        accept: bool,
+        /// How long the owner thinks before answering.
+        after: Duration,
+        asked: Mutex<Vec<CopyConfirmation>>,
+    }
+    impl NativeDialogs for Owner {
+        fn pick_folder(&self) -> Option<PathBuf> {
+            panic!("a copy command opened the folder picker")
+        }
+        fn confirm_disclosure(&self, _: &DisclosureSummary) -> Result<bool, ErrorBody> {
+            panic!("a copy command opened the disclosure dialog")
+        }
+        fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
+            self.asked.lock().unwrap().push(copy.clone());
+            std::thread::sleep(self.after);
+            self.accept
+        }
+    }
+    fn owner(accept: bool) -> (Arc<Owner>, CallContext) {
+        owner_after(accept, Duration::ZERO)
+    }
+    fn owner_after(accept: bool, after: Duration) -> (Arc<Owner>, CallContext) {
+        let owner = Arc::new(Owner {
+            accept,
+            after,
+            asked: Mutex::default(),
+        });
+        (owner.clone(), CallContext::tauri(owner))
+    }
+
+    fn config(tmp: &Path, roots: Vec<PathBuf>) -> Config {
+        Config {
+            state_dir: tmp.join("state"),
+            dataset: DatasetClass::Personal,
+            allow_personal: true,
+            allow_identity_unverified: false,
+            grant_roots: roots,
+        }
+    }
+
+    /// Two granted, scanned folders: `from/holiday` with two files and a subfolder, and `to`.
+    fn session(tmp: &Path) -> Option<(Service, PathBuf, PathBuf, String, String)> {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            eprintln!("skipped: elevated token; copying refuses elevation");
+            return None;
+        }
+        let (from, to) = (tmp.join("from"), tmp.join("to"));
+        std::fs::create_dir_all(from.join("holiday/day one")).unwrap();
+        std::fs::create_dir_all(&to).unwrap();
+        std::fs::write(from.join("holiday/a.txt"), b"first").unwrap();
+        std::fs::write(from.join("holiday/day one/b.txt"), b"second!").unwrap();
+        let (from, to) = (from.canonicalize().unwrap(), to.canonicalize().unwrap());
+        let svc = Service::open_owner_trial(config(tmp, vec![from.clone(), to.clone()])).unwrap();
+        let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+        let mut nodes = Vec::new();
+        for root in listed["roots"].as_array().unwrap() {
+            let id = root["root_id"].as_str().unwrap();
+            let job = start(&svc, id, "full");
+            assert_eq!(settle(&svc, &job)["state"], "completed");
+            f3_wait_live(&svc);
+            let slice = lab_slice(&svc, id);
+            nodes.push((
+                child_named(&slice, "holiday"),
+                slice["nodes"][0]["node_id"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let holiday = nodes.iter().find_map(|(h, _)| h.clone()).unwrap();
+        let target = nodes.iter().find(|(h, _)| h.is_none()).unwrap().1.clone();
+        Some((svc, from, to, holiday, target))
+    }
+
+    fn drive(path: &Path) -> PathBuf {
+        PathBuf::from(path.to_str().unwrap().trim_start_matches(r"\\?\"))
+    }
+
+    #[test]
+    fn the_trial_copies_only_after_the_owner_accepts_the_native_question() {
+        let tmp = temp_root();
+        let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (declining, no) = owner(false);
+        let (accepting, yes) = owner(true);
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(
+                request(
+                    "copy.preview",
+                    json!({"sources": [holiday], "destination_node_id": target}),
+                ),
+                &yes,
+            ),
+        );
+        if p["refusals"]
+            .as_array()
+            .is_some_and(|r| r.iter().any(|x| x["code"] == "destination_cloud_synced"))
+        {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            return;
+        }
+        assert_eq!(p["state"], "draft", "{p:?}");
+        let consent = json!({"operation_id": p["operation_id"], "digest": p["digest"]});
+
+        // The owner says no: nothing is approved, nothing is written.
+        let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+        assert_eq!(reason(&e), Some("copy_not_confirmed"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent.clone()), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        let suffix = p["digest"].as_str().unwrap();
+        let question = CopyConfirmation {
+            from: vec![drive(&from).join("holiday")],
+            to: drive(&to).join("holiday"),
+            files: 2,
+            folders: p["folders"].as_u64().unwrap(),
+            bytes: 12,
+            same_volume: true,
+            digest_suffix: suffix[suffix.len() - 8..].to_owned(),
+        };
+        assert_eq!(
+            *declining.asked.lock().unwrap(),
+            std::slice::from_ref(&question)
+        );
+
+        // A yes after the page gave up approves nothing.
+        std::thread::sleep(Duration::from_millis(2100));
+        let (_, late) = owner_after(true, Duration::from_millis(1500));
+        let mut slow = request("copy.approve", consent.clone());
+        slow.deadline_ms = Some(serde_json::from_value(json!(1200)).unwrap());
+        assert_eq!(
+            err(svc.call(slow.clone(), &late)).code,
+            ErrorCode::DeadlineExceeded
+        );
+        slow.deadline_ms = Some(serde_json::from_value(json!(30_000)).unwrap());
+        let e = err(svc.call(slow, &late));
+        assert_eq!(reason(&e), Some("copy_answer_too_late"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent.clone()), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+
+        // A digest the owner was not shown is refused before any question.
+        let mut other = suffix.to_owned();
+        let last = if other.ends_with('0') { '1' } else { '0' };
+        other.pop();
+        other.push(last);
+        let wrong = json!({"operation_id": p["operation_id"], "digest": other});
+        let e = err(svc.call(request("copy.approve", wrong), &yes));
+        assert_eq!(reason(&e), Some("digest_mismatch"), "{e:?}");
+        assert!(accepting.asked.lock().unwrap().is_empty());
+
+        // One native dialog in two seconds, as for the folder picker.
+        std::thread::sleep(Duration::from_millis(2100));
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        assert_eq!(*accepting.asked.lock().unwrap(), [question]);
+        ok("copy.start", svc.call(request("copy.start", consent), &yes));
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let done = loop {
+            let status = request("copy.status", json!({"operation_id": p["operation_id"]}));
+            let (s, _) = ok("copy.status", svc.call(status, &yes));
+            if s["state"] == "committed" {
+                break s;
+            }
+            assert!(Instant::now() < deadline, "{s:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(done["items_verified"], done["items_total"]);
+        for file in ["a.txt", "day one/b.txt"] {
+            assert_eq!(
+                std::fs::read(to.join("holiday").join(file)).unwrap(),
+                std::fs::read(from.join("holiday").join(file)).unwrap()
+            );
+        }
+    }
+
+    /// A draft preview of `source` into `target`, or `None` where the temporary folder is cloud-synced.
+    fn draft(svc: &Service, source: &str, target: &str, ctx: &CallContext) -> Option<Value> {
+        let payload = json!({"sources": [source], "destination_node_id": target});
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(request("copy.preview", payload), ctx),
+        );
+        if p["state"] != "draft" {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            assert_eq!(p["refusals"][0]["code"], "destination_cloud_synced");
+            return None;
+        }
+        Some(json!({"operation_id": p["operation_id"], "digest": p["digest"]}))
+    }
+
+    #[test]
+    fn a_later_no_takes_back_an_earlier_yes() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((_, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::thread::sleep(Duration::from_millis(2100));
+        let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+        assert_eq!(reason(&e), Some("copy_not_confirmed"), "{e:?}");
+        let e = err(svc.call(request("copy.start", consent), &yes));
+        assert_eq!(reason(&e), Some("approval_required"), "{e:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// A start in progress already holds the yes: a no given then could not stop it, so nothing is asked.
+    #[test]
+    fn no_question_is_asked_while_a_copy_is_starting() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((dialogs, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::thread::sleep(Duration::from_millis(2100));
+        let (reached, wait) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point| {
+            if point == "prepared" {
+                reached.send(()).unwrap();
+                let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+        }));
+        std::thread::scope(|scope| {
+            let starting = scope.spawn(|| svc.call(request("copy.start", consent.clone()), &yes));
+            wait.recv_timeout(Duration::from_secs(60)).unwrap();
+            let e = err(svc.call(request("copy.approve", consent.clone()), &no));
+            assert_eq!(reason(&e), Some("copy_already_started"), "{e:?}");
+            assert!(dialogs.asked.lock().unwrap().is_empty());
+            release.send(()).unwrap();
+            ok("copy.start", starting.join().unwrap());
+        });
+    }
+
+    /// Two requests for one copy: the older one, held up before its question, must not ask any more once
+    /// the newer one has its answer.
+    #[test]
+    fn only_the_latest_request_may_ask() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let ((dialogs, no), (_, yes)) = (owner(false), owner(true));
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        let (reached, wait) = std::sync::mpsc::channel();
+        let (release, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        let first = std::sync::atomic::AtomicBool::new(true);
+        *svc.inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point| {
+            if point == "asking" && first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                reached.send(()).unwrap();
+                let _ = resume.lock().unwrap().recv_timeout(Duration::from_secs(60));
+            }
+        }));
+        std::thread::scope(|scope| {
+            let older = scope.spawn(|| svc.call(request("copy.approve", consent.clone()), &no));
+            wait.recv_timeout(Duration::from_secs(60)).unwrap();
+            ok(
+                "copy.approve",
+                svc.call(request("copy.approve", consent.clone()), &yes),
+            );
+            std::thread::sleep(Duration::from_millis(2100));
+            release.send(()).unwrap();
+            let e = err(older.join().unwrap());
+            assert_eq!(reason(&e), Some("copy_asked_again"), "{e:?}");
+            assert!(dialogs.asked.lock().unwrap().is_empty());
+        });
+    }
+
+    /// The caller of a start that is still queued at its deadline hears "outcome unknown" and reads
+    /// `approved`. That start must never run afterwards.
+    #[test]
+    fn a_start_that_waited_past_its_deadline_never_runs() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        // Another change holds the queue.
+        let ticket = {
+            let mut queue = svc.inner.turn.0.lock().unwrap();
+            queue.issued += 1;
+            queue.issued - 1
+        };
+        let mut late = request("copy.start", consent.clone());
+        late.deadline_ms = Some(serde_json::from_value(json!(300)).unwrap());
+        let e = err(svc.call(late.clone(), &yes));
+        assert_eq!(e.code, ErrorCode::DeadlineExceeded, "{e:?}");
+        crate::Settle::advance(&svc.inner, ticket);
+        // The same request again reports what became of it.
+        late.deadline_ms = Some(serde_json::from_value(json!(30_000)).unwrap());
+        let e = err(svc.call(late, &yes));
+        assert_eq!(reason(&e), Some("copy_start_too_late"), "{e:?}");
+        let status = request(
+            "copy.status",
+            json!({"operation_id": consent["operation_id"]}),
+        );
+        let (s, _) = ok("copy.status", svc.call(status, &yes));
+        assert_eq!(s["state"], "draft", "{s:?}");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    /// The digest binds the destination's identity, so a renamed folder still matches it. The path the
+    /// owner read in the question no longer does.
+    #[test]
+    fn a_folder_renamed_after_the_yes_refuses_the_start() {
+        let tmp = temp_root();
+        std::fs::create_dir_all(tmp.path().join("to/box")).unwrap();
+        let Some((svc, _, to, holiday, _)) = session(tmp.path()) else {
+            return;
+        };
+        let find = |name: &str| {
+            let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+            let ids: Vec<String> = listed["roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["root_id"].as_str().unwrap().to_owned())
+                .collect();
+            ids.into_iter().find_map(|id| {
+                settle(&svc, &start(&svc, &id, "full"));
+                f3_wait_live(&svc);
+                child_named(&lab_slice(&svc, &id), name)
+            })
+        };
+        let (_, yes) = owner(true);
+        let parent = find("box").unwrap();
+        let Some(consent) = draft(&svc, &holiday, &parent, &yes) else {
+            return;
+        };
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        std::fs::rename(to.join("box"), to.join("crate")).unwrap();
+        assert_eq!(
+            find("crate").as_deref(),
+            Some(parent.as_str()),
+            "the renamed folder keeps its node"
+        );
+        let e = err(svc.call(request("copy.start", consent), &yes));
+        assert_eq!(reason(&e), Some("copy_paths_changed"), "{e:?}");
+        assert_eq!(std::fs::read_dir(to.join("crate")).unwrap().count(), 0);
+    }
+
+    /// G8 review: what the question cannot name in full is refused before it is asked.
+    #[test]
+    fn the_trial_refuses_more_files_than_the_question_names() {
+        let tmp = temp_root();
+        let Some((svc, from, to, _, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (listed, _) = ok("roots.list", call(&svc, "roots.list", json!({})));
+        for n in 1..=6 {
+            std::fs::write(from.join(format!("photo {n}.jpg")), b"x").unwrap();
+        }
+        let mut sources = Vec::new();
+        for root in listed["roots"].as_array().unwrap() {
+            let id = root["root_id"].as_str().unwrap();
+            let job = start(&svc, id, "full");
+            assert_eq!(settle(&svc, &job)["state"], "completed");
+            f3_wait_live(&svc);
+            let slice = lab_slice(&svc, id);
+            sources.extend((1..=6).filter_map(|n| child_named(&slice, &format!("photo {n}.jpg"))));
+        }
+        assert_eq!(sources.len(), 6);
+        let (dialogs, ctx) = owner(true);
+        let (p, _) = ok(
+            "copy.preview",
+            svc.call(
+                request(
+                    "copy.preview",
+                    json!({"sources": sources, "destination_node_id": target}),
+                ),
+                &ctx,
+            ),
+        );
+        if p["state"] != "draft" {
+            eprintln!("skipped: the temporary folder is cloud-synced");
+            assert_eq!(p["refusals"][0]["code"], "destination_cloud_synced");
+            return;
+        }
+        let consent = json!({"operation_id": p["operation_id"], "digest": p["digest"]});
+        let e = err(svc.call(request("copy.approve", consent), &ctx));
+        assert_eq!(reason(&e), Some("copy_question_too_long"), "{e:?}");
+        assert!(dialogs.asked.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_trial_serves_copying_to_the_owner_on_the_desktop_only() {
+        let tmp = temp_root();
+        let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+        let (_, desktop) = owner(true);
+        let mut client = CallContext::client("mcp:probe");
+        client.adapter = loomward_protocol::Adapter::Tauri;
+        let hello = |svc: &Service, ctx: &CallContext| {
+            let (h, _) = ok(
+                "session.hello",
+                svc.call(request("session.hello", json!({})), ctx),
+            );
+            h["features"].get("owner_copy_trial").cloned()
+        };
+        assert_eq!(hello(&svc, &desktop), Some(json!(true)));
+        assert_eq!(hello(&svc, &CallContext::http()), None);
+        for c in Command::ALL
+            .iter()
+            .copied()
+            .filter(|c| c.as_str().starts_with("copy."))
+        {
+            let e = err(svc.call(request(c.as_str(), example(c)), &CallContext::http()));
+            let want = if c == Command::CopyApprove {
+                "copy_personal_approval_http"
+            } else {
+                "copy_effect_gated"
+            };
+            assert_eq!(reason(&e), Some(want), "{} over HTTP", c.as_str());
+            let e = err(svc.call(request(c.as_str(), example(c)), &client));
+            assert_eq!(e.code, ErrorCode::PermissionDenied, "{} client", c.as_str());
+            let e = err(svc.call(request(c.as_str(), example(c)), &desktop));
+            assert_ne!(reason(&e), Some("copy_effect_gated"), "{}", c.as_str());
+        }
+        drop(svc);
+        // The next ordinary start is closed again, and says so.
+        let svc = Service::open(config(tmp.path(), vec![])).unwrap();
+        assert_eq!(hello(&svc, &desktop), None);
+        let e = err(svc.call(
+            request("copy.preview", example(Command::CopyPreview)),
+            &desktop,
+        ));
+        assert_eq!(reason(&e), Some("copy_effect_gated"));
+        assert!(svc.inner.copies.store.is_none());
+        drop(svc);
+        let mut lab = config(tmp.path(), vec![]);
+        lab.dataset = DatasetClass::Synthetic;
+        lab.state_dir = tmp.path().join("lab-state");
+        assert!(Service::open_owner_trial(lab).is_err());
+    }
 }

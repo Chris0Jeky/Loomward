@@ -1,6 +1,7 @@
 //! docs/47 lane C5 (LW-040 #46): copy-and-verify served for SYNTHETIC sessions on registered lab roots.
-//! Personal sessions never reach this module: `Service::call` answers them `copy_effect_gated` before
-//! dispatch (AGENTS.md invariant 1; the C8 gate stays closed until the G5 power-cut and G9 restore runs).
+//! Personal sessions reach it only in a desktop the owner started for a trial copy
+//! ([`crate::Service::open_owner_trial`], docs/47 G7), and each copy is approved in a native question.
+//! Every other personal session is answered `copy_effect_gated` before dispatch (AGENTS.md invariant 1).
 //! A synthetic session's grants exist only for registered lab roots (ADR-V3-15), and the session root
 //! gate is re-run here for every source and the destination. MCP has no copy command.
 // The executor is Windows-only; other targets build the module but never serve a copy.
@@ -30,28 +31,39 @@ pub(crate) struct Pending {
     grants: Vec<i64>,
     preview: loomward_operations::Preview,
     approval: Option<loomward_operations::Approval>,
+    /// How often approval was asked for: only the latest request's answer may store an approval.
+    asked: u64,
     /// Unix ms after which the entry is evicted (#569): the preview's TTL, extended to the approval's
     /// own expiry once approved. A lapsed preview cannot be approved; `copy.start` also checks the
     /// approval's expiry after re-observing everything.
     pub(crate) expires_ms: i64,
+    /// `copy.start` has taken the approval and is reading the sources again; nothing is journaled yet.
+    starting: bool,
+    /// What a personal session's native question shows, from the stored manifest and plan.
+    pub(crate) question: CopyConfirmation,
 }
 
 #[cfg(all(test, windows))]
 impl Pending {
     pub(crate) fn expire_approval(&mut self) {
-        let approval =
-            loomward_operations::approve(&self.preview, self.preview.manifest.digest(), 0, 0)
-                .unwrap();
+        self.plant_approval(0);
+    }
+    /// Stores an approval given at `now_ms` past every check of `copy.approve`.
+    pub(crate) fn plant_approval(&mut self, now_ms: i64) {
+        let digest = self.preview.manifest.digest();
+        let approval = loomward_operations::approve(&self.preview, digest, 0, now_ms).unwrap();
         self.expires_ms = approval.expires_at_ms();
         self.approval = Some(approval);
     }
 }
 
+/// A yes this close to the request's deadline may reach a page that has already given up on it.
+const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an unapproved preview is kept: as long as an approval lives.
 const PREVIEW_TTL_MS: i64 = loomward_operations::manifest::APPROVAL_TTL_MS;
 
 pub(crate) struct Copies {
-    /// The journal in `state.db`; `None` for personal sessions and off Windows.
+    /// The journal in `state.db`; `None` off Windows and for personal sessions without the owner's trial.
     #[cfg(windows)]
     pub(crate) store: Option<Arc<Mutex<loomward_operations::Store>>>,
     pub(crate) pending: Mutex<HashMap<String, Pending>>,
@@ -852,8 +864,64 @@ fn not_open() -> ErrorBody {
     )
 }
 
+fn asked_again() -> ErrorBody {
+    with_reason(
+        fail(
+            ErrorCode::PermissionDenied,
+            "approval was asked for again; only the latest answer counts",
+        ),
+        "copy_asked_again",
+    )
+}
+
 fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown copy operation")
+}
+
+/// Marks a preview as no longer starting when `copy.start` returns without starting it.
+#[cfg(windows)]
+struct Starting<'a>(&'a Copies, &'a str);
+#[cfg(windows)]
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.0.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = pending.get_mut(self.1) {
+            p.starting = false;
+        }
+    }
+}
+
+/// The status of a preview that was never started: nothing is journaled and nothing was written.
+fn pending_status(id: &str, state: &str, p: &Pending) -> Out {
+    Out {
+        result: json!({
+            "operation_id": id,
+            "state": state,
+            "digest": digest_text(p.preview.manifest.digest()),
+            "items_total": p.preview.manifest.items.len(),
+            "items_verified": 0,
+            "staging_folder": null,
+            "leftover_staging_folders": [],
+            "unjournaled_items": [],
+            "unjournaled_item_count": 0,
+            "refusal": null,
+        }),
+        catalog_rev: None,
+        state_rev: None,
+    }
+}
+
+/// A canonical path as the owner knows it: `C:\\x`, `\\\\server\\share`, without the `\\\\?\\` prefix.
+#[cfg(windows)]
+fn plain_path(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    match (text.strip_prefix(r"\\?\UNC\"), text.strip_prefix(r"\\?\")) {
+        (Some(share), _) => PathBuf::from(format!(r"\\{share}")),
+        (None, Some(rest)) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 #[cfg(windows)]
@@ -864,15 +932,15 @@ fn fence_pending(code: ErrorCode, message: &str) -> ErrorBody {
 }
 
 impl Copies {
-    /// Open the journal for a synthetic session and run recovery (docs/47 section 5): C3's reader
-    /// decides, and only its decisions run, through the C2 primitives. Client-only hosts keep
-    /// `recover` false: even synthetic recovery can write the journal or touch staging.
-    pub(crate) fn open(state_dir: &Path, dataset: DatasetClass, recover: bool) -> Copies {
+    /// Open the journal where copying is `served` (a synthetic session, or the owner's trial) and run
+    /// recovery (docs/47 section 5): C3's reader decides, and only its decisions run, through the C2
+    /// primitives. Client-only hosts pass false: even recovery can write the journal or touch staging.
+    pub(crate) fn open(state_dir: &Path, served: bool) -> Copies {
         let removal = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
         let shutdown_wait_ms = AtomicU64::new(30_000);
         #[cfg(windows)]
         {
-            let store = (dataset == DatasetClass::Synthetic && recover)
+            let store = served
                 .then(|| {
                     loomward_operations::Store::open(
                         &loomward_catalog::sqlite_dir(state_dir).join("state.db"),
@@ -908,7 +976,7 @@ impl Copies {
         }
         #[cfg(not(windows))]
         {
-            let _ = (state_dir, dataset, recover);
+            let _ = (state_dir, served);
             Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),
@@ -971,7 +1039,7 @@ impl Copies {
         self.pending
             .lock()
             .unwrap()
-            .retain(|_, p| now_ms < p.expires_ms);
+            .retain(|_, p| p.starting || now_ms < p.expires_ms);
     }
 
     /// Drop finished worker handles (#569), retaining any cause whose journal acknowledgement
@@ -1145,6 +1213,7 @@ impl Inner {
         (
             loomward_operations::Preview,
             loomward_windows::effects::exec::Plan,
+            Vec<PathBuf>,
         ),
         ErrorBody,
     > {
@@ -1230,7 +1299,11 @@ impl Inner {
         }
         plan.operation_id.clear();
         plan.grants = vec![first.root.grant, dest.root.grant];
-        Ok((preview, plan))
+        let from = selected
+            .iter()
+            .map(|s| plain_path(&first.root_path.join(s)))
+            .collect();
+        Ok((preview, plan, from))
     }
 
     /// docs/47 section 5: called once a grant's revocation is durable. Every copy using the grant is
@@ -1371,7 +1444,7 @@ impl Inner {
         {
             let sources: Vec<String> = request.sources.iter().map(|s| s.to_string()).collect();
             let destination = request.destination_node_id.to_string();
-            let (preview, plan) = self.copy_prepare(&sources, &destination)?;
+            let (preview, plan, from) = self.copy_prepare(&sources, &destination)?;
             self.copies.reap();
             self.copies.evict_expired(now_ns() / 1_000_000);
             let mut id = [0u8; 9];
@@ -1418,14 +1491,27 @@ impl Inner {
                 "refusal_count": preview.refusals.len(),
             });
             let now_ms = now_ns() / 1_000_000;
+            let digest = digest_text(preview.manifest.digest());
+            let question = CopyConfirmation {
+                from,
+                to: plain_path(&plan.destination).join(&preview.manifest.destination.folder_name),
+                files: preview.files,
+                folders: preview.folders,
+                bytes: preview.bytes,
+                same_volume: preview.same_volume,
+                digest_suffix: digest[digest.len() - 8..].to_string(),
+            };
             self.copies.pending.lock().unwrap().insert(
                 operation_id,
                 Pending {
+                    question,
                     sources,
                     destination,
                     grants: plan.grants,
                     preview,
                     approval: None,
+                    asked: 0,
+                    starting: false,
                     expires_ms: now_ms.saturating_add(PREVIEW_TTL_MS),
                 },
             );
@@ -1442,17 +1528,51 @@ impl Inner {
         }
     }
 
-    /// Synthetic sessions only (personal approvals over HTTP are refused before dispatch, G6).
-    pub(crate) fn copy_approve(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
+    /// A synthetic session approves over its transport. A personal one asks the owner in a native
+    /// question first (personal approvals over HTTP are refused before dispatch, G6).
+    pub(crate) fn copy_approve(
+        &self,
+        req: &RequestEnvelope,
+        ctx: &CallContext,
+        work: Option<&crate::ReadWork>,
+    ) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         self.copies_store()?;
         let shown = parse_digest(request.digest.as_str())?;
+        // Asking again takes back an earlier yes: after a no, a late answer or a refusal nothing is approved.
+        let turn = {
+            let mut pending = self.copies.pending.lock().unwrap();
+            let p = pending
+                .get_mut(request.operation_id.as_str())
+                .ok_or_else(unknown)?;
+            // A start already holds the approval: a no could not stop it any more, so nothing is asked.
+            if p.starting {
+                return Err(with_reason(
+                    fail(
+                        ErrorCode::InvalidRequest,
+                        "this copy is already starting; cancel it to stop it",
+                    ),
+                    "copy_already_started",
+                ));
+            }
+            p.approval = None;
+            p.asked += 1;
+            p.asked
+        };
+        if self.dataset != DatasetClass::Synthetic {
+            #[cfg(all(test, windows))]
+            self.copies.at("asking");
+            self.ask_owner(&request, shown, ctx, turn)?;
+        }
         // Serialize grant liveness and approval storage with revocation, in start's lock order.
         let _approving = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
         let mut pending = self.copies.pending.lock().unwrap();
         let p = pending
             .get_mut(request.operation_id.as_str())
             .ok_or_else(unknown)?;
+        if p.asked != turn {
+            return Err(asked_again());
+        }
         let now_ms = now_ns() / 1_000_000;
         if now_ms >= p.expires_ms {
             return Err(with_reason(
@@ -1478,6 +1598,18 @@ impl Inner {
                 ));
             }
         }
+        // The page has given up by then and says so: a later yes must not leave an approval behind.
+        if self.dataset != DatasetClass::Synthetic
+            && work.is_some_and(|w| std::time::Instant::now() + ANSWER_MARGIN >= w.deadline)
+        {
+            return Err(with_reason(
+                fail(
+                    ErrorCode::PermissionDenied,
+                    "the answer came too late; nothing was approved",
+                ),
+                "copy_answer_too_late",
+            ));
+        }
         let approval =
             loomward_operations::approve(&p.preview, shown, 0, now_ms).map_err(|code| {
                 with_reason(
@@ -1500,7 +1632,70 @@ impl Inner {
         })
     }
 
-    pub(crate) fn copy_start(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
+    /// The owner's question for one personal copy, from the stored manifest. No lock is held while it
+    /// waits: everything it does not freeze (expiry, digest, grants) is checked again after the answer.
+    fn ask_owner(
+        &self,
+        request: &CopyConsentRequest,
+        shown: [u8; 32],
+        ctx: &CallContext,
+        turn: u64,
+    ) -> Result<(), ErrorBody> {
+        let refused = |message: &str, reason: &str| {
+            Err(with_reason(
+                fail(ErrorCode::PermissionDenied, message),
+                reason,
+            ))
+        };
+        let question = {
+            let pending = self.copies.pending.lock().unwrap();
+            let p = pending
+                .get(request.operation_id.as_str())
+                .ok_or_else(unknown)?;
+            if p.preview.manifest.digest() != shown || !p.preview.refusals.is_empty() {
+                return refused("the copy cannot be approved", "digest_mismatch");
+            }
+            p.question.clone()
+        };
+        if !question.fits() {
+            return refused(
+                "the Windows question must name everything in full: choose at most 5 files or folders with shorter paths, or the folder that holds them",
+                "copy_question_too_long",
+            );
+        }
+        let dialogs = ctx.dialogs.as_ref().ok_or_else(|| {
+            fail(
+                ErrorCode::CapabilityUnavailable,
+                "no native dialogs on this adapter",
+            )
+        })?;
+        let _dialog = self.dialog_turn()?;
+        // One question at a time, and only the latest request's: an older one shown last could be answered
+        // with a no that takes nothing back.
+        let latest = self
+            .copies
+            .pending
+            .lock()
+            .unwrap()
+            .get(request.operation_id.as_str())
+            .map(|p| p.asked);
+        if latest != Some(turn) {
+            return Err(asked_again());
+        }
+        if !dialogs.confirm_copy(&question) {
+            return refused(
+                "you did not confirm this copy; nothing was written",
+                "copy_not_confirmed",
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn copy_start(
+        &self,
+        req: &RequestEnvelope,
+        work: Option<&crate::ReadWork>,
+    ) -> Result<Out, ErrorBody> {
         let request: CopyConsentRequest = req.decode_payload()?;
         let store = self.copies_store()?.clone();
         #[cfg(windows)]
@@ -1520,7 +1715,7 @@ impl Inner {
             self.copies.check_admission()?;
             let shown = parse_digest(request.digest.as_str())?;
             // The approval is consumed here whatever follows: single use.
-            let (sources, destination, approval) = {
+            let (sources, destination, approval, question) = {
                 let mut pending = self.copies.pending.lock().unwrap();
                 let p = pending.get_mut(&id).ok_or_else(unknown)?;
                 let approval = p.approval.take().ok_or_else(|| {
@@ -1532,8 +1727,23 @@ impl Inner {
                         "approval_required",
                     )
                 })?;
-                (p.sources.clone(), p.destination.clone(), approval)
+                // A start that waited in the queue past its deadline was answered "outcome unknown". Its status
+                // says `approved` until here, so it must not run any more; from here on it says `preparing`.
+                if work.is_some_and(|w| self.past(w.deadline)) {
+                    return Err(with_reason(
+                        fail(
+                            ErrorCode::PermissionDenied,
+                            "the copy waited too long to start; nothing was written",
+                        ),
+                        "copy_start_too_late",
+                    ));
+                }
+                p.starting = true;
+                let question = p.question.clone();
+                (p.sources.clone(), p.destination.clone(), approval, question)
             };
+            // A refused start leaves the preview behind, so its status can say that nothing started.
+            let _starting = Starting(&self.copies, &id);
             if approval.digest() != shown {
                 return Err(with_reason(
                     fail(
@@ -1543,7 +1753,19 @@ impl Inner {
                     "digest_mismatch",
                 ));
             }
-            let (fresh, mut plan) = self.copy_prepare(&sources, &destination)?;
+            let (fresh, mut plan, from) = self.copy_prepare(&sources, &destination)?;
+            // The digest binds the folders' identities, not their paths: a folder renamed since the preview
+            // would lead to a path the owner was never shown.
+            let to = plain_path(&plan.destination).join(&fresh.manifest.destination.folder_name);
+            if from != question.from || to != question.to {
+                return Err(with_reason(
+                    fail(
+                        ErrorCode::PermissionDenied,
+                        "a folder was renamed or moved after the preview; nothing was written",
+                    ),
+                    "copy_paths_changed",
+                ));
+            }
             #[cfg(test)]
             self.copies.at("prepared");
             // Review of #544: the grant check above ran before the tree walk, and a revocation
@@ -1559,6 +1781,10 @@ impl Inner {
                     ),
                     "copy_already_started",
                 ));
+            }
+            // Cancel and abandon drop the preview under `mutation`: an abandoned copy never starts.
+            if !self.copies.pending.lock().unwrap().contains_key(&id) {
+                return Err(unknown());
             }
             // A fence may have failed while preparation was outside `mutation`. Preserve its
             // retry budget before admitting another journal/worker, just as for the grant recheck.
@@ -1643,7 +1869,7 @@ impl Inner {
         }
         #[cfg(not(windows))]
         {
-            let _ = (request, store);
+            let _ = (request, store, work);
             Err(not_open())
         }
     }
@@ -1670,13 +1896,22 @@ impl Inner {
         let request: CopyOperationRequest = req.decode_payload()?;
         let store = self.copies_store()?.clone();
         let id = request.operation_id.to_string();
-        let op = self.copy_op(&id)?.ok_or_else(unknown)?;
+        // Serialised with `copies_fence` (review of #544): one of them stops and joins the run,
+        // the other finds it settled. `copy.start` journals under it too.
+        #[cfg(windows)]
+        let _m = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(op) = self.copy_op(&id)? else {
+            // Nothing started, so nothing was written: drop the preview with its unused approval.
+            let dropped = self.copies.pending.lock().unwrap().remove(&id);
+            return Ok(pending_status(
+                &id,
+                "cancelled",
+                &dropped.ok_or_else(unknown)?,
+            ));
+        };
         #[cfg(windows)]
         {
             use loomward_windows::effects::exec;
-            // Serialised with `copies_fence` (review of #544): one of them stops and joins the run,
-            // the other finds it settled.
-            let _m = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
             let running = self.copies.running.lock().unwrap().remove(&op);
             let removal = self
                 .copies
@@ -1737,6 +1972,23 @@ impl Inner {
         let request: CopyOperationRequest = req.decode_payload()?;
         self.copies_store()?;
         let id = request.operation_id.to_string();
+        if self.copy_op(&id)?.is_none() {
+            if let Some(p) = self.copies.pending.lock().unwrap().get(&id) {
+                let state = if p.starting {
+                    "preparing"
+                } else if now_ns() / 1_000_000 >= p.expires_ms {
+                    "expired"
+                } else if !p.preview.refusals.is_empty() {
+                    "refused"
+                } else if p.approval.is_some() {
+                    "approved"
+                } else {
+                    "draft"
+                };
+                return Ok(pending_status(&id, state, p));
+            }
+        }
+        // Asked again: the copy may have been journaled between the two looks.
         let op = self.copy_op(&id)?.ok_or_else(unknown)?;
         self.copy_status_of(&id, op)
     }
@@ -1752,8 +2004,32 @@ impl Inner {
             } else {
                 loomward_windows::effects::exec::status_idle
             };
-            let outcome = status(store, op)
+            let mut outcome = status(store, op)
                 .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))?;
+            // Nothing is running and nothing resumes (#526): a copy that stopped without writing why
+            // (its journal was full, say) is stopped, not "copying". Where the folder did get its final
+            // name, the look above has already answered `needs_attention`; without a readable plan nobody
+            // looked, and the folder may be there.
+            use loomward_operations::OpState;
+            if !live
+                && matches!(
+                    outcome.state,
+                    OpState::Preparing | OpState::Copying | OpState::Staged | OpState::Publishing
+                )
+            {
+                let looked = outcome.state != OpState::Publishing
+                    || store.lock().unwrap().plan(op).is_ok_and(|p| {
+                        p.is_some_and(|p| {
+                            serde_json::from_str::<loomward_windows::effects::exec::Plan>(&p)
+                                .is_ok()
+                        })
+                    });
+                outcome.state = if looked {
+                    OpState::Blocked
+                } else {
+                    OpState::NeedsAttention
+                };
+            }
             let digest = store
                 .lock()
                 .unwrap()

@@ -9,6 +9,55 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+/// What the owner is asked before one copy of personal files (docs/47 section 9, step 4). Built by the
+/// service from the stored manifest, never from the page; paths stay in-process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyConfirmation {
+    /// The selected files and folders, as full paths.
+    pub from: Vec<PathBuf>,
+    /// The one new folder the copy makes.
+    pub to: PathBuf,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    /// Source and destination share a disk volume: no protection against a failing disk.
+    pub same_volume: bool,
+    /// The last 8 characters of the manifest digest, shown on the page as well.
+    pub digest_suffix: String,
+}
+
+impl CopyConfirmation {
+    /// Every selected item is named in full; a selection the question cannot name is not asked about.
+    pub const MAX_ITEMS: usize = 5;
+    /// All paths together: longer ones could push the destination or the buttons off a small screen. Six
+    /// paths of this length in all never need more than the 18 lines the desktop's question leaves them.
+    pub const MAX_PATH_CHARS: usize = 1000;
+
+    /// Whether one native question can show every path of this copy. The question writes a sign that is
+    /// neither a letter nor plain ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to
+    /// ten characters long, and doubles a backslash that could be read as the start of one.
+    pub fn fits(&self) -> bool {
+        let shown = |c: char| {
+            let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
+            if c == '\\' {
+                2
+            } else if (c.is_alphanumeric() && !filler) || matches!(c, ' '..='~') {
+                1
+            } else {
+                10
+            }
+        };
+        self.from.len() <= Self::MAX_ITEMS
+            && self
+                .from
+                .iter()
+                .chain([&self.to])
+                .map(|p| p.to_string_lossy().chars().map(shown).sum::<usize>())
+                .sum::<usize>()
+                <= Self::MAX_PATH_CHARS
+    }
+}
+
 /// What a Rust-side save dialog came to. Only `Cancelled` identifies the owner's choice;
 /// failure and an ambiguous dialog result must not be reported as a cancel (invariant 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +108,12 @@ pub trait NativeDialogs: Send + Sync {
     /// an adapter without it refuses.
     fn confirm_identity_unverified(&self, folder: &std::path::Path, filesystem: &str) -> bool {
         let _ = (folder, filesystem);
+        false
+    }
+    /// The owner's question before one copy of personal files. `true` only on explicit accept;
+    /// Cancel is the default, and an adapter without it refuses.
+    fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
+        let _ = copy;
         false
     }
 }

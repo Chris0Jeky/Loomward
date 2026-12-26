@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const USAGE: &str =
-    "usage: loomward-desktop [--self-test] [--dataset personal|synthetic] [--state-dir DIR] [--fixtures]";
+    "usage: loomward-desktop [--self-test] [--dataset personal|synthetic] [--state-dir DIR] [--fixtures] [--copy-trial]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Launch {
@@ -35,6 +35,9 @@ pub struct Launch {
     pub fixtures: bool,
     /// Overrides the per-user default state directory.
     pub state_dir: Option<PathBuf>,
+    /// docs/47 G7: the owner tries copying their own files. Agents only rehearse it on
+    /// folders they made, with their own state directory.
+    pub copy_trial: bool,
 }
 
 impl Launch {
@@ -44,12 +47,14 @@ impl Launch {
             dataset: DatasetClass::Personal,
             fixtures: false,
             state_dir: None,
+            copy_trial: false,
         };
         let mut dataset = None;
         while let Some(a) = args.next() {
             match a.as_str() {
                 "--self-test" => l.self_test = true,
                 "--fixtures" => l.fixtures = true,
+                "--copy-trial" => l.copy_trial = true,
                 "--dataset" => match args.next().as_deref() {
                     Some("synthetic") => dataset = Some(DatasetClass::Synthetic),
                     Some("personal") => dataset = Some(DatasetClass::Personal),
@@ -72,6 +77,9 @@ impl Launch {
             dataset = Some(DatasetClass::Synthetic);
         }
         l.dataset = dataset.unwrap_or(DatasetClass::Personal);
+        if l.copy_trial && (l.self_test || l.dataset != DatasetClass::Personal) {
+            return Err("--copy-trial is for your own session only".into());
+        }
         Ok(l)
     }
 }
@@ -217,7 +225,7 @@ pub fn open(
         unwant_lock(&state_dir);
     }
     let lock = lock?;
-    let service = Service::open(Config {
+    let config = Config {
         state_dir,
         dataset: launch.dataset,
         // See the module comment: launching the desktop is the personal session; roots stay
@@ -227,7 +235,12 @@ pub fn open(
         // Unverified (FAT/exFAT) volumes are confirmed per root in the native picker (#219); the
         // startup flag only covers CLI-supplied roots, and the desktop takes none.
         allow_identity_unverified: false,
-    })?;
+    };
+    let service = if launch.copy_trial {
+        Service::open_owner_trial(config)?
+    } else {
+        Service::open(config)?
+    };
     Ok(Arc::new(Locked {
         service,
         _lock: lock,

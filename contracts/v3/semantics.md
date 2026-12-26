@@ -886,8 +886,16 @@ up to 60,000: the call waits on the owner. It is the only open command whose `ef
 
 Synthetic sessions are served on registered lab roots only (docs/47 lane C5): every source and the destination
 must sit under a lab-root grant. A personal session answers every copy command with `capability_unavailable`,
-`detail.reason` `copy_effect_gated`, on both adapters, until docs/47 lane C8 opens the gate. `capabilities.effects`
-has no flag that can say "synthetic only", so it stays all false and serving is decided by dataset class. A
+`detail.reason` `copy_effect_gated`, on both adapters, until docs/47 lane C8 opens the gate. The one exception is a
+desktop the owner started with `--copy-trial` (docs/47 G7): it serves the copy commands to the Tauri owner, says so in
+`features.owner_copy_trial`, and refuses every other caller as before. Its `copy.approve` shows a native question
+built from the stored manifest and answers `permission_denied`, `detail.reason` `copy_not_confirmed`, unless the owner
+accepts, or `copy_answer_too_late` when the yes comes after the request's deadline; a selection the question cannot show in full is refused before it is asked (`copy_question_too_long`). Every `copy.approve` takes back an earlier unused approval of that operation, and only
+the latest request may ask or store one (`copy_asked_again`); while `copy.start` is preparing, nothing is asked
+(`copy_already_started`). `copy.start` never runs once its deadline passed while it was
+queued (`copy_start_too_late`), and it refuses when a selected path or the new folder's path is no longer the one
+previewed (`copy_paths_changed`).
+`capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
 personal session's `copy.approve` over HTTP is refused by its own rule, `copy_personal_approval_http` (docs/47
 G6): personal approvals come only from the desktop's native confirmation. MCP has no copy command. `copy.cancel`
 and `copy.abandon` stop the run; by default (docs/47 Q1 open, setting `loomward-copy-staging-removal` off) they
@@ -926,7 +934,7 @@ the stopped state, not an available resume command. This snapshot survives item-
 their current verified flags. It is intent and evidence, never a receipt that removal succeeded. A failed
 append, including a lost commit acknowledgement, performs no removal in that call. Older journal decoders
 refuse the new record kind. Facts are computed from the records a journal holds, so a journal begun by an older
-build may understate refusals it never recorded. The service removal default remains off and personal copying remains gated.
+build may understate refusals it never recorded. The service removal default remains off and personal copying remains gated outside the owner's trial.
 
 ### Receipt vocabulary (LW-132, ADR-V3-26)
 
@@ -950,7 +958,8 @@ non-cached file-stream checks; `crash_qualified` requires C6 and G5 campaign evi
 comparison MUST use `StoragePath::proves_same_path`, never observation equality. A downgrade
 retains at most the recorded read-back and never invents crash qualification.
 
-Today's engine produces only `read_back` or no label: G5 is not earned (docs/53), and LW-134
+Today's engine produces only `read_back` or no label: G5 passed its floor of 20 power cuts
+in a virtual machine, not the 2,000 that `crash_qualified` asks for (docs/51, docs/53), and LW-134
 and LW-136 evidence is unavailable. `archive_verified_at` is therefore null. The explanation
 says "not power-loss tested on this disk" (conservatively also when the bus is unknown).
 Receipt text and serialized field names MUST NOT contain the forbidden persistence adjective

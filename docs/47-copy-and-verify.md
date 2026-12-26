@@ -156,6 +156,11 @@ protocol closes that window in two parts: hold, then confirm.
    recorded as verified or committed for the changed items, the run goes to `needs_attention`, and the receipt
    outcome is `published_unverified`. The published copy is kept, because a published copy is never removed.
 
+The holds refuse writes, not a rename or removal of one file inside the published folder: they share delete access,
+which the publish rename needs. Another program that renames a file after its name was checked and before the
+`committed` record leaves the same result as one that does it just after the record. The receipt therefore says what
+was read back when it was checked, and never that the folder is guarded from other programs (G8 review, 2026-12-24).
+
 **H2 host facts, 2026-10-18 (#687).** H2 depends on where the staging tree lives, not only on the Windows
 build. On KRASPYON (Windows 11 Home 26100.9711, same session, same binary):
 
@@ -284,7 +289,7 @@ a different operation using the same wire ID still aborts the whole plan insert.
 its wire-ID lookup under the mutation lock before journaling, refusing a competing start without
 leaving an orphan operation.
 Lookup rows locate a journal operation; only the executor's existing grant and native identity checks
-authorise effects. Copy remains synthetic-only; C8 stays closed.
+authorise effects. Copying is served to synthetic sessions and the owner's trial desktop only; C8 stays closed.
 
 Two `Store` connections to one `state.db` in the same process (for example a copy worker that outlived its
 bounded join, and a later open of the same state directory) serialise on the write lock: each append takes
@@ -743,8 +748,8 @@ Defaults are 50,000 entries per tree,
 1 GiB of content reads across both trees, and 60 seconds of comparison time.
 
 **C5 implementation seam.** `loomward-windows::effects::exec` wires C2, C3 and C4; `loomward-service`
-serves the copy commands to synthetic sessions on registered lab roots only, and personal sessions keep
-`copy_effect_gated`. Q1 stays open: by default (`loomward-copy-staging-removal` off) cancel and abandon
+serves the copy commands to synthetic sessions on registered lab roots, and personal sessions keep
+`copy_effect_gated` (the owner's trial below is the one exception). Q1 stays open: by default (`loomward-copy-staging-removal` off) cancel and abandon
 journal `staging_left` and report the staging folder's name; identity-bound removal is the opt-in.
 Creation times are journaled (`planned`) before they are set, and recovery attaches only by journaled
 file ID with the original or planned creation time. C5 originally measured a held named stream blocking the
@@ -757,6 +762,31 @@ running copy for its in-flight step, then waits up to 30 s for worker completion
 lock (lab only; noted for C8). A worker still pending stays registered and fenced. Identity changes
 use this same path. No resume yet: a stopped run exits by Abandon. Evidence:
 `evidence/v3/copy-executor-lab.md`.
+
+**C8 implementation seam: the owner's trial.** G7 asks for one owner-run copy before the gate opens, so the wiring
+for personal files exists in one form only: a desktop the owner starts with `--copy-trial`. The switch is refused with
+`--fixtures`, `--self-test` or a synthetic session, is never stored, and is not offered by the app, the browser host or
+MCP. In that desktop `Service::open_owner_trial` serves the copy commands to the Tauri owner alone, and the session
+says so in `features.owner_copy_trial`; `effects.file_write` stays false, because no general write exists. Each
+`copy.approve` first asks the owner in a Windows question built from the stored manifest: the selected paths, the one
+new folder, the counts and bytes, whether both are on one drive, and the last eight characters of the digest. Cancel
+is the default, and a "no" writes nothing (`copy_not_confirmed`). A yes after the request's own deadline counts as no
+answer (`copy_answer_too_late`), because the page has already said so. The lock is not held while the question waits;
+expiry, digest and grants are checked again after the answer. Asking again takes back an earlier yes. `copy.start`
+refuses when a folder was renamed or moved since the preview (`copy_paths_changed`), because the digest binds the
+folder's identity and not the path the owner read, and when it waited in the queue past its deadline
+(`copy_start_too_late`). The question names every selected item in full: with more
+than 5 items, or paths over 1,000 characters together (as the question writes them, a backslash as two), the approval is refused before anything is asked
+(`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
+when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
+Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
+while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
+with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing` (`needs_attention`
+where the folder already has its final name, or nobody could look): nothing runs and
+nothing resumes. The page does not list copies from an earlier session; it says where to look for an unfinished one.
+Without the switch a personal session is refused as before (`copy_effect_gated`; an approval over HTTP by its own rule,
+`copy_personal_approval_http`). The switch is a trial, not
+the open gate: daily use waits for G7, G8 and the doc 45 bar.
 
 **Gate evidence (what C8 must show, beside doc 45's bar and HUMAN_TODO q-39).**
 
@@ -771,7 +801,8 @@ use this same path. No resume yet: a stopped run exits by Abandon. Evidence:
   apart from the permitted redo, the bounded rename retries and identity-bound cleanup.
 - **G5.** Real power-cut runs pass by the Q2 method (section 10). Without them the gate stays shut.
 - **G6.** MCP has no copy command and HTTP refuses personal approvals (tests).
-- **G7.** One owner-run copy of a small real folder in the desktop app, recorded with anonymised counts only.
+- **G7.** One owner-run copy of a small real folder in the desktop app started with `--copy-trial`, recorded with
+  anonymised counts only. Agents never start that desktop on personal folders.
 - **G8.** A second, high-risk review lens on C2, C5 and C8.
 - **G9.** The proven restore of section 10 passes.
 

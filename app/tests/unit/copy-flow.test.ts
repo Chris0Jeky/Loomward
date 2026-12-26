@@ -47,15 +47,15 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     await f.start(client);
     expect(call).not.toHaveBeenCalled();
     await f.review(client);
-    expect(call).toHaveBeenLastCalledWith('copy.preview', { sources: ['nd_source'], destination_node_id: 'nd_parent' });
+    expect(call).toHaveBeenLastCalledWith('copy.preview', { sources: ['nd_source'], destination_node_id: 'nd_parent' }, { deadlineMs: 60_000 });
     expect(f.canApprove).toBe(true);
     await f.start(client);
     expect(call).toHaveBeenCalledTimes(1);
     await f.approve(client);
-    expect(call).toHaveBeenLastCalledWith('copy.approve', { operation_id: 'cp_demo', digest });
+    expect(call).toHaveBeenLastCalledWith('copy.approve', { operation_id: 'cp_demo', digest }, { deadlineMs: 60_000 });
     expect(f.canStart).toBe(true);
     await f.start(client);
-    expect(call).toHaveBeenLastCalledWith('copy.start', { operation_id: 'cp_demo', digest });
+    expect(call).toHaveBeenLastCalledWith('copy.start', { operation_id: 'cp_demo', digest }, { deadlineMs: 60_000 });
     expect(f.approval).toBeNull();
     expect(f.status?.state).toBe('copying');
     expect(f.canCancel).toBe(true);
@@ -150,7 +150,7 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     await f.start(client);
     call.mockResolvedValueOnce({ result: { ...status('cancelled'), refusal, staging_folder: null } } as never);
     await f.abandon(client);
-    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
     expect(f.status?.state).toBe('cancelled');
     expect(f.status?.staging_folder).toBeNull();
     expect(f.canAbandon).toBe(false);
@@ -164,10 +164,98 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client); await f.start(client);
     await f.cancel(client);
-    expect(call).toHaveBeenLastCalledWith('copy.cancel', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.cancel', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
     expect(f.status?.state).toBe('cancelled');
     await f.review(client); await f.abandon(client);
-    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' });
+    expect(call).toHaveBeenLastCalledWith('copy.abandon', { operation_id: 'cp_demo' }, { deadlineMs: 60_000 });
+  });
+
+  const refusedBy = (code: string, reason: string | null = null) =>
+    new LoomwardError({ code, message: code, retryable: false, detail: reason ? { reason } : null } as never);
+
+  it('frees the page after a refused start: the engine says nothing started', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('permission_denied', 'source_changed')).mockResolvedValueOnce({ result: status('draft') } as never);
+    await f.start(client);
+    expect(call).toHaveBeenLastCalledWith('copy.status', { operation_id: 'cp_demo' });
+    expect(f.locked).toBe(false); expect(f.uncertain).toBe(false); expect(f.canStart).toBe(false);
+    expect(f.problem).toContain('source_changed');
+    expect(f.notice).toMatch(/did not start and nothing was written/);
+    expect(f.select([{ node_id: 'nd_new', name: 'New choice' }])).toBe(true);
+  });
+
+  it('never says that nothing was written after a start without an answer in time', async () => {
+    for (const state of ['approved', 'draft'] as const) {
+      const f = selected(), { client, call } = scripted();
+      await f.review(client); await f.approve(client);
+      call.mockRejectedValueOnce(refusedBy('deadline_exceeded')).mockResolvedValueOnce({ result: status(state) } as never);
+      await f.start(client);
+      expect(f.uncertain).toBe(true); expect(f.locked).toBe(true); expect(f.canApprove).toBe(false);
+      expect(f.notice).not.toMatch(/nothing was written/); expect(f.notice).toMatch(/Refresh status/);
+      call.mockResolvedValueOnce({ result: status('committed') } as never);
+      await f.refresh(client);
+      expect(f.status?.state).toBe('committed'); expect(f.uncertain).toBe(false);
+    }
+  });
+
+  it('shows what a copy came to when only the answer to its start was late', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('deadline_exceeded')).mockResolvedValueOnce({ result: status('committed') } as never);
+    await f.start(client);
+    expect(f.status?.state).toBe('committed'); expect(f.problem).toBe('');
+    expect(f.notice).not.toMatch(/nothing was written|did not start/);
+  });
+
+  it('never tells the owner to delete something Loomward did not create', () => {
+    expect(refusalReason('staging_name_taken')).toMatch(/keep it/);
+    expect(refusalReason('staging_name_taken')).not.toMatch(/remove|delete/i);
+  });
+
+  it('keeps a refused start unknown when its status cannot be read', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockRejectedValueOnce(refusedBy('internal_error')).mockRejectedValueOnce(new Error('no reply'));
+    await f.start(client);
+    expect(f.locked).toBe(true); expect(f.uncertain).toBe(true); expect(f.problem).toContain('internal_error');
+  });
+
+  it('abandons a copy that never started, even one the engine has already dropped', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client);
+    call.mockRejectedValueOnce(refusedBy('permission_denied', 'copy_not_confirmed'));
+    await f.approve(client);
+    expect(f.canApprove).toBe(true); expect(f.canAbandon).toBe(true);
+    call.mockRejectedValueOnce(refusedBy('not_found'));
+    await f.abandon(client);
+    expect(f.locked).toBe(false); expect(f.uncertain).toBe(false); expect(f.problem).toBe('');
+    expect(f.preview).toBeNull(); expect(f.items).toHaveLength(1);
+    expect(f.notice).toMatch(/never started; nothing was written/);
+  });
+
+  it('frees the page once an abandoned copy that was published is kept', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client);
+    call.mockResolvedValueOnce({ result: status('needs_attention') } as never);
+    await f.start(client);
+    expect(f.locked).toBe(true);
+    call.mockResolvedValueOnce({ result: status('needs_attention') } as never);
+    await f.abandon(client);
+    expect(f.locked).toBe(false); expect(f.canAbandon).toBe(false);
+    expect(f.notice).toMatch(/has not confirmed it/);
+    await f.review(client);
+    expect(f.canApprove).toBe(true);
+  });
+
+  it('lets a cancellation that did not finish be asked again', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client); await f.approve(client); await f.start(client);
+    call.mockResolvedValueOnce({ result: status('cancelling') } as never);
+    await f.cancel(client);
+    expect(f.locked).toBe(true); expect(f.canAbandon).toBe(true);
+    await f.abandon(client);
+    expect(f.status?.state).toBe('cancelled');
   });
 
   it('retains an uncertain start for status lookup without silently starting again', async () => {
@@ -182,13 +270,18 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     expect(f.status?.state).toBe('committed');
   });
 
-  it('requires renewed explicit approval for a blocked resume and only abandonment for source changes', async () => {
+  it('never continues a stopped copy: only abandonment and a new preview are offered (#526)', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client);
     call.mockResolvedValueOnce({ result: { ...status('blocked'), refusal: { code: 'source_in_use', node_id: 'nd_source' } } } as never);
     await f.start(client);
-    expect(f.canApprove).toBe(true); expect(f.canStart).toBe(false);
+    expect(f.canApprove).toBe(false); expect(f.canStart).toBe(false); expect(f.canAbandon).toBe(true);
     await f.approve(client); await f.start(client);
+    expect(call).toHaveBeenCalledTimes(3); // preview, approve, start: nothing was asked again
+    expect((call.mock.calls as unknown[][]).every(c => (c[2] as { deadlineMs?: number })?.deadlineMs === 60_000)).toBe(true);
+    for (const code of ['staging_in_use', 'source_in_use', 'access_denied', 'insufficient_space', 'publish_in_use', 'staging_name_taken'] as const) {
+      expect(refusalReason(code)).toContain('new preview'); expect(refusalReason(code)).not.toMatch(/resum/i);
+    }
     call.mockResolvedValueOnce({ result: { ...status('needs_attention'), refusal: { code: 'source_changed', node_id: 'nd_source' } } } as never);
     await f.refresh(client);
     expect(f.canApprove).toBe(false); expect(f.canAbandon).toBe(true); expect(f.canCancel).toBe(false);
@@ -254,6 +347,20 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     f.observe(2);
     expect(f.approval).toBeNull(); expect(f.preview).toBeNull();
     expect(f.notice).toContain('Observations changed');
+  });
+
+  it.each(['committed', 'cancelled'] as const)('keeps what a %s copy came to when its own new folder changes the observations', async (state) => {
+    const f = selected(), { client, call } = scripted();
+    f.observe(1);
+    await f.review(client); await f.approve(client); await f.start(client);
+    call.mockResolvedValueOnce({ result: status(state) });
+    await f.refresh(client);
+    const said = f.notice;
+    f.observe(2);
+    expect(f.status?.state).toBe(state); expect(f.preview?.operation_id).toBe('cp_demo');
+    expect(f.notice).toBe(said); expect(f.canApprove).toBe(false); expect(f.canStart).toBe(false);
+    f.select([{ node_id: 'nd_other', name: 'next' }]);
+    expect(f.status).toBeNull();
   });
 
   it('drops an approval response after observations invalidate its preview', async () => {

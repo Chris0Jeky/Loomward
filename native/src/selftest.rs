@@ -458,6 +458,7 @@ fn engine_session(dataset: DatasetClass) -> Result<(), String> {
             dataset,
             fixtures: false,
             state_dir: Some(scratch.clone()),
+            copy_trial: false,
         };
         let service = launch::open(&launch, None)?;
         let dialogs = DesktopDialogs::with_prompt(dataset, |_, _| false);
