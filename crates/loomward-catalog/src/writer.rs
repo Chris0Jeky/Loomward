@@ -340,6 +340,10 @@ fn validate(c: &WriteCommand) -> Result<usize> {
         WriteCommand::Compared { groups, .. } => {
             Ok(1024 + groups.iter().map(Vec::len).sum::<usize>() * 256)
         }
+        WriteCommand::Links { links, .. } => {
+            let text = links.iter().map(|link| link.name.len() + link.target.len());
+            Ok(1024 + links.len() * 64 + text.sum::<usize>())
+        }
         _ => Ok(1024),
     }
 }
@@ -1941,6 +1945,7 @@ fn apply(
                 // A failed run is an abort: its build is discarded and the root shows no rows.
                 if state == "failed" {
                     conn.execute("DELETE FROM bulk_dir WHERE root_id=?1", [root])?;
+                    crate::links::forget(conn, root)?;
                 } else {
                     swap_bulk(conn, root)?;
                 }
@@ -1953,6 +1958,9 @@ fn apply(
                     [root],
                 )?;
                 ctx.parents.clear();
+            }
+            if state == "completed" || partial {
+                crate::links::forget_unseen(conn, root, *run_id)?;
             }
             conn.execute("DELETE FROM stage_entry WHERE run_id=?1", [run_id])?;
             // A failed run is an abort that must always release the root: it skips the rollup
@@ -1984,6 +1992,7 @@ fn apply(
                     "UPDATE scan_run SET counters_json=coalesce((SELECT json_object('logical_bytes',sub_logical,'files',sub_files,'skipped',sub_skipped,'errors',sub_errors,'complete',json(CASE WHEN sub_complete=1 AND NOT ?3 THEN 'true' ELSE 'false' END)) FROM dir WHERE root_id=?2 AND parent_id IS NULL),'{}') WHERE id=?1",
                     params![run_id, root, partial],
                 )?;
+                crate::size_history::record(conn, root, *run_id, *finished_at_ns)?;
             }
             let completed=partial || state=="completed" && conn.query_row("SELECT mode='targeted' AND NOT EXISTS(SELECT 1 FROM dir WHERE root_id=?2 AND seen_run=?1 AND listing_state='incomplete') FROM scan_run WHERE id=?1",params![run_id,root],|r|r.get::<_,bool>(0))?;
             conn.execute("UPDATE root SET active_run=NULL,generation=CASE WHEN ?2 THEN ?3 ELSE generation END,state=CASE WHEN ?4 THEN 'complete' ELSE 'partial' END WHERE id=?1",params![root,full||completed,run_id,full])?;
@@ -2006,6 +2015,9 @@ fn apply(
             for root in roots {
                 // Revocation mid-build discards the build: its rows were never visible.
                 conn.execute("DELETE FROM bulk_dir WHERE root_id=?1", [root])?;
+                if ctx.bulk.values().any(|building| *building == root) {
+                    crate::links::forget(conn, root)?;
+                }
                 ctx.bulk.retain(|_, building| *building != root);
                 rebuild_multilink(conn, root)?;
             }
@@ -2034,6 +2046,11 @@ fn apply(
                 None => WriteReply::Done,
             },
         ),
+        WriteCommand::Links { run_id, links } => {
+            let root = active_run(conn, LIVE, *run_id, None)?;
+            crate::links::record(conn, root, *run_id, links)?;
+            Ok(WriteReply::Done)
+        }
         WriteCommand::Repair { root_id } => {
             match rollup(conn, *root_id, false) {
                 Ok(()) => {

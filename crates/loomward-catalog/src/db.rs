@@ -385,7 +385,9 @@ pub(crate) fn open_pair_validated(
         "PRAGMA st.synchronous=FULL;PRAGMA st.foreign_keys=ON;PRAGMA st.secure_delete=ON",
     )?;
     conn.execute("DELETE FROM st.meta WHERE key='node_id_key'", [])?;
+    conn.execute_batch(include_str!("link-target.sql"))?;
     conn.execute_batch(include_str!("compared.sql"))?;
+    conn.execute_batch(include_str!("size-history.sql"))?;
     if cv >= 2 {
         // Also retries an interrupted migration's backfill; NULL stays unknown without an observation.
         let tx = conn.transaction()?;

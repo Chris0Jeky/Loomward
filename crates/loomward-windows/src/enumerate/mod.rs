@@ -1,4 +1,5 @@
 //! Validated metadata enumeration. Never opens file contents or follows reparse directories.
+pub use crate::link_target::LinkTarget;
 use std::path::Path;
 
 /// Actual native enumeration class, including the width-preserving fallback.
@@ -189,6 +190,10 @@ pub trait DirSource: Send + Sync {
     }
     /// Enumerate metadata, returning Complete only on native end-of-directory.
     fn list(&self, dir: &Self::Dir, sink: &mut dyn FnMut(RawEntry<'_>) -> Flow) -> ListOutcome;
+    /// Where a listed link points, read from the link itself and never followed. `None`: not a link, or not read.
+    fn link_target(&self, _parent: &Self::Dir, _entry: &RawEntry<'_>) -> Option<LinkTarget> {
+        None
+    }
     /// Open a single child name relative to its validated parent.
     fn open_child(
         &self,
@@ -360,11 +365,13 @@ pub fn skip_elevated_test() -> bool {
     );
     true
 }
+#[cfg(windows)]
+pub(crate) use native::open_relative_mode;
 #[cfg(all(
     windows,
     any(feature = "content-read", feature = "diagnostics-export", test)
 ))]
-pub(crate) use native::{open_relative_mode, root_handles};
+pub(crate) use native::root_handles;
 #[cfg(windows)]
 pub use profile::scan_profile;
 #[cfg(test)]
