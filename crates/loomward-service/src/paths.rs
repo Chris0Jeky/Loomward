@@ -127,12 +127,13 @@ pub struct Vacant {
     pub file_in_the_way: bool,
 }
 
-/// [`check_root`] for a folder that is gone (LW-152). The same fences hold: a network, card or stick drive, a
-/// link on the way, a whole profile or a protected store is refused, and the kind of drive is asked before
-/// anything on it is. A folder that does exist is refused, because it can be granted.
-pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
-    use loomward_windows::volumes::{letter, unsupported_root, Letter};
-    const REMOTE: &str = "network_or_removable_unsupported";
+const REMOTE: &str = "network_or_removable_unsupported";
+
+/// The absolute form of a path on a local drive, and whether that drive is there. A network path or drive, a
+/// card or a stick is refused by its name and letter, before anything on it is touched: `check_root` looks at a
+/// folder before it asks what holds it.
+pub fn on_local_drive(path: &Path) -> Result<(PathBuf, bool), String> {
+    use loomward_windows::volumes::{letter, Letter};
     if network_path(path) {
         return Err(REMOTE.into());
     }
@@ -143,15 +144,24 @@ pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
         return Err(REMOTE.into());
     }
     match letter(&absolute).map_err(|_| "identity_unavailable")? {
-        Letter::Fixed => {}
-        Letter::Absent => {
-            return Ok(Vacant {
-                place: absolute,
-                above: None,
-                file_in_the_way: false,
-            })
-        }
-        Letter::Other => return Err(REMOTE.into()),
+        Letter::Fixed => Ok((absolute, true)),
+        Letter::Absent => Ok((absolute, false)),
+        Letter::Other => Err(REMOTE.into()),
+    }
+}
+
+/// [`check_root`] for a folder that is gone (LW-152): a network, card or stick drive, a whole profile and a
+/// protected store are refused here too. One fence is stricter: a link anywhere on the way is refused, where a
+/// folder that exists is resolved through it. A folder that does exist is refused, because it can be granted.
+pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
+    use loomward_windows::volumes::unsupported_root;
+    let (absolute, there) = on_local_drive(path)?;
+    if !there {
+        return Ok(Vacant {
+            place: absolute,
+            above: None,
+            file_in_the_way: false,
+        });
     }
     let (mut above, mut file_in_the_way, mut stopped) = (None, false, false);
     // From the root down: even symlink_metadata follows links in what comes before the last name.
@@ -188,6 +198,13 @@ pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
     let below = absolute
         .strip_prefix(existing)
         .map_err(|_| "cannot resolve directory")?;
+    // What is not there yet must at least be a name that could be.
+    if below.iter().any(|part| {
+        part.to_str()
+            .is_none_or(loomward_operations::manifest::name_unrepresentable)
+    }) {
+        return Err("invalid_name".into());
+    }
     let place = resolved.join(below);
     check_profile(&place).map_err(|_| "protected_profile_or_store")?;
     Ok(Vacant {
@@ -691,6 +708,13 @@ mod tests {
                 vacant_place(&root.join(store)).unwrap_err(),
                 "protected_profile_or_store",
                 "{store}"
+            );
+        }
+        for impossible in ["gone/a?b", "gone/NUL", "gone/dot.", "CON/below"] {
+            assert_eq!(
+                vacant_place(&root.join(impossible)).unwrap_err(),
+                "invalid_name",
+                "{impossible}"
             );
         }
         for remote in [r"\\server\share\pictures", r"\\?\UNC\server\share\x"] {

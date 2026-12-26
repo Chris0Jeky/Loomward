@@ -272,8 +272,8 @@ hold what it held, and could it go back to where it came from?
 - `clear` is not permission and not proof that a restore works (that is G9 of docs/47), and docs/54 section 4 lists
   what it does not check. Loomward has no restore command.
 - Folders that exist are granted into the scratch state folder exactly as `verify-tree` does. The same fences hold for
-  an ORIGINAL that is gone: a whole user profile, a credential store, a network, card or stick drive and a link on the
-  way are refused, and the kind of drive is asked before anything on it is.
+  an ORIGINAL that is gone, and one is stricter: a link on the way is refused, so give the path that it leads to.
+  Network, card and stick drives are refused by their letter before anything on them is touched.
 
 ## 5. What may live on the external disk
 

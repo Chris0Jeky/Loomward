@@ -340,8 +340,10 @@ fn enough_budget(manifest: &ArchiveManifest, args: &Args) -> Result<(), String> 
     // The reader counts the folder itself too.
     if entries >= args.max_entries {
         return Err(format!(
-            "the archive has {entries} recorded entries, too many for --max-entries {} (the most is 200000)",
-            args.max_entries
+            "the archive has {entries} recorded entries, too many for --max-entries {}; pass --max-entries {} or \
+             more (the most is 200000)",
+            args.max_entries,
+            entries + 1
         ));
     }
     Ok(())
@@ -353,9 +355,24 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     let manifest = read_manifest(&manifest)?;
     enough_budget(&manifest, &folders)?;
     let state = Some(folders.state_dir.as_path());
+    // The drive letters first: the root check looks at a folder before it asks what kind of drive holds it.
+    const GONE: &str = "the archive is not there, or is not a folder";
+    let (_, archive_drive) = paths::on_local_drive(&folders.source)
+        .map_err(|reason| format!("the archive is refused: {reason}"))?;
+    if !archive_drive {
+        return Err(GONE.into());
+    }
+    let original_refused = |reason: String| {
+        let help = match reason.as_str() {
+            "reparse_or_placeholder" => ": a link stands on the way; give the path it leads to",
+            _ => "",
+        };
+        plain_refusal(format!("the original place is refused: {reason}{help}"))
+    };
+    paths::on_local_drive(&folders.destination).map_err(original_refused)?;
     paths::validate_roots(std::slice::from_ref(&folders.source), state).map_err(|reason| {
         if reason.ends_with("not_a_directory") {
-            "the archive is not there, or is not a folder".into()
+            GONE.into()
         } else {
             plain_refusal(reason)
         }
@@ -366,13 +383,13 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     let vacant = if missing.is_empty() {
         None
     } else {
-        let vacant = paths::vacant_place(&folders.destination)
-            .map_err(|reason| plain_refusal(format!("the original place is refused: {reason}")))?;
+        let vacant = paths::vacant_place(&folders.destination).map_err(original_refused)?;
         let state = paths::prospective_dir(&folders.state_dir)?;
         if within(&state, &vacant.place) || within(&vacant.place, &state) {
             return Err("the original place and the state folder must not hold each other".into());
         }
-        if within(&vacant.place, &roots[0]) {
+        let archive = roots.first().ok_or(GONE)?;
+        if within(&vacant.place, archive) {
             return Err("the original place is inside the archive".into());
         }
         Some(vacant)
@@ -714,7 +731,7 @@ mod tests {
         let why = with(&["--budget-bytes", "2"]).unwrap_err();
         assert!(why.contains("pass --budget-bytes 3 or more"), "{why}");
         let why = with(&["--max-entries", "2"]).unwrap_err();
-        assert!(why.contains("2 recorded entries"), "{why}");
+        assert!(why.contains("pass --max-entries 3 or more"), "{why}");
     }
 
     #[test]

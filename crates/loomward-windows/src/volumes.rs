@@ -126,12 +126,20 @@ pub enum Letter {
     Other,
 }
 
-/// The kind of drive an absolute path names by its letter. Off Windows every path counts as fixed.
+/// The kind of drive an absolute path names by its letter, asked by the letter alone, so that not even the root
+/// of a network drive is opened. A path without a letter is `Other`. Off Windows every path counts as fixed.
 #[cfg(windows)]
 pub fn letter(path: &std::path::Path) -> io::Result<Letter> {
+    use std::path::{Component, Prefix};
     use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    let root = path.ancestors().last().unwrap_or(path);
-    let root = crate::win::wide(root)?;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Ok(Letter::Other);
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return Ok(Letter::Other);
+    };
+    let root = format!("{}:\\", char::from(letter));
+    let root = crate::win::wide(std::path::Path::new(&root))?;
     Ok(match unsafe { GetDriveTypeW(root.as_ptr()) } {
         1 => Letter::Absent,
         3 => Letter::Fixed,
