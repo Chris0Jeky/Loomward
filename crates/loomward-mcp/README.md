@@ -68,9 +68,9 @@ are named; `copies` counts them all. The same folder can stand in several sets, 
   response, left out. A catalogue too large for ten seconds or for the work and memory of one answer is refused whole.
 
 `growth` answers why a disk fills up (LW-159): the folders of one root that account for its change in size between
-the newest whole scan and an earlier one. That is the newest at least `days` old, or the oldest kept, and without `days` the
-one before the newest. It reads the sizes that whole scans left behind and scans nothing. No byte is told twice, and
-`unexplained_bytes` is what no line accounts for. A folder too small to be kept at one of the scans has a range
+the newest scan of the whole root and an earlier one. That is the newest at least `days` old, or the oldest kept, and without `days` the
+one before the newest. It reads the sizes that such scans left behind and scans nothing. No byte is told twice, and
+`unexplained_bytes` is what no line accounts for, the ones counted in `more` included. A folder too small to be kept at one of the scans has a range
 (`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
 `folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back,
 also for a grant that is younger than that.

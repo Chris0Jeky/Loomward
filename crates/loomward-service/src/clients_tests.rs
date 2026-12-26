@@ -2293,4 +2293,19 @@ fn client_growth_reads_only_a_granted_root_and_needs_sizes() {
         grown.folders[1].path.as_deref(),
         Some("Alpha\\report drafts")
     );
+    // A watcher found the folder gone since. The scans still say what they saw, and there is nothing to refer to.
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET listing_state='absent_pending' WHERE id=?1",
+            [sub],
+        )
+        .unwrap();
+    let grown = ask(&alpha, None).unwrap().unwrap();
+    assert_eq!(grown.folders[1].node_id, None);
+    assert_eq!(grown.folders[1].change.low, 200 * MIB as i64 - 7);
+    assert_eq!(
+        grown.folders[1].path.as_deref(),
+        Some("Alpha\\report drafts")
+    );
 }

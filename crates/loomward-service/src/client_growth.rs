@@ -20,7 +20,7 @@ pub struct ScanSize {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderGrowth {
     pub kind: SizeChangeKind,
-    /// While the catalogue still has the folder.
+    /// While the folder can still be asked about.
     pub node_id: Option<String>,
     pub name: String,
     /// From the granted root's own name down, only with `path`. Cut at the front when very long.
@@ -31,6 +31,8 @@ pub struct FolderGrowth {
     pub disk_after: Option<u64>,
     pub change: Between,
     pub besides: bool,
+    /// See [`loomward_catalog::SizeChange::left_out`].
+    pub left_out: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientGrowth {
@@ -79,6 +81,7 @@ impl Service {
         };
         let mut folders = Vec::new();
         for row in found.rows {
+            // A run after the newest whole scan may have found the folder gone: then there is nothing to refer to.
             let node_id = match row.dir {
                 Some(dir) => {
                     let born = db::born_runs(&self.inner.db(), "dir", &[dir]).map_err(sql_error)?;
@@ -86,7 +89,8 @@ impl Service {
                         let instance = &self.inner.instance;
                         self.inner.ids.seal(NodeKey::Dir(dir), born, instance)
                     };
-                    born.first().map(seal)
+                    let node = born.first().map(seal);
+                    node.filter(|node| self.client_reference(client, node).is_ok())
                 }
                 None => None,
             };
@@ -101,6 +105,7 @@ impl Service {
                 disk_after: row.disk_after,
                 change: row.change,
                 besides: row.besides,
+                left_out: row.left_out,
             });
         }
         Ok(Some(ClientGrowth {

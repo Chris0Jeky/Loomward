@@ -8,7 +8,7 @@ pub(super) const GROWN: u64 = 50;
 pub(super) const DAYS: u64 = 180;
 /// As in `copies`: what the lines may take in the response, twice over.
 const ROOM: usize = 200_000;
-const BASIS: &str = "File sizes as recorded by two whole scans of this root; nothing was read again. No byte is told twice: a folder's change leaves out the folders that have a line of their own, and besides_listed says so. at_least and at_most differ where a folder was too small to be kept at one scan. bytes null: not read whole, so only the files directly in it were compared. new, gone: first seen, no longer seen. moved_in, moved_out: within the root. now_read, no_longer_read: a folder left out at one scan, such as a cloud folder, which is no growth. disk_bytes is less for sparse or compressed files.";
+const BASIS: &str = "File sizes as recorded by two scans of this whole root; nothing was read again. No byte is told twice: a folder's change leaves out the folders that have a line of their own, besides_listed says so, and that line may be among the ones counted in more. unexplained_bytes is what neither these lines nor those account for. at_least and at_most differ where a folder was too small to be kept at one scan. bytes null: that scan had a gap in the folder, so only the files directly in it were compared. new, gone: first seen, no longer seen. moved_in, moved_out: within the root. now_read, no_longer_read: the folder was left out at one scan, as a cloud folder is, and its size there is unknown, so this may be growth on the disk or not. left_out_differs: the same may hold for something inside. disk_bytes is less for sparse or compressed files.";
 
 impl Host {
     pub(super) fn growth(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
@@ -24,7 +24,7 @@ impl Host {
         let Some(found) = found.map_err(service_error)? else {
             return Ok(json!({
                 "root_reference":reference, "compared":false,
-                "reason":"fewer than two whole scans of this root are kept; sizes are kept from each whole scan on",
+                "reason":"the sizes of fewer than two scans of this whole root are kept; each such scan leaves them behind",
             }));
         };
         let mut room = ROOM;
@@ -67,7 +67,7 @@ impl Host {
             "earlier_bytes":folder.before.map(between), "newest_bytes":folder.after.map(between),
             "earlier_disk_bytes":folder.disk_before.map(|n| n.to_string()),
             "newest_disk_bytes":folder.disk_after.map(|n| n.to_string()),
-            "besides_listed":folder.besides,
+            "besides_listed":folder.besides, "left_out_differs":folder.left_out,
         });
         if let Some(node) = &folder.node_id {
             out["reference"] = json!(self.remember(node)?);

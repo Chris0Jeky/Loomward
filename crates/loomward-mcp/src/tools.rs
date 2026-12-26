@@ -42,7 +42,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "breakdown", command: "stats.breakdown", description: "Group a folder's recorded sizes into at most 16 extension-family, extension or age bands." },
     Tool { name: "clutter", command: "clutter.developer", description: "Inspect at most 50 build-output/cache candidates under a granted root. Never deletion advice." },
     Tool { name: "copies", command: "", description: "List at most 15 sets of folders and 15 of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
-    Tool { name: "growth", command: "", description: "Say which folders under a granted root account for its change in size since an earlier whole scan, at most 50, largest change first. From recorded sizes; no scan or file read. Never deletion advice." },
+    Tool { name: "growth", command: "", description: "Say which folders under a granted root account for its change in size since an earlier scan, at most 50, largest change first. With days, the newest scan at least that old, or the oldest kept: read earlier.scanned_at. Without, the scan before the newest. From recorded sizes; no scan or file read. Never deletion advice." },
     Tool { name: "plan_archive", command: "", description: "Compose a read-only archive plan for 1 to 64 references and a volume key from volumes. No draft, file write, approval or copy." },
 ];
 

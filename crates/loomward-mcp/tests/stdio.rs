@@ -872,7 +872,7 @@ mod live {
             write(lab, "cache\\old\\a.bin", 90);
             write(lab, "docs\\book.pdf", 10);
         });
-        let mut server = Server::start_client(&f.state, true, "all", &["--idle-release-secs", "1"]);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
         let ask = |server: &mut Server| {
             let roots = data(server, &f.state, "roots", json!({}));
             let root = roots["roots"][0]["reference"].clone();
@@ -1704,6 +1704,7 @@ mod live {
     const DATA_FIELDS: &[&str] = &[
         "name",
         "folder_name",
+        "path",
         "extension",
         "text",
         "label",
@@ -1765,6 +1766,23 @@ mod live {
             "the filesystem accepted only {} hostile names",
             stored.len()
         );
+        // An earlier scan's sizes, and large folders with those names that the newest one saw for the first time.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO size_sample SELECT -1,root_id,1,floor,gaps_kept,left_out_kept FROM size_sample;
+            INSERT INTO size_folder SELECT -1,dir_id,parent_id,name,born_run,logical,allocated,own_logical,
+                listed,coverage,left_out,beside FROM size_folder",
+        )
+        .unwrap();
+        for (n, name) in stored.iter().rev().take(40).enumerate() {
+            let inserted = db.execute(
+                "INSERT INTO size_folder SELECT run_id,900000+?1,dir_id,?2,1,1<<30,NULL,0,1,1,0,0
+                FROM size_folder WHERE run_id>0 AND parent_id IS NULL",
+                rusqlite::params![n as i64, name],
+            );
+            assert_eq!(inserted.unwrap(), 1);
+        }
+        drop(db);
         let state_before = dump(&f.state.join("state.db"));
         let mut exercised = std::collections::BTreeSet::new();
         let mut references: Vec<Value> = Vec::new();
@@ -1892,7 +1910,10 @@ mod live {
                 // The plain calls must succeed (the folder_name and volume probes may be refused).
                 let must_succeed = n == 0;
                 let response = server.tool(tool, args);
-                assert_inert(tool, &response, must_succeed.then_some(false));
+                let out = assert_inert(tool, &response, must_succeed.then_some(false));
+                if tool == "growth" {
+                    assert!(out["folders"].as_array().unwrap().len() >= 40, "{out}");
+                }
                 exercised.insert(tool.as_str());
             }
         }
