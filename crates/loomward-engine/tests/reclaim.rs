@@ -815,6 +815,67 @@ fn reclaim_rules_v3_model_folders_and_game_libraries_are_relocate_candidates() {
     }
 }
 
+/// LW-163: a granted `models` or `steamapps/common` folder says that its layout was not checked and what to add.
+#[test]
+fn reclaim_a_root_judged_by_its_parent_says_that_it_was_not_checked() {
+    let lab = Lab::new();
+    let cache = lab.directory(lab.dir, "_cacache", 123);
+    lab.directory(cache, "content-v2", 100);
+    lab.directory(cache, "index-v5", 23);
+    let mut input = lab.input();
+    let (first, second) = (NodeKey::Dir(lab.dir), NodeKey::Dir(lab.dir + 1000));
+    input.unjudged_roots = vec![
+        (0, first, "models".into()),
+        (0, second, "models".into()),
+        (0, NodeKey::Dir(lab.dir + 1001), "common".into()),
+        // A rule knew this one by its own children.
+        (0, NodeKey::Dir(cache), "models".into()),
+    ];
+    input.recycle_bin = Some(RecycleBinSize { bytes: 5, items: 1 });
+    // Nothing is said where the rule that knows the folder may not have been asked.
+    let silent = |input: ReclaimInput, deadline| {
+        let plan = reclaim::plan_until(input, deadline).unwrap();
+        assert!(plan.groups[3]
+            .candidates
+            .iter()
+            .all(|c| c.class != "layout_not_checked"));
+    };
+    let mut cut = input.clone();
+    cut.machine[0].budget_hit = true;
+    silent(cut, None);
+    silent(input.clone(), Some(std::time::Instant::now()));
+    for coverage in ["stale", "denied", "excluded", "unscanned", "unknown"] {
+        let mut unread = input.clone();
+        unread.covered_roots[0].coverage = coverage.into();
+        silent(unread, None);
+    }
+    let plan = reclaim::plan(input).unwrap();
+    // What is inside keeps its own advice.
+    assert_eq!(find(&plan, NodeKey::Dir(cache)).1.provider, "npm");
+    let notes: Vec<_> = plan.groups[3]
+        .candidates
+        .iter()
+        .filter(|c| c.class == "layout_not_checked")
+        .collect();
+    assert_eq!(plan.groups[3].candidates.len(), 3, "both notes and the bin");
+    assert_eq!(notes.len(), 2);
+    for (note, name, evidence) in [
+        (notes[0], "common", "1 granted folder has"),
+        (notes[1], "models", "2 granted folders have"),
+    ] {
+        assert_eq!(note.name.as_deref(), Some(name));
+        assert!(note.node_id.is_none() && note.reclaimable_bytes.is_none());
+        assert!(note
+            .owner_step
+            .contains("revoke this folder in Loomward, add the folder above"));
+        assert!(
+            note.evidence[0].starts_with(evidence),
+            "{:?}",
+            note.evidence
+        );
+    }
+}
+
 /// Caller expectation (5): a recogniser report from the wrong rules version is refused
 /// with a "reclaim rules version" error. Positive control: the shipped versions plan Ok.
 #[test]

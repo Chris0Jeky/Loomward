@@ -2637,3 +2637,42 @@ fn a_capacity_change_between_samples_is_flagged_and_unknown_capacity_is_not() {
         "an unreadable capacity is unknown, not unchanged"
     );
 }
+
+/// LW-163: a granted `models` folder shows nothing above it, so the plan says what to add instead of nothing found.
+#[test]
+fn reclaim_plan_says_when_a_granted_folder_can_only_be_judged_by_its_parent() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    fixture(&svc);
+    let notes = || -> Vec<Value> {
+        reclaim(&svc)["groups"][3]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["class"] == "layout_not_checked")
+            .cloned()
+            .collect()
+    };
+    assert!(notes().is_empty());
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET name='models' WHERE parent_id IS NULL",
+            [],
+        )
+        .unwrap();
+    let found = notes();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["name"], "models");
+    assert!(found[0]["node_id"].is_null() && found[0]["allocated_bytes"].is_null());
+    assert!(found[0]["owner_step"]
+        .as_str()
+        .unwrap()
+        .contains("add the folder above"));
+    // Before its first scan nothing was looked at, so there is nothing to say either.
+    svc.inner
+        .db()
+        .execute("UPDATE main.root SET generation=NULL", [])
+        .unwrap();
+    assert!(notes().is_empty());
+}
