@@ -211,8 +211,8 @@ pub fn tree_manifest_roots(
     report: &crate::tree::Report,
 ) -> Vec<DirectoryRoot> {
     use crate::tree::{DifferenceKind, Kind};
-    use std::collections::BTreeMap;
-    let blockers: Vec<(&Path, &'static str)> = report
+    use std::collections::{hash_map::Entry, BTreeMap, HashMap};
+    let findings = report
         .differences
         .iter()
         .filter(|d| !matches!(d.kind, DifferenceKind::Metadata(_)))
@@ -222,8 +222,18 @@ pub fn tree_manifest_roots(
                 .unknowns
                 .iter()
                 .map(|u| (u.path.as_path(), "unknown_entry")),
-        )
-        .collect();
+        );
+    // Every folder at or above a finding, with the first one that reached it. A folder already blocked has
+    // all its parents blocked too, so each is entered once.
+    let mut blocked: HashMap<&Path, &'static str> = HashMap::new();
+    for (path, reason) in findings {
+        for dir in path.ancestors() {
+            match blocked.entry(dir) {
+                Entry::Occupied(_) => break,
+                Entry::Vacant(slot) => slot.insert(reason),
+            };
+        }
+    }
     let mut children: BTreeMap<&Path, Vec<(&Path, &crate::tree::Observation<crate::tree::Node>)>> =
         BTreeMap::new();
     for (path, node) in &tree.nodes {
@@ -248,7 +258,7 @@ pub fn tree_manifest_roots(
             if node.children.is_err() {
                 return Err("listing_incomplete");
             }
-            if let Some((_, reason)) = blockers.iter().find(|(path, _)| path.starts_with(dir)) {
+            if let Some(reason) = blocked.get(dir) {
                 return Err(*reason);
             }
             let mut entries = Vec::new();
@@ -499,6 +509,15 @@ mod tests {
             let roots = tree_manifest_roots(&tree(), &report);
             assert!(root_of(&roots, "sub").is_ok(), "a.txt is not under sub");
             assert_eq!(root_of(&roots, ""), Err("unknown_entry"));
+
+            // With one of each under a folder, the difference is named, as the known fact of the two.
+            report.differences.push(Difference {
+                path: "sub/b.txt".into(),
+                kind: DifferenceKind::Content,
+            });
+            let roots = tree_manifest_roots(&tree(), &report);
+            assert_eq!(root_of(&roots, "sub"), Err("differing_entry"));
+            assert_eq!(root_of(&roots, ""), Err("differing_entry"));
 
             // The root does not cover metadata, so a metadata-only difference leaves it whole.
             let mut report = Report::default();

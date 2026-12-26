@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::{Path, PathBuf},
+};
 
 pub type Observation<T> = Result<T, &'static str>;
 
@@ -160,6 +163,7 @@ pub fn compare(source: &Tree, destination: &Tree) -> Report {
         .cloned()
         .chain([PathBuf::new()])
         .collect();
+    let mut absences = [Absences::new(source), Absences::new(destination)];
     for path in paths {
         let a = source.nodes.get(&path);
         let b = destination.nodes.get(&path);
@@ -259,11 +263,11 @@ pub fn compare(source: &Tree, destination: &Tree) -> Report {
             }
             (Some(Ok(_)), None) | (None, Some(Ok(_))) => {
                 let (tree, side, kind) = if a.is_some() {
-                    (destination, Side::Destination, DifferenceKind::Missing)
+                    (1, Side::Destination, DifferenceKind::Missing)
                 } else {
-                    (source, Side::Source, DifferenceKind::Extra)
+                    (0, Side::Source, DifferenceKind::Extra)
                 };
-                if absence_known(tree, &path) {
+                if absences[tree].known(&path) {
                     difference(kind);
                 } else {
                     report.unknowns.push(Unknown {
@@ -381,21 +385,35 @@ fn observe<T: PartialEq>(
     }
 }
 
-fn absence_known(tree: &Tree, path: &std::path::Path) -> bool {
-    for parent in path.ancestors().skip(1) {
-        match tree.nodes.get(parent) {
-            Some(Ok(node)) => return node.kind == Kind::Directory && node.children.is_ok(),
-            None => {}
-            _ => return false,
+/// Whether names a tree does not hold are known to be absent: only when the nearest folder above them that
+/// it does hold was listed completely. Each answer is kept, because the paths come parents first and a
+/// lost chain of folders would otherwise be climbed again from every level.
+struct Absences<'a> {
+    tree: &'a Tree,
+    answered: HashMap<PathBuf, bool>,
+}
+impl<'a> Absences<'a> {
+    fn new(tree: &'a Tree) -> Self {
+        Self {
+            tree,
+            answered: HashMap::new(),
         }
     }
-    false
+    fn known(&mut self, path: &Path) -> bool {
+        let above = |parent: &Path| match self.tree.nodes.get(parent) {
+            Some(Ok(node)) => Some(node.kind == Kind::Directory && node.children.is_ok()),
+            Some(Err(_)) => Some(false),
+            None => self.answered.get(parent).copied(),
+        };
+        let known = path.ancestors().skip(1).find_map(above).unwrap_or(false);
+        self.answered.insert(path.to_path_buf(), known);
+        known
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
     fn node(kind: Kind) -> Node {
         Node {
             kind,
@@ -460,6 +478,59 @@ mod tests {
         );
         assert!(report.unknowns.is_empty());
     }
+    /// What `Absences` answers, said plainly: climb from the name to the nearest folder the tree holds.
+    fn climb(tree: &Tree, path: &Path) -> bool {
+        let held = path.ancestors().skip(1).find_map(|p| tree.nodes.get(p));
+        matches!(held, Some(Ok(n)) if n.kind == Kind::Directory && n.children.is_ok())
+    }
+
+    /// Every name on two small trees with holes in them, asked in the order `compare` asks and backwards.
+    #[test]
+    fn a_kept_answer_about_an_absent_name_is_the_climbed_one() {
+        let mut names = vec![PathBuf::new()];
+        for depth in 0..4 {
+            for parent in names.clone() {
+                if parent.components().count() == depth {
+                    names.extend(["a", "b"].map(|n| parent.join(n)));
+                }
+            }
+        }
+        names.sort();
+        let mut seed = 1u32;
+        let (mut known, mut unknown) = (0, 0);
+        for _ in 0..2_000 {
+            let mut tree = Tree::default();
+            for name in &names {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let listed = |children| {
+                    Ok(Node {
+                        children,
+                        ..node(Kind::Directory)
+                    })
+                };
+                let held = match seed >> 29 {
+                    0 | 1 => listed(Ok(())),
+                    2 => listed(Err("access_denied")),
+                    3 => Ok(node(Kind::File)),
+                    4 => Err("reparse_point"),
+                    _ => continue,
+                };
+                tree.nodes.insert(name.clone(), held);
+            }
+            let absent = |p: &&PathBuf| !tree.nodes.contains_key(*p);
+            let (mut down, mut up) = (Absences::new(&tree), Absences::new(&tree));
+            for name in names.iter().filter(absent) {
+                let expected = climb(&tree, name);
+                assert_eq!(down.known(name), expected, "{name:?} {tree:?}");
+                *(if expected { &mut known } else { &mut unknown }) += 1;
+            }
+            for name in names.iter().rev().filter(absent) {
+                assert_eq!(up.known(name), climb(&tree, name), "{name:?} {tree:?}");
+            }
+        }
+        assert!(known > 1_000 && unknown > 1_000, "{known} {unknown}");
+    }
+
     #[test]
     fn unknown_is_never_equal_or_missing() {
         let left = tree();
