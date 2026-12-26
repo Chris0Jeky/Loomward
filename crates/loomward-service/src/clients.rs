@@ -2,7 +2,8 @@
 //! (LW-069, docs/46 sections 4 and 8.3).
 //!
 //! A client principal (`ask:<class>`, `mcp:<name>`) is set by the in-process adapter that hosts
-//! it, never by a payload. It reaches only the allowlisted search and space reads, `client_copies`, `client_growth` and `client_links`, only
+//! it, never by a payload. It reaches only the allowlisted search and space reads, `client_copies`, `client_growth`,
+//! `client_leftovers` and `client_links`, only
 //! under a live owner-issued grant loaded from `state.db` on every call, so a revocation holds
 //! from the next call on. The grant names durable root grants and optional fields: rows outside the
 //! roots are absent from results, root states and the generation (the catalogue applies the scope

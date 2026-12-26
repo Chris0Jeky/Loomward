@@ -2215,6 +2215,85 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
     }
 }
 
+/// LW-161: what programs left in a granted root, with dates and paths only where the grant has them.
+#[test]
+fn client_leftovers_read_only_a_granted_root_and_its_fields() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let files: &[(&str, u64)] = &[
+        ("a.dmp", 90 << 20),
+        ("run.log", 300 << 20),
+        ("b.log", 200 << 20),
+    ];
+    let alpha = root(&svc, "Alpha", 91, Some(files));
+    let beta = root(&svc, "Beta", 92, Some(files));
+    let ask = |root: &RootId, limit| svc.client_leftovers("mcp:left", root.as_ref(), limit);
+    let grant = |fields: &[&str]| {
+        let roots = std::slice::from_ref(&alpha);
+        svc.grant_client("mcp:left", roots, fields, None).unwrap();
+    };
+    assert_eq!(
+        ask(&alpha, 9).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    grant(&["path", "modified"]);
+    assert_eq!(
+        &*ask(&alpha, 9).unwrap_err().message,
+        "this grant does not disclose sizes"
+    );
+    grant(&["size"]);
+    assert_eq!(ask(&beta, 9).unwrap_err().code, ErrorCode::NotFound);
+    let found = ask(&alpha, 9).unwrap();
+    let told: Vec<_> = found
+        .rows
+        .iter()
+        .map(|row| {
+            (
+                row.kind,
+                row.count,
+                row.bytes >> 20,
+                row.largest.name.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (crate::LeftoverKind::Log, 1, 300, "run.log"),
+            (crate::LeftoverKind::CrashDump, 1, 90, "a.dmp"),
+        ]
+    );
+    assert_eq!((found.more, found.partial), (0, false));
+    assert_eq!(found.scan_state, "complete");
+    assert_eq!(
+        found.scanned_at.as_deref(),
+        Some("1970-01-01T00:00:00.000Z")
+    );
+    for row in &found.rows {
+        assert_eq!(row.folder.name, "Alpha");
+        assert!(row.dates.is_none() && row.folder.path.is_none() && row.largest.path.is_none());
+        for place in [&row.folder, &row.largest] {
+            svc.client_reference("mcp:left", &place.node_id).unwrap();
+        }
+    }
+    let one = ask(&alpha, 1).unwrap();
+    assert_eq!((one.rows.len(), one.more), (1, 1));
+    let day = 116_444_736_000_000_000i64 + 864_000_000_000;
+    let dated = "UPDATE file SET modified_ft=?1 WHERE name='run.log'";
+    assert_eq!(svc.inner.db().execute(dated, [day]).unwrap(), 2);
+    let undated = "UPDATE file SET modified_ft=NULL WHERE name='a.dmp'";
+    svc.inner.db().execute(undated, []).unwrap();
+    grant(&["size", "path", "modified"]);
+    let rows = ask(&alpha, 9).unwrap().rows;
+    assert_eq!(rows[0].largest.path.as_deref(), Some("Alpha\\run.log"));
+    assert_eq!(rows[0].folder.path.as_deref(), Some("Alpha"));
+    let dates = rows[0].dates.as_ref().unwrap();
+    assert_eq!(dates.newest.as_deref(), Some("1970-01-02T00:00:00.000Z"));
+    assert_eq!((&dates.oldest, dates.active), (&dates.newest, Some(true)));
+    let dates = rows[1].dates.as_ref().unwrap();
+    assert_eq!((&dates.newest, dates.active), (&None, None));
+}
+
 /// LW-159: what grew in a granted root, and nothing of one that is not granted.
 #[test]
 fn client_growth_reads_only_a_granted_root_and_needs_sizes() {

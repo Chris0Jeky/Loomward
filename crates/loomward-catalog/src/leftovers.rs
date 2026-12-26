@@ -1,0 +1,611 @@
+//! What programs leave behind (LW-161, docs/55 lesson 7), told from names, sizes and dates in the catalogue: crash
+//! dumps, downloads that were never finished, very large logs, and folders by the thousand that some tool made and
+//! did not clean up. One row stands for all of a kind in one folder. No file is opened, and no row says that
+//! something may go: a dump may be the only record of a crash, and a name can mislead.
+use crate::generated_names::families;
+use crate::query::WorkGuard;
+use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+/// Steps for SQLite, and as many again for what is done with the rows.
+const WORK: u64 = 64_000_000;
+/// The most folders whose names are compared at once, and the letters in them, for the memory and time they take.
+const SIBLINGS: usize = 1_000_000;
+const LETTERS: usize = 48_000_000;
+/// So many folders of one kind are told however little they hold: they slow down whatever lists them.
+const CROWD: usize = 1_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LeftoverKind {
+    /// The memory of a program or a virtual machine when it failed. Some databases name their exports alike.
+    CrashDump,
+    /// Part of a download. `program` is the one that names its files so, and `goes_on` says that it can take the
+    /// download up again from this part, as long as it still lists it.
+    PartialDownload {
+        program: &'static str,
+        goes_on: bool,
+    },
+    Log,
+    /// Folders with names that a program made up.
+    Generated,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    pub kind: LeftoverKind,
+    pub root: i64,
+    /// The folder they stand in.
+    pub dir: i64,
+    /// What the names of generated folders share, with a star for what differs: the clue to the tool.
+    pub pattern: Option<String>,
+    /// The one that holds the most: a folder for `Generated`, else a file.
+    pub largest: i64,
+    pub count: u64,
+    /// What they hold together. A file with several names is counted once for each folder of a family, and once among
+    /// the files of a row.
+    pub bytes: u64,
+    /// Unknown when it is for any of them.
+    pub allocated: Option<u64>,
+    /// Everything in them was read, so they hold no more than `bytes`.
+    pub complete: bool,
+    /// When the one untouched for longest and the last touched one were changed, as a FILETIME. Unknown when it is
+    /// for any of them, or a part was not read. A file in a folder that has no date itself is passed over.
+    pub oldest_ft: Option<i64>,
+    pub newest_ft: Option<i64>,
+    /// One of them had changed shortly before the scan that saw it, so its program may be running. Unknown when no
+    /// known date says so and some date is not known.
+    pub active: Option<bool>,
+    /// They stand in a folder called Temp or Tmp, or below one.
+    pub temporary: bool,
+    /// Generated folders that hold a `.git`, so they may be worktrees or clones with work that is nowhere else.
+    pub repositories: u64,
+    /// Further folders whose names fit the pattern with a word or a plain number in it, and what they hold. Somebody
+    /// may have named them, so they are in no other figure here.
+    pub unsure: Tally,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LeftoverRequest {
+    /// The least a row holds. Generated folders are also told when there are a thousand of them.
+    pub floor: u64,
+    /// The least that one log holds.
+    pub log_floor: u64,
+    /// The fewest generated folders of one kind, and never fewer than ten.
+    pub at_least: usize,
+    /// Changed within so many days before the scan is `active`.
+    pub active_days: u32,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leftovers {
+    /// Most bytes first. Nothing is counted in two rows: what stands in a generated folder is told with that folder.
+    pub rows: Vec<Leftover>,
+    /// How many were found beyond the ones asked for.
+    pub more: usize,
+    /// Some folder of the roots asked about was never read or changed since, or holds more folders or names of more
+    /// shapes than are compared at once, so there may be more.
+    pub partial: bool,
+}
+
+/// The kind that a file's name tells. Large files only for the names that say little.
+fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
+    let name = name.to_lowercase();
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    let partial =
+        |program, goes_on| Some((LeftoverKind::PartialDownload { program, goes_on }, false));
+    match ext {
+        "dmp" | "mdmp" | "hdmp" | "kdmp" | "hprof" => {
+            return Some((LeftoverKind::CrashDump, false));
+        }
+        "crdownload" => return partial("Chrome, Edge or another Chromium browser", true),
+        // Programs that draw machine parts use it too, but not after another extension.
+        "part" if stem.contains('.') => return partial("Firefox, or a download tool", true),
+        "opdownload" => return partial("Opera", true),
+        "!qb" => return partial("qBittorrent", true),
+        "!ut" => return partial("uTorrent", true),
+        // Whether these take up what is there differs from version to version.
+        "partial" => return partial("Internet Explorer or an older Edge", false),
+        "incomplete" => return partial("Hugging Face, or a download tool", false),
+        _ => {}
+    }
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+    if stem == "core" && digits(ext) {
+        return Some((LeftoverKind::CrashDump, true));
+    }
+    let log = match name.rsplit_once(".log") {
+        Some((stem, after)) => {
+            // What logs are called when a newer one takes their place.
+            let old = |word: &str| {
+                digits(word)
+                    || ["", "old", "bak", "prev", "gz", "zst", "xz", "bz2", "zip"].contains(&word)
+            };
+            // Databases keep what they have not yet stored in files such as `000123.log` and `redo01.log`.
+            let own = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+            !["", "redo", "undo", "edb", "e"].contains(&own)
+                && !after.starts_with(char::is_alphanumeric)
+                && after.split(['.', '-', '_']).all(old)
+        }
+        None => ext == "etl",
+    };
+    log.then_some((LeftoverKind::Log, true))
+}
+/// The extensions among them that tell the kind of a file of any size.
+const TELLING: &str = "'dmp','mdmp','hdmp','kdmp','hprof','crdownload','part','opdownload','!qb','!ut','partial','incomplete'";
+
+struct Steps {
+    left: u64,
+    deadline: Option<Instant>,
+}
+impl Steps {
+    fn take(&mut self, steps: usize) -> Result<()> {
+        let before = self.left;
+        self.left = before
+            .checked_sub(steps as u64)
+            .ok_or(Error::ResourceBudget)?;
+        let look = steps == 0 || before / 4096 != self.left / 4096;
+        if look && self.deadline.is_some_and(|at| Instant::now() >= at) {
+            return Err(Error::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+/// Where a folder stands.
+#[derive(Clone, Copy)]
+struct Place {
+    root: i64,
+    /// It and all folders above it are there and were followed.
+    stands: bool,
+    temporary: bool,
+    /// It is called Temp or Tmp itself.
+    for_temporary: bool,
+    /// It is a folder of a generated family that is told, or stands in one.
+    told: bool,
+}
+
+struct Places<'a> {
+    conn: &'a Connection,
+    /// Where each root asked about is.
+    roots: HashMap<i64, String>,
+    seen: HashMap<i64, Place>,
+    /// The folders of generated families.
+    told: HashSet<i64>,
+    /// When each scan ended, as a FILETIME.
+    scans: HashMap<i64, Option<i64>>,
+    steps: Steps,
+}
+impl Places<'_> {
+    fn get(&mut self, id: i64) -> Result<Place> {
+        let (mut unknown, mut next, mut above) = (Vec::new(), Some(id), None);
+        while let Some(at) = next {
+            if let Some(place) = self.seen.get(&at) {
+                above = Some(*place);
+                break;
+            }
+            self.steps.take(1)?;
+            let mut found = self.conn.prepare_cached(
+                "SELECT parent_id,root_id,name,listing_state NOT IN ('absent_pending','excluded') AND flags & ?2 = 0
+                FROM dir WHERE id=?1",
+            )?;
+            type Row = (Option<i64>, i64, String, bool);
+            let row: Row = found
+                .query_row(params![at, EXCLUDED_FLAGS], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })
+                .optional()?
+                .ok_or(Error::NotFound)?;
+            next = row.0;
+            unknown.push((at, row));
+        }
+        for (at, (_, root, name, stands)) in unknown.into_iter().rev() {
+            let path = above.is_none().then(|| self.roots.get(&root)).flatten();
+            let mut steps = path.map(|path| path.trim_end_matches(SLASH).split(SLASH));
+            let over = above.unwrap_or_else(|| Place {
+                root,
+                stands: path.is_some(),
+                temporary: steps
+                    .clone()
+                    .is_some_and(|mut steps| steps.any(is_temporary)),
+                for_temporary: false,
+                told: false,
+            });
+            // The catalogue may call a granted folder by another name than the disk does.
+            let last = steps
+                .as_mut()
+                .and_then(|steps| steps.next_back())
+                .unwrap_or(&name);
+            let place = Place {
+                root,
+                stands: over.stands && stands,
+                temporary: over.temporary || is_temporary(last),
+                for_temporary: is_temporary(last),
+                told: over.told || self.told.contains(&at),
+            };
+            self.seen.insert(at, place);
+            above = Some(place);
+        }
+        Ok(self.seen[&id])
+    }
+
+    /// When the scan that saw something last was over, or when it began if it is not.
+    fn seen_at(&mut self, run: i64) -> Result<Option<i64>> {
+        if let Some(at) = self.scans.get(&run) {
+            return Ok(*at);
+        }
+        let at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT coalesce(finished_at_ns,started_at_ns) FROM scan_run WHERE id=?1",
+                [run],
+                |r| r.get(0),
+            )
+            .optional()?;
+        // A FILETIME counts from 1601 in steps of 100 ns.
+        let at = at.map(|ns| ns / 100 + 116_444_736_000_000_000);
+        self.scans.insert(run, at);
+        Ok(at)
+    }
+}
+
+const SLASH: [char; 2] = ['\\', '/'];
+fn is_temporary(name: &str) -> bool {
+    name.eq_ignore_ascii_case("temp") || name.eq_ignore_ascii_case("tmp")
+}
+
+/// A file or a folder that a row counts.
+struct Found {
+    id: i64,
+    bytes: u64,
+    allocated: Option<u64>,
+    complete: bool,
+    /// The last date known of it. What was not read may have a later one.
+    changed: Option<i64>,
+    seen: i64,
+}
+impl Leftover {
+    fn new(kind: LeftoverKind, dir: i64, place: Place, pattern: Option<String>) -> Leftover {
+        Leftover {
+            kind,
+            root: place.root,
+            dir,
+            pattern,
+            largest: 0,
+            count: 0,
+            bytes: 0,
+            allocated: Some(0),
+            complete: true,
+            oldest_ft: None,
+            newest_ft: None,
+            active: Some(false),
+            temporary: place.temporary,
+            repositories: 0,
+            unsure: Tally::default(),
+        }
+    }
+
+    /// `most` is what the largest one so far holds.
+    fn add(&mut self, found: &Found, most: &mut u64, seen: Option<i64>, days: u32) {
+        if self.count == 0 || (found.bytes, self.largest) > (*most, found.id) {
+            (self.largest, *most) = (found.id, found.bytes);
+        }
+        let first = self.count == 0;
+        self.count += 1;
+        self.bytes = self.bytes.saturating_add(found.bytes);
+        self.allocated = self
+            .allocated
+            .zip(found.allocated)
+            .map(|(all, one)| all.saturating_add(one));
+        self.complete &= found.complete;
+        let changed = found.changed.filter(|_| found.complete);
+        let or = |known: Option<i64>, pick: fn(i64, i64) -> i64| {
+            if first {
+                changed
+            } else {
+                known.zip(changed).map(|(a, b)| pick(a, b))
+            }
+        };
+        self.oldest_ft = or(self.oldest_ft, i64::min);
+        self.newest_ft = or(self.newest_ft, i64::max);
+        let recent = found.changed.zip(seen).map(|(changed, seen)| {
+            changed >= seen.saturating_sub(i64::from(days).saturating_mul(864_000_000_000))
+        });
+        let recent = recent.filter(|recent| *recent || found.complete);
+        self.active = match (self.active, recent) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (None, _) | (_, None) => None,
+            _ => Some(false),
+        };
+    }
+}
+
+impl Reader {
+    /// Leftovers in `roots`, none of which stands in another.
+    pub fn leftovers(&mut self, roots: &[i64], ask: &LeftoverRequest) -> Result<Leftovers> {
+        let deadline = self.deadline;
+        let ids = serde_json::to_string(roots).expect("integers");
+        let result = self.read(|conn| {
+            let _guard = WorkGuard::new(conn, WORK, deadline)?;
+            let mut out = Leftovers {
+                partial: conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
+                        SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
+                        WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
+                            AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
+                    [&ids],
+                    |r| r.get(0),
+                )?,
+                ..Leftovers::default()
+            };
+            let mut named = conn.prepare(
+                "SELECT r.id,g.display_path FROM main.root r JOIN st.root_grant g ON g.id=r.grant_id
+                WHERE g.state='active' AND r.id IN (SELECT value FROM json_each(?1))",
+            )?;
+            let mut places = Places {
+                conn,
+                roots: named
+                    .query_map([&ids], |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?,
+                seen: HashMap::new(),
+                told: HashSet::new(),
+                scans: HashMap::new(),
+                steps: Steps {
+                    left: WORK,
+                    deadline,
+                },
+            };
+            generated(&mut places, &ids, ask, &mut out)?;
+            files(&mut places, &ids, ask, &mut out)?;
+            out.rows
+                .sort_by_key(|row| (std::cmp::Reverse((row.bytes, row.count)), row.largest));
+            out.more = out.rows.len().saturating_sub(ask.limit);
+            out.rows.truncate(ask.limit);
+            Ok(out)
+        });
+        match result {
+            Err(e) if crate::query::is_budget_interrupt(&e) => {
+                let late = deadline.is_some_and(|at| Instant::now() >= at);
+                Err(if late {
+                    Error::Cancelled
+                } else {
+                    Error::ResourceBudget
+                })
+            }
+            result => result,
+        }
+    }
+}
+
+/// Families of folders, the outermost first: what stands in one is told with it.
+fn generated(
+    places: &mut Places,
+    roots: &str,
+    ask: &LeftoverRequest,
+    out: &mut Leftovers,
+) -> Result<()> {
+    let conn = places.conn;
+    let fewest = ask.at_least.max(crate::generated_names::FEWEST);
+    let mut crowded = conn.prepare(
+        "SELECT p.id,n FROM (SELECT parent_id held_by,count(*) n FROM dir WHERE root_id IN (SELECT value FROM json_each(?1))
+            GROUP BY parent_id HAVING n>=?2) CROSS JOIN dir p ON p.id=held_by ORDER BY p.depth,p.id",
+    )?;
+    let crowded: Vec<(i64, usize)> = crowded
+        .query_map(params![roots, fewest as i64], |r| {
+            Ok((r.get(0)?, r.get::<_, i64>(1)? as usize))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    // A folder's sums hold only while nothing below it changed. Its own date moves when something directly in it does.
+    let mut inside = conn.prepare(
+        "SELECT d.id,d.name,d.sub_logical,
+            CASE WHEN d.sub_alloc_unknown=0 AND d.agg_valid_rev>=d.dirty_rev THEN d.sub_allocated END,
+            d.sub_complete AND d.agg_valid_rev>=d.dirty_rev,
+            CASE WHEN d.modified_ft>0 THEN max(d.modified_ft,coalesce(d.sub_newest_ft,0)) END,
+            d.seen_run
+        FROM dir p CROSS JOIN dir d ON d.parent_id=p.id
+        WHERE p.id=?1 AND (p.listing_state='complete' OR d.seen_run=p.seen_run)
+            AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0 AND d.name_utf16 IS NULL",
+    )?;
+    let mut git = conn.prepare(
+        "SELECT EXISTS(SELECT 1 FROM dir WHERE parent_id=?1 AND name='.git' AND listing_state!='absent_pending')
+            OR EXISTS(SELECT 1 FROM file WHERE dir_id=?1 AND name='.git')",
+    )?;
+    for (dir, siblings) in crowded {
+        let place = places.get(dir)?;
+        if !place.stands || place.told {
+            continue;
+        }
+        if siblings > SIBLINGS {
+            out.partial = true;
+            continue;
+        }
+        let (mut names, mut found) = (Vec::new(), Vec::new());
+        let mut rows = inside.query(params![dir, EXCLUDED_FLAGS])?;
+        while let Some(r) = rows.next()? {
+            names.push(r.get::<_, String>(1)?);
+            found.push(Found {
+                id: r.get(0)?,
+                bytes: r.get::<_, i64>(2)? as u64,
+                allocated: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
+                complete: r.get(4)?,
+                changed: r.get(5)?,
+                seen: r.get(6)?,
+            });
+        }
+        // Each name is taken apart and compared a few times.
+        let letters: usize = names.iter().map(String::len).sum();
+        if letters > LETTERS {
+            out.partial = true;
+            continue;
+        }
+        places.steps.take(names.len() * 20)?;
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        let families = families(&names, fewest, place.for_temporary);
+        places.steps.take(0)?;
+        out.partial |= families.cut;
+        for family in families.found {
+            let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
+            let mut most = 0;
+            for &at in &family.names {
+                let seen = places.seen_at(found[at].seen)?;
+                row.add(&found[at], &mut most, seen, ask.active_days);
+            }
+            if row.bytes < ask.floor && family.names.len() < CROWD {
+                continue;
+            }
+            for &at in &family.unsure {
+                row.unsure.add(1, found[at].bytes);
+            }
+            for &at in &family.names {
+                row.repositories +=
+                    u64::from(git.query_row([found[at].id], |r| r.get::<_, bool>(0))?);
+            }
+            // What stands in the others may still be told by itself.
+            places
+                .told
+                .extend(family.names.iter().map(|&at| found[at].id));
+            out.rows.push(row);
+        }
+    }
+    Ok(())
+}
+
+/// Files whose name tells what they are, by folder and kind.
+fn files(
+    places: &mut Places,
+    roots: &str,
+    ask: &LeftoverRequest,
+    out: &mut Leftovers,
+) -> Result<()> {
+    let conn = places.conn;
+    // The second half passes over folders whose own files do not add up to one large file.
+    let floor =
+        i64::try_from(ask.log_floor.max(1)).map_err(|_| Error::Invalid("log size floor"))?;
+    let mut named = conn.prepare(&format!(
+        "SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,0,
+                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
+            FROM ext e CROSS JOIN file f ON f.ext_id=e.id CROSS JOIN dir d ON d.id=f.dir_id
+            WHERE e.ext IN ({TELLING}) AND (d.listing_state='complete' OR f.seen_run=d.seen_run)
+                AND f.flags & ?3 = 0 AND f.name_utf16 IS NULL
+        UNION ALL SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,1,
+                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
+            FROM dir d CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
+            WHERE (d.listing_state='complete' OR f.seen_run=d.seen_run) AND d.root_id IN (SELECT value FROM json_each(?1)) AND d.own_logical>=?2 AND f.flags & ?3 = 0
+                AND f.name_utf16 IS NULL"
+    ))?;
+    let mut by: HashMap<(i64, LeftoverKind), (Leftover, u64)> = HashMap::new();
+    let mut names = HashSet::new();
+    let mut rows = named.query(params![
+        roots,
+        floor,
+        EXCLUDED_FLAGS,
+        crate::HARDLINK_SUSPECTED
+    ])?;
+    while let Some(r) = rows.next()? {
+        places.steps.take(1)?;
+        let Some((kind, large_only)) = kind_of(r.get_ref(2)?.as_str().unwrap_or_default()) else {
+            continue;
+        };
+        // Each half tells its own names, so none is counted twice.
+        if large_only != r.get::<_, bool>(7)? {
+            continue;
+        }
+        let dir = r.get(1)?;
+        let place = places.get(dir)?;
+        if !place.stands || place.told {
+            continue;
+        }
+        let file = Found {
+            id: r.get(0)?,
+            bytes: r.get::<_, i64>(3)? as u64,
+            allocated: r.get::<_, Option<i64>>(4)?.map(|n| n as u64),
+            complete: true,
+            changed: r.get::<_, Option<i64>>(5)?.filter(|at| *at > 0),
+            seen: r.get(6)?,
+        };
+        // Another name of a file that the row counts already.
+        let linked: Option<Vec<u8>> = r.get(8)?;
+        if linked.is_some_and(|id| !names.insert((dir, kind, id))) {
+            continue;
+        }
+        let seen = places.seen_at(file.seen)?;
+        let (row, most) = by
+            .entry((dir, kind))
+            .or_insert_with(|| (Leftover::new(kind, dir, place, None), 0));
+        row.add(&file, most, seen, ask.active_days);
+    }
+    out.rows.extend(
+        by.into_values()
+            .map(|(row, _)| row)
+            .filter(|row| row.bytes >= ask.floor.max(1)),
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_tells_the_kind_or_nothing() {
+        use LeftoverKind::*;
+        let kind = |name: &str| kind_of(name).map(|(kind, _)| kind);
+        for name in [
+            "wsl-crash-1-2-_usr_bin_x-11.dmp",
+            "MEMORY.DMP",
+            "java_pid42.hprof",
+            "core.4711",
+        ] {
+            assert_eq!(kind(name), Some(CrashDump), "{name}");
+        }
+        for name in [
+            "server.log",
+            "Server.LOG",
+            "server.log.1",
+            "server.log-20261201",
+            "server.log_old",
+            "my.login.log",
+            "app.log.2026-12-01.gz",
+            "a.log.gz",
+            "boot.etl",
+        ] {
+            assert_eq!(kind(name), Some(Log), "{name}");
+        }
+        for (name, goes_on) in [
+            ("setup.exe.crdownload", true),
+            ("film.mkv.part", true),
+            ("x.!qB", true),
+            ("w.incomplete", false),
+        ] {
+            let Some(PartialDownload { goes_on: told, .. }) = kind(name) else {
+                panic!("{name}")
+            };
+            assert_eq!(told, goes_on, "{name}");
+        }
+        for name in [
+            "000123.log",
+            "core",
+            "core.rs",
+            "coreutils.7",
+            "login.db",
+            "my.logic.txt",
+            "log",
+            "catalog",
+            "a.part1.rar",
+            "redo01.log",
+            "undo_001.log",
+            "edb00012.log",
+            "e0A.log.x",
+            "vm.log.vmdk",
+            "wedding.log.mp4",
+            "clip.log-final.psd",
+            "000123.log.1",
+            "Assembly.part",
+            "dmp",
+            "é",
+        ] {
+            assert_eq!(kind(name), None, "{name}");
+        }
+    }
+}

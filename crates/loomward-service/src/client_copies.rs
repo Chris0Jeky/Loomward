@@ -60,11 +60,11 @@ pub struct ClientCopies {
 }
 
 /// What is said of every place under one root.
-struct RootFacts {
+pub(crate) struct RootFacts {
     volume_key: Option<String>,
     online: Option<bool>,
-    scan_state: String,
-    scanned_at: Option<String>,
+    pub(crate) scan_state: String,
+    pub(crate) scanned_at: Option<String>,
 }
 
 impl Service {
@@ -136,7 +136,7 @@ impl Service {
         })
     }
 
-    fn root_facts(&self, root: i64, volumes: bool) -> Result<RootFacts, ErrorBody> {
+    pub(crate) fn root_facts(&self, root: i64, volumes: bool) -> Result<RootFacts, ErrorBody> {
         // A scan that left out links or cloud folders was a whole one all the same: the root is complete by it.
         let sql = "SELECT v.volume_key,v.online,r.state,
                 (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed'

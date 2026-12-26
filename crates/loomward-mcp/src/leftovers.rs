@@ -1,0 +1,83 @@
+//! `leftovers`: what programs left behind in a granted root, by kind and folder (LW-161).
+use super::{limit, service_error, Host};
+use loomward_service::{
+    ClientLeftover, LeftoverKind, LeftoverPlace, ACTIVE_DAYS, LEFTOVER_FLOOR, LOG_FLOOR,
+};
+use serde_json::{json, Map, Value};
+use std::time::Instant;
+
+pub(super) const LEFTOVERS: u64 = 50;
+/// As in `copies`: what the lines may take in the response, twice over.
+const ROOM: usize = 200_000;
+const BASIS: &str = "Told by names, sizes and dates where Loomward last saw them (scan_state, scanned_at); no file was opened, and none of it is known to be unneeded. crash_dump: may be the only record of a failure, and some databases name their exports .dmp too. partial_download: with can_continue the program can go on with it as long as it still lists the download. log: may belong to a running program. generated_folders: names that a program made up, with pattern, made of their names and so third-party text, as the clue to which; folders by customer or video id look the same. with_git counts those that hold a .git and may be worktrees with work that is nowhere else. unsure folders fit the pattern with a word or plain number in it: someone may have named them, so they are in no other figure and are never to be matched by pattern. What stands in a generated folder is told only with it. bytes: at least that much when complete is false; removing a file that has another name elsewhere frees nothing.";
+
+impl Host {
+    pub(super) fn leftovers(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
+        let reference = args["root_reference"].as_str().expect("checked");
+        let root = self.resolve(reference)?.root_id;
+        let root = root.ok_or("expected a root reference")?;
+        let limit = limit(args, LEFTOVERS)? as usize;
+        let found = self
+            .service()
+            .client_leftovers(&self.args.principal, &root, limit);
+        self.last_call = Instant::now();
+        self.check_stamp()?;
+        let found = found.map_err(service_error)?;
+        let mut room = ROOM;
+        let mut lines = Vec::new();
+        for row in &found.rows {
+            let line = self.leftover(row)?;
+            let Some(left) = room.checked_sub(super::copies::encoded(&line)) else {
+                break;
+            };
+            room = left;
+            lines.push(line);
+        }
+        self.check_stamp()?;
+        Ok(json!({
+            "root_reference":reference, "scan_state":found.scan_state, "scanned_at":found.scanned_at,
+            "more":found.more + found.rows.len() - lines.len(), "leftovers":lines, "partial":found.partial,
+            "smallest_line_bytes":LEFTOVER_FLOOR.to_string(), "smallest_log_bytes":LOG_FLOOR.to_string(),
+            "active_days":ACTIVE_DAYS, "basis":BASIS,
+        }))
+    }
+
+    fn leftover(&mut self, row: &ClientLeftover) -> Result<Value, String> {
+        let mut out = json!({
+            "count":row.count, "bytes":row.bytes.to_string(),
+            "disk_bytes":row.allocated.map(|bytes| bytes.to_string()), "complete":row.complete,
+            "in_temporary_folder":row.temporary,
+            "folder":self.leftover_place(&row.folder)?, "largest":self.leftover_place(&row.largest)?,
+        });
+        out["kind"] = json!(match row.kind {
+            LeftoverKind::CrashDump => "crash_dump",
+            LeftoverKind::Log => "log",
+            LeftoverKind::PartialDownload { program, goes_on } => {
+                out["program"] = json!(program);
+                out["can_continue"] = json!(goes_on);
+                "partial_download"
+            }
+            LeftoverKind::Generated => {
+                out["pattern"] = json!(row.pattern);
+                out["with_git"] = json!(row.repositories);
+                out["unsure"] =
+                    json!({"count":row.unsure.files, "bytes":row.unsure.bytes.to_string()});
+                "generated_folders"
+            }
+        });
+        if let Some(dates) = &row.dates {
+            out["oldest_change"] = json!(dates.oldest);
+            out["newest_change"] = json!(dates.newest);
+            out["active"] = json!(dates.active);
+        }
+        Ok(out)
+    }
+
+    fn leftover_place(&mut self, place: &LeftoverPlace) -> Result<Value, String> {
+        let mut out = json!({"reference":self.remember(&place.node_id)?, "name":place.name});
+        if let Some(path) = &place.path {
+            out["path"] = json!(path);
+        }
+        Ok(out)
+    }
+}
