@@ -103,7 +103,7 @@ opens nothing.
   Fossil, CVS or Darcs at any depth, or stand inside one. It is null when none was seen but not everything was looked at.
 - **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
   outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
-  Logs named only by a number, or like those of Oracle, Db2 and Windows databases, hold data and are left out too.
+  Logs named only by a number, or like those of Oracle, Db2 and SQL Server databases, hold data and are left out too.
   Not told apart from leaks: folders by customer or video id, and numbered orders kept directly in a Temp folder.
 
 `links` says who may use a folder through a junction or symbolic link, and where the links in it lead (LW-157): ask it
