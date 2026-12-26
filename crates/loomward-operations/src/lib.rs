@@ -22,6 +22,7 @@ pub mod recovery;
 pub mod restore_check;
 pub mod state;
 pub mod store;
+pub mod stored_manifest;
 pub mod tree;
 
 pub use custody::{

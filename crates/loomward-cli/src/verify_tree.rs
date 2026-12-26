@@ -1,5 +1,6 @@
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_engine::{scan::CatalogRootIdentity, scan::GrantedRoot, Engine, EngineConfig};
+use loomward_operations::stored_manifest;
 use loomward_operations::tree::{DifferenceKind, Report, Tree};
 use loomward_protocol::{DatasetClass, RootId};
 use loomward_service::{paths, Config, Service};
@@ -16,7 +17,13 @@ pub(super) struct Args {
     pub(super) only: Option<PathBuf>,
     /// `--manifest-roots` (#875): add the destination's custody manifest roots to the report.
     pub(super) manifest_roots: bool,
+    /// `--archive-manifest` (LW-152): add the destination's manifest to the report, to keep.
+    pub(super) archive_manifest: bool,
 }
+
+/// The options that take no value.
+const FLAGS: [&str; 2] = ["--manifest-roots", ARCHIVE_MANIFEST];
+pub(super) const ARCHIVE_MANIFEST: &str = "--archive-manifest";
 
 pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let usage = || super::USAGE.to_owned();
@@ -27,11 +34,12 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     {
         return Err(usage());
     }
-    // The one option without a value; take it out before the value options are read in pairs.
+    // The options without a value; take them out before the value options are read in pairs.
     let (flags, rest): (Vec<&String>, Vec<&String>) = args[2..]
         .iter()
-        .partition(|arg| arg.as_str() == "--manifest-roots");
-    if flags.len() > 1 {
+        .partition(|arg| FLAGS.contains(&arg.as_str()));
+    let given = |flag: &str| flags.iter().filter(|arg| arg.as_str() == flag).count();
+    if FLAGS.iter().any(|flag| given(flag) > 1) {
         return Err(usage());
     }
     let mut parsed = Args {
@@ -42,7 +50,8 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         budget_bytes: 1024 * 1024 * 1024,
         budget_secs: 60,
         only: None,
-        manifest_roots: flags.len() == 1,
+        manifest_roots: given("--manifest-roots") == 1,
+        archive_manifest: given(ARCHIVE_MANIFEST) == 1,
     };
     let mut seen = std::collections::HashSet::new();
     let mut options = rest.chunks_exact(2);
@@ -283,6 +292,41 @@ fn manifest_roots(destination: &Tree, report: &Report, selected_set: bool) -> se
     out
 }
 
+/// The destination as an archive to keep a record of (LW-152), from what this run read. A selected set
+/// (`--only`) has one too: it is about the destination, which is always read and compared in full. When
+/// anything in it is unread or differs there is none, and the entry that prevents it is named instead.
+fn archive_manifest(
+    destination: &Tree,
+    report: &Report,
+    original_volume: Option<u128>,
+) -> Result<serde_json::Value, String> {
+    match stored_manifest::record(destination, report, original_volume) {
+        Ok(manifest) => stored_manifest::write(&manifest).map_err(|e| e.to_string()),
+        Err(not) => Ok(serde_json::json!({
+            "format": null,
+            "path": not.path.to_string_lossy(),
+            "reason": not.reason,
+        })),
+    }
+}
+
+/// JSON text with every character outside ASCII written as its escape. A kept report then survives a
+/// console that re-encodes what is redirected to a file, as Windows PowerShell does. Such characters stand
+/// only inside strings, so this changes the spelling and not the document.
+pub(super) fn ascii_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                out.push_str(&format!("\\u{unit:04x}"));
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     let only = match &args.only {
         Some(list) => Some(selection(
@@ -315,6 +359,10 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     }
     if args.manifest_roots {
         json["manifest_roots"] = manifest_roots(&destination_tree, &report, only.is_some());
+    }
+    if args.archive_manifest {
+        let volume = source.expected_identity().and_then(|i| i.volume_guid);
+        json["archive_manifest"] = archive_manifest(&destination_tree, &report, volume)?;
     }
     let outcome = match status {
         0 => "equal",
@@ -445,6 +493,56 @@ mod tests {
             "--manifest-roots",
         ]);
         assert!(parse(&twice).unwrap_err().starts_with("Usage:"));
+    }
+
+    #[test]
+    fn options_without_a_value_stand_anywhere_and_once() {
+        let words = |extra: &[&str]| args(&[&["a", "b"], extra].concat());
+        for (extra, roots, manifest) in [
+            (vec!["--state-dir", "s"], false, false),
+            (vec!["--archive-manifest", "--state-dir", "s"], false, true),
+            (
+                vec!["--manifest-roots", "--state-dir", "s", "--archive-manifest"],
+                true,
+                true,
+            ),
+        ] {
+            let parsed = parse(&words(&extra)).unwrap();
+            assert_eq!(
+                (parsed.manifest_roots, parsed.archive_manifest),
+                (roots, manifest),
+                "{extra:?}"
+            );
+        }
+        let twice = words(&[
+            "--archive-manifest",
+            "--state-dir",
+            "s",
+            "--archive-manifest",
+        ]);
+        assert!(parse(&twice).unwrap_err().starts_with("Usage:"));
+    }
+
+    #[test]
+    fn a_report_in_ascii_is_the_same_document() {
+        let value =
+            serde_json::json!({"na\u{ef}ve \u{1f600}": ["\u{0}\"\\", "e\u{301}", "plain", 7]});
+        let text = ascii_json(&serde_json::to_string_pretty(&value).unwrap());
+        assert!(text.is_ascii(), "{text}");
+        assert!(text.contains("\\ud83d\\ude00"), "{text}");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            value
+        );
+    }
+
+    #[test]
+    fn an_archive_with_an_unread_entry_names_it_in_place_of_a_manifest() {
+        let mut tree = Tree::default();
+        tree.nodes.insert("".into(), Err("access_denied"));
+        let json = archive_manifest(&tree, &Report::default(), None).unwrap();
+        assert_eq!(json["reason"], "root_not_read");
+        assert!(json["format"].is_null());
     }
 
     #[test]

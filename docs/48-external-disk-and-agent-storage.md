@@ -199,6 +199,15 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   emitted (`directories: null`, `reason: "selected_set"`): a selected set is not a whole folder. Directory `path`
   labels are display text (lossy for a non-Unicode name); the roots hash the exact names. A root is the same
   observation-time evidence as the rest of the report, not a stored receipt.
+- `--archive-manifest` (LW-136, LW-152) adds an `archive_manifest` object: the **destination** as an archive to keep a
+  record of, so that a later check can say whether it still holds what it held today. Each entry has its exact name,
+  kind, size and SHA-256; `original_volume` is the source's volume; `root` is the custody root over all entries, which
+  a reader computes again (`loomward_operations::stored_manifest`, version 1). It is a checksum against damage, not a
+  signature. Loomward writes no file: redirect the output and keep it, off the archive's own disk. With this option
+  the output is plain ASCII, so a console that re-encodes a redirect cannot change a name. With `--only` there is a
+  manifest too, because the destination is always compared in full. When an entry differs in anything but metadata, or
+  was not read, there is none: `format` is `null`, and `path` and `reason` say where and why. Metadata, named streams
+  included, is not recorded. The list of names is as private as the folder.
 - Its result is **observation-time evidence** (docs/47 section 11, C1): it says the two trees matched when read. It
   is not a durable read-back receipt and not by itself permission to retire a source (section 6).
 

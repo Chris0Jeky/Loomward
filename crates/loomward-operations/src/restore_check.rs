@@ -236,7 +236,7 @@ pub fn dry_run(
 }
 
 /// The manifest as a tree the verifier can compare, or why it is not usable.
-fn recorded_tree(manifest: &ArchiveManifest) -> Result<Tree, ArchiveManifestError> {
+pub(crate) fn recorded_tree(manifest: &ArchiveManifest) -> Result<Tree, ArchiveManifestError> {
     use ArchiveManifestError as E;
     if manifest.entries.is_empty() {
         return Err(E::Empty);

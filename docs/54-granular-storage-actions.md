@@ -59,8 +59,9 @@ The source disk's own speed is not counted, and the plan still writes, approves 
   verifier and the not-before and hold checks as pure functions) may land on synthetic roots first.
 - **LW-152** is read-only: it compares an archive tree with its manifest and reports whether the original location
   could take it back (space, name collisions, identity), writing nothing. The check itself is
-  `loomward_operations::restore_check`, tested on lab folders on every platform. Still open: the native reader that
-  supplies the observations, a stored manifest format (LW-136), and a command.
+  `loomward_operations::restore_check`, tested on lab folders on every platform. The manifest it needs is kept
+  from `verify-tree --archive-manifest` (docs/48 section 4.5). Still open: the command that reads a kept manifest and
+  both folders.
   It does not check short (8.3) names or the length of the original folder's own path.
 - **LW-154** is accounting, as LeaseBroker is: a reservation is shown, never enforced by the operating system.
 

@@ -138,7 +138,7 @@ pub struct ReportedMetadata {
     pub destination: Observation<Vec<u8>>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct Report {
     pub differences: Vec<Difference>,
     pub unknowns: Vec<Unknown>,

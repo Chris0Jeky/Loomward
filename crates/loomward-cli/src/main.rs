@@ -10,7 +10,7 @@ mod plan_from_scan;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] [--archive-manifest] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {
@@ -206,7 +206,13 @@ fn main() -> ExitCode {
     }
     .and_then(|(v, status)| {
         serde_json::to_string_pretty(&v)
-            .map(|text| (text, status))
+            .map(|text| {
+                if args.iter().any(|arg| arg == verify_tree::ARCHIVE_MANIFEST) {
+                    (verify_tree::ascii_json(&text), status)
+                } else {
+                    (text, status)
+                }
+            })
             .map_err(|e| e.to_string())
     });
     match result {

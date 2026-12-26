@@ -560,3 +560,51 @@ fn only_mode_emits_no_roots() {
     assert_eq!(report["manifest_roots"]["reason"], "selected_set");
     assert!(!report.to_string().contains("\"root\""), "{report}");
 }
+
+/// LW-152: the manifest to keep is the destination as read, bound to the source's volume, in ASCII so that a
+/// console may redirect it to a file, and it reads back.
+#[cfg(windows)]
+#[test]
+fn an_archive_manifest_is_the_destination_and_survives_a_redirect() {
+    use loomward_operations::stored_manifest;
+    if elevated() {
+        return;
+    }
+    let (temp, source, destination) = populated_fixture();
+    let odd = "na\u{ef}ve \u{1f600}.raw";
+    for root in [&source, &destination] {
+        std::fs::write(root.join(odd), b"odd").unwrap();
+    }
+    align_times(&source.join(odd), &destination.join(odd));
+    align_times(&source, &destination);
+    let state = temp.path().join("state");
+    let output = verify(&source, &destination, &state, &["--archive-manifest"]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_ascii(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let manifest = stored_manifest::read(report["archive_manifest"].clone()).unwrap();
+    assert_eq!(
+        report["archive_manifest"]["original_volume"],
+        report["roots"]["source"]["volume_guid"]
+    );
+    let mut names: Vec<_> = manifest.entries.iter().map(|e| e.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["empty", "fixture", odd]);
+
+    // A selected set archives whole too: whatever the archive holds beyond the list is a difference.
+    std::fs::write(source.join("stays"), b"not archived").unwrap();
+    let list = temp.path().join("plan.txt");
+    std::fs::write(&list, format!("fixture\nempty\n{odd}\n")).unwrap();
+    let only = ["--archive-manifest", "--only", list.to_str().unwrap()];
+    let (code, report) = verify_json(&temp, &source, &destination, "state-only", &only);
+    assert_eq!(code, Some(0), "{report}");
+    assert_eq!(
+        stored_manifest::read(report["archive_manifest"].clone()).unwrap(),
+        manifest
+    );
+    std::fs::write(destination.join("unplanned"), b"?").unwrap();
+    let (code, report) = verify_json(&temp, &source, &destination, "state-extra", &only);
+    assert_eq!(code, Some(1), "{report}");
+    assert_eq!(report["archive_manifest"]["reason"], "differing_entry");
+    assert!(stored_manifest::read(report["archive_manifest"].clone()).is_err());
+}
