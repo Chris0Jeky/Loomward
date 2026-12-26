@@ -4,16 +4,18 @@
 //! something may go: a dump may be the only record of a crash, and a name can mislead.
 use crate::generated_names::families;
 use crate::query::WorkGuard;
-use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED};
+use rusqlite::{params, Connection, OptionalExtension, Statement};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Steps for SQLite, and as many again for what is done with the rows.
-const WORK: u64 = 64_000_000;
+const WORK: u64 = 160_000_000;
 /// The most folders whose names are compared at once, and the letters in them, for the memory and time they take.
 const SIBLINGS: usize = 1_000_000;
 const LETTERS: usize = 24_000_000;
+/// The most files and folders inside generated ones that are looked at. What is beyond is told as not exact.
+const DEEP: u64 = 1_000_000;
 /// So many folders of one kind are told however little they hold: they slow down whatever lists them.
 const CROWD: usize = 1_000;
 
@@ -43,15 +45,14 @@ pub struct Leftover {
     /// The one that holds the most: a folder for `Generated`, else a file.
     pub largest: i64,
     pub count: u64,
-    /// What they hold together. A file with several names is counted once for each folder of a family, and once among
-    /// the files of a row.
+    /// What they hold together, a file with several names among them once.
     pub bytes: u64,
     /// Unknown when it is for any of them.
     pub allocated: Option<u64>,
-    /// Everything in them was read and nothing changed since, so `bytes` is right.
+    /// Everything in them was read and looked at, and nothing changed since, so `bytes` is right.
     pub complete: bool,
     /// When the one untouched for longest and the last touched one were changed, as a FILETIME. Unknown when it is
-    /// for any of them, or a part was not read. A file in a folder that has no date itself is passed over.
+    /// for any of them or for anything in them.
     pub oldest_ft: Option<i64>,
     pub newest_ft: Option<i64>,
     /// One of them had changed shortly before the scan that saw it, so its program may be running. Unknown when no
@@ -261,6 +262,8 @@ struct Found {
     complete: bool,
     /// The last date known of it. What was not read may have a later one.
     changed: Option<i64>,
+    /// Everything in it has a known date.
+    dated: bool,
     seen: i64,
 }
 impl Leftover {
@@ -297,7 +300,7 @@ impl Leftover {
             .zip(found.allocated)
             .map(|(all, one)| all.saturating_add(one));
         self.complete &= found.complete;
-        let changed = found.changed.filter(|_| found.complete);
+        let changed = found.changed.filter(|_| found.complete && found.dated);
         let or = |known: Option<i64>, pick: fn(i64, i64) -> i64| {
             if first {
                 changed
@@ -310,7 +313,7 @@ impl Leftover {
         let recent = found.changed.zip(seen).map(|(changed, seen)| {
             changed >= seen.saturating_sub(i64::from(days).saturating_mul(864_000_000_000))
         });
-        let recent = recent.filter(|recent| *recent || found.complete);
+        let recent = recent.filter(|recent| *recent || found.complete && found.dated);
         self.active = match (self.active, recent) {
             (Some(true), _) | (_, Some(true)) => Some(true),
             (None, _) | (_, None) => None,
@@ -399,8 +402,8 @@ fn generated(
         "SELECT d.id,d.name,d.sub_logical,
             CASE WHEN d.sub_alloc_unknown=0 AND d.agg_valid_rev>=d.dirty_rev THEN d.sub_allocated END,
             d.sub_complete AND d.agg_valid_rev>=d.dirty_rev,
-            CASE WHEN d.modified_ft>0 THEN max(d.modified_ft,coalesce(d.sub_newest_ft,0)) END,
-            d.seen_run
+            nullif(max(coalesce(d.modified_ft,0),coalesce(d.sub_newest_ft,0)),0),
+            d.seen_run,d.sub_files+d.sub_dirs+1
         FROM dir p CROSS JOIN dir d ON d.parent_id=p.id
         WHERE p.id=?1 AND (p.listing_state='complete' OR d.seen_run=p.seen_run)
             AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0 AND d.name_utf16 IS NULL",
@@ -409,6 +412,18 @@ fn generated(
         "SELECT EXISTS(SELECT 1 FROM dir WHERE parent_id=?1 AND name='.git' AND listing_state!='absent_pending')
             OR EXISTS(SELECT 1 FROM file WHERE dir_id=?1 AND name='.git')",
     )?;
+    // Every folder with its date, and the files that have no date or stand there under another name as well.
+    let mut within = conn.prepare(
+        "WITH RECURSIVE t(id,ft) AS MATERIALIZED (
+            SELECT id,modified_ft FROM dir WHERE id=?1
+            UNION ALL SELECT d.id,d.modified_ft FROM t CROSS JOIN dir d ON d.parent_id=t.id
+                WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0)
+        SELECT ft,NULL,0,0 FROM t
+        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated
+            FROM t CROSS JOIN file f ON f.dir_id=t.id
+            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0)",
+    )?;
+    let mut deep = DEEP;
     for (dir, siblings) in crowded {
         let place = places.get(dir)?;
         if !place.stands || place.told {
@@ -418,7 +433,7 @@ fn generated(
             out.partial = true;
             continue;
         }
-        let (mut names, mut found) = (Vec::new(), Vec::new());
+        let (mut names, mut found, mut sizes) = (Vec::new(), Vec::new(), Vec::new());
         let mut rows = inside.query(params![dir, EXCLUDED_FLAGS])?;
         while let Some(r) = rows.next()? {
             names.push(r.get::<_, String>(1)?);
@@ -428,8 +443,10 @@ fn generated(
                 allocated: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
                 complete: r.get(4)?,
                 changed: r.get(5)?,
+                dated: true,
                 seen: r.get(6)?,
             });
+            sizes.push(r.get::<_, i64>(7)? as u64);
         }
         // Each name is taken apart and compared a few times.
         let letters: usize = names.iter().map(String::len).sum();
@@ -443,20 +460,40 @@ fn generated(
         places.steps.take(0)?;
         out.partial |= families.cut;
         for family in families.found {
+            let little = |row: &Leftover| {
+                row.bytes.saturating_add(row.unsure.bytes) < ask.floor
+                    && row.count + row.unsure.files < CROWD as u64
+            };
+            // With the names of one file counted as often as they stand: never less than the row will hold.
             let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
+            for &at in family.names.iter().chain(&family.unsure) {
+                row.unsure.add(1, found[at].bytes);
+            }
+            if little(&row) {
+                continue;
+            }
+            for held in [&family.names, &family.unsure] {
+                let mut known = HashSet::new();
+                for &at in held {
+                    match deep.checked_sub(sizes[at]) {
+                        Some(left) => {
+                            deep = left;
+                            look_inside(&mut within, &mut found[at], &mut known)?;
+                        }
+                        None => found[at].complete = false,
+                    }
+                }
+            }
             let mut most = 0;
             for &at in &family.names {
                 let seen = places.seen_at(found[at].seen)?;
                 row.add(&found[at], &mut most, seen, ask.active_days);
             }
+            row.unsure = Tally::default();
             for &at in &family.unsure {
                 row.unsure.add(1, found[at].bytes);
             }
-            let (count, bytes) = (
-                row.count + row.unsure.files,
-                row.bytes.saturating_add(row.unsure.bytes),
-            );
-            if bytes < ask.floor && count < CROWD as u64 {
+            if little(&row) {
                 continue;
             }
             for &at in &family.names {
@@ -468,6 +505,31 @@ fn generated(
                 .told
                 .extend(family.names.iter().map(|&at| found[at].id));
             out.rows.push(row);
+        }
+    }
+    Ok(())
+}
+
+/// Dates of folders and gaps in dates, neither of which the sums of a folder have, and files that it counted twice.
+fn look_inside(
+    within: &mut Statement,
+    found: &mut Found,
+    known: &mut HashSet<Vec<u8>>,
+) -> Result<()> {
+    let ask = params![found.id, EXCLUDED_FLAGS, HARDLINK_SUSPECTED];
+    let mut rows = within.query(ask)?;
+    while let Some(r) = rows.next()? {
+        match r.get::<_, Option<i64>>(0)?.filter(|at| *at > 0) {
+            Some(at) => found.changed = Some(found.changed.map_or(at, |known| known.max(at))),
+            None => found.dated = false,
+        }
+        let file: Option<Vec<u8>> = r.get(1)?;
+        if file.is_some_and(|file| !known.insert(file)) {
+            found.bytes = found.bytes.saturating_sub(r.get::<_, i64>(2)? as u64);
+            found.allocated = found
+                .allocated
+                .zip(r.get::<_, Option<i64>>(3)?)
+                .map(|(all, one)| all.saturating_sub(one as u64));
         }
     }
     Ok(())
@@ -488,8 +550,8 @@ fn files(
         "SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,0,
                 CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
             FROM ext e CROSS JOIN file f ON f.ext_id=e.id CROSS JOIN dir d ON d.id=f.dir_id
-            WHERE e.ext IN ({TELLING}) AND (d.listing_state='complete' OR f.seen_run=d.seen_run)
-                AND f.flags & ?3 = 0 AND f.name_utf16 IS NULL
+            WHERE e.ext IN ({TELLING}) AND d.root_id IN (SELECT value FROM json_each(?1))
+                AND (d.listing_state='complete' OR f.seen_run=d.seen_run) AND f.flags & ?3 = 0 AND f.name_utf16 IS NULL
         UNION ALL SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,1,
                 CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
             FROM dir d CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
@@ -498,12 +560,7 @@ fn files(
     ))?;
     let mut by: HashMap<(i64, LeftoverKind), (Leftover, u64)> = HashMap::new();
     let mut names = HashSet::new();
-    let mut rows = named.query(params![
-        roots,
-        floor,
-        EXCLUDED_FLAGS,
-        crate::HARDLINK_SUSPECTED
-    ])?;
+    let mut rows = named.query(params![roots, floor, EXCLUDED_FLAGS, HARDLINK_SUSPECTED])?;
     while let Some(r) = rows.next()? {
         places.steps.take(1)?;
         let Some((kind, large_only)) = kind_of(r.get_ref(2)?.as_str().unwrap_or_default()) else {
@@ -527,6 +584,7 @@ fn files(
             allocated: r.get::<_, Option<i64>>(4)?.map(|n| n as u64),
             complete: true,
             changed: r.get::<_, Option<i64>>(5)?.filter(|at| *at > 0),
+            dated: true,
             seen: r.get(6)?,
         };
         // Another name of a file that the row counts already.
