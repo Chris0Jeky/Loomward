@@ -1,7 +1,7 @@
 //! What programs left behind in a granted root, for an in-process client host (LW-161). A read beside the commands of
 //! `clients::open_to_clients`, as `client_copies` is; it checks the live grant the same way.
-use crate::client_copies::last_chars;
-use crate::{catalog_error, db, fail, sql_error, ts_ns, Service};
+use crate::client_copies::{file_time, last_chars};
+use crate::{catalog_error, db, fail, sql_error, Service};
 use loomward_catalog::{LeftoverKind, LeftoverRequest, NodeKey, Reader, Tally};
 use loomward_protocol::{ErrorBody, ErrorCode};
 use std::time::{Duration, Instant};
@@ -53,12 +53,8 @@ pub struct ClientLeftovers {
     pub scan_state: String,
     /// The end of the last whole scan. Parts may have been read again since.
     pub scanned_at: Option<String>,
-}
-
-/// A FILETIME as text, or `None` for a day that nobody could mean.
-fn text(ft: i64) -> Option<String> {
-    let ns = ft.checked_sub(116_444_736_000_000_000)?.checked_mul(100)?;
-    Some(ts_ns(ns).to_string())
+    /// The end of the last scan that was not of one part only, whole or not.
+    pub last_scan_at: Option<String>,
 }
 
 impl Service {
@@ -112,8 +108,8 @@ impl Service {
                 repositories: row.repositories,
                 unsure: row.unsure,
                 dates: grant.has("modified").then(|| LeftoverDates {
-                    oldest: row.oldest_ft.and_then(text),
-                    newest: row.newest_ft.and_then(text),
+                    oldest: row.oldest_ft.and_then(file_time),
+                    newest: row.newest_ft.and_then(file_time),
                     changed_recently: row.changed_recently,
                 }),
             });
@@ -124,6 +120,7 @@ impl Service {
             partial: found.partial,
             scan_state: facts.scan_state,
             scanned_at: facts.scanned_at,
+            last_scan_at: facts.last_scan_at,
         })
     }
 

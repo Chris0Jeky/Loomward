@@ -758,6 +758,13 @@ mod live {
             file("downloads\\film.mkv", 4);
             file("linked.iso", 9);
             std::fs::hard_link(lab.join("linked.iso"), lab.join("downloads\\linked.iso")).unwrap();
+            // The backup is older than what stands in use.
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * 86_400);
+            for path in ["backup\\models\\one.bin", "downloads\\film.mkv"] {
+                let mut file = std::fs::OpenOptions::new();
+                let file = file.write(true).open(lab.join(path)).unwrap();
+                file.set_modified(old).unwrap();
+            }
         });
         let mut server = Server::start_client(&f.state, true, "all", &[]);
         // Opening the store counts as a change of its own, so that comes first.
@@ -783,6 +790,13 @@ mod live {
         assert_eq!(sets[0]["matching_files"], 2);
         assert_eq!(sets[0]["matching_bytes"], (5 * MIB).to_string());
         assert_eq!(sets[0]["maybe_linked_bytes"], "0");
+        assert_eq!(sets[0]["other_date_files"], 1, "{copies}");
+        assert_eq!(sets[0]["same_date_files"], 1, "{copies}");
+        assert_eq!(small["unmatched_files"], 0);
+        assert_eq!(large["unmatched_files"], 1);
+        assert_eq!(large["unmatched_bytes"], MIB.to_string());
+        assert_eq!(large["smaller_files"], 0);
+        assert!(small["newest_change"].is_string() && small["last_scan_at"].is_string());
         let files = copies["files"].as_array().unwrap();
         assert_eq!(
             files.len(),
@@ -791,6 +805,7 @@ mod live {
         );
         assert_eq!(files[0]["bytes_each"], (4 * MIB).to_string());
         assert_eq!(files[0]["copies"], 2);
+        assert_eq!(files[0]["same_date"], false);
         assert_eq!(files[0]["places"][0]["name"], "film.mkv");
         assert_eq!(copies["content"], "not compared");
         assert_eq!(copies["partial"], false);
@@ -812,8 +827,11 @@ mod live {
         for list in ["folders", "files"] {
             let place = &copies[list][0]["places"][0];
             assert!(place["name"].is_string() && place["reference"].is_string());
-            for field in ["path", "volume_key", "online"] {
+            for field in ["path", "volume_key", "online", "newest_change"] {
                 assert!(place.get(field).is_none(), "{place}");
+            }
+            for field in ["same_date", "same_date_files", "other_date_files"] {
+                assert!(copies[list][0].get(field).is_none(), "{copies}");
             }
         }
     }
