@@ -1,6 +1,6 @@
 # loomward-mcp
 
-Native, local stdio MCP host over the live Loomward catalogue. Eight read-only tools are
+Native, local stdio MCP host over the live Loomward catalogue. Nine read-only tools are
 advertised and accepted. Each read calls the service as the launch-fixed `mcp:NAME` principal; the
 owner must already have issued that client a root/field disclosure grant. A client cannot grant
 itself access. Metadata returned to an MCP host may be forwarded to that host's model.
@@ -29,6 +29,7 @@ Tools take strict objects; unknown fields and tool names are refused:
 | `largest` | required folder `reference`, optional `limit` (1..30) | `tree.children`, logical size descending |
 | `breakdown` | `reference`, `by` (`extension_family`, `extension`, `age_band`), optional `limit` (1..16) | `stats.breakdown` |
 | `clutter` | `root_reference`, optional `limit` (1..50) | `clutter.developer` |
+| `copies` | optional `limit` (1..15) | `Service::client_copies` over every granted root |
 | `plan_archive` | distinct `references` (1..64), `destination_volume` (a `volume_key` from `volumes`), optional `folder_name` | composition of the reads above |
 
 The service owns every scope and field check. Space reads require `size`; volumes require
@@ -48,6 +49,14 @@ within a process, and each process has a randomized reference namespace to preve
 The catalogue increments its revision even on open; the service discounts only its own proven no-op
 open, with unchanged persisted revision before opening, instance and root generations.
 Freshness comes from the service search observation; scan completion alone never implies live data.
+
+`copies` lists pairs of folders, and single files, that look like copies on any of the granted roots and
+volumes, largest first (LW-158). It goes by name and size in the catalogue and opens no file, so `content` is
+always `not compared`: before anything is removed, compare the two (`loomward covers`). Two names known to be
+one file are left out, and `maybe_linked` marks those that could not be told apart. Files under 1 MiB are not looked
+at, `common_files_left_out` counts names that stand in more than 16 folders, and `partial` says that some
+folder was not read or that there were too many files to look at all of them. Copies in roots outside the
+grant are not hinted at. Files of one size with different names are not listed.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;

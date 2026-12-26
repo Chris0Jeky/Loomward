@@ -2117,3 +2117,56 @@ fn clients_empty_root_path_is_absent_and_archive_fields_are_service_refusals() {
         }
     }
 }
+
+/// LW-158: the largest copies on the granted roots, and not a word of the others.
+#[test]
+fn client_copies_stay_inside_the_grant_and_its_fields() {
+    const MIB: u64 = 1 << 20;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let models: &[(&str, u64)] = &[("one.bin", 3 * MIB), ("two.bin", 2 * MIB)];
+    let alpha = root(&svc, "Alpha", 91, Some(models));
+    let beta = root(&svc, "Beta", 92, Some(models));
+    let gamma = root(&svc, "Gamma", 93, Some(models));
+    let unread = root(&svc, "Unread", 94, None);
+    let ask = |roots: &[&RootId], fields: &[&str]| {
+        let roots: Vec<RootId> = roots.iter().map(|&r| r.clone()).collect();
+        svc.grant_client("mcp:copies", &roots, fields, None)
+            .unwrap();
+        svc.client_copies("mcp:copies", 5)
+    };
+    assert_eq!(
+        svc.client_copies("mcp:copies", 5).unwrap_err().code,
+        ErrorCode::PermissionDenied
+    );
+    assert_eq!(
+        &*ask(&[&alpha, &beta], &["path", "volumes"])
+            .unwrap_err()
+            .message,
+        "this grant does not disclose sizes"
+    );
+    let alone = ask(&[&alpha], &["size"]).unwrap();
+    assert!(alone.folders.is_empty() && alone.files.is_empty() && !alone.partial);
+    let two = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();
+    assert!(!format!("{two:?}").contains("Gamma"));
+    assert_eq!(two.folders.len(), 1);
+    let pair = &two.folders[0];
+    assert_eq!((pair.matching_files, pair.matching_bytes), (2, 5 * MIB));
+    let mut names: Vec<_> = pair.folders.iter().map(|f| f.name.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["Alpha", "Beta"]);
+    for folder in &pair.folders {
+        assert_eq!(folder.path.as_deref(), Some(folder.name.as_str()));
+        assert_eq!(folder.volume_key.as_deref(), Some("fixture"));
+        assert_eq!((folder.bytes, folder.complete), (5 * MIB + 7, true));
+        svc.client_reference("mcp:copies", &folder.node_id).unwrap();
+    }
+    let bare = ask(&[&alpha, &beta, &gamma], &["size"]).unwrap();
+    assert_eq!(bare.folders.len(), 3);
+    assert!(bare
+        .folders
+        .iter()
+        .flat_map(|p| &p.folders)
+        .all(|f| f.path.is_none() && f.volume_key.is_none()));
+    assert!(ask(&[&alpha, &unread], &["size"]).unwrap().partial);
+}
