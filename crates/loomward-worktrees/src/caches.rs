@@ -109,7 +109,7 @@ pub fn caches_of(repo: &Path, options: Options, now: SystemTime) -> RepoCaches {
                     continue;
                 }
                 // Asked first: already whether it is there would reach over the network.
-                if barred(path, options.may_open) || past(options.deadline) {
+                if elsewhere(path, options.may_open) || past(options.deadline) {
                     out.unread.push(entry.path.clone());
                 } else if path.is_dir() {
                     in_checkout(entry, index == 0, options, now, &mut out);
@@ -142,7 +142,10 @@ fn in_checkout(
     let worked = last_work(root, git_dir_of(root).as_deref());
     let mut large = Vec::new();
     for dir in found {
-        let read = measure(&dir);
+        let mut read = measure(&dir);
+        // A checkout is no cache: what it holds would not come free, and its own caches are listed for themselves.
+        read.bytes -= read.theirs.0;
+        read.files -= read.theirs.1;
         if read.whole && read.bytes < SMALL_BYTES {
             out.small.folders += 1;
             out.small.bytes += read.bytes;
@@ -327,8 +330,10 @@ struct Measured {
     bytes: u64,
     files: u64,
     newest: Option<SystemTime>,
-    /// Checkouts in it. What they hold is no cache and is not counted here.
+    /// Checkouts in it.
     checkouts: u64,
+    /// The part of `bytes` and `files` that is theirs.
+    theirs: (u64, u64),
     whole: bool,
 }
 
@@ -338,8 +343,8 @@ fn measure(root: &Path) -> Measured {
         newest: mtime(root),
         ..Measured::default()
     };
-    let (mut stack, mut seen) = (vec![root.to_path_buf()], 0usize);
-    while let Some(dir) = stack.pop() {
+    let (mut stack, mut seen) = (vec![(root.to_path_buf(), false)], 0usize);
+    while let Some((dir, within)) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
             out.whole = false;
             continue;
@@ -368,13 +373,13 @@ fn measure(root: &Path) -> Measured {
                 bytes = bytes.saturating_add(meta.len());
             }
         }
-        if other {
-            out.checkouts += 1;
-        } else {
-            stack.append(&mut inside);
-            out.files += files;
-            out.bytes = out.bytes.saturating_add(bytes);
+        out.checkouts += u64::from(other);
+        out.files += files;
+        out.bytes = out.bytes.saturating_add(bytes);
+        if other || within {
+            out.theirs = (out.theirs.0 + bytes, out.theirs.1 + files);
         }
+        stack.extend(inside.into_iter().map(|p| (p, other || within)));
     }
     out
 }
@@ -488,7 +493,7 @@ fn strangers(target: &Path) -> Vec<String> {
                 out.push(format!("{before}{name}"));
                 continue;
             };
-            if CARGOS.contains(&name.as_str()) || profile(&p) {
+            if CARGOS.contains(&name.as_str()) {
                 continue;
             }
             if profile(&p.join("debug"))
@@ -496,8 +501,9 @@ fn strangers(target: &Path) -> Vec<String> {
                 || own(&p.join(".rustc_info.json")).is_some()
             {
                 stack.push((p, format!("{before}{name}/")));
-            } else if !meta.is_dir()
-                || std::fs::read_dir(&p).map_or(true, |mut r| r.next().is_some())
+            } else if !profile(&p)
+                && (!meta.is_dir()
+                    || std::fs::read_dir(&p).map_or(true, |mut r| r.next().is_some()))
             {
                 out.push(format!("{before}{name}"));
             }
@@ -538,7 +544,10 @@ fn tracked_in<'a>(
         .collect();
     let paths: Vec<String> = dirs
         .iter()
-        .map(|(_, rel)| format!(":(top,literal,icase){rel}"))
+        .map(|(_, rel)| match rel.is_ascii() {
+            true => format!(":(top,literal,icase){rel}"),
+            false => ":(top)".into(), // Git knows the case of no other letter: all files are told, and compared below
+        })
         .collect();
     let mut args = vec!["ls-files", "-z", "--"];
     args.extend(paths.iter().map(String::as_str));
@@ -565,7 +574,7 @@ pub struct Store {
     pub kind: &'static str,
     pub path: String,
     pub size_bytes: Option<u64>,
-    pub files: u64,
+    pub files: Option<u64>,
     pub idle_days: Option<f64>,
     /// The tool's own command, for the owner.
     pub owner_step: Option<&'static str>,
@@ -657,7 +666,7 @@ pub fn store_at(place: &Place, deadline: Option<Instant>, now: SystemTime) -> St
         kind: k.kind,
         path: path.to_string_lossy().replace('\\', "/"),
         size_bytes: read.whole.then_some(read.bytes),
-        files: read.files,
+        files: read.whole.then_some(read.files),
         idle_days: read
             .newest
             .filter(|_| read.whole)
@@ -704,9 +713,13 @@ fn tally(repo: &RepoCaches) -> CacheTotals {
     out
 }
 
+/// A repository that was asked for by two of its checkouts counts once.
 pub fn tally_caches(repos: &[RepoCaches]) -> CacheTotals {
     repos
         .iter()
+        .enumerate()
+        .filter(|(n, r)| r.error.is_some() || !repos[..*n].iter().any(|b| b.repo == r.repo))
+        .map(|(_, r)| r)
         .map(|r| r.totals)
         .fold(CacheTotals::default(), |a, b| CacheTotals {
             caches: a.caches + b.caches,

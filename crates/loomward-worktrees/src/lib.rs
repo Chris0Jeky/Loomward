@@ -322,7 +322,7 @@ fn assess_scoped(
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
         out.worktrees
-            .push(if barred(Path::new(&entry.path), options.may_open) {
+            .push(if elsewhere(Path::new(&entry.path), options.may_open) {
                 let mut wt = unassessed(entry, index == 0, true);
                 wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
                 wt
@@ -1144,6 +1144,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
         .env_remove("GIT_OBJECT_DIRECTORY")
         .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES")
         .env_remove("GIT_NAMESPACE")
+        .env_remove("GIT_LITERAL_PATHSPECS")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
         .arg("-C")
         .arg(dir)
         .args([

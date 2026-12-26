@@ -63,7 +63,7 @@ taken for a cache because of its size or its name alone. A nested checkout is re
 
 | Field of a cache | Meaning |
 |---|---|
-| `size_bytes`, `files` | The files in it, added up, without those of a checkout in it; null when it was not read to its end. A file with several names in it counts once for each, so clearing a Rust `target` frees somewhat less |
+| `size_bytes`, `files` | The files in it, added up, without those of a checkout in it, which is listed for itself if it is one of the repository's; null when it was not read to its end. A file with several names in it counts once for each, so clearing a Rust `target` frees somewhat less |
 | `idle_days` | Since the newest change in it, null when it was not read to its end. An installed package is only read, so there it is since the last work in its checkout when that is later |
 | `verdict` | `clear_candidate`, `keep` (used within `idle_days`, 7 when left out, or Git tracks files in it), `review` (it holds a checkout or something the build did not make, which is only seen beside the profiles and not among their programs, or nothing beside it says how it is made again) or `unknown` |
 | `rebuild`, `reasons` | What makes it again, and why the verdict. A candidate with release programs in it names them, since something may start them from there |

@@ -185,13 +185,18 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
     assert!(the_one(&found).reasons[0].contains("Git tracks"));
 
     // The same, when the folder was called otherwise as Git took it in.
-    std::fs::rename(lab.repo.join("node_modules"), lab.repo.join("moved")).unwrap();
-    std::fs::create_dir(lab.repo.join("App")).unwrap();
-    std::fs::rename(lab.repo.join("moved"), lab.repo.join("App/node_modules")).unwrap();
-    sh(&lab.repo, &["add", "-f", "App/node_modules/ours.js"]);
-    std::fs::rename(lab.repo.join("App"), lab.repo.join("moved")).unwrap();
-    std::fs::rename(lab.repo.join("moved"), lab.repo.join("app")).unwrap();
-    assert_eq!(the_one(&lab.after(30)).verdict, CacheVerdict::Keep);
+    let mut at = lab.repo.join("node_modules");
+    for (was, is) in [("App", "app"), ("\u{c9}t", "\u{e9}t")] {
+        let folder = lab.repo.join(was);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::rename(&at, folder.join("node_modules")).unwrap();
+        let ours = format!("{was}/node_modules/ours.js");
+        sh(&lab.repo, &["add", "-f", &ours]);
+        std::fs::rename(&folder, lab.repo.join("moved")).unwrap();
+        std::fs::rename(lab.repo.join("moved"), lab.repo.join(is)).unwrap();
+        at = lab.repo.join(is).join("node_modules");
+        assert_eq!(the_one(&lab.after(30)).verdict, CacheVerdict::Keep, "{is}");
+    }
 
     // It holds more than the build made: at its top, hidden, or beside the profiles of another target folder in it.
     for (stranger, told) in [
@@ -202,6 +207,7 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
         let lab = Lab::new();
         let target = lab.target("target");
         file(target.join("verify/debug/.fingerprint/x/lib"), 1);
+        file(target.join("verify/.cargo-lock"), 0);
         file(target.join(stranger), 5);
         let found = lab.after(30);
         assert_eq!(the_one(&found).verdict, CacheVerdict::Review, "{stranger}");
@@ -313,7 +319,14 @@ fn a_worktree_that_may_not_be_opened_is_named() {
         assert_eq!(found.caches.len(), 1);
         assert_eq!(found.unread.len(), 1);
         assert!(found.unread[0].ends_with("/far"));
+        // Here, with its git folder somewhere else.
+        let options = Options {
+            may_open: Some(|p| !p.ends_with("worktrees/far")),
+            ..Options::default()
+        };
         let far = lab.tmp.path().join("far");
+        let found = caches_of(&lab.repo, options, SystemTime::now());
+        assert_eq!(found.unread.len(), usize::from(far.exists()));
         if far.exists() {
             std::fs::remove_dir_all(far).unwrap();
         }
@@ -328,7 +341,8 @@ fn what_does_not_fit_in_the_list_is_in_the_totals() {
     }
     let found = lab.after(30);
     assert_eq!((found.caches.len(), found.more), (200, 3));
-    let totals = tally_caches(&[found]);
+    // Asked for by two of its checkouts, it still counts once.
+    let totals = tally_caches(&[found.clone(), found]);
     assert_eq!((totals.caches, totals.bytes), (203, 203 * BIG));
 }
 
@@ -363,7 +377,9 @@ fn what_was_not_read_to_its_end_is_said_and_never_a_candidate() {
 fn a_store_is_found_where_its_tool_keeps_it_and_where_a_person_moved_it() {
     let tmp = tempfile::tempdir().unwrap();
     let (home, away) = (tmp.path().join("home"), tmp.path().join("away"));
-    file(home.join("local/npm-cache/a"), 5);
+    // Cargo and uv keep whole checkouts in theirs: they count.
+    file(home.join("local/npm-cache/git/a"), 3);
+    file(home.join("local/npm-cache/git/.git/b"), 2);
     file(away.join("packages/b"), 7);
     file(away.join("models/c"), 11);
     std::fs::create_dir_all(home.join(".lmstudio")).unwrap();
