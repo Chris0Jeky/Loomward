@@ -61,3 +61,12 @@ desktop frame time or Windows performance.
   (290 PASS lines including fixture setup; no browser console/page errors).
 - An additional whole-app browser pass with concurrent work tripped the unrelated Atlas 2,500-node
   layout + first draw time budget (52.0 ms median; 50 ms cap). No budget has been relaxed.
+- With the other costly runs finished, the unchanged Atlas check passed at 32.5 ms. That exact-code
+  full mock-browser rerun then stopped after 463 PASS lines on the mock Overview navigation test:
+  its fixed 120 ms post-Escape sample found zero stage animations instead of one. No timeout or
+  assertion was changed. Running the stock overview exercise alone passed on the candidate; the
+  base stopped earlier on the animation-settling assertion. An additional diagnostic observation
+  of both builds found stage count 1 with motion and 0 with reduced motion on both. The full mock
+  gate is **not green on this candidate**; the navigation timing failure remains unresolved. This
+  mock-only exercise does not instantiate HttpTransport. An earlier implementation completed the
+  full suite; that is not treated as proof of this final one.
