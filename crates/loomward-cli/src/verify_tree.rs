@@ -294,7 +294,7 @@ fn manifest_roots(destination: &Tree, report: &Report, selected_set: bool) -> se
 
 /// The destination as an archive to keep a record of (LW-152), from what this run read. A selected set
 /// (`--only`) has one too: it is about the destination, which is always read and compared in full. When
-/// anything in it is unread or differs there is none, and the entry that prevents it is named instead.
+/// an entry is unread or differs there is none, and the folder that holds the cause is named instead.
 fn archive_manifest(
     destination: &Tree,
     report: &Report,

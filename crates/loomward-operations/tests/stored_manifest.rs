@@ -2,7 +2,7 @@
 //! cut, edited or half read passes for one.
 use loomward_operations::stored_manifest::{read, record, write, StoredManifestError as Bad};
 use loomward_operations::tree::{
-    compare, Difference, DifferenceKind, Kind, MetadataClass, Node, Tree,
+    compare, Difference, DifferenceKind, Kind, MetadataClass, Node, Side, Tree,
 };
 use loomward_operations::{dry_run, ArchiveManifest, ArchiveManifestError, Original, Verdict};
 use serde_json::{json, Value};
@@ -67,8 +67,8 @@ fn what_is_kept_reads_back_as_the_same_manifest_and_matches_the_archive() {
     assert_eq!(run.verdict(), Verdict::Unknown); // the space was not asked
 }
 
-/// The text is a contract with files kept for years: a change here needs a new version. The root was computed
-/// apart from this code, from the description in `custody`.
+/// The text is a contract with files kept for years: a change here needs a new version. Root and
+/// checksum were computed apart from this code, from the descriptions in `custody` and `stored_manifest`.
 #[test]
 fn version_1_is_pinned() {
     let mut tree = Tree::default();
@@ -87,6 +87,7 @@ fn version_1_is_pinned() {
             "version": 1,
             "original_volume": "00000000000000000000000000001111",
             "root": "11398bf96dcb9fe52b342f997b9738797b191b17df05ca509404dbd2a4a36c28",
+            "checksum": "91e823f579f88e5da1f0a15cd54a0fd02829615692cc58a09fa5165d85e7355b",
             "entries": [
                 {"name": "a", "kind": "folder", "size": 0},
                 {"name": "a/b.txt", "kind": "file", "size": 5, "sha256": sha},
@@ -103,7 +104,7 @@ fn an_edit_a_cut_or_a_lost_letter_is_refused() {
         let found = entries.iter_mut().find(|e| e["name"] == "album/one.raw");
         found.unwrap()
     }
-    let edits: [Edit; 7] = [
+    let edits: [Edit; 10] = [
         |v| one(v)["size"] = 14.into(),
         |v| one(v)["sha256"] = "09".repeat(32).into(),
         |v| one(v)["name"] = "album/One.raw".into(),
@@ -118,12 +119,15 @@ fn an_edit_a_cut_or_a_lost_letter_is_refused() {
             odd["name"] = "album/na\u{fffd}ve \u{fffd}.raw".into();
         },
         |v| v["root"] = "00".repeat(32).into(),
+        |v| v["checksum"] = "00".repeat(32).into(),
+        |v| v["original_volume"] = "00000000000000000000000000001112".into(),
+        |v| v["original_volume"] = Value::Null,
     ];
     for (n, edit) in edits.iter().enumerate() {
         let mut value = kept();
         edit(&mut value);
         assert_ne!(value, kept(), "edit {n} changed nothing");
-        assert_eq!(read(value).unwrap_err(), Bad::Root, "edit {n}");
+        assert_eq!(read(value).unwrap_err(), Bad::Damaged, "edit {n}");
     }
     // The order the entries stand in says nothing, so it is not held against them.
     let mut value = kept();
@@ -146,7 +150,14 @@ fn other_json_and_other_versions_are_refused_and_say_which() {
     let malformed = |e: Bad| matches!(e, Bad::Malformed(_));
     assert_eq!(with("version", 2.into()), Bad::Version(2));
     assert_eq!(with("version", u64::MAX.into()), Bad::Version(u32::MAX));
-    for field in ["format", "version", "original_volume", "root", "entries"] {
+    for field in [
+        "format",
+        "version",
+        "original_volume",
+        "root",
+        "checksum",
+        "entries",
+    ] {
         assert!(malformed(without(field)), "{field}");
     }
     for (field, to) in [
@@ -156,6 +167,7 @@ fn other_json_and_other_versions_are_refused_and_say_which() {
         ("original_volume", json!("g".repeat(32))),
         ("original_volume", json!("\u{e9}".repeat(16))),
         ("root", json!("AB".repeat(32))),
+        ("checksum", json!("ab")),
         ("entries", json!({})),
         ("comment", json!("an unknown field")),
     ] {
@@ -176,9 +188,11 @@ fn other_json_and_other_versions_are_refused_and_say_which() {
     let no_digest = json!([{"name": "a", "kind": "file", "size": 1}]);
     assert!(malformed(with("entries", no_digest)));
     // Null is a volume nobody recorded, which the dry run reports as unknown.
-    let mut value = kept();
-    value["original_volume"] = Value::Null;
-    assert_eq!(read(value).unwrap().volume, None);
+    let tree = archive();
+    let unnamed = record(&tree, &compare(&tree, &tree), None).unwrap();
+    let value = write(&unnamed).unwrap();
+    assert!(value["original_volume"].is_null());
+    assert_eq!(read(value).unwrap(), unnamed);
 }
 
 #[test]
@@ -244,6 +258,16 @@ fn a_metadata_difference_alone_does_not_stop_it_and_a_link_does() {
         path: "album".into(),
         kind: DifferenceKind::Metadata(MetadataClass::LastWriteTime),
     });
+    // A compressed or a system file, which the copy refuses even where both sides are the same.
+    for side in [Side::Source, Side::Destination] {
+        report.differences.push(Difference {
+            path: "notes.txt".into(),
+            kind: DifferenceKind::Refused {
+                side,
+                class: MetadataClass::UnsupportedAttributes,
+            },
+        });
+    }
     assert!(record(&tree, &report, None).is_ok());
 
     let mut linked = archive();

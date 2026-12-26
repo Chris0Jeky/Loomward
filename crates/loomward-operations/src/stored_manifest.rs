@@ -5,23 +5,27 @@
 //!
 //! ```json
 //! {"format": "loomward-archive-manifest", "version": 1, "original_volume": "<32 hex digits>" or null,
-//!  "root": "<64 hex digits>", "entries": [{"name": "a/b.txt", "kind": "file", "size": 5, "sha256": "<64 hex>"}]}
+//!  "root": "<64 hex digits>", "checksum": "<64 hex digits>",
+//!  "entries": [{"name": "a/b.txt", "kind": "file", "size": 5, "sha256": "<64 hex digits>"}]}
 //! ```
 //!
 //! `root` is the custody root (`custody`, collation 1) of the archive's top folder, over every entry's exact
-//! name, kind, size and digest. Reading computes it again, so entries that were cut off, edited or re-encoded
-//! are refused, not believed. It is a checksum and not a signature: whoever can rewrite the entries can
-//! rewrite the root. `original_volume` is outside it. Metadata, named streams included, is not recorded.
+//! name, kind, size and digest. `checksum` is the SHA-256 of `loomward/archive-manifest/1` and a zero byte; then
+//! one byte 1 and the volume's 16 bytes, highest first, or one byte 0 when it was not recorded; then the root's 32
+//! bytes. Reading computes both again, so a manifest that was cut off, edited or re-encoded is refused, not
+//! believed. They guard against damage and are no signature: whoever can rewrite the entries can rewrite them.
+//! Metadata, named streams included, is not recorded.
 use crate::restore_check::{recorded_tree, ArchiveEntry, ArchiveManifest, ArchiveManifestError};
-use crate::tree::{Field, Kind, MetadataClass, Report, Tree};
+use crate::tree::{DifferenceKind, Field, Kind, MetadataClass, Report, Tree};
 use crate::tree_manifest_roots;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 
 const FORMAT: &str = "loomward-archive-manifest";
 const VERSION: u32 = 1;
 
-/// Why an observed archive has no manifest: the folder or entry, and what is wrong with it.
+/// Why an observed archive has no manifest: the folder that holds the cause, or the entry, and the reason.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotRecorded {
     pub path: PathBuf,
@@ -36,8 +40,8 @@ pub enum StoredManifestError {
     /// Written by a version this reader does not know.
     Version(u32),
     Entries(ArchiveManifestError),
-    /// The entries do not give the root written beside them.
-    Root,
+    /// The entries do not give the root written beside them, or the volume and root not the checksum.
+    Damaged,
 }
 
 impl std::fmt::Display for StoredManifestError {
@@ -49,9 +53,9 @@ impl std::fmt::Display for StoredManifestError {
                 "archive manifest version {version} is not known here; this reader knows {VERSION}"
             ),
             Self::Entries(why) => write!(f, "archive manifest entries are not usable: {why:?}"),
-            Self::Root => write!(
+            Self::Damaged => write!(
                 f,
-                "the archive manifest is damaged: its entries do not give the root written beside them"
+                "the archive manifest is damaged: what it says does not give the checksum written in it"
             ),
         }
     }
@@ -67,6 +71,7 @@ struct File {
     #[serde(deserialize_with = "Option::deserialize")]
     original_volume: Option<String>,
     root: String,
+    checksum: String,
     entries: Vec<FileEntry>,
 }
 
@@ -98,13 +103,32 @@ pub fn record(
         path: path.to_path_buf(),
         reason,
     };
-    // What nobody could read about metadata does not matter to a record without any, but for one: whether an
-    // entry is a link, which would make it something else than the file or folder recorded here.
-    let mut report = report.clone();
-    report.unknowns.retain(|u| match u.field {
-        Field::Metadata(class) => class == MetadataClass::ReparsePoint,
-        _ => true,
-    });
+    // Metadata does not matter to a record without any, whether it differs, is unread or is of a class the copy
+    // refuses (a compressed or a system file). One class does: a link is not the file or folder recorded here.
+    let matters = |class| class == MetadataClass::ReparsePoint;
+    let report = Report {
+        differences: report
+            .differences
+            .iter()
+            .filter(|d| match d.kind {
+                DifferenceKind::Metadata(class) | DifferenceKind::Refused { class, .. } => {
+                    matters(class)
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect(),
+        unknowns: report
+            .unknowns
+            .iter()
+            .filter(|u| match u.field {
+                Field::Metadata(class) => matters(class),
+                _ => true,
+            })
+            .cloned()
+            .collect(),
+        reported_metadata: Vec::new(),
+    };
     let roots = tree_manifest_roots(archive, &report);
     match roots.iter().find(|d| d.path.as_os_str().is_empty()) {
         None => return Err(not(Path::new(""), "root_not_read")),
@@ -167,11 +191,13 @@ pub fn write(manifest: &ArchiveManifest) -> Result<serde_json::Value, StoredMani
         size: e.size,
         sha256: e.digest.map(|digest| hex(&digest)),
     });
+    let root = root(manifest)?;
     let file = File {
         format: FORMAT.into(),
         version: VERSION,
         original_volume: manifest.volume.map(|volume| format!("{volume:032x}")),
-        root: hex(&root(manifest)?),
+        root: hex(&root),
+        checksum: hex(&checksum(manifest.volume, &root)),
         entries: entries.collect(),
     };
     serde_json::to_value(file).map_err(|e| StoredManifestError::Malformed(e.to_string()))
@@ -218,10 +244,14 @@ pub fn read(value: serde_json::Value) -> Result<ArchiveManifest, StoredManifestE
         });
     }
     let manifest = ArchiveManifest { volume, entries };
-    let written: [u8; 32] =
-        unhex(&file.root).ok_or_else(|| malformed("root is not 64 hex digits"))?;
-    if root(&manifest)? != written {
-        return Err(E::Root);
+    let written = |text: &str, what| unhex(text).ok_or_else(|| malformed(what));
+    let (kept_root, kept_checksum) = (
+        written(&file.root, "root is not 64 hex digits")?,
+        written(&file.checksum, "checksum is not 64 hex digits")?,
+    );
+    let root = root(&manifest)?;
+    if root != kept_root || checksum(manifest.volume, &root) != kept_checksum {
+        return Err(E::Damaged);
     }
     Ok(manifest)
 }
@@ -234,6 +264,19 @@ fn root(manifest: &ArchiveManifest) -> Result<[u8; 32], StoredManifestError> {
         .find(|d| d.path.as_os_str().is_empty())
         .and_then(|d| d.root.ok())
         .ok_or_else(|| StoredManifestError::Malformed("a file has no sha256".into()))
+}
+
+fn checksum(volume: Option<u128>, root: &[u8; 32]) -> [u8; 32] {
+    let mut hash = Sha256::new_with_prefix(b"loomward/archive-manifest/1\0");
+    match volume {
+        Some(volume) => {
+            hash.update([1]);
+            hash.update(volume.to_be_bytes());
+        }
+        None => hash.update([0]),
+    }
+    hash.update(root);
+    hash.finalize().into()
 }
 
 fn hex(bytes: &[u8]) -> String {
