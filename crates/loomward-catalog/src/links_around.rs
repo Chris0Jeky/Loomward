@@ -126,6 +126,9 @@ fn fold(text: &str) -> Folded {
         .collect()
 }
 
+/// The number that NTFS gives the top folder of every volume.
+const NTFS_TOP: [u8; 8] = [5, 0, 0, 0, 0, 0, 5, 0];
+
 /// How volumes are spelled in links and roots, brought to one spelling: the GUID, in angle brackets that no link can
 /// hold, or the drive letter of a granted folder whose volume never told its GUID.
 #[derive(Default)]
@@ -134,9 +137,13 @@ struct Volumes {
     /// turn, or a volume is mounted in a folder of another. Then nobody knows which one a link means by the letter.
     letters: HashMap<char, Vec<Option<String>>>,
     roots: Vec<Folded>,
+    /// A granted folder is where a volume is mounted, so that volume may go by a letter that nobody told of.
+    mounted: bool,
 }
 impl Volumes {
-    fn add(&mut self, display_path: &str, guid: Option<&str>) {
+    fn add(&mut self, display_path: &str, guid: Option<&str>, file_id: &[u8]) {
+        let below = display_path.trim_end_matches('\\').contains('\\');
+        self.mounted |= below && file_id.starts_with(&NTFS_TOP);
         if let Some(letter) = letter(display_path.split('\\').next().unwrap_or_default()) {
             let held = self.letters.entry(letter).or_default();
             let guid = guid.map(str::to_ascii_uppercase);
@@ -188,6 +195,7 @@ impl Volumes {
         }
         if let Some(letter) = letter(volume) {
             return match self.letters.get(&letter).map(Vec::as_slice) {
+                None if self.mounted => None,
                 None | Some([None]) => Some(join(volume, rest.split('\\'))),
                 Some([Some(guid)]) => Some(join(&format!("<{guid}>"), rest.split('\\'))),
                 Some(_) => None,
@@ -352,12 +360,12 @@ fn around(
     };
     for &root in roots {
         revisions(conn, Some(root))?;
-        let (path, guid): (String, Option<String>) = conn.query_row(
-            "SELECT g.display_path,g.volume_guid FROM root r JOIN st.root_grant g ON g.id=r.grant_id WHERE r.id=?1",
+        let (path, guid, id): (String, Option<String>, Vec<u8>) = conn.query_row(
+            "SELECT g.display_path,g.volume_guid,g.root_file_id FROM root r JOIN st.root_grant g ON g.id=r.grant_id WHERE r.id=?1",
             [root],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        volumes.add(&path, guid.as_deref());
+        volumes.add(&path, guid.as_deref(), &id);
         let top: i64 = conn.query_row(
             "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",
             [root],
@@ -648,7 +656,7 @@ mod tests {
     fn volumes(roots: &[(&str, Option<&str>)]) -> Volumes {
         let mut volumes = Volumes::default();
         for (path, guid) in roots {
-            volumes.add(path, *guid);
+            volumes.add(path, *guid, &[]);
         }
         for (path, guid) in roots {
             volumes.root(path, *guid);
