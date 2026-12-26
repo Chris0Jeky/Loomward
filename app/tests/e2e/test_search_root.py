@@ -23,6 +23,7 @@ def run(ctx):
     roots[2]['grant_state'] = 'revoked'
     calls = []
     partial = False
+    collection_search = False
     template = load('search.query')
     hits = []
     for r in roots[:2]:
@@ -70,11 +71,29 @@ def run(ctx):
                       'roots': [{'root_id': r['root_id'], 'scan_state': 'complete', 'coverage': 'complete'}
                                 for r in roots if r['grant_state'] == 'active' and
                                 (payload['root_id'] is None or payload['root_id'] == r['root_id'])]}
+            if payload['text'] == 'mixed-pages':
+                # A live keyset can revisit an identity with newer row facts. Later pages can
+                # become current without repairing the incomplete page already on screen.
+                result['partial'] = offset == 0
+                result['index_state'] = 'building' if offset == 0 else 'current'
+                if offset:
+                    changed = deepcopy(selected[0])
+                    changed['row']['name'] = 'updated-000.pdf'
+                    changed['match_kind'] = 'exact'
+                    result['hits'] = [changed, selected[50]]
+                    result['next_cursor'] = None
         elif command == 'session.hello':
             result = load('session.hello')
             result['dataset_class'] = 'synthetic'
+            result['features']['collection_search'] = collection_search
         elif command == 'volumes.list':
             result = load('volumes.list')
+        elif command == 'collections.search':
+            more = payload['cursor'] is None
+            result = {'collection_id': payload['collection_id'], 'hits': [],
+                      'next_cursor': 'rest' if more else None, 'budget_hit': False,
+                      'total_members': 2, 'examined_members': 1,
+                      'unavailable_members': 0 if more else 1, 'partial': not more}
         elif command == 'collections.list':
             result = {'collections': [dict(c, member_count=len(members.get(c['collection_id'], [])))
                                       for c in collection_rows if human_collections or c['kind'] != 'human']}
@@ -155,6 +174,25 @@ def run(ctx):
         expect(scope.locator('option[value="rt_scope_2"]')).to_have_count(0)
         expect(scope.locator('option[value="rt_scope_0"]')).to_contain_text('U+202E RLO (truncated)')
         ctx.check(calls[-1]['root_id'] is None, 'An unscoped q link searches all granted roots')
+
+        box.fill('mixed-pages')
+        box.press('Enter')
+        expect(page.get_by_label('Search coverage')).to_contain_text('still being scanned')
+        rows.first.get_by_role('checkbox').check()
+        kept = rows.first.element_handle()
+        page.get_by_role('button', name='Load more', exact=True).click()
+        expect(rows).to_have_count(51)
+        expect(rows.first).to_contain_text('updated-000.pdf')
+        expect(rows.first).to_contain_text('exact')
+        expect(rows.first.get_by_role('checkbox')).to_be_checked()
+        ctx.check(kept.evaluate('el => el.isConnected && el === el.parentElement.firstElementChild'),
+                  'A revisited identity updates in its original row without losing selection')
+        expect(page.get_by_label('Search coverage')).to_contain_text('not proof of absence')
+        page.get_by_role('button', name='Clear selection', exact=True).click()
+        box.fill('shared')
+        box.press('Enter')
+        expect(rows).to_have_count(50)
+        expect(page.get_by_label('Search coverage')).to_have_count(0)
 
         for width in [1440, 390]:
             page.set_viewport_size({'width': width, 'height': 900})
@@ -372,6 +410,18 @@ def run(ctx):
         expect(page.locator('main .tbl-wrap')).to_have_attribute('aria-busy', 'false')
         expect(rows).to_have_count(50)
         ctx.check(calls[-1]['root_id'] is None and calls[-1]['text'] == 'another', 'An explicit new unscoped link restores the global default')
+        collection_search = True
+        page.reload()
+        expect(scope.locator('option[value="co_papers"]')).to_have_count(1)
+        scope.select_option('co_papers')
+        box.fill('missing')
+        box.press('Enter')
+        expect(rows).to_contain_text('more remain to be searched')
+        page.get_by_role('button', name='Load more', exact=True).click()
+        expect(rows).to_contain_text('not proof of absence')
+        expect(page.get_by_label('Collection search coverage')).to_contain_text('1 unavailable')
+        ctx.check(commands.count('collections.search') == 2,
+                  'An empty first collection page is not a final no-match; an unavailable member stays unknown')
         ctx.check(not any(c.startswith('copy.') for c in commands), 'Membership never invokes a copy effect')
         return {'scope': 'pass', 'keyboard_widths': [1440, 390], 'roots': 64, 'reconnect': 'pass',
                 'selected_collection': 'pass', 'atomic_refusals': 3, 'late_read_and_write': 'pass',

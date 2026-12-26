@@ -13,6 +13,7 @@ import { formFrom, settingsFrom } from '../../src/views/alerts/model';
 import { formatBytes, parseBytes } from '../../src/lib/format/bytes';
 import { formatCount } from '../../src/lib/format/time';
 import { isSound } from '../../src/views/tiers/plan';
+import { searchCoverage } from '../../src/views/explorer/page-coverage';
 import { collectionCoverage, searchableCollections, type CollectionCoverage } from '../../src/views/explorer/collection-search';
 import type { Collection } from '../../src/lib/contracts.gen';
 import { planFind } from '../../src/lib/search/find';
@@ -880,11 +881,12 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     route: { search: '' },
     session: { client: { call }, epoch: 0, connectionEpoch: 0, state: 'connected', handle: (e: Error) => e.message },
     untrack, tick: async () => {}, document: { activeElement: null }, HTMLElement: class {},
-    LoomwardError, fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf, planFind, contextToSave, collectionCoverage, searchableCollections,
+    LoomwardError, fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf, planFind, contextToSave, collectionCoverage, searchableCollections, searchCoverage,
     PAGE: 50, gen: 0, startsRequest: 0, inspection: 0, abort: null, inspectAbort: null, pageGen: null,
     starts: [] as { id: string; name: string }[], trail: [] as { id: string; name: string }[],
     get here() { return this.trail.at(-1); },
-    rows: [] as typeof searchExample.hits[number]['row'][], found: new Map(), seenIds: new Set(),
+    rowById: new Map<string, typeof searchExample.hits[number]['row']>(),
+    get rows() { return [...this.rowById.values()]; }, found: new Map(), seenIds: new Set(),
     searching: false, query: '', extension: '', minBytes: '', kind: 'any', basis: 'logical', sort: 'size_desc',
     next: null as string | null, total: null, error: '', busy: false,
     notice: '', gone: null as { lost: string; now: string | null } | null,
@@ -895,7 +897,8 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     get submittedRoot(): Root | null { return this.rootChoices.find(r => r.root_id === this.submittedRootId) ?? null; },
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
-    selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
+    selectionConnection: 0, selectedById: new Map<string, { node_id: string; name: string }>(),
+    get selected() { return [...this.selectedById.values()]; },
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
 }
@@ -1043,7 +1046,7 @@ describe('Explorer submitted root scope', () => {
   it('retains selection for catalogue refreshes but clears sealed IDs on a connected restart', async () => {
     const { state, code } = explorer(vi.fn(async command => reply(command)));
     const selected = [{ node_id: 'nd_old_session', name: 'shared.pdf' }];
-    state.selected = selected;
+    for (const item of selected) state.selectedById.set(item.node_id, item);
     code.effect();
     await vi.waitFor(() => expect(state.rootsLoading).toBe(false));
     state.session.epoch++; code.effect();

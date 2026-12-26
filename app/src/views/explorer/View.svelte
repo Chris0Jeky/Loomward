@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { entryBytes, uncounted } from '../../lib/format/bytes';
   import { hasHiddenCharacters, escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
@@ -16,6 +17,7 @@
   import { contextToSave, restoreContext, type Sort } from './context';
   import { session } from '../../lib/stores/session.svelte';
   import { route } from '../../lib/stores/route.svelte';
+  import { emptyExplorerMessage, searchCoverage } from './page-coverage';
   import { collectionCoverage, searchableCollections, type CollectionCoverage } from './collection-search';
   import { planFind, PRESETS, type FindPlan, type FindRequest } from '../../lib/search/find';
   import NodeMeaning from '../../lib/ui/NodeMeaning.svelte';
@@ -62,8 +64,12 @@
   }
   let starts = $state<Crumb[]>([]);
   let trail = $state<Crumb[]>(restored?.trail ?? []);
-  let rows = $state<EntryRow[]>([]);
-  let selected = $state<CopyItem[]>([]);
+  // Keyed by the engine's identity, never by a filename or a rendered table position. Updating
+  // a repeated hit retains its insertion order, while the row and its match facts can change.
+  const rowById = new SvelteMap<NodeId, EntryRow>();
+  const rows = $derived([...rowById.values()]);
+  const selectedById = new SvelteMap<NodeId, CopyItem>();
+  const selected = $derived([...selectedById.values()]);
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
@@ -99,9 +105,9 @@
   /** The box text as it is being typed, parsed on every keystroke: chips and notices follow it. */
   const plan = $derived(planFind(query, { extension, kind, minBytes }, Date.now()));
   /** Per-row search facts (match tier, highlights, root-relative path), by node ID. */
-  let found = $state(new Map<NodeId, SearchHit>());
-  /** The honesty flags of the last search page: never an empty page passed off as proof of absence. */
-  let scope = $state<Pick<SearchPage, 'index_state' | 'partial' | 'substring_searched'> | null>(null);
+  const found = new SvelteMap<NodeId, SearchHit>();
+  /** Disclose incomplete live pages for as long as they contribute to this result. */
+  let scope = $state<ReturnType<typeof searchCoverage> | null>(null);
   let tableEl = $state<HTMLTableElement>();
   let error = $state('');
   let notice = $state('');
@@ -251,19 +257,15 @@
       // The fallback's notice is true only once the ancestor has listed: a failed one shows just its error.
       if (recovery && here) gone = { lost: recovery.lost, now: here.name };
       if (!append && !recovery) handOver(mine);
-      rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
+      if (!append) { rowById.clear(); found.clear(); }
+      for (const row of page.items) rowById.set(row.node_id, row);
+      for (const hit of (page.collection ?? page.search)?.hits ?? []) found.set(hit.row.node_id, hit);
       if (page.collection) {
         collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
-        const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
-        for (const h of page.collection.hits) seen.set(h.row.node_id, h);
-        found = seen; scope = null;
+        scope = null;
       } else if (page.search) {
-        const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
-        for (const h of page.search.hits) seen.set(h.row.node_id, h);
-        found = seen;
-        scope = { index_state: page.search.index_state, partial: page.search.partial, substring_searched: page.search.substring_searched };
+        scope = searchCoverage(page.search, append ? scope : null);
       } else if (!append) {
-        found = new Map();
         scope = null;
       }
       total = page.total;
@@ -292,7 +294,7 @@
         const step = fallbackStep(trail, recovery?.lost);
         recovery = { lost: step.lost, saved: recovery?.saved ?? trail, focus: locationFocus };
         seenIds.delete(here.id);
-        rows = [];
+        rowById.clear();
         total = null;
         next = null;
         budgetHit = false;
@@ -311,7 +313,7 @@
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
         handOver(mine);
-        rows = [];
+        rowById.clear();
         total = null;
         next = null;
         budgetHit = false;
@@ -408,7 +410,7 @@
       trail = resolved.length ? resolved : starts[0] ? [starts[0]] : [];
       error = '';
       if (!trail.length) {
-        rows = [];
+        rowById.clear();
         total = null;
         next = null;
         if (recovery) {
@@ -431,14 +433,14 @@
       if (starting !== startsRequest) return false;
       starts = [];
       if (!refreshOnly && mine !== gen) return false;
-      if (!refreshOnly) { rows = []; total = null; next = null; }
+      if (!refreshOnly) { rowById.clear(); total = null; next = null; }
       error = session.handle(e);
       return false;
     }
   }
 
   function clearResults() {
-    rows = []; found = new Map(); scope = null; collectionProgress = null; total = null; next = null; budgetHit = false; pageGen = null;
+    rowById.clear(); found.clear(); scope = null; collectionProgress = null; total = null; next = null; budgetHit = false; pageGen = null;
     inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
   }
 
@@ -518,7 +520,7 @@
     let current = true;
     untrack(() => {
       if (selectionConnection !== connection) {
-        selectionConnection = connection; selected = [];
+        selectionConnection = connection; selectedById.clear();
         if (submittedCollectionId || submittedRootId || scopedSearchOpen) {
           rootChoice = null; submittedCollectionId = null; submittedRootId = null; scopeBlocked = true;
           gen++; abort?.abort(); clearResults();
@@ -667,11 +669,12 @@
     {#if collectionProgress}
       <p class="muted small" aria-label="Collection search coverage">Examined {formatCount(collectionProgress.examined)} of {formatCount(collectionProgress.total)} direct members; {formatCount(rows.length)} matches loaded. {formatCount(collectionProgress.unavailable)} unavailable members encountered; their metadata was not searched. {#if next}More members remain to be checked.{/if} {#if collectionProgress.partial}Some observations are incomplete or unavailable; a missing match is not proof of absence.{/if}</p>
     {/if}
-    {#if scope && (scope.index_state !== 'current' || scope.partial || !scope.substring_searched)}
+    {#if scope && (scope.index_state !== 'current' || scope.partial || scope.earlierIncomplete || !scope.substring_searched)}
       <ul class="scope muted small" aria-label="Search coverage">
         {#if scope.index_state === 'building'}<li class="bad">A searched folder is still being scanned, so more results may appear.</li>{/if}
         {#if scope.index_state === 'stale'}<li class="bad">A searched folder's catalogue is stale or failed: results may be out of date.</li>{/if}
         {#if scope.partial}<li>Not every searched folder is fully scanned, so a missing result is not proof of absence.</li>{/if}
+        {#if scope.earlierIncomplete && !scope.partial}<li>An earlier results page used an incomplete or changing catalogue. A missing result is not proof of absence.</li>{/if}
         {#if !scope.substring_searched}<li>Short text: one character searches whole names (or the name before a dot); two also search name and word starts. Matching words separately needs two characters per word for starts and three to match inside names.</li>{/if}
       </ul>
     {/if}
@@ -692,7 +695,7 @@
   <div class="bar" role="group" aria-label="Selected rows">
     <CopyTo items={selected} />
     <span class="muted num" role="status">{formatCount(selected.length)} selected across folders</span>
-    {#if selected.length}<button class="btn" type="button" onclick={() => { selected = []; }}>Clear selection</button>{/if}
+    {#if selected.length}<button class="btn" type="button" onclick={() => { selectedById.clear(); }}>Clear selection</button>{/if}
   </div>
   <AddToCollection nodeIds={selected.map(item => item.node_id)} contextKey={gen} />
   <div class="tbl-wrap" aria-busy={busy}>
@@ -710,8 +713,8 @@
         {#each rows as r (r.node_id)}
           <tr>
             <th scope="row">
-              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selected.some(i => i.node_id === r.node_id)}
-                onchange={(e) => { selected = e.currentTarget.checked ? [...selected, { node_id: r.node_id, name: r.name }] : selected.filter(i => i.node_id !== r.node_id); }} />
+              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selectedById.has(r.node_id)}
+                onchange={(e) => { if (e.currentTarget.checked) selectedById.set(r.node_id, { node_id: r.node_id, name: r.name }); else selectedById.delete(r.node_id); }} />
               {#if r.kind === 'dir' && !searching && r.coverage !== 'denied'}
                 <button class="crumb" type="button" onclick={() => go([...trail, { id: r.node_id, name: r.name }])}><VisibleName name={r.name} /></button>
               {:else if searching && marked(r)}
@@ -735,7 +738,7 @@
             <td><button class="btn" type="button" data-inspect onkeydown={rowKeys} aria-label={`Inspect ${escapedName(r.name)}`} onclick={() => void inspect(r.node_id)}>Inspect</button></td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="muted">{searching && scopeBlocked ? 'No results are shown until you choose an available scope and search again.' : busy ? 'Loading' : error ? 'Nothing is shown because the last request failed.' : searching && budgetHit ? 'Nothing found yet: the engine stopped at its work budget before finding a match.' : searching && scope?.partial ? 'No matches in what is catalogued so far; coverage is partial, so this is not proof of absence.' : searching ? 'No matches.' : 'Nothing to show.'}</td></tr>
+          <tr><td colspan="8" class="muted">{emptyExplorerMessage({ searching, scopeBlocked, busy, error, budgetHit, scope, collectionPartial: !!collectionProgress?.partial, more: !!next })}</td></tr>
         {/each}
       </tbody>
     </table>
