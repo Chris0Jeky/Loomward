@@ -42,8 +42,9 @@ pub struct Leftover {
     pub dir: i64,
     /// What the names of generated folders share, with a star for what differs: the clue to the tool.
     pub pattern: Option<String>,
-    /// The one that holds the most: a folder for `Generated`, else a file.
+    /// The one that holds the most: a folder for `Generated`, else a file. An unsure one only when all are.
     pub largest: i64,
+    /// Those that only a program would name so. See `unsure` for the rest.
     pub count: u64,
     /// What they hold together, a file with several names among them once.
     pub bytes: u64,
@@ -55,16 +56,21 @@ pub struct Leftover {
     /// for any of them or for anything in them.
     pub oldest_ft: Option<i64>,
     pub newest_ft: Option<i64>,
-    /// One of them had changed shortly before the scan that saw it, so its program may be running. Unknown when no
-    /// known date says so and some date is not known.
-    pub active: Option<bool>,
+    /// Something in one of them was written shortly before the scan that saw it. What is only read, or held open,
+    /// does not show, so `false` does not say that nobody uses it. Unknown when no known date says so and some date
+    /// is not known.
+    pub changed_recently: Option<bool>,
     /// They stand in a folder called Temp or Tmp, or below one, as far as the root goes. Directly in one, folders
     /// with numbers that do not follow each other are generated ones.
     pub temporary: bool,
-    /// Generated folders that hold a `.git`, so they may be worktrees or clones with work that is nowhere else.
-    pub repositories: u64,
-    /// Further folders whose names fit the pattern with a word or a plain number in it, and what they hold. Somebody
-    /// may have named them, so they are in no other figure here.
+    /// Generated folders with a repository of Git, Mercurial, Subversion or the like at any depth, so they may be
+    /// clones or worktrees with work that is nowhere else. At least so many when not `complete`, and `None` when
+    /// none was seen and not everything was looked at.
+    pub repositories: Option<u64>,
+    /// Folders that somebody or some system may have named, so they are not in `count`, `bytes` and `allocated`. The
+    /// other fields speak of them too. These are the ones whose names fit the pattern with a word or a plain number in
+    /// it, and outside a Temp folder all of them, unless the pattern is that of a known tool: backups by computer,
+    /// volumes of containers and customers by code have names just like that.
     pub unsure: Tally,
 }
 
@@ -76,8 +82,8 @@ pub struct LeftoverRequest {
     pub log_floor: u64,
     /// The fewest generated folders of one kind, and never fewer than ten.
     pub at_least: usize,
-    /// Changed within so many days before the scan is `active`.
-    pub active_days: u32,
+    /// Written within so many days before the scan is `changed_recently`.
+    pub recent_days: u32,
     pub limit: usize,
 }
 
@@ -99,6 +105,8 @@ fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
     let partial =
         |program, goes_on| Some((LeftoverKind::PartialDownload { program, goes_on }, false));
     match ext {
+        // What Oracle calls an export unless told otherwise.
+        "dmp" if stem.starts_with("expdat") || stem.starts_with("expdp") => return None,
         "dmp" | "mdmp" | "hdmp" | "kdmp" | "hprof" => {
             return Some((LeftoverKind::CrashDump, false));
         }
@@ -124,9 +132,7 @@ fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
                 digits(word)
                     || ["", "old", "bak", "prev", "gz", "zst", "xz", "bz2", "zip"].contains(&word)
             };
-            // Databases keep what they have not yet stored in files such as `000123.log` and `redo01.log`.
-            let own = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-            !["", "redo", "undo", "edb", "e"].contains(&own)
+            !of_a_database(stem)
                 && !after.starts_with(char::is_alphanumeric)
                 && after.split(['.', '-', '_']).all(old)
         }
@@ -134,6 +140,50 @@ fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
     };
     log.then_some((LeftoverKind::Log, true))
 }
+/// Databases keep what they have not yet stored elsewhere in files called `.log`: `000123.log` of LevelDB, `redo01a.log`
+/// and `o1_mf_1_8k2x_.log` of Oracle, `s0000012.log` of Db2, `edb0001f.log` and `e000000a1.log` of Windows and Exchange.
+/// Others are called after their database, which no name tells.
+fn of_a_database(stem: &str) -> bool {
+    let numbered = stem.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
+    let mut words = stem.split(|c: char| !c.is_alphabetic());
+    let hex = |rest: &str| rest.len() >= 5 && rest.bytes().all(|c| c.is_ascii_hexdigit());
+    let base = stem.get(..3).is_some_and(|base| {
+        base == "edb"
+            || base.starts_with(['e', 'v']) && base[1..].bytes().all(|c| c.is_ascii_digit())
+    });
+    ["", "edb"].contains(&numbered)
+        || numbered != stem && ["e", "v", "arc", "arch", "srl", "edbres"].contains(&numbered)
+        || numbered == "s" && stem.len() == 8
+        || words.any(|word| word.ends_with("redo") || word.ends_with("undo"))
+        || stem.starts_with("o1_mf_")
+        || base && hex(&stem[3..])
+}
+
+/// Starts of names that well-known tools give to folders they mean to delete. None is a word that people use.
+const TOOLS: [&str; 11] = [
+    "cargo-install",
+    "go-build",
+    "pip-build-env-",
+    "pip-ephem-wheel-cache-",
+    "pip-install-",
+    "pip-req-build-",
+    "pip-unpacked-wheel-",
+    "playwright-artifacts-",
+    "playwright_chromiumdev_profile-",
+    "puppeteer_dev_chrome_profile-",
+    "puppeteer_dev_firefox_profile-",
+];
+/// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes.
+const NAMED: [&str; 4] = ["desktop-", "laptop-", "win-", "pvc-"];
+
+/// Whether the made-up names of a family can only be those of leftovers.
+fn is_sure(pattern: &str, place: Place) -> bool {
+    let pattern = pattern.to_lowercase();
+    let starts = |known: &[&str]| known.iter().any(|start| pattern.starts_with(start));
+    let tool = || pattern == "tmp*" || starts(&TOOLS);
+    !starts(&NAMED) && (place.temporary || tool())
+}
+
 /// The extensions among them that tell the kind of a file of any size.
 const TELLING: &str = "'dmp','mdmp','hdmp','kdmp','hprof','crdownload','part','opdownload','!qb','!ut','partial','incomplete'";
 
@@ -264,6 +314,8 @@ struct Found {
     changed: Option<i64>,
     /// Everything in it has a known date.
     dated: bool,
+    /// It holds a repository, at any depth.
+    repository: bool,
     seen: i64,
 }
 impl Leftover {
@@ -280,25 +332,32 @@ impl Leftover {
             complete: true,
             oldest_ft: None,
             newest_ft: None,
-            active: Some(false),
+            changed_recently: Some(false),
             temporary: place.temporary,
-            repositories: 0,
+            repositories: Some(0),
             unsure: Tally::default(),
         }
     }
 
-    /// `most` is what the largest one so far holds.
-    fn add(&mut self, found: &Found, most: &mut u64, seen: Option<i64>, days: u32) {
-        if self.count == 0 || (found.bytes, self.largest) > (*most, found.id) {
+    /// `most` is what the largest one so far holds. The sure ones come first.
+    fn add(&mut self, found: &Found, sure: bool, most: &mut u64, seen: Option<i64>, days: u32) {
+        let first = self.count + self.unsure.files == 0;
+        let largest =
+            first || sure == (self.count > 0) && (found.bytes, self.largest) > (*most, found.id);
+        if largest || sure && self.count == 0 {
             (self.largest, *most) = (found.id, found.bytes);
         }
-        let first = self.count == 0;
-        self.count += 1;
-        self.bytes = self.bytes.saturating_add(found.bytes);
-        self.allocated = self
-            .allocated
-            .zip(found.allocated)
-            .map(|(all, one)| all.saturating_add(one));
+        if sure {
+            self.count += 1;
+            self.bytes = self.bytes.saturating_add(found.bytes);
+            self.allocated = self
+                .allocated
+                .zip(found.allocated)
+                .map(|(all, one)| all.saturating_add(one));
+        } else {
+            self.unsure.add(1, found.bytes);
+        }
+        self.repositories = self.repositories.map(|n| n + u64::from(found.repository));
         self.complete &= found.complete;
         let changed = found.changed.filter(|_| found.complete && found.dated);
         let or = |known: Option<i64>, pick: fn(i64, i64) -> i64| {
@@ -314,11 +373,21 @@ impl Leftover {
             changed >= seen.saturating_sub(i64::from(days).saturating_mul(864_000_000_000))
         });
         let recent = recent.filter(|recent| *recent || found.complete && found.dated);
-        self.active = match (self.active, recent) {
+        self.changed_recently = match (self.changed_recently, recent) {
             (Some(true), _) | (_, Some(true)) => Some(true),
             (None, _) | (_, None) => None,
             _ => Some(false),
         };
+    }
+}
+
+impl Leftover {
+    /// How much and how many, the unsure ones included.
+    fn holds(&self) -> (u64, u64) {
+        (
+            self.bytes.saturating_add(self.unsure.bytes),
+            self.count + self.unsure.files,
+        )
     }
 }
 
@@ -360,7 +429,7 @@ impl Reader {
             generated(&mut places, &ids, ask, &mut out)?;
             files(&mut places, &ids, ask, &mut out)?;
             out.rows
-                .sort_by_key(|row| (std::cmp::Reverse((row.bytes, row.count)), row.largest));
+                .sort_by_key(|row| (std::cmp::Reverse(row.holds()), row.largest));
             out.more = out.rows.len().saturating_sub(ask.limit);
             out.rows.truncate(ask.limit);
             Ok(out)
@@ -408,20 +477,20 @@ fn generated(
         WHERE p.id=?1 AND (p.listing_state='complete' OR d.seen_run=p.seen_run)
             AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0 AND d.name_utf16 IS NULL",
     )?;
-    let mut git = conn.prepare(
-        "SELECT EXISTS(SELECT 1 FROM dir WHERE parent_id=?1 AND name='.git' AND listing_state!='absent_pending')
-            OR EXISTS(SELECT 1 FROM file WHERE dir_id=?1 AND name='.git')",
-    )?;
-    // Every folder with its date, and the files that have no date or stand there under another name as well.
+    // Every folder with its date; the files that have no date, stand there under another name as well, or lead to the
+    // repository of a worktree; and what tells a repository, a bare one included.
     let mut within = conn.prepare(
         "WITH RECURSIVE t(id,ft) AS MATERIALIZED (
             SELECT id,modified_ft FROM dir WHERE id=?1
             UNION ALL SELECT d.id,d.modified_ft FROM t CROSS JOIN dir d ON d.parent_id=t.id
                 WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0)
-        SELECT ft,NULL,0,0 FROM t
-        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated
+        SELECT ft,NULL,0,0,0 FROM t
+        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated,lower(f.name)='.git'
             FROM t CROSS JOIN file f ON f.dir_id=t.id
-            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0)",
+            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0 OR lower(f.name)='.git')
+        UNION ALL SELECT NULL,NULL,0,0,2 FROM t CROSS JOIN dir d ON d.parent_id=t.id
+            WHERE d.listing_state!='absent_pending' AND (lower(d.name) IN ('.git','.hg','.svn','.jj','.bzr')
+                OR lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=t.id AND lower(r.name)='refs'))",
     )?;
     let mut deep = DEEP;
     for (dir, siblings) in crowded {
@@ -444,6 +513,7 @@ fn generated(
                 complete: r.get(4)?,
                 changed: r.get(5)?,
                 dated: true,
+                repository: false,
                 seen: r.get(6)?,
             });
             sizes.push(r.get::<_, i64>(7)? as u64);
@@ -461,9 +531,10 @@ fn generated(
         out.partial |= families.cut;
         for family in families.found {
             let little = |row: &Leftover| {
-                row.bytes.saturating_add(row.unsure.bytes) < ask.floor
-                    && row.count + row.unsure.files < CROWD as u64
+                let (bytes, count) = row.holds();
+                bytes < ask.floor && count < CROWD as u64
             };
+            let sure = is_sure(&family.pattern, place);
             // With the names of one file counted as often as they stand: never less than the row will hold.
             let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
             for &at in family.names.iter().chain(&family.unsure) {
@@ -472,33 +543,27 @@ fn generated(
             if little(&row) {
                 continue;
             }
-            for held in [&family.names, &family.unsure] {
-                let mut known = HashSet::new();
-                for &at in held {
-                    match deep.checked_sub(sizes[at]) {
-                        Some(left) => {
-                            deep = left;
-                            look_inside(&mut within, &mut found[at], &mut known)?;
-                        }
-                        None => found[at].complete = false,
-                    }
-                }
-            }
+            // Of files with several names each part counts its own.
+            let mut known = [HashSet::new(), HashSet::new()];
+            let held = family.names.iter().map(|&at| (at, sure));
+            let held = held.chain(family.unsure.iter().map(|&at| (at, false)));
             let mut most = 0;
-            for &at in &family.names {
-                let seen = places.seen_at(found[at].seen)?;
-                row.add(&found[at], &mut most, seen, ask.active_days);
-            }
             row.unsure = Tally::default();
-            for &at in &family.unsure {
-                row.unsure.add(1, found[at].bytes);
+            for (at, sure) in held {
+                let found = &mut found[at];
+                match deep.checked_sub(sizes[at]) {
+                    Some(left) => {
+                        deep = left;
+                        look_inside(&mut within, found, &mut known[usize::from(sure)])?;
+                    }
+                    None => found.complete = false,
+                }
+                let seen = places.seen_at(found.seen)?;
+                row.add(found, sure, &mut most, seen, ask.recent_days);
             }
+            row.repositories = row.repositories.filter(|n| *n > 0 || row.complete);
             if little(&row) {
                 continue;
-            }
-            for &at in &family.names {
-                row.repositories +=
-                    u64::from(git.query_row([found[at].id], |r| r.get::<_, bool>(0))?);
             }
             // What stands in the others may still be told by itself.
             places
@@ -510,7 +575,8 @@ fn generated(
     Ok(())
 }
 
-/// Dates of folders and gaps in dates, neither of which the sums of a folder have, and files that it counted twice.
+/// Dates of folders, gaps in dates and repositories, none of which the sums of a folder have, and files that they count
+/// twice.
 fn look_inside(
     within: &mut Statement,
     found: &mut Found,
@@ -519,6 +585,11 @@ fn look_inside(
     let ask = params![found.id, EXCLUDED_FLAGS, HARDLINK_SUSPECTED];
     let mut rows = within.query(ask)?;
     while let Some(r) = rows.next()? {
+        let tells: i64 = r.get(4)?;
+        found.repository |= tells != 0;
+        if tells == 2 {
+            continue;
+        }
         match r.get::<_, Option<i64>>(0)?.filter(|at| *at > 0) {
             Some(at) => found.changed = Some(found.changed.map_or(at, |known| known.max(at))),
             None => found.dated = false,
@@ -585,6 +656,7 @@ fn files(
             complete: true,
             changed: r.get::<_, Option<i64>>(5)?.filter(|at| *at > 0),
             dated: true,
+            repository: false,
             seen: r.get(6)?,
         };
         // Another name of a file that the row counts already.
@@ -596,7 +668,7 @@ fn files(
         let (row, most) = by
             .entry((dir, kind))
             .or_insert_with(|| (Leftover::new(kind, dir, place, None), 0));
-        row.add(&file, most, seen, ask.active_days);
+        row.add(&file, true, most, seen, ask.recent_days);
     }
     out.rows.extend(
         by.into_values()
@@ -631,6 +703,11 @@ mod tests {
             "my.login.log",
             "app.log.2026-12-01.gz",
             "a.log.gz",
+            "s3.log",
+            "redocly.log",
+            "events.log",
+            "archive.log",
+            "exporter.dmp.log",
             "boot.etl",
         ] {
             assert_eq!(kind(name), Some(Log), "{name}");
@@ -662,6 +739,16 @@ mod tests {
             "e0A.log.x",
             "vm.log.vmdk",
             "wedding.log.mp4",
+            "REDO01A.LOG",
+            "stby_redo_02.log",
+            "O1_MF_1_K7X2P9QD_.LOG",
+            "arch1_123_456789.log",
+            "S0000012.LOG",
+            "edb0001F.log",
+            "E000000A1F.log",
+            "V01.log",
+            "EXPDAT.DMP",
+            "expdp_full_01.dmp",
             "clip.log-final.psd",
             "000123.log.1",
             "Assembly.part",
