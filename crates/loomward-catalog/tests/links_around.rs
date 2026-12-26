@@ -546,3 +546,31 @@ fn what_one_root_did_not_read_another_one_may_have() {
     let x = f.around(r"C:\top\sub\deep\x");
     assert_eq!((x.into.len(), x.unknown), (2, 1));
 }
+
+/// A folder that tells `Lib` from `lib` leaves open which one a link means.
+#[test]
+fn names_that_differ_in_case_only_are_not_guessed_at() {
+    let mut f = Fixture::new();
+    f.root(
+        r"C:\r",
+        "c",
+        &[
+            ("Lib", Dir),
+            ("Lib\\x", File(9)),
+            ("lib", Dir),
+            ("note", File(3)),
+            ("Note", File(4)),
+            ("work", Dir),
+            ("work\\a", Link(r"C:\r\lib")),
+            ("work\\b", Link(r"C:\r\Lib\x")),
+            ("work\\c", Link(r"C:\r\note")),
+        ],
+    );
+    let ends: Vec<_> = f
+        .around(r"C:\r\work")
+        .out_of
+        .into_iter()
+        .map(|link| link.end)
+        .collect();
+    assert_eq!(ends, [LinkEnd::Unknown, LinkEnd::Unknown, LinkEnd::Unknown]);
+}
