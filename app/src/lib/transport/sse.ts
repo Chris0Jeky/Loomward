@@ -29,6 +29,7 @@ export class SseParser {
   constructor(private readonly limits: SseLimits = DEFAULT_LIMITS) {}
   private dataSize = 0;
   private buf = '';
+  private readonly lineEnd = /[\r\n]/g;
   private skipLf = false;
   private id: string | null = null;
   private event = '';
@@ -37,17 +38,23 @@ export class SseParser {
 
   push(chunk: string): SseFrame[] {
     const frames: SseFrame[] = [];
-    if (this.skipLf && chunk.startsWith('\n')) chunk = chunk.slice(1);
-    this.skipLf = false;
-    this.buf += chunk;
-    const lines = this.buf.split(/\r\n|\r|\n/);
-    this.buf = lines.pop() ?? '';
-    // A chunk ending in a lone CR may be the first half of CRLF: the partial line is empty, remember to eat the LF.
-    if (chunk.endsWith('\r')) this.skipLf = true;
-    // A stream that never ends a line or never dispatches must not grow state without bound.
-    const tooLong = () => new SseOverflowError('event stream line too long', frames);
-    for (const line of lines) {
-      if (line.length > this.limits.maxLine) throw tooLong();
+    // A body reader can return zero bytes (and TextDecoder can return an empty string).
+    // It has not consumed the possible LF following a CR.
+    if (!chunk.length) return frames;
+    let start = this.skipLf && chunk.charCodeAt(0) === 10 ? 1 : 0;
+    this.skipLf = chunk.endsWith('\r');
+    // Only scan this new chunk. An unfinished line may have arrived over thousands
+    // of reads; rescanning that prefix for every read makes total work quadratic.
+    const breaks = this.lineEnd;
+    breaks.lastIndex = start;
+    while (breaks.test(chunk)) {
+      const end = breaks.lastIndex - 1;
+      if (this.buf.length + end - start > this.limits.maxLine)
+        throw new SseOverflowError('event stream line too long', frames);
+      const line = this.buf + chunk.slice(start, end);
+      this.buf = '';
+      start = breaks.lastIndex;
+      if (chunk.charCodeAt(end) === 13 && chunk.charCodeAt(start) === 10) breaks.lastIndex = ++start;
       if (line === '') {
         if (this.data.length) frames.push({ id: this.id ?? this.lastId, event: this.event || 'message', data: this.data.join('\n') });
         if (this.id !== null) this.lastId = this.id;
@@ -71,7 +78,9 @@ export class SseParser {
         else if (field === 'id' && !value.includes('\0')) this.id = value;
       }
     }
-    if (this.buf.length > this.limits.maxLine) throw tooLong();
+    if (this.buf.length + chunk.length - start > this.limits.maxLine)
+      throw new SseOverflowError('event stream line too long', frames);
+    if (start < chunk.length) this.buf += chunk.slice(start);
     return frames;
   }
 }

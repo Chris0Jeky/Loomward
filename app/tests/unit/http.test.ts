@@ -375,3 +375,34 @@ describe('http transport', () => {
     expect(states.map(([s]) => s)).toEqual(['open', 'closed']);
   });
 });
+
+it('delivers fragmented multiline JSON once and reconnects at the delivered sequence', async () => {
+  const envelope = env('demo0001', 1, 'health.warning', { code: 'scan_throttled', message: '🌲', at: '2026-10-01T00:00:00Z' });
+  const jsonText = JSON.stringify(envelope);
+  const comma = jsonText.indexOf(',') + 1;
+  // Two data lines comprise one legal JSON event. Empty body reads are a no-op;
+  // a UTF-8 payload value is also split inside its four-byte scalar.
+  const text = [`data: ${jsonText.slice(0, comma)}\r`, '', `\ndata: ${jsonText.slice(comma)}\r\n\r\n`];
+  const ids: (string | undefined)[] = [];
+  const got: EventEnvelope[] = [];
+  let finish!: () => void;
+  const resumed = new Promise<void>((resolve) => { finish = resolve; });
+  const t = createHttpTransport({ base: 'http://x', token: 'synthetic', sleep: async () => {},
+    fetchImpl: asFetch(async (_url, init) => {
+      ids.push((init.headers as Record<string, string>)['Last-Event-ID']);
+      if (ids.length > 1) { finish(); return hang(init); }
+      return new Response(new ReadableStream<Uint8Array>({ start(w) {
+        for (const part of text) {
+          const bytes = new TextEncoder().encode(part);
+          if (bytes.length === 0) w.enqueue(bytes);
+          else for (const byte of bytes) w.enqueue(Uint8Array.of(byte));
+        }
+        w.close();
+      } }));
+    }),
+  });
+  const stop = t.subscribe((e) => got.push(e), () => {});
+  try { await resumed; } finally { stop(); }
+  expect(got).toEqual([envelope]);
+  expect(ids).toEqual([undefined, 'demo0001.1']);
+});
