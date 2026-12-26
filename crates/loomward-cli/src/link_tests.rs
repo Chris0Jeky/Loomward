@@ -139,6 +139,10 @@ fn a_look_is_refused_when_it_names_no_place_on_this_pc() {
         (format!("{good},\"deadline_ms\":600001"), "bad_request"),
         (good.replace("]}", "],\"idle_days\":-1}"), "bad_request"),
     ] {
+        // Only Windows reads two slashes as another PC. Elsewhere it is a folder of this one.
+        if cfg!(not(windows)) && rest.contains("server") {
+            continue;
+        }
         let told = ask(look(&rest));
         assert_eq!(told.len(), 1, "{rest}");
         assert_eq!(code(&told[0]), want, "{rest}");
