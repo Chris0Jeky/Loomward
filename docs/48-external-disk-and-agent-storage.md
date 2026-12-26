@@ -261,15 +261,19 @@ hold what it held, and could it go back to where it came from?
   Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
 - ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
   `extra`, `not_the_same_kind` or `link`. An extra entry does not block: everything recorded is still there.
-- ORIGINAL is only listed, never read. It may be gone: then the nearest folder above it says which volume it is on.
-  The report gives that volume (`same`, `replaced`, `offline` or `unknown`), whether it is read-only, the space needed
-  with the reserve of docs/47, and the names already taken there.
+- ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above
+  it says which volume it is on, and it is looked at again at the end; if it changed meanwhile the run ends without an
+  answer. The report gives the path that was checked, that volume (`same`, `replaced`, `offline` or `unknown`),
+  whether it is read-only, the space needed with the reserve of docs/47, and the names already taken there. The
+  manifest records the original's volume and not its path, so a mistyped ORIGINAL on the same volume can be `clear`.
 - `verdict` and exit code: `clear` 0, `blocked` 1, `unknown` 2. Whatever was not seen is listed under `unknown`, and a
-  run cut short names its budget. Exit 2 with nothing on standard output means a refusal; stderr names it.
+  run cut short names its budget. A budget below what the manifest records is refused at once, with the one to pass.
+  Exit 2 with nothing on standard output means a refusal; stderr names it.
 - `clear` is not permission and not proof that a restore works (that is G9 of docs/47), and docs/54 section 4 lists
   what it does not check. Loomward has no restore command.
-- The two folders are granted into the scratch state folder exactly as `verify-tree` does. Folders that Loomward may not
-  read (a whole user profile, a credential store, a network path, a link) are refused.
+- Folders that exist are granted into the scratch state folder exactly as `verify-tree` does. The same fences hold for
+  an ORIGINAL that is gone: a whole user profile, a credential store, a network, card or stick drive and a link on the
+  way are refused, and the kind of drive is asked before anything on it is.
 
 ## 5. What may live on the external disk
 

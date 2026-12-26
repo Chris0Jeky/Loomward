@@ -5,12 +5,14 @@ use super::verify_tree::{grant, limits_reached, plain_refusal, root_identity, un
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_operations::restore_check::Unknown;
 use loomward_operations::stored_manifest;
-use loomward_operations::tree::{DifferenceKind, Kind, MetadataClass, Node, Observation, Tree};
+use loomward_operations::tree::{
+    Difference, DifferenceKind, Kind, MetadataClass, Node, Observation, Tree,
+};
 use loomward_operations::{
     dry_run, ArchiveManifest, DryRun, Original, OriginalSpace, Space, Verdict, Volume,
 };
 use loomward_service::paths;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,9 +21,9 @@ const LIST_CAP: usize = 1_000;
 /// Far above the text of the 200,000 entries a run can read.
 const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const NOTE: &str = "A dry run at one moment: nothing was restored, and either side may change afterwards. \
-Clear is not permission to delete or copy anything and not proof that a restore works. Not checked: permission to \
-write, the file system's own limits (4 GiB a file on FAT32), protected or synced folders, whether a folder found \
-there is the original one, short (8.3) names, the length of the original folder's own path, and metadata.";
+Clear is not permission to delete or copy anything and not proof that a restore works. The manifest records the \
+original's volume and not its path, so check the path above yourself. Not checked: permission to write, the file \
+system's own limits (4 GiB a file on FAT32), synced folders, whether a folder found there is the original one, short (8.3) names, the length of the original folder's own path, and metadata.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Command {
@@ -93,14 +95,13 @@ fn read_manifest(file: &Path) -> Result<ArchiveManifest, String> {
     manifest(&text(bytes)?)
 }
 
-/// What stands at the original place, seen without opening it.
+/// What stands at the original place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum There {
     Folder,
     Nothing,
     /// A file, or a file where one of the folders above should be.
     NotAFolder,
-    Unreadable,
 }
 
 impl There {
@@ -109,7 +110,6 @@ impl There {
             There::Folder => "folder",
             There::Nothing => "nothing",
             There::NotAFolder => "not_a_folder",
-            There::Unreadable => "unreadable",
         }
     }
 
@@ -127,7 +127,7 @@ impl There {
         let root = match self {
             There::Nothing => node(Kind::Directory),
             There::NotAFolder => node(Kind::File),
-            There::Folder | There::Unreadable => Err("original_unreadable"),
+            There::Folder => Err("original_not_listed"),
         };
         Tree {
             nodes: [(PathBuf::new(), root)].into(),
@@ -135,36 +135,12 @@ impl There {
     }
 }
 
-/// For a place without a folder: what stands there, and the nearest folder above it that exists, whose volume
-/// it would be on. `Ok(None)` when nothing above it exists either: its drive is not there.
-fn look(place: &Path) -> (There, Observation<Option<PathBuf>>) {
-    let gone =
-        |e: &std::io::Error| matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory);
-    let mut there = match std::fs::symlink_metadata(place) {
-        // A folder is listed through its grant; one that turns up only now was not.
-        Ok(meta) if meta.is_dir() => There::Unreadable,
-        Ok(_) => There::NotAFolder,
-        Err(e) if gone(&e) => There::Nothing,
-        Err(_) => There::Unreadable,
-    };
-    for above in place.ancestors().skip(1) {
-        match std::fs::metadata(above) {
-            Ok(meta) if meta.is_dir() => return (there, Ok(Some(above.to_path_buf()))),
-            Ok(_) => there = There::NotAFolder,
-            Err(e) if gone(&e) => {}
-            Err(_) => return (there, Err("original_unreadable")),
-        }
-    }
-    (there, Ok(None))
-}
-
-/// The volume GUID of an existing folder, from one read-only open.
+/// The volume GUID of an existing, resolved folder, from one read-only open.
 #[cfg(windows)]
 fn volume_of(folder: &Path) -> Observation<Option<u128>> {
     use loomward_windows::enumerate::{DirSource, NativeSource};
-    let folder = folder.canonicalize().map_err(|_| "original_unreadable")?;
     let (_, opened) = NativeSource::default()
-        .open_root(&folder)
+        .open_root(folder)
         .map_err(|_| "volume_not_identified")?;
     opened.volume_guid.ok_or("volume_not_identified").map(Some)
 }
@@ -208,7 +184,18 @@ fn names(names: &[String]) -> serde_json::Value {
     list(names.iter().map(|name| name.as_str().into()).collect())
 }
 
-fn render(run: &DryRun, there: There, manifest: &ArchiveManifest) -> serde_json::Value {
+/// A path as a person writes it, without the prefix Windows puts before a resolved one.
+fn shown(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.strip_prefix(r"\\?\").unwrap_or(&text).into()
+}
+
+fn render(
+    run: &DryRun,
+    place: &Path,
+    there: There,
+    manifest: &ArchiveManifest,
+) -> serde_json::Value {
     let label = |path: &Path| path.to_string_lossy().replace('\\', "/");
     let findings = run.archive.iter().map(|d| {
         let what = match d.kind {
@@ -259,10 +246,11 @@ fn render(run: &DryRun, there: There, manifest: &ArchiveManifest) -> serde_json:
         },
         "archive": {
             "recorded_entries": manifest.entries.len(),
-            "recorded_bytes": manifest.entries.iter().fold(0u64, |sum, e| sum.saturating_add(e.size)),
+            "recorded_bytes": recorded_bytes(manifest),
             "findings": list(findings.collect()),
         },
         "original": {
+            "path": shown(place),
             "found": there.word(),
             "volume": volume,
             "volume_reason": volume_reason,
@@ -276,13 +264,16 @@ fn render(run: &DryRun, there: There, manifest: &ArchiveManifest) -> serde_json:
     })
 }
 
+fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
+    let sizes = manifest.entries.iter().map(|entry| entry.size);
+    sizes.fold(0, u64::saturating_add)
+}
+
 /// One line a person can act on, for stderr.
-fn sentence(run: &DryRun) -> String {
-    let damaged = |d: &&_| {
-        let d: &loomward_operations::tree::Difference = d;
-        d.kind != DifferenceKind::Extra
-    };
-    let damaged = run.archive.iter().filter(damaged).count();
+fn sentence(run: &DryRun, place: &Path) -> String {
+    let extra = |d: &&Difference| d.kind == DifferenceKind::Extra;
+    let added = run.archive.iter().filter(extra).count();
+    let damaged = run.archive.len() - added;
     let mut parts = Vec::new();
     if damaged > 0 {
         parts.push(format!("recorded entries missing or changed: {damaged}"));
@@ -308,47 +299,84 @@ fn sentence(run: &DryRun) -> String {
     if run.read_only == Ok(true) {
         parts.push("the original volume is read-only".into());
     }
+    if run.volume == Volume::Same {
+        if let Space::Unknown(_) = run.space {
+            parts.push("the free space could not be read".into());
+        }
+        if run.read_only.is_err() {
+            parts.push("whether the original volume is read-only could not be read".into());
+        }
+    }
     if !run.unknowns.is_empty() {
         parts.push(format!("answers unknown: {}", run.unknowns.len()));
     }
+    if added > 0 {
+        parts.push(format!("entries added to the archive since: {added}"));
+    }
     let answer = match run.verdict() {
-        Verdict::Clear => "clear: the archive is as recorded and nothing seen stands in its way",
+        Verdict::Clear => "clear",
         Verdict::Blocked => "blocked",
         Verdict::Unknown => "unknown",
     };
-    if parts.is_empty() {
-        answer.into()
-    } else {
-        format!("{answer}: {}", parts.join("; "))
+    if run.verdict() == Verdict::Clear {
+        let fine =
+            "the archive still holds everything recorded, and nothing seen stands in its way";
+        parts.insert(0, fine.into());
     }
+    format!("{answer} for {}: {}", shown(place), parts.join("; "))
+}
+
+/// The archive is read whole or the run answers nothing, so a limit below what is recorded is refused at once
+/// and not after hours. Entries added since may still use a limit up; the run then says which.
+fn enough_budget(manifest: &ArchiveManifest, args: &Args) -> Result<(), String> {
+    let (bytes, entries) = (recorded_bytes(manifest), manifest.entries.len());
+    if bytes > args.budget_bytes {
+        return Err(format!(
+            "the archive has {bytes} recorded bytes to read, more than --budget-bytes {}; pass --budget-bytes \
+             {bytes} or more, and a --budget-secs to match",
+            args.budget_bytes
+        ));
+    }
+    // The reader counts the folder itself too.
+    if entries >= args.max_entries {
+        return Err(format!(
+            "the archive has {entries} recorded entries, too many for --max-entries {} (the most is 200000)",
+            args.max_entries
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     let Command { folders, manifest } = command;
     // Everything that can be refused is refused before the state folder is made.
     let manifest = read_manifest(&manifest)?;
-    let absolute = |path: &Path| std::path::absolute(path).map_err(|e| e.to_string());
-    let (archive, original) = (absolute(&folders.source)?, absolute(&folders.destination)?);
+    enough_budget(&manifest, &folders)?;
     let state = Some(folders.state_dir.as_path());
-    paths::validate_roots(std::slice::from_ref(&archive), state).map_err(plain_refusal)?;
-    // The fences run before anything looks at the original place, so no network path is touched.
-    let (roots, missing) =
-        paths::validate_roots_skipping_missing(&[archive, original.clone()], state)
-            .map_err(plain_refusal)?;
-    let (there, above) = if missing.is_empty() {
-        (There::Folder, Ok(None))
-    } else {
-        if within(&absolute(&folders.state_dir)?, &original) {
-            return Err("the state folder would be inside the original place".into());
+    paths::validate_roots(std::slice::from_ref(&folders.source), state).map_err(|reason| {
+        if reason.ends_with("not_a_directory") {
+            "the archive is not there, or is not a folder".into()
+        } else {
+            plain_refusal(reason)
         }
-        look(&original)
-    };
-    if let Ok(Some(above)) = &above {
-        let above = above.canonicalize().map_err(|e| e.to_string())?;
-        if within(&above, &roots[0]) {
+    })?;
+    let both = [folders.source.clone(), folders.destination.clone()];
+    let (roots, missing) =
+        paths::validate_roots_skipping_missing(&both, state).map_err(plain_refusal)?;
+    let vacant = if missing.is_empty() {
+        None
+    } else {
+        let vacant = paths::vacant_place(&folders.destination)
+            .map_err(|reason| plain_refusal(format!("the original place is refused: {reason}")))?;
+        let state = paths::prospective_dir(&folders.state_dir)?;
+        if within(&state, &vacant.place) || within(&vacant.place, &state) {
+            return Err("the original place and the state folder must not hold each other".into());
+        }
+        if within(&vacant.place, &roots[0]) {
             return Err("the original place is inside the archive".into());
         }
-    }
+        Some(vacant)
+    };
     let (engine, granted) = grant(
         &roots,
         &folders.state_dir,
@@ -365,19 +393,36 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
             folders.max_entries,
         )
         .map_err(|e| e.to_string())?;
-    let (volume, place) = match (granted.get(1), &above) {
+    // Reading the archive may take hours, so a place that was vacant is looked at again now. One that is a
+    // folder was listed after the archive was read.
+    if vacant.is_some() && paths::vacant_place(&folders.destination).ok() != vacant {
+        return Err("the original place changed while the archive was read; run this again".into());
+    }
+    let there = match &vacant {
+        None => There::Folder,
+        Some(vacant) if vacant.file_in_the_way => There::NotAFolder,
+        Some(_) => There::Nothing,
+    };
+    let (volume, on) = match (granted.get(1), &vacant) {
         (Some(root), _) => {
             let guid = root.expected_identity().and_then(|i| i.volume_guid);
             let guid = guid.ok_or("volume_not_identified").map(Some);
-            (guid, Some(root.path().to_path_buf()))
+            (guid, Some(root.path()))
         }
-        (None, Ok(Some(above))) => (volume_of(above), Some(above.clone())),
-        (None, Ok(None)) => (Ok(None), None),
-        (None, Err(reason)) => (Err(*reason), None),
+        (None, Some(vacant)) => match &vacant.above {
+            Some(above) => (volume_of(above), Some(above.as_path())),
+            None => (Ok(None), None),
+        },
+        (None, None) => (Err("original_not_listed"), None),
+    };
+    let place = match (&vacant, granted.get(1)) {
+        (Some(vacant), _) => vacant.place.clone(),
+        (None, Some(root)) => root.path().to_path_buf(),
+        (None, None) => folders.destination.clone(),
     };
     // Space belongs to a volume, so without one nothing is asked.
-    let (space, read_only) = match (volume, &place) {
-        (Ok(Some(_)), Some(place)) => space_of(place),
+    let (space, read_only) = match (volume, on) {
+        (Ok(Some(_)), Some(folder)) => space_of(folder),
         _ => (Err("space_not_observed"), Err("read_only_not_observed")),
     };
     let unread: Vec<_> = unread_in(&archive)
@@ -390,14 +435,14 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         tree: listed.unwrap_or_else(|| there.tree()),
     };
     let run = dry_run(&manifest, &archive, &original).map_err(|e| format!("--manifest: {e:?}"))?;
-    let mut json = render(&run, there, &manifest);
+    let mut json = render(&run, &place, there, &manifest);
     json["roots"] = serde_json::json!({
         "archive": root_identity(&granted[0])?,
         "original": granted.get(1).map(root_identity).transpose()?,
     });
     eprintln!(
         "loomward-native restore-check: {}{}",
-        sentence(&run),
+        sentence(&run, &place),
         limits_reached(&folders, unread.into_iter())
     );
     let status = match run.verdict() {
@@ -527,24 +572,6 @@ mod tests {
     }
 
     #[test]
-    fn a_place_without_a_folder_is_told_apart() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().to_path_buf();
-        std::fs::write(root.join("file"), b"x").unwrap();
-        for (place, there, above) in [
-            ("gone", There::Nothing, &root),
-            ("gone/deeper/still", There::Nothing, &root),
-            ("file", There::NotAFolder, &root),
-            ("file/below", There::NotAFolder, &root),
-        ] {
-            let found = look(&root.join(place));
-            assert_eq!(found, (there, Ok(Some(above.clone()))), "{place}");
-        }
-        // A folder that is there was not listed, so nothing is claimed about it.
-        assert_eq!(look(&root).0, There::Unreadable);
-    }
-
-    #[test]
     fn a_state_folder_under_the_original_place_is_seen_whatever_the_case() {
         let within = |a: &str, b: &str| within(Path::new(a), Path::new(b));
         assert!(within("/Data/Old/state", "/data/old"));
@@ -582,10 +609,15 @@ mod tests {
         for (there, verdict, found, taken) in [
             (There::Nothing, "clear", "nothing", 0),
             (There::NotAFolder, "blocked", "not_a_folder", 1),
-            (There::Unreadable, "unknown", "unreadable", 0),
+            (There::Folder, "unknown", "folder", 0),
         ] {
             let run = checked(there, |_, _| {});
-            let json = render(&run, there, &stored_manifest::read(kept()).unwrap());
+            let json = render(
+                &run,
+                Path::new("place"),
+                there,
+                &stored_manifest::read(kept()).unwrap(),
+            );
             assert_eq!(json["verdict"], verdict, "{json}");
             assert_eq!(json["original"]["found"], found);
             assert_eq!(json["original"]["names_taken"]["count"], taken);
@@ -598,21 +630,44 @@ mod tests {
         let manifest = stored_manifest::read(kept()).unwrap();
         let look = |change: fn(&mut Tree, &mut Original)| {
             let run = checked(There::Nothing, change);
-            (sentence(&run), render(&run, There::Nothing, &manifest))
+            let place = Path::new(r"\\?\D:\Photos");
+            let line = sentence(&run, place);
+            (line, render(&run, place, There::Nothing, &manifest))
         };
         let (line, json) = look(|_, _| {});
         assert!(
-            line.starts_with("clear: the archive is as recorded"),
+            line.starts_with(r"clear for D:\Photos: the archive still holds everything recorded"),
             "{line}"
         );
         assert_eq!(json["original"]["space"]["answer"], "fits");
+        assert_eq!(json["original"]["path"], r"D:\Photos");
+        assert!(!line.contains("added"), "{line}");
+        let (line, _) = look(|archive, _| {
+            let extra = There::Nothing.tree().nodes[Path::new("")].clone();
+            archive.nodes.insert("extra".into(), extra);
+        });
+        assert!(
+            line.starts_with("clear for") && line.contains("since: 1"),
+            "{line}"
+        );
+        let (line, _) = look(|_, original| {
+            original.space = Err("space_not_observed");
+            original.read_only = Err("read_only_not_observed");
+        });
+        assert_eq!(
+            line,
+            r"unknown for D:\Photos: the free space could not be read; whether the original volume is read-only could not be read"
+        );
 
         let (line, json) = look(|archive, _| {
             archive.nodes.pop_last();
             let extra = There::Nothing.tree().nodes[Path::new("")].clone();
             archive.nodes.insert("extra".into(), extra);
         });
-        assert_eq!(line, "blocked: recorded entries missing or changed: 1");
+        assert_eq!(
+            line,
+            r"blocked for D:\Photos: recorded entries missing or changed: 1; entries added to the archive since: 1"
+        );
         let findings = json["archive"]["findings"]["items"].as_array().unwrap();
         let found: Vec<_> = findings
             .iter()
@@ -629,13 +684,37 @@ mod tests {
         let (line, _) = look(|_, original| original.volume = Ok(Some(8)));
         assert!(line.contains("another volume"), "{line}");
         let (line, _) = look(|_, original| original.read_only = Ok(true));
-        assert_eq!(line, "blocked: the original volume is read-only");
+        assert_eq!(
+            line,
+            r"blocked for D:\Photos: the original volume is read-only"
+        );
         let (line, json) = look(|_, original| original.space.as_mut().unwrap().available = 1);
-        assert_eq!(line, "blocked: there is not enough free space");
+        assert_eq!(
+            line,
+            r"blocked for D:\Photos: there is not enough free space"
+        );
         assert_eq!(json["original"]["space"]["available"], 1);
         let (line, json) = look(|_, original| original.volume = Err("volume_not_identified"));
-        assert!(line.starts_with("unknown: the original volume"), "{line}");
+        assert!(
+            line.contains(": the original volume could not be identified"),
+            "{line}"
+        );
         assert_eq!(json["original"]["volume_reason"], "volume_not_identified");
+    }
+
+    #[test]
+    fn a_limit_below_what_is_recorded_is_refused_with_the_one_to_pass() {
+        let manifest = stored_manifest::read(kept()).unwrap();
+        let with = |options: &[&str]| {
+            let line = [&["a", "o", "--manifest", "m", "--state-dir", "s"], options].concat();
+            enough_budget(&manifest, &parse(&words(&line)).unwrap().folders)
+        };
+        assert!(with(&[]).is_ok());
+        assert!(with(&["--budget-bytes", "3", "--max-entries", "3"]).is_ok());
+        let why = with(&["--budget-bytes", "2"]).unwrap_err();
+        assert!(why.contains("pass --budget-bytes 3 or more"), "{why}");
+        let why = with(&["--max-entries", "2"]).unwrap_err();
+        assert!(why.contains("2 recorded entries"), "{why}");
     }
 
     #[test]

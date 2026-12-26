@@ -68,7 +68,11 @@ mod native {
                 std::fs::write(root.join("notes.txt"), b"about the pictures").unwrap();
             }
             // As a person keeps it: redirected by Windows PowerShell, which re-encodes what it writes.
-            let quoted = |path: &Path| format!("'{}'", path.display());
+            // PowerShell takes the question mark of a resolved path for a wildcard, so give it the plain one.
+            let quoted = |path: &Path| {
+                let text = path.display().to_string();
+                format!("'{}'", text.strip_prefix(r"\\?\").unwrap_or(&text))
+            };
             let script = format!(
                 "& {} verify-tree {} {} --state-dir {} --archive-manifest > {}",
                 quoted(Path::new(BIN)),
@@ -137,6 +141,18 @@ mod native {
         let deeper = lab.original().join("two").join("three");
         let (code, json) = lab.check(&deeper, &[]);
         assert_eq!(code, Some(0), "{json}");
+        // As a person may type it: with a slash at the end.
+        let slash = PathBuf::from(format!("{}/", lab.original().display()));
+        let output = lab.output(&slash, &[]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("restore-check: clear for "), "{said}");
+        // The archive disk is unplugged.
+        std::fs::rename(lab.archive(), lab.temp.path().join("away")).unwrap();
+        let output = lab.output(&lab.original(), &[]);
+        assert_eq!(output.status.code(), Some(2));
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("the archive is not there"), "{said}");
     }
 
     #[test]
@@ -165,9 +181,13 @@ mod native {
             ]
         );
         // Cut short, it knows less and never more: nothing is called intact that was not read.
-        let (code, json) = lab.check(&lab.original(), &["--budget-bytes", "0"]);
-        assert_eq!(code, Some(1), "{json}");
+        let (code, json) = lab.check(&lab.original(), &["--budget-secs", "0"]);
+        assert_ne!(code, Some(0), "{json}");
         assert_ne!(json["unknown"]["count"], 0);
+        let output = lab.output(&lab.original(), &["--budget-bytes", "1"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("pass --budget-bytes 37 or more"), "{said}");
     }
 
     #[test]
@@ -247,6 +267,22 @@ mod native {
             assert!(output.stdout.is_empty(), "{output:?}");
             let said = String::from_utf8_lossy(&output.stderr);
             assert!(said.contains(reason), "{original:?}: {said}");
+        }
+        // A link on the way to a place that is gone, also one that leads nowhere any more.
+        let (link, target) = (lab.temp.path().join("link"), lab.temp.path().join("target"));
+        std::fs::create_dir(&target).unwrap();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        for _ in 0..2 {
+            let output = lab.output(&link.join("pictures"), &[]);
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(said.contains("reparse_or_placeholder"), "{said}");
+            let _ = std::fs::remove_dir(&target);
         }
         // Making this state folder would make the original place too.
         let output = Command::new(BIN)

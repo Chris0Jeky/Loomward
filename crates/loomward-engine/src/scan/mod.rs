@@ -324,7 +324,7 @@ impl Engine {
     }
 
     /// Read-only LW-152 evidence for `restore_check::dry_run`: the archive read and hashed in full, then the
-    /// folder its entries would return to listed without any content, so that what is there is seen as late as
+    /// folder its entries would return to listed without any content, so that a folder there is seen as late as
     /// possible. The same q-10 admission and final gate as `compare_trees`, under one shared time budget.
     pub fn observe_restore(
         &self,
