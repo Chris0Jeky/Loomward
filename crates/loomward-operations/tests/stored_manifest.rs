@@ -40,7 +40,7 @@ fn archive() -> Tree {
 }
 
 fn recorded(archive: &Tree) -> ArchiveManifest {
-    record(archive, &compare(archive, archive), Some(0x1111)).unwrap()
+    record(archive, &compare(archive, archive), Some(0x1111), None).unwrap()
 }
 
 fn kept() -> Value {
@@ -95,6 +95,29 @@ fn version_1_is_pinned() {
             ],
         })
     );
+}
+
+/// An archive made from chosen paths says so for as long as it is kept: that mark is under the checksum too.
+#[test]
+fn a_record_of_chosen_paths_keeps_that_mark() {
+    let tree = archive();
+    let same = compare(&tree, &tree);
+    let chosen = record(&tree, &same, Some(0x1111), Some(3)).unwrap();
+    let value = write(&chosen).unwrap();
+    assert_eq!(value["selected_paths"], 3);
+    assert_eq!(value["root"], kept()["root"]);
+    assert_eq!(read(value.clone()).unwrap(), chosen);
+    assert!(kept().get("selected_paths").is_none());
+
+    let mut dropped = value.clone();
+    dropped.as_object_mut().unwrap().remove("selected_paths");
+    assert_eq!(read(dropped).unwrap_err(), Bad::Damaged);
+    let mut other = value;
+    other["selected_paths"] = 4.into();
+    assert_eq!(read(other).unwrap_err(), Bad::Damaged);
+    let mut added = kept();
+    added["selected_paths"] = 3.into();
+    assert_eq!(read(added).unwrap_err(), Bad::Damaged);
 }
 
 #[test]
@@ -190,7 +213,7 @@ fn other_json_and_other_versions_are_refused_and_say_which() {
     assert!(malformed(with("entries", no_digest)));
     // Null is a volume nobody recorded, which the dry run reports as unknown.
     let tree = archive();
-    let unnamed = record(&tree, &compare(&tree, &tree), None).unwrap();
+    let unnamed = record(&tree, &compare(&tree, &tree), None, None).unwrap();
     let value = write(&unnamed).unwrap();
     assert!(value["original_volume"].is_null());
     assert_eq!(read(value).unwrap(), unnamed);
@@ -242,13 +265,13 @@ fn an_archive_not_read_in_full_or_not_equal_has_no_manifest_and_the_entry_is_nam
     for (fault, path, reason) in faults {
         let mut tree = archive();
         fault(&mut tree);
-        let not = record(&tree, &compare(&archive(), &tree), None).unwrap_err();
+        let not = record(&tree, &compare(&archive(), &tree), None, None).unwrap_err();
         assert_eq!((not.path.to_str().unwrap(), not.reason), (path, reason));
     }
     // Equal to itself is not enough: the same unread file on both sides is still unread.
     let mut tree = archive();
     at(&mut tree, "notes.txt").content = Err("byte_budget");
-    assert!(record(&tree, &compare(&tree, &tree), None).is_err());
+    assert!(record(&tree, &compare(&tree, &tree), None, None).is_err());
 }
 
 #[test]
@@ -269,7 +292,7 @@ fn a_metadata_difference_alone_does_not_stop_it_and_a_link_does() {
             },
         });
     }
-    assert!(record(&tree, &report, None).is_ok());
+    assert!(record(&tree, &report, None, None).is_ok());
 
     let mut linked = archive();
     let node = linked.nodes.get_mut(Path::new("album/2024")).unwrap();
@@ -277,12 +300,12 @@ fn a_metadata_difference_alone_does_not_stop_it_and_a_link_does() {
         .unwrap()
         .metadata
         .insert(MetadataClass::ReparsePoint, Ok(vec![1]));
-    assert!(record(&linked, &compare(&linked, &linked), None).is_err());
+    assert!(record(&linked, &compare(&linked, &linked), None, None).is_err());
 
     // Nobody looked whether it is a link: that is not knowing what was archived.
     let node = linked.nodes.get_mut(Path::new("album/2024")).unwrap();
     node.as_mut().unwrap().metadata.clear();
-    let not = record(&linked, &compare(&linked, &linked), None).unwrap_err();
+    let not = record(&linked, &compare(&linked, &linked), None, None).unwrap_err();
     assert_eq!(
         (not.path.to_str().unwrap(), not.reason),
         ("album/2024", "unknown_entry")
@@ -295,13 +318,13 @@ fn nothing_archived_and_names_that_cannot_return_are_not_recorded() {
     empty
         .nodes
         .insert(PathBuf::new(), Ok(node(Kind::Directory, 0, 0)));
-    let not = record(&empty, &compare(&empty, &empty), None).unwrap_err();
+    let not = record(&empty, &compare(&empty, &empty), None, None).unwrap_err();
     assert_eq!(not.reason, "nothing_archived");
 
     let mut odd = archive();
     odd.nodes
         .insert("album/CON".into(), Ok(node(Kind::File, 1, 1)));
-    let not = record(&odd, &compare(&odd, &odd), None).unwrap_err();
+    let not = record(&odd, &compare(&odd, &odd), None, None).unwrap_err();
     assert_eq!(
         (not.path.to_str().unwrap(), not.reason),
         ("album/CON", "name_not_portable")

@@ -66,6 +66,7 @@ fn recorded(tree: &Tree) -> ArchiveManifest {
         .iter()
         .filter(|(path, _)| !path.as_os_str().is_empty());
     ArchiveManifest {
+        selected: None,
         volume: Some(HOME),
         entries: entries
             .map(|(path, node)| {
@@ -360,6 +361,7 @@ fn a_manifest_that_cannot_be_trusted_gives_no_answer() {
     };
     let refuse = |entries: Vec<ArchiveEntry>| {
         let manifest = ArchiveManifest {
+            selected: None,
             volume: Some(HOME),
             entries,
         };
@@ -530,6 +532,7 @@ fn a_very_deep_archive_is_answered() {
         digest: None,
     };
     let manifest = ArchiveManifest {
+        selected: None,
         volume: Some(HOME),
         entries: (1..=1500).map(|n| folder(vec!["d"; n].join("/"))).collect(),
     };

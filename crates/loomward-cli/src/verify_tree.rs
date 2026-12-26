@@ -313,8 +313,9 @@ fn archive_manifest(
     destination: &Tree,
     report: &Report,
     original_volume: Option<u128>,
+    selected: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    match stored_manifest::record(destination, report, original_volume) {
+    match stored_manifest::record(destination, report, original_volume, selected) {
         Ok(manifest) => stored_manifest::write(&manifest).map_err(|e| e.to_string()),
         Err(not) => Ok(serde_json::json!({
             "format": null,
@@ -322,6 +323,15 @@ fn archive_manifest(
             "reason": not.reason,
         })),
     }
+}
+
+/// The line to say when a manifest was asked for and there is none.
+fn no_manifest(asked: &serde_json::Value) -> Option<String> {
+    let reason = asked["reason"].as_str()?;
+    let at = asked["path"].as_str().unwrap_or_default();
+    Some(format!(
+        "\n  no archive manifest was made, because of {at:?}: {reason}"
+    ))
 }
 
 /// JSON text with every character outside ASCII written as its escape. A kept report then survives a
@@ -362,7 +372,7 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
             only.as_ref(),
         )
         .map_err(|e| e.to_string())?;
-    let status = exit_status(&report);
+    let mut status = exit_status(&report);
     let mut json = serde_json::to_value(&report).map_err(|_| "cannot serialize tree report")?;
     json["roots"] = serde_json::json!({
         "source": root_identity(&source)?,
@@ -376,23 +386,30 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     }
     if args.archive_manifest {
         let volume = source.expected_identity().and_then(|i| i.volume_guid);
-        json["archive_manifest"] = archive_manifest(&destination_tree, &report, volume)?;
+        let selected = only.as_ref().map(|paths| paths.len() as u64);
+        json["archive_manifest"] = archive_manifest(&destination_tree, &report, volume, selected)?;
     }
+    let no_manifest = no_manifest(&json["archive_manifest"]);
     let outcome = match status {
         0 => "equal",
         1 => "differences",
         _ => "unknown or refused",
     };
+    if status == 0 && no_manifest.is_some() {
+        // Equal, and still without the record that was asked for.
+        status = 2;
+    }
     let scope = only.as_ref().map_or(String::new(), |paths| {
         format!(" over {} selected path(s)", paths.len())
     });
     let unread = report.unknowns.iter().map(|u| u.reason);
     let unread = unread.chain(unread_in(&destination_tree));
     eprintln!(
-        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}",
+        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}{}",
         report.differences.len(),
         report.unknowns.len(),
-        limits_reached(&args, unread)
+        limits_reached(&args, unread),
+        no_manifest.unwrap_or_default()
     );
     Ok((json, status))
 }
@@ -414,6 +431,23 @@ mod tests {
              \n  cut short by --budget-secs 60: pass more"
         );
         assert!(hint(&["--budget-bytes", "7"], &["byte_budget"]).contains("--budget-bytes 7: pass"));
+    }
+
+    #[test]
+    fn a_manifest_that_was_not_made_is_said_with_its_reason() {
+        let none =
+            serde_json::json!({"format": null, "path": "nul", "reason": "name_not_portable"});
+        let line = no_manifest(&none).unwrap();
+        assert_eq!(
+            line,
+            "\n  no archive manifest was made, because of \"nul\": name_not_portable"
+        );
+        for made in [
+            serde_json::Value::Null,
+            serde_json::json!({"format": "x", "entries": []}),
+        ] {
+            assert_eq!(no_manifest(&made), None);
+        }
     }
 
     #[test]
@@ -554,7 +588,7 @@ mod tests {
     fn an_archive_with_an_unread_entry_names_it_in_place_of_a_manifest() {
         let mut tree = Tree::default();
         tree.nodes.insert("".into(), Err("access_denied"));
-        let json = archive_manifest(&tree, &Report::default(), None).unwrap();
+        let json = archive_manifest(&tree, &Report::default(), None, None).unwrap();
         assert_eq!(json["reason"], "root_not_read");
         assert!(json["format"].is_null());
     }

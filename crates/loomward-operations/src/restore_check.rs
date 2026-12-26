@@ -52,6 +52,8 @@ pub struct ArchiveManifest {
     pub volume: Option<u128>,
     /// Every entry, folders included, in any order. The root itself is not listed.
     pub entries: Vec<ArchiveEntry>,
+    /// How many chosen paths of the original the archive was made from, when it was not made from all of it.
+    pub selected: Option<u64>,
 }
 
 /// Why a manifest cannot be used. No dry run is produced.

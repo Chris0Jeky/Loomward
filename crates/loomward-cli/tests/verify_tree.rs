@@ -598,13 +598,34 @@ fn an_archive_manifest_is_the_destination_and_survives_a_redirect() {
     let only = ["--archive-manifest", "--only", list.to_str().unwrap()];
     let (code, report) = verify_json(&temp, &source, &destination, "state-only", &only);
     assert_eq!(code, Some(0), "{report}");
-    assert_eq!(
-        stored_manifest::read(report["archive_manifest"].clone()).unwrap(),
-        manifest
-    );
+    let chosen = stored_manifest::read(report["archive_manifest"].clone()).unwrap();
+    assert_eq!(chosen.selected, Some(3));
+    assert_eq!(manifest.selected, None);
+    assert_eq!(chosen.entries, manifest.entries);
     std::fs::write(destination.join("unplanned"), b"?").unwrap();
     let (code, report) = verify_json(&temp, &source, &destination, "state-extra", &only);
     assert_eq!(code, Some(1), "{report}");
     assert_eq!(report["archive_manifest"]["reason"], "differing_entry");
     assert!(stored_manifest::read(report["archive_manifest"].clone()).is_err());
+
+    // Equal, and still nothing to record: whoever asked for the record hears it and does not see success.
+    let empty = |name: &str| {
+        let folder = temp.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        folder
+    };
+    let (from, to) = (empty("from"), empty("to"));
+    align_times(&from, &to);
+    let output = verify(&from, &to, &temp.path().join("state-0"), &[]);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let state = temp.path().join("state-none");
+    let output = verify(&from, &to, &state, &["--archive-manifest"]);
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("verify-tree: equal; 0 difference(s)"),
+        "{said}"
+    );
+    assert!(said.contains("no archive manifest was made"), "{said}");
+    assert!(said.contains("nothing_archived"), "{said}");
 }

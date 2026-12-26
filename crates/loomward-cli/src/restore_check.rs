@@ -247,6 +247,7 @@ fn render(
         "archive": {
             "recorded_entries": manifest.entries.len(),
             "recorded_bytes": recorded_bytes(manifest),
+            "recorded_only_chosen_paths": manifest.selected,
             "findings": list(findings.collect()),
         },
         "original": {
@@ -270,13 +271,23 @@ fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
 }
 
 /// One line a person can act on, for stderr.
-fn sentence(run: &DryRun, place: &Path) -> String {
+fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
     let extra = |d: &&Difference| d.kind == DifferenceKind::Extra;
     let added = run.archive.iter().filter(extra).count();
     let damaged = run.archive.len() - added;
     let mut parts = Vec::new();
+    let unread = |u: &Unknown| matches!(u, Unknown::Archive { .. });
     if damaged > 0 {
         parts.push(format!("recorded entries missing or changed: {damaged}"));
+    } else if run.unknowns.iter().any(unread) {
+        parts.push("part of the archive could not be read".into());
+    } else {
+        parts.push("the archive still holds everything recorded".into());
+    }
+    if let Some(paths) = selected {
+        parts.push(format!(
+            "only {paths} chosen path(s) of the original were ever recorded"
+        ));
     }
     match run.volume {
         Volume::Same => {}
@@ -319,9 +330,7 @@ fn sentence(run: &DryRun, place: &Path) -> String {
         Verdict::Unknown => "unknown",
     };
     if run.verdict() == Verdict::Clear {
-        let fine =
-            "the archive still holds everything recorded, and nothing seen stands in its way";
-        parts.insert(0, fine.into());
+        parts.push("nothing seen stands in its way".into());
     }
     format!("{answer} for {}: {}", shown(place), parts.join("; "))
 }
@@ -459,7 +468,7 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     });
     eprintln!(
         "loomward-native restore-check: {}{}",
-        sentence(&run, &place),
+        sentence(&run, &place, manifest.selected),
         limits_reached(&folders, unread.into_iter())
     );
     let status = match run.verdict() {
@@ -486,6 +495,7 @@ mod tests {
             digest,
         };
         stored_manifest::write(&ArchiveManifest {
+            selected: None,
             volume: Some(7),
             entries: vec![
                 entry("na\u{ef}ve \u{1f600}", Kind::Directory, 0, None),
@@ -648,12 +658,12 @@ mod tests {
         let look = |change: fn(&mut Tree, &mut Original)| {
             let run = checked(There::Nothing, change);
             let place = Path::new(r"\\?\D:\Photos");
-            let line = sentence(&run, place);
+            let line = sentence(&run, place, None);
             (line, render(&run, place, There::Nothing, &manifest))
         };
         let (line, json) = look(|_, _| {});
         assert!(
-            line.starts_with(r"clear for D:\Photos: the archive still holds everything recorded"),
+            line == r"clear for D:\Photos: the archive still holds everything recorded; nothing seen stands in its way",
             "{line}"
         );
         assert_eq!(json["original"]["space"]["answer"], "fits");
@@ -673,7 +683,7 @@ mod tests {
         });
         assert_eq!(
             line,
-            r"unknown for D:\Photos: the free space could not be read; whether the original volume is read-only could not be read"
+            r"unknown for D:\Photos: the archive still holds everything recorded; the free space could not be read; whether the original volume is read-only could not be read"
         );
 
         let (line, json) = look(|archive, _| {
@@ -703,20 +713,42 @@ mod tests {
         let (line, _) = look(|_, original| original.read_only = Ok(true));
         assert_eq!(
             line,
-            r"blocked for D:\Photos: the original volume is read-only"
+            r"blocked for D:\Photos: the archive still holds everything recorded; the original volume is read-only"
         );
         let (line, json) = look(|_, original| original.space.as_mut().unwrap().available = 1);
         assert_eq!(
             line,
-            r"blocked for D:\Photos: there is not enough free space"
+            r"blocked for D:\Photos: the archive still holds everything recorded; there is not enough free space"
         );
         assert_eq!(json["original"]["space"]["available"], 1);
         let (line, json) = look(|_, original| original.volume = Err("volume_not_identified"));
         assert!(
-            line.contains(": the original volume could not be identified"),
+            line.contains("; the original volume could not be identified"),
             "{line}"
         );
         assert_eq!(json["original"]["volume_reason"], "volume_not_identified");
+        let (line, _) = look(|archive, _| {
+            *archive.nodes.values_mut().last().unwrap() = Err("access_denied");
+        });
+        let start = r"unknown for D:\Photos: part of the archive could not be read";
+        assert!(line.starts_with(start), "{line}");
+    }
+
+    #[test]
+    fn a_record_of_chosen_paths_says_so() {
+        let mut manifest = stored_manifest::read(kept()).unwrap();
+        manifest.selected = Some(2);
+        let kept = stored_manifest::write(&manifest).unwrap();
+        let manifest = stored_manifest::read(kept).unwrap();
+        let run = checked(There::Nothing, |_, _| {});
+        let line = sentence(&run, Path::new("place"), manifest.selected);
+        assert_eq!(
+            line,
+            "clear for place: the archive still holds everything recorded; only 2 chosen path(s) of the original \
+             were ever recorded; nothing seen stands in its way"
+        );
+        let json = render(&run, Path::new("place"), There::Nothing, &manifest);
+        assert_eq!(json["archive"]["recorded_only_chosen_paths"], 2);
     }
 
     #[test]

@@ -12,8 +12,10 @@
 //! `root` is the custody root (`custody`, collation 1) of the archive's top folder, over every entry's exact
 //! name, kind, size and digest. `checksum` is the SHA-256 of `loomward/archive-manifest/1` and a zero byte; then
 //! one byte 1 and the volume's 16 bytes, highest first, or one byte 0 when it was not recorded; then the root's 32
-//! bytes. Reading computes both again, so a manifest that was cut off, edited or re-encoded is refused, not
-//! believed. They guard against damage and are no signature: whoever can rewrite the entries can rewrite them.
+//! bytes; then, only for an archive made from chosen paths, one byte 1 and their number in 8 bytes, highest first,
+//! which stands in the text as `"selected_paths": 3`. Reading computes both again, so a manifest that was cut off,
+//! edited or re-encoded is refused, not believed. They guard against damage and are no signature: whoever can
+//! rewrite the entries can rewrite them.
 //! Metadata, named streams included, is not recorded.
 use crate::restore_check::{recorded_tree, ArchiveEntry, ArchiveManifest, ArchiveManifestError};
 use crate::tree::{DifferenceKind, Field, Kind, MetadataClass, Report, Tree};
@@ -70,6 +72,8 @@ struct File {
     version: u32,
     #[serde(deserialize_with = "Option::deserialize")]
     original_volume: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_paths: Option<u64>,
     root: String,
     checksum: String,
     entries: Vec<FileEntry>,
@@ -98,6 +102,7 @@ pub fn record(
     archive: &Tree,
     report: &Report,
     original_volume: Option<u128>,
+    selected: Option<u64>,
 ) -> Result<ArchiveManifest, NotRecorded> {
     let not = |path: &Path, reason| NotRecorded {
         path: path.to_path_buf(),
@@ -168,6 +173,7 @@ pub fn record(
     let manifest = ArchiveManifest {
         volume: original_volume,
         entries,
+        selected,
     };
     // Whatever the reader below would refuse is not written in the first place.
     recorded_tree(&manifest).map_err(|why| match why {
@@ -196,8 +202,9 @@ pub fn write(manifest: &ArchiveManifest) -> Result<serde_json::Value, StoredMani
         format: FORMAT.into(),
         version: VERSION,
         original_volume: manifest.volume.map(|volume| format!("{volume:032x}")),
+        selected_paths: manifest.selected,
         root: hex(&root),
-        checksum: hex(&checksum(manifest.volume, &root)),
+        checksum: hex(&checksum(manifest, &root)),
         entries: entries.collect(),
     };
     serde_json::to_value(file).map_err(|e| StoredManifestError::Malformed(e.to_string()))
@@ -243,14 +250,18 @@ pub fn read(value: serde_json::Value) -> Result<ArchiveManifest, StoredManifestE
             digest,
         });
     }
-    let manifest = ArchiveManifest { volume, entries };
+    let manifest = ArchiveManifest {
+        volume,
+        entries,
+        selected: file.selected_paths,
+    };
     let written = |text: &str, what| unhex(text).ok_or_else(|| malformed(what));
     let (kept_root, kept_checksum) = (
         written(&file.root, "root is not 64 hex digits")?,
         written(&file.checksum, "checksum is not 64 hex digits")?,
     );
     let root = root(&manifest)?;
-    if root != kept_root || checksum(manifest.volume, &root) != kept_checksum {
+    if root != kept_root || checksum(&manifest, &root) != kept_checksum {
         return Err(E::Damaged);
     }
     Ok(manifest)
@@ -266,9 +277,9 @@ fn root(manifest: &ArchiveManifest) -> Result<[u8; 32], StoredManifestError> {
         .ok_or_else(|| StoredManifestError::Malformed("a file has no sha256".into()))
 }
 
-fn checksum(volume: Option<u128>, root: &[u8; 32]) -> [u8; 32] {
+fn checksum(manifest: &ArchiveManifest, root: &[u8; 32]) -> [u8; 32] {
     let mut hash = Sha256::new_with_prefix(b"loomward/archive-manifest/1\0");
-    match volume {
+    match manifest.volume {
         Some(volume) => {
             hash.update([1]);
             hash.update(volume.to_be_bytes());
@@ -276,6 +287,10 @@ fn checksum(volume: Option<u128>, root: &[u8; 32]) -> [u8; 32] {
         None => hash.update([0]),
     }
     hash.update(root);
+    if let Some(selected) = manifest.selected {
+        hash.update([1]);
+        hash.update(selected.to_be_bytes());
+    }
     hash.finalize().into()
 }
 
