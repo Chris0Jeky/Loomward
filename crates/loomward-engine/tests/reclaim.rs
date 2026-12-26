@@ -924,12 +924,21 @@ fn reclaim_rules_v6_unreal_output_is_cleanup_and_the_epic_vault_is_relocated() {
     let intermediate = NodeKey::Dir(lab.directory(project, "Intermediate", 900));
     let saved = lab.directory(project, "Saved", 0);
     let cooked = NodeKey::Dir(lab.directory(saved, "Cooked", 800));
+    let engine = lab.directory(lab.dir, "UnrealEngine", 0);
+    let common = lab.directory(engine, "Common", 0);
+    let shared = NodeKey::Dir(lab.directory(common, "DerivedDataCache", 600));
     let launcher = lab.directory(lab.dir, "EpicGamesLauncher", 0);
     let vault = NodeKey::Dir(lab.directory(launcher, "VaultCache", 700));
     let plan = reclaim::plan(lab.input()).unwrap();
     for (node, expected, class, provider) in [
         (
             intermediate,
+            GroupKind::ToolOwnedCleanup,
+            "engine_cache",
+            "unreal",
+        ),
+        (
+            shared,
             GroupKind::ToolOwnedCleanup,
             "engine_cache",
             "unreal",

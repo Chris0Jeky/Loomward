@@ -310,7 +310,7 @@ precedence for mixed signatures is retained. Custom-cache advice names `hf cache
 requires `<dir>` to be this detected folder. ComfyUI caches retain the warning
 about unique checkpoints/LoRAs and the `extra_model_paths.yaml` relocation setting.
 Rules v6 add Unreal Engine (`engine_cache`, and `project_build_output` for `Saved/Cooked`) beside a
-`.uproject` or `.uplugin` file, its shared caches, and the Epic Games Launcher's `launcher_vault`. `Saved`
+`.uproject` file, its shared caches, and the Epic Games Launcher's `launcher_vault`. `Saved`
 itself is never a candidate.
 Layout context outside a granted `models` or `steamapps/common` root is never
 inferred from its display path.

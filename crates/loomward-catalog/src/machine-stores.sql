@@ -61,16 +61,17 @@ rules AS NOT MATERIALIZED (
       -- Steam: each game folder under steamapps/common, where steamapps records an app manifest.
       WHEN p.name='common' AND g.name='steamapps'
         AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=g.id AND f.name GLOB 'appmanifest_*.acf') THEN 'steam'
-      -- Unreal Engine (rules v6): generated folders beside a project or plugin file. The rest of `Saved` holds
+      -- Unreal Engine (rules v6): generated folders beside a project file. A plugin's own are left out:
+      -- one that came without its source, as an engine's do, cannot make them again. The rest of `Saved` holds
       -- autosaves, settings and staged builds, so it is walked and never advised as a whole.
       WHEN d.name IN ('Intermediate','DerivedDataCache')
         AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.parent_id
-          AND (f.name GLOB '?*.uproject' OR f.name GLOB '?*.uplugin')) THEN 'unreal-project'
+          AND f.name GLOB '?*.uproject') THEN 'unreal-project'
       WHEN d.name='Cooked' AND p.name='Saved'
         AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=p.parent_id AND f.name GLOB '?*.uproject') THEN 'unreal-cooked'
       WHEN (d.name='DerivedDataCache' AND p.name='Common' AND g.name='UnrealEngine')
-        OR (d.name='Data' AND p.name='Zen' AND (g.name='Epic' OR (g.name='Common'
-          AND EXISTS(SELECT 1 FROM dir h WHERE h.id=g.parent_id AND h.name='UnrealEngine')))) THEN 'unreal-shared'
+        OR (d.name='Data' AND p.name='Zen' AND EXISTS(SELECT 1 FROM dir h WHERE h.id=g.parent_id
+          AND ((g.name='Common' AND h.name='UnrealEngine') OR (g.name='Epic' AND h.name='ProgramData')))) THEN 'unreal-shared'
       WHEN d.name='VaultCache' AND (p.name='EpicGamesLauncher'
         OR (p.name='Launcher' AND g.name='Epic Games')) THEN 'epic-vault'
       -- Windows leftovers (rules v4): parent-chain names only, wherever AppData sits under the grant.

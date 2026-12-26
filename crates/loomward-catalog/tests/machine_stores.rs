@@ -2146,18 +2146,14 @@ fn unreal_and_epic_stores_are_candidates_with_their_rebuild_cost() {
     let project_cache = lab.directory(project, "DerivedDataCache", 80);
     let saved = lab.directory(project, "Saved", 75);
     let cooked = lab.directory(saved, "Cooked", 70);
-    // A plugin builds into its own folder.
-    let plugins = lab.directory(project, "Plugins", 0);
-    let plugin = lab.directory(plugins, "Tides", 0);
-    lab.file(plugin, "Tides.uplugin", 1, Some(1));
-    let plugin_intermediate = lab.directory(plugin, "Intermediate", 60);
     // The caches all projects share, up to Unreal 5.3 and since, for a user and for the machine.
     let engine = lab.directory(lab.dir, "UnrealEngine", 0);
     let common = lab.directory(engine, "Common", 0);
     let shared = lab.directory(common, "DerivedDataCache", 50);
     let zen = lab.directory(common, "Zen", 0);
     let zen_user = lab.directory(zen, "Data", 40);
-    let epic = lab.directory(lab.dir, "Epic", 0);
+    let program_data = lab.directory(lab.dir, "ProgramData", 0);
+    let epic = lab.directory(program_data, "Epic", 0);
     let zen = lab.directory(epic, "Zen", 0);
     let zen_machine = lab.directory(zen, "Data", 30);
     let launcher = lab.directory(epic, "EpicGamesLauncher", 0);
@@ -2169,38 +2165,78 @@ fn unreal_and_epic_stores_are_candidates_with_their_rebuild_cost() {
     let report = lab.report(200);
     assert!(!report.partial);
     let cache = ("engine_cache", "unreal");
+    let cooked_output = ("project_build_output", "unreal");
+    let epic_vault = ("launcher_vault", "epic");
+    let (ddc, setting) = (
+        Some("UE-LocalDataCachePath"),
+        Some("Edit Vault Cache Location"),
+    );
+    // Node, class and provider, bytes, and words of the caution, the owner step and the relocation.
     let expected = [
-        (intermediate, cache, 90, "at the next start"),
-        (project_cache, cache, 80, "at the next start"),
+        (
+            intermediate,
+            cache,
+            90,
+            "at the next start",
+            "Close the Unreal Editor",
+            None,
+        ),
+        (
+            project_cache,
+            cache,
+            80,
+            "at the next start",
+            "Close the Unreal Editor",
+            None,
+        ),
         (
             cooked,
-            ("project_build_output", "unreal"),
+            cooked_output,
             70,
             "The rest of Saved is not part",
+            "the next cook",
+            None,
         ),
-        (plugin_intermediate, cache, 60, "plugin without its source"),
-        (shared, cache, 50, "every project"),
-        (zen_user, cache, 40, "can hold cooked output"),
-        (zen_machine, cache, 30, "can hold cooked output"),
+        (shared, cache, 50, "every project", "by age", ddc),
+        (zen_user, cache, 40, "can hold cooked output", "by age", ddc),
+        (
+            zen_machine,
+            cache,
+            30,
+            "can hold cooked output",
+            "by age",
+            ddc,
+        ),
         (
             vault,
-            ("launcher_vault", "epic"),
+            epic_vault,
             20,
             "can still be downloaded",
+            "Epic Games Launcher",
+            setting,
         ),
         (
             old_vault,
-            ("launcher_vault", "epic"),
+            epic_vault,
             10,
             "can still be downloaded",
+            "Epic Games Launcher",
+            setting,
         ),
     ];
     let found: Vec<_> = report.candidates.iter().map(|c| c.node).collect();
     assert_eq!(found, expected.map(|e| NodeKey::Dir(e.0)));
-    for (c, (_, class, bytes, caution)) in report.candidates.iter().zip(expected) {
+    for (c, (_, class, bytes, caution, step, relocation)) in report.candidates.iter().zip(expected)
+    {
         assert_eq!((c.class, c.provider), class, "{}", c.name);
         assert_eq!(c.logical_bytes, Some(bytes));
         assert!(c.uncertainty.contains(caution), "{}", c.uncertainty);
+        assert!(c.owner_step.contains(step), "{}", c.owner_step);
+        match (c.relocation, relocation) {
+            (None, None) => {}
+            (Some(found), Some(words)) => assert!(found.starts_with(words), "{found}"),
+            other => panic!("{}: {other:?}", c.name),
+        }
         assert_bounded(&MachineStoreCandidate {
             relocation: c.relocation.or(Some("none")),
             ..c.clone()
@@ -2244,6 +2280,15 @@ fn unreal_and_epic_names_without_their_marker_are_not_candidates() {
     let engine = lab.directory(lab.dir, "UE_5.7", 0);
     let engine = lab.directory(engine, "Engine", 0);
     lab.directory(engine, "DerivedDataCache", 1);
+    // Nor do plugins, whose own folders a plugin without its source cannot make again.
+    for parent in [engine, project] {
+        let plugins = lab.directory(parent, "Plugins", 0);
+        let plugin = lab.directory(plugins, "Tides", 0);
+        lab.file(plugin, "Tides.uplugin", 1, Some(1));
+        lab.directory(plugin, "Intermediate", 1);
+        let saved = lab.directory(plugin, "Saved", 0);
+        lab.directory(saved, "Cooked", 1);
+    }
     // Zen, Common and VaultCache are ordinary words elsewhere.
     let other = lab.directory(lab.dir, "Other", 0);
     let zen = lab.directory(other, "Zen", 0);
@@ -2253,6 +2298,11 @@ fn unreal_and_epic_names_without_their_marker_are_not_candidates() {
     lab.directory(common, "DerivedDataCache", 1);
     let zen = lab.directory(common, "Zen", 0);
     lab.directory(zen, "Data", 1);
+    let epic = lab.directory(other, "Epic", 0);
+    let zen = lab.directory(epic, "Zen", 0);
+    lab.directory(zen, "Data", 1);
+    let launcher = lab.directory(other, "Launcher", 0);
+    lab.directory(launcher, "VaultCache", 1);
 
     let report = lab.report(200);
     let names: Vec<_> = report.candidates.iter().map(|c| c.name.as_str()).collect();
