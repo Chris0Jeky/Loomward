@@ -30,7 +30,7 @@ fn space(total: Option<u64>, destination: &Value) -> Value {
         _ => json!("unknown"),
     };
     json!({"reserve_bytes":byte_value(reserve),"available_after_reserve_bytes":byte_value(available),"fits":fits,
-        "fits_basis":"for each item its bytes over every name, or stored_bytes when that is known and larger, plus reserve; the destination's own cluster rounding and folder entries are not counted, so the copy's own preflight may still refuse"})
+        "fits_basis":"for each item its bytes over every name, or stored_bytes when that is known and over 1 MiB more, plus reserve; the destination's own cluster rounding and folder entries are not counted, so the copy's own preflight may still refuse"})
 }
 
 // Copy-time preview (LW-147, docs/54 section 3). One write plus one verification read of every
@@ -61,7 +61,8 @@ fn copy_seconds(bytes: Option<u64>, files: Option<u64>, destination: &Value) -> 
 /// What a plain copy writes against what the source stores (LW-164, docs/55 lesson 10). A linked file is stored
 /// once and written once for every name; a compressed or sparse file is stored short and written in full.
 const STORED_BASIS: &str = "stored_bytes is the space an item takes on its own disk now, with each linked file counted once; null when any part of that is unknown. A copy can write more: linked files once for each name, compressed, sparse and cloud-only files in full. In the total, a file linked from two items counts twice. It is not the space that retiring an item would free: another name may keep a file.";
-/// Below either, the difference is rounding: small files can live inside the file table and take no space.
+/// Below the first, the difference is rounding either way: a small file can live inside the file table and take
+/// no space of its own, and the last cluster of any file is rarely full. The second is a tenth.
 const EXPANDS: (u64, u64) = (1 << 20, 10);
 /// All the counting of stored bytes in one plan. The state lock is held meanwhile, and what is not counted by
 /// then is unknown.
@@ -76,9 +77,11 @@ fn expands(bytes: Option<u64>, stored: Option<u64>) -> Option<String> {
 }
 
 /// What an item is expected to take at the destination: what the copy writes, or what the source needs for it
-/// when that is known to be more, as with very many small files that each take a whole cluster.
+/// when that is known to be clearly more, as with very many small files that each take a whole cluster.
 fn room_for(bytes: Option<u64>, stored: Option<u64>) -> Option<u64> {
-    bytes.map(|bytes| bytes.max(stored.unwrap_or(0)))
+    let bytes = bytes?;
+    let clearly = |stored: &u64| stored.saturating_sub(bytes) >= EXPANDS.0;
+    Some(stored.filter(clearly).unwrap_or(bytes))
 }
 
 fn many_small_files(bytes: Option<u64>, files: Option<u64>) -> bool {
@@ -523,6 +526,11 @@ mod tests {
         assert_eq!(
             room_for(Some(1_300_000), Some(532_480_000)),
             Some(532_480_000)
+        );
+        assert_eq!(
+            room_for(Some(9), Some(16)),
+            Some(9),
+            "a file inside the file table"
         );
         assert_eq!(room_for(Some(GB), None), Some(GB));
         assert_eq!(room_for(None, Some(GB)), None);
