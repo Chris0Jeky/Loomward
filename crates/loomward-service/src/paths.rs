@@ -116,6 +116,104 @@ pub fn prospective_dir(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// A place that holds no folder now, seen from the folders above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vacant {
+    /// The place itself, with everything above it that exists resolved.
+    pub place: PathBuf,
+    /// The nearest folder above it that exists, resolved. `None` when its whole drive is not there.
+    pub above: Option<PathBuf>,
+    /// A file stands at the place, or where one of the folders above it would have to be.
+    pub file_in_the_way: bool,
+}
+
+const REMOTE: &str = "network_or_removable_unsupported";
+
+/// The absolute form of a path on a local drive, and whether that drive is there. A network path or drive, a
+/// card or a stick is refused by its name and letter, before anything on it is touched: `check_root` looks at a
+/// folder before it asks what holds it.
+pub fn on_local_drive(path: &Path) -> Result<(PathBuf, bool), String> {
+    use loomward_windows::volumes::{letter, Letter};
+    if network_path(path) {
+        return Err(REMOTE.into());
+    }
+    let absolute = std::path::absolute(path).map_err(|_| "cannot resolve directory")?;
+    // Without a trailing separator, which would make Windows reject the name of a file.
+    let absolute: PathBuf = absolute.components().collect();
+    if network_path(&absolute) {
+        return Err(REMOTE.into());
+    }
+    match letter(&absolute).map_err(|_| "identity_unavailable")? {
+        Letter::Fixed => Ok((absolute, true)),
+        Letter::Absent => Ok((absolute, false)),
+        Letter::Other => Err(REMOTE.into()),
+    }
+}
+
+/// [`check_root`] for a folder that is gone (LW-152): a network, card or stick drive, a whole profile and a
+/// protected store are refused here too. One fence is stricter: a link anywhere on the way is refused, where a
+/// folder that exists is resolved through it. A folder that does exist is refused, because it can be granted.
+pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
+    use loomward_windows::volumes::unsupported_root;
+    let (absolute, there) = on_local_drive(path)?;
+    if !there {
+        return Ok(Vacant {
+            place: absolute,
+            above: None,
+            file_in_the_way: false,
+        });
+    }
+    let (mut above, mut file_in_the_way, mut stopped) = (None, false, false);
+    // From the root down: even symlink_metadata follows links in what comes before the last name.
+    for ancestor in absolute.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() || unsafe_attributes(&meta) => {
+                return Err("reparse_or_placeholder".into());
+            }
+            Ok(meta) if meta.is_dir() => above = Some(ancestor),
+            Ok(_) => (file_in_the_way, stopped) = (true, true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => stopped = true,
+            Err(_) => return Err("cannot inspect directory".into()),
+        }
+        if stopped {
+            break;
+        }
+    }
+    if !stopped {
+        return Err("the folder exists".into());
+    }
+    let Some(existing) = above else {
+        return Ok(Vacant {
+            place: absolute,
+            above: None,
+            file_in_the_way,
+        });
+    };
+    let resolved = existing
+        .canonicalize()
+        .map_err(|_| "cannot resolve directory")?;
+    if network_path(&resolved) || unsupported_root(&resolved).map_err(|_| "identity_unavailable")? {
+        return Err(REMOTE.into());
+    }
+    let below = absolute
+        .strip_prefix(existing)
+        .map_err(|_| "cannot resolve directory")?;
+    // What is not there yet must at least be a name that could be.
+    if below.iter().any(|part| {
+        part.to_str()
+            .is_none_or(loomward_operations::manifest::name_unrepresentable)
+    }) {
+        return Err("invalid_name".into());
+    }
+    let place = resolved.join(below);
+    check_profile(&place).map_err(|_| "protected_profile_or_store")?;
+    Ok(Vacant {
+        place,
+        above: Some(resolved),
+        file_in_the_way,
+    })
+}
+
 /// Shared CLI/picker fence. The explicit native volume-root exception remains.
 pub fn validate_profile_root(root: &Path, profile: &Path) -> Result<(), String> {
     let folded = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -581,6 +679,60 @@ mod tests {
         assert_eq!(lock_state_dir(&state).unwrap_err(), "busy: Loomward's data is in use by another Loomward process, for example an agent's Loomward tools. Stop that agent, or try again in a moment.");
         drop(lock);
         assert!(lock_state_dir(&state).is_ok());
+    }
+
+    #[test]
+    fn a_vacant_place_is_seen_from_above_and_fenced_like_a_root() {
+        let tmp = tempfile::tempdir_in(test_roots_base()).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("file"), b"x").unwrap();
+        for (place, file_in_the_way) in [
+            ("gone", false),
+            ("gone/deeper/still", false),
+            ("gone/", false),
+            ("file", true),
+            ("file/", true),
+            ("file/below", true),
+        ] {
+            let found = vacant_place(&root.join(place)).unwrap();
+            let expected = Vacant {
+                place: root.join(place).components().collect(),
+                above: Some(root.clone()),
+                file_in_the_way,
+            };
+            assert_eq!(found, expected, "{place}");
+        }
+        assert_eq!(vacant_place(&root).unwrap_err(), "the folder exists");
+        for store in [".ssh", "gone/.aws/more", "AppData/Roaming/x"] {
+            assert_eq!(
+                vacant_place(&root.join(store)).unwrap_err(),
+                "protected_profile_or_store",
+                "{store}"
+            );
+        }
+        for impossible in ["gone/a?b", "gone/NUL", "gone/dot.", "CON/below"] {
+            assert_eq!(
+                vacant_place(&root.join(impossible)).unwrap_err(),
+                "invalid_name",
+                "{impossible}"
+            );
+        }
+        for remote in [r"\\server\share\pictures", r"\\?\UNC\server\share\x"] {
+            let refused = vacant_place(Path::new(remote)).unwrap_err();
+            assert_eq!(refused, "network_or_removable_unsupported");
+        }
+        // A link on the way down is refused whether or not it leads anywhere.
+        #[cfg(unix)]
+        for (name, target) in [
+            ("link", root.as_path()),
+            ("dangling", Path::new("/nowhere")),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+            for place in [root.join(name), root.join(name).join("photos")] {
+                let refused = vacant_place(&place).unwrap_err();
+                assert_eq!(refused, "reparse_or_placeholder", "{place:?}");
+            }
+        }
     }
 
     #[test]

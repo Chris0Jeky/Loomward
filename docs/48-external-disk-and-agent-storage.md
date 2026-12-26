@@ -199,6 +199,17 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   emitted (`directories: null`, `reason: "selected_set"`): a selected set is not a whole folder. Directory `path`
   labels are display text (lossy for a non-Unicode name); the roots hash the exact names. A root is the same
   observation-time evidence as the rest of the report, not a stored receipt.
+- `--archive-manifest` (LW-136, LW-152) adds an `archive_manifest` object: the **destination** as an archive to keep a
+  record of, so that a later check can say whether it still holds what it held today. Each entry has its exact name,
+  kind, size and SHA-256; `original_volume` is the source's volume; `root` is the custody root over all entries; and
+  `checksum` covers the root and the volume. A reader computes both again (`loomward_operations::stored_manifest`,
+  version 1). They guard against damage and are no signature. Loomward writes no file: redirect the output and keep
+  it, off the archive's own disk. With this option the output is plain ASCII, so a console that re-encodes a redirect
+  cannot change a name. With `--only` there is a manifest too, because the destination is always compared in full.
+  When an entry differs in more than metadata, is a link, or was not read, there is none: `format` is `null`, and
+  `path` and `reason` name the folder that holds the cause. Metadata, named streams included, is not recorded, and
+  files with attributes the copy would refuse (compressed, system) are recorded like any other. The list of names is
+  as private as the folder.
 - Its result is **observation-time evidence** (docs/47 section 11, C1): it says the two trees matched when read. It
   is not a durable read-back receipt and not by itself permission to retire a source (section 6).
 
@@ -239,6 +250,30 @@ across its reads.
   both roots' revocation flags during all four passes and at final admission. Pending content I/O is
   cancelled and drained; synchronous metadata calls and cancellation draining still depend on the
   filesystem driver returning. A terminal cancelled job has no detached coverage reader behind it.
+
+#### Checking an archive whose originals are gone
+
+`loomward-native restore-check ARCHIVE ORIGINAL --manifest FILE --state-dir DIR [--max-entries N] [--budget-bytes N]
+[--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything: does the archive still
+hold what it held, and could it go back to where it came from?
+
+- FILE is a kept report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that
+  Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
+- ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
+  `extra`, `not_the_same_kind` or `link`. An extra entry does not block: everything recorded is still there.
+- ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above
+  it says which volume it is on, and it is looked at again at the end; if it changed meanwhile the run ends without an
+  answer. The report gives the path that was checked, that volume (`same`, `replaced`, `offline` or `unknown`),
+  whether it is read-only, the space needed with the reserve of docs/47, and the names already taken there. The
+  manifest records the original's volume and not its path, so a mistyped ORIGINAL on the same volume can be `clear`.
+- `verdict` and exit code: `clear` 0, `blocked` 1, `unknown` 2. Whatever was not seen is listed under `unknown`, and a
+  run cut short names its budget. A budget below what the manifest records is refused at once, with the one to pass.
+  Exit 2 with nothing on standard output means a refusal; stderr names it.
+- `clear` is not permission and not proof that a restore works (that is G9 of docs/47), and docs/54 section 4 lists
+  what it does not check. Loomward has no restore command.
+- Folders that exist are granted into the scratch state folder exactly as `verify-tree` does. The same fences hold for
+  an ORIGINAL that is gone, and one is stricter: a link on the way is refused, so give the path that it leads to.
+  Network, card and stick drives are refused by their letter before anything on them is touched.
 
 ## 5. What may live on the external disk
 

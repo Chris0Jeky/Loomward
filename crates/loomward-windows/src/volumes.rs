@@ -116,6 +116,41 @@ pub fn classify(_: &std::path::Path) -> io::Result<Classification> {
     ))
 }
 
+/// What Windows says about a drive letter without opening anything on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Letter {
+    /// No drive has this letter now.
+    Absent,
+    Fixed,
+    /// A card, a stick, a network drive, an optical disc or a RAM disk.
+    Other,
+}
+
+/// The kind of drive an absolute path names by its letter, asked by the letter alone, so that not even the root
+/// of a network drive is opened. A path without a letter is `Other`. Off Windows every path counts as fixed.
+#[cfg(windows)]
+pub fn letter(path: &std::path::Path) -> io::Result<Letter> {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return Ok(Letter::Other);
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return Ok(Letter::Other);
+    };
+    let root = format!("{}:\\", char::from(letter));
+    let root = crate::win::wide(std::path::Path::new(&root))?;
+    Ok(match unsafe { GetDriveTypeW(root.as_ptr()) } {
+        1 => Letter::Absent,
+        3 => Letter::Fixed,
+        _ => Letter::Other,
+    })
+}
+#[cfg(not(windows))]
+pub fn letter(_: &std::path::Path) -> io::Result<Letter> {
+    Ok(Letter::Fixed)
+}
+
 /// Detachability is a device fact, not the scan/grant root fence.
 #[cfg(windows)]
 pub fn is_removable(path: &std::path::Path) -> io::Result<bool> {
