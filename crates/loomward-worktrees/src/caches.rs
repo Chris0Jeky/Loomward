@@ -630,7 +630,7 @@ pub struct Store {
 struct Known {
     store: &'static str,
     kind: &'static str,
-    /// The variable that moves it, and what follows that. Of a list of folders it is the first.
+    /// The variable that moves it, and what follows that.
     moved: (&'static str, &'static str),
     /// Where it is otherwise: a variable that Windows sets, and what follows that.
     usual: (&'static str, &'static str),
@@ -707,7 +707,10 @@ pub fn stores(
 ) -> Vec<Place> {
     let at = |(name, rest): (&str, &str)| {
         var(name)
-            .and_then(|v| std::env::split_paths(&v).next())
+            .and_then(|v| match name {
+                "GOPATH" => std::env::split_paths(&v).next(),
+                _ => Some(v.into()),
+            })
             .filter(|p| p.is_absolute())
             .map(|p| if rest.is_empty() { p } else { p.join(rest) })
     };

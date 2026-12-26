@@ -220,10 +220,9 @@ fn elsewhere(repo: &Path, may_open: Option<fn(&Path) -> bool>) -> bool {
     may_open.is_some()
         && (barred(repo, may_open)
             || git_dir_of(repo).is_some_and(|dir| {
-                // Git writes a plain file there. A link would be followed before it is known where it leads.
-                let link =
-                    std::fs::symlink_metadata(dir.join("commondir")).is_ok_and(|m| is_link(&m));
-                link || barred(&dir, may_open)
+                barred(&dir, may_open)
+                    // Git writes a plain file there. A link would be followed before it is known where it leads.
+                    || std::fs::symlink_metadata(dir.join("commondir")).is_ok_and(|m| is_link(&m))
                     || common_dir_within(repo, None).is_ok_and(|common| barred(&common, may_open))
             }))
 }
