@@ -1,0 +1,680 @@
+{
+  "base": "f4e880682e0694fbc7edbecf534bf7ef916858e9",
+  "native": [
+    {
+      "binary_sha256": "72c51238e97dc14ed0a3ed693d0e670300e9c68d1728414d488415ee9a1b7720",
+      "bulk_trigram_sql_seconds": 2.265,
+      "checkpoint_seconds": 2.781789628,
+      "commit_seconds": 0.9367470759999998,
+      "end_seconds": 10.687940953,
+      "listing_seconds": 4.890380424999993,
+      "multilink_seconds": 0.522163737,
+      "name_bytes": 21,
+      "pair": 1,
+      "peak_rss_kib_linux": 316488,
+      "rollup_seconds": 0.012293806,
+      "rows": 1000000,
+      "staging_seconds": 7.264797494,
+      "staging_sql_seconds": 1.0670475530000003,
+      "swap_seconds": 6.429634607,
+      "through_end_rows_per_second": 55701.808554288014,
+      "vacuum_sql_seconds": 2.364,
+      "variant": "baseline"
+    },
+    {
+      "binary_sha256": "15d7eac44c2c1f2e4e4ff76a8815aed37a8af2413870b16a219521cad54c48f6",
+      "bulk_trigram_sql_seconds": 3.165,
+      "checkpoint_seconds": 2.457600468,
+      "commit_seconds": 1.54263277,
+      "end_seconds": 11.444959336,
+      "listing_seconds": 6.521121684000013,
+      "multilink_seconds": 0.312877766,
+      "name_bytes": 21,
+      "pair": 1,
+      "peak_rss_kib_linux": 316580,
+      "rollup_seconds": 0.010648228,
+      "rows": 1000000,
+      "staging_seconds": 9.571442136,
+      "staging_sql_seconds": 1.2876315980000008,
+      "swap_seconds": 7.118272143,
+      "through_end_rows_per_second": 47581.8850973271,
+      "vacuum_sql_seconds": 2.149,
+      "variant": "candidate"
+    },
+    {
+      "binary_sha256": "15d7eac44c2c1f2e4e4ff76a8815aed37a8af2413870b16a219521cad54c48f6",
+      "bulk_trigram_sql_seconds": 2.6390000000000002,
+      "checkpoint_seconds": 2.917697387,
+      "commit_seconds": 1.340451717,
+      "end_seconds": 11.476845236,
+      "listing_seconds": 4.2560901279999985,
+      "multilink_seconds": 0.312050062,
+      "name_bytes": 21,
+      "pair": 2,
+      "peak_rss_kib_linux": 315876,
+      "rollup_seconds": 0.010356528,
+      "rows": 1000000,
+      "staging_seconds": 6.11213942,
+      "staging_sql_seconds": 0.8671126480000001,
+      "swap_seconds": 6.891530228,
+      "through_end_rows_per_second": 56853.76498744499,
+      "vacuum_sql_seconds": 1.786,
+      "variant": "candidate"
+    },
+    {
+      "binary_sha256": "72c51238e97dc14ed0a3ed693d0e670300e9c68d1728414d488415ee9a1b7720",
+      "bulk_trigram_sql_seconds": 3.063,
+      "checkpoint_seconds": 2.142191287,
+      "commit_seconds": 0.696666981,
+      "end_seconds": 10.110179578,
+      "listing_seconds": 6.399148507000004,
+      "multilink_seconds": 0.78581862,
+      "name_bytes": 21,
+      "pair": 2,
+      "peak_rss_kib_linux": 316620,
+      "rollup_seconds": 0.007459042,
+      "rows": 1000000,
+      "staging_seconds": 9.41109107,
+      "staging_sql_seconds": 1.2231526049999992,
+      "swap_seconds": 6.473151895,
+      "through_end_rows_per_second": 51226.173645743314,
+      "vacuum_sql_seconds": 1.8559999999999999,
+      "variant": "baseline"
+    },
+    {
+      "binary_sha256": "72c51238e97dc14ed0a3ed693d0e670300e9c68d1728414d488415ee9a1b7720",
+      "bulk_trigram_sql_seconds": 3.974,
+      "checkpoint_seconds": 3.036669354,
+      "commit_seconds": 1.084929669,
+      "end_seconds": 11.95473957,
+      "listing_seconds": 4.812242163000004,
+      "multilink_seconds": 0.29746446,
+      "name_bytes": 21,
+      "pair": 3,
+      "peak_rss_kib_linux": 315952,
+      "rollup_seconds": 0.010957979,
+      "rows": 1000000,
+      "staging_seconds": 7.573914057,
+      "staging_sql_seconds": 0.9530759210000009,
+      "swap_seconds": 7.521495882,
+      "through_end_rows_per_second": 51206.80714093963,
+      "vacuum_sql_seconds": 2.365,
+      "variant": "baseline"
+    },
+    {
+      "binary_sha256": "15d7eac44c2c1f2e4e4ff76a8815aed37a8af2413870b16a219521cad54c48f6",
+      "bulk_trigram_sql_seconds": 2.137,
+      "checkpoint_seconds": 3.091440161,
+      "commit_seconds": 0.762725216,
+      "end_seconds": 9.287113866,
+      "listing_seconds": 6.404041749999999,
+      "multilink_seconds": 0.251469399,
+      "name_bytes": 21,
+      "pair": 3,
+      "peak_rss_kib_linux": 316620,
+      "rollup_seconds": 0.00703472,
+      "rows": 1000000,
+      "staging_seconds": 9.747917554,
+      "staging_sql_seconds": 1.2874320529999996,
+      "swap_seconds": 5.171943382,
+      "through_end_rows_per_second": 52534.71759176113,
+      "vacuum_sql_seconds": 2.396,
+      "variant": "candidate"
+    }
+  ],
+  "profile_scope": "Release writer first-scan harness, 1M synthetic file metadata records, three interleaved pairs; Linux FILE scratch. SQL phases below are nested, not additive.",
+  "progress_callbacks_per_100_vm_ops_20k": [
+    {
+      "churn": false,
+      "progress_callbacks_per_100_ops": {
+        "count": 400,
+        "search_insert": 7200
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "variant": "baseline"
+    },
+    {
+      "churn": true,
+      "progress_callbacks_per_100_ops": {
+        "count": 602,
+        "search_insert": 8803
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "progress_callbacks_per_100_ops": {
+        "count": 0,
+        "search_insert": 4800
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "variant": "candidate"
+    },
+    {
+      "churn": true,
+      "progress_callbacks_per_100_ops": {
+        "count": 602,
+        "search_insert": 6802
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "variant": "candidate"
+    }
+  ],
+  "sqlite_phase_experiment": [
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 0.029769,
+        "commit": 0.005643,
+        "copy": 0.017481,
+        "count": 0.000331,
+        "file_indexes": 0.035522,
+        "phase_wall": 0.139259,
+        "release": 0.000809,
+        "search_insert": 0.048284,
+        "vacuum_nested": 0.028303
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 0.032998,
+        "commit": 0.007145,
+        "copy": 0.017412,
+        "count": 7.2e-05,
+        "file_indexes": 0.032634,
+        "phase_wall": 0.13326,
+        "release": 0.000819,
+        "search_insert": 0.040686,
+        "vacuum_nested": 0.031688
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 0.04218,
+        "commit": 0.009048,
+        "copy": 0.023271,
+        "count": 3.7e-05,
+        "file_indexes": 0.036068,
+        "phase_wall": 0.179596,
+        "release": 0.000876,
+        "search_insert": 0.066603,
+        "vacuum_nested": 0.040738
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 0.035142,
+        "commit": 0.012711,
+        "copy": 0.044053,
+        "count": 0.000226,
+        "file_indexes": 0.035802,
+        "phase_wall": 0.195596,
+        "release": 0.000804,
+        "search_insert": 0.065233,
+        "vacuum_nested": 0.033819
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 0.027466,
+        "commit": 0.007368,
+        "copy": 0.017842,
+        "count": 0.000333,
+        "file_indexes": 0.028145,
+        "phase_wall": 0.120241,
+        "release": 0.000828,
+        "search_insert": 0.036422,
+        "vacuum_nested": 0.026259
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 0.030134,
+        "commit": 0.010648,
+        "copy": 0.026502,
+        "count": 3.7e-05,
+        "file_indexes": 0.032164,
+        "phase_wall": 0.138439,
+        "release": 0.0008,
+        "search_insert": 0.035661,
+        "vacuum_nested": 0.026336
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3915776,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "REUSE LIST SUBQUERY 1",
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 0.035404,
+        "commit": 0.021566,
+        "copy": 0.040348,
+        "count": 0.000838,
+        "file_indexes": 0.033545,
+        "phase_wall": 0.210073,
+        "release": 0.024123,
+        "search_insert": 0.052665,
+        "vacuum_nested": 0.021002
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 0.026567,
+        "commit": 0.02642,
+        "copy": 0.03918,
+        "count": 0.001925,
+        "file_indexes": 0.065874,
+        "phase_wall": 0.250037,
+        "release": 0.036883,
+        "search_insert": 0.051295,
+        "vacuum_nested": 0.015832
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 0.047368,
+        "commit": 0.058371,
+        "copy": 0.082979,
+        "count": 0.000599,
+        "file_indexes": 0.038061,
+        "phase_wall": 0.310632,
+        "release": 0.026207,
+        "search_insert": 0.054865,
+        "vacuum_nested": 0.031998
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "REUSE LIST SUBQUERY 1",
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 0.030039,
+        "commit": 0.026226,
+        "copy": 0.067199,
+        "count": 0.003943,
+        "file_indexes": 0.023806,
+        "phase_wall": 0.287362,
+        "release": 0.014722,
+        "search_insert": 0.110669,
+        "vacuum_nested": 0.018088
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "REUSE LIST SUBQUERY 1",
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 0.032902,
+        "commit": 0.039948,
+        "copy": 0.048581,
+        "count": 0.003315,
+        "file_indexes": 0.034893,
+        "phase_wall": 0.238164,
+        "release": 0.025702,
+        "search_insert": 0.050757,
+        "vacuum_nested": 0.021491
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": true,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SEARCH bulk_file USING INDEX bulk_file_by_dir (dir_id=?)",
+        "LIST SUBQUERY 1",
+        "SEARCH bulk_dir USING COVERING INDEX bulk_dir_by_root (root_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 0.044779,
+        "commit": 0.064186,
+        "copy": 0.047629,
+        "count": 0.000987,
+        "file_indexes": 0.041977,
+        "phase_wall": 0.277645,
+        "release": 0.031554,
+        "search_insert": 0.044669,
+        "vacuum_nested": 0.031039
+      },
+      "rank_sha256": "fab119fd838e153d596a720b6babbd1d6b74ee0767a25b22469b533230b46fb7",
+      "rows": 20000,
+      "snapshot_bytes": 3923968,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "injected_rollback": "pass",
+      "pair": 1,
+      "rows": 1000,
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "injected_rollback": "pass",
+      "pair": 1,
+      "rows": 1000,
+      "variant": "candidate"
+    },
+    {
+      "churn": true,
+      "injected_rollback": "pass",
+      "pair": 1,
+      "rows": 1000,
+      "variant": "baseline"
+    },
+    {
+      "churn": true,
+      "injected_rollback": "pass",
+      "pair": 1,
+      "rows": 1000,
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 1.465475,
+        "commit": 0.716142,
+        "copy": 1.059591,
+        "count": 0.012773,
+        "file_indexes": 2.050247,
+        "phase_wall": 8.711165,
+        "release": 0.055228,
+        "search_insert": 3.341486,
+        "vacuum_nested": 1.439901
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 1,
+      "phases": {
+        "checkpoint_including_vacuum": 2.229033,
+        "commit": 1.19954,
+        "copy": 0.984922,
+        "count": 0.001149,
+        "file_indexes": 1.998208,
+        "phase_wall": 9.597745,
+        "release": 0.0579,
+        "search_insert": 3.114197,
+        "vacuum_nested": 2.175024
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 1.31332,
+        "commit": 1.230539,
+        "copy": 1.041112,
+        "count": 0.001394,
+        "file_indexes": 2.044471,
+        "phase_wall": 8.252773,
+        "release": 0.052216,
+        "search_insert": 2.556372,
+        "vacuum_nested": 1.287038
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 2,
+      "phases": {
+        "checkpoint_including_vacuum": 1.487971,
+        "commit": 1.023967,
+        "copy": 1.137184,
+        "count": 0.015158,
+        "file_indexes": 2.173172,
+        "phase_wall": 9.271627,
+        "release": 0.064971,
+        "search_insert": 3.357129,
+        "vacuum_nested": 1.464772
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": false,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file",
+        "SEARCH d USING INTEGER PRIMARY KEY (rowid=?)"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 1.668225,
+        "commit": 1.328964,
+        "copy": 1.388831,
+        "count": 0.018988,
+        "file_indexes": 2.704289,
+        "phase_wall": 12.301539,
+        "release": 0.066976,
+        "search_insert": 5.09884,
+        "vacuum_nested": 1.641688
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "baseline"
+    },
+    {
+      "churn": false,
+      "count_uses_Count": true,
+      "external_content_integrity": "ok",
+      "fill_plan": [
+        "SCAN bulk_file"
+      ],
+      "pair": 3,
+      "phases": {
+        "checkpoint_including_vacuum": 1.959629,
+        "commit": 1.099379,
+        "copy": 1.276887,
+        "count": 0.001065,
+        "file_indexes": 2.054018,
+        "phase_wall": 9.479311,
+        "release": 0.065801,
+        "search_insert": 3.009959,
+        "vacuum_nested": 1.931149
+      },
+      "rank_sample_max_id": 32,
+      "rank_sha256": "375f5fa3f0e0ab503441810647c25259310157da89812e995a0a4447ef0753fd",
+      "rows": 1000000,
+      "snapshot_bytes": 194740224,
+      "sqlite": "3.55.0",
+      "variant": "candidate"
+    }
+  ]
+}

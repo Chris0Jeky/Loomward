@@ -2543,9 +2543,14 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
     } else {
         "bulk_file WHERE dir_id IN (SELECT id FROM bulk_dir WHERE root_id=?1)"
     };
-    let rows: i64 = conn.query_row(&format!("SELECT count(*) FROM {source}"), [root], |r| {
-        r.get(0)
-    })?;
+    // For a single build the count is unfiltered; keep SQLite's b-tree Count fast path.
+    let rows: i64 = if alone {
+        conn.query_row("SELECT count(*) FROM bulk_file", [], |r| r.get(0))?
+    } else {
+        conn.query_row(&format!("SELECT count(*) FROM {source}"), [root], |r| {
+            r.get(0)
+        })?
+    };
     let deferred = if conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM file LIMIT 1 OFFSET ?1)",
         [rows],
@@ -2568,12 +2573,15 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
     )?;
     // The same row the dropped trigger writes (search.sql `search_file_insert`), filled from the
     // swapped rows only: the `search_name_content` view would scan every live file (review of #981).
+    // Every file in source belongs to this root: either it is the only staged root, or the
+    // source filters by the selected bulk_dir IDs. The FK is checked on file copy above.
+    // Encode the bound root once, instead of looking up the same root for every trigram row.
     conn.execute(
         &format!(
             "INSERT INTO search_name(rowid,name,root)
              SELECT f.id+{}, char(1)||replace(replace(f.name,char(1),' '),char(2),' ')||char(2),
-                    char(128+(d.root_id>>10&31),128+(d.root_id>>5&31),128+(d.root_id&31))
-             FROM (SELECT id,name,dir_id FROM {source}) f JOIN dir d ON d.id=f.dir_id ORDER BY f.id",
+                    char(128+(?1>>10&31),128+(?1>>5&31),128+(?1&31))
+             FROM (SELECT id,name FROM {source}) f ORDER BY f.id",
             crate::search::FILE_KEY
         ),
         [root],

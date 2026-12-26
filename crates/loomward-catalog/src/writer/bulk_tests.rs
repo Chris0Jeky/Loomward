@@ -1379,3 +1379,69 @@ fn bulk_swap_restores_the_named_search_insert_trigger_even_if_missing() {
             .unwrap();
     }
 }
+
+#[test]
+fn bulk_trigram_root_token_survives_a_neighbour_build_and_all_three_root_bytes() {
+    let _hang = watchdog();
+    let temp = tempfile::tempdir().unwrap();
+    let catalog = open(temp.path(), true);
+    let conn = Connection::open(temp.path().join("catalog.db")).unwrap();
+    // Make the root id different from its directory id; 33825 exercises all token bytes.
+    conn.execute_batch(
+        "DELETE FROM sqlite_sequence WHERE name='root';
+        INSERT INTO sqlite_sequence(name,seq) VALUES('root',33824)",
+    )
+    .unwrap();
+    let w = catalog.writer();
+    let mut runs = Vec::new();
+    for key in [1, 2] {
+        let (grant, root_dir) = register(w, key);
+        let run = begin(w, grant);
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id: root_dir,
+            files: vec![obs("needle-雪.txt", 7, Some(key))],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        runs.push((run, root_dir));
+    }
+    // First swap is scoped to one of two staged roots. The second is a lone build.
+    for (i, &(run, _)) in runs.iter().enumerate() {
+        end(w, run, "completed").unwrap();
+        for (j, &(_, dir)) in runs.iter().enumerate() {
+            let root: i64 = conn
+                .query_row("SELECT root_id FROM dir WHERE id=?1", [dir], |r| r.get(0))
+                .unwrap();
+            assert!(root >= 33825);
+            assert_ne!(root, dir);
+            let token: String = [10, 5, 0]
+                .iter()
+                .map(|s| char::from_u32(128 + ((root >> s) & 31) as u32).unwrap())
+                .collect();
+            let ids: Vec<i64> = conn
+                .prepare("SELECT rowid FROM search_name WHERE search_name MATCH ?1 ORDER BY rowid")
+                .unwrap()
+                .query_map([format!("root:\"{token}\" AND name:\"needle\"")], |r| {
+                    r.get(0)
+                })
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            let expected: Vec<i64> = conn
+                .prepare("SELECT id FROM file WHERE dir_id=?1 ORDER BY id")
+                .unwrap()
+                .query_map([dir], |r| Ok(r.get::<_, i64>(0)? + crate::search::FILE_KEY))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            assert_eq!(expected.len(), usize::from(j <= i));
+            assert_eq!(ids, expected);
+        }
+        conn.execute_batch("INSERT INTO search_name(search_name,rank) VALUES('integrity-check',1)")
+            .unwrap();
+    }
+}
