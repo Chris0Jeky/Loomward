@@ -63,8 +63,8 @@ pub struct Leftover {
     /// They stand in a folder called Temp or Tmp, or below one, as far as the root goes. Directly in one, folders
     /// with numbers that do not follow each other are generated ones.
     pub temporary: bool,
-    /// Generated folders with a repository of Git, Mercurial, Subversion or the like at any depth, so they may be
-    /// clones or worktrees with work that is nowhere else. At least so many when not `complete`, and `None` when
+    /// Generated folders with a repository of Git, Mercurial, Subversion, Jujutsu, Bazaar, Fossil, CVS or Darcs at any
+    /// depth, or that stand inside one, so they may be clones or worktrees with work that is nowhere else. At least so many when not `complete`, and `None` when
     /// none was seen and not everything was looked at.
     pub repositories: Option<u64>,
     /// Folders that somebody or some system may have named, so they are not in `count`, `bytes` and `allocated`. The
@@ -89,7 +89,8 @@ pub struct LeftoverRequest {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leftovers {
-    /// Most bytes first. Nothing is counted in two rows: what stands in a generated folder is told with that folder.
+    /// Most bytes first. What stands in a generated folder is told with that folder and in no other row, unless the
+    /// folder is an unsure one: what is in those may have rows of its own as well.
     pub rows: Vec<Leftover>,
     /// How many were found beyond the ones asked for.
     pub more: usize,
@@ -151,7 +152,8 @@ fn of_a_database(stem: &str) -> bool {
         base == "edb"
             || base.starts_with(['e', 'v']) && base[1..].bytes().all(|c| c.is_ascii_digit())
     });
-    ["", "edb"].contains(&numbered)
+    numbered.is_empty() && !dated(stem)
+        || numbered == "edb"
         || numbered != stem && ["e", "v", "arc", "arch", "srl", "edbres"].contains(&numbered)
         || numbered == "s" && stem.len() == 8
         || words.any(|word| word.ends_with("redo") || word.ends_with("undo"))
@@ -159,19 +161,26 @@ fn of_a_database(stem: &str) -> bool {
         || base && hex(&stem[3..])
 }
 
-/// Starts of names that well-known tools give to folders they mean to delete. None is a word that people use.
+/// Starts with a day, as `20261226_120000` does.
+fn dated(stem: &str) -> bool {
+    let part = |from: usize, to: usize| stem.get(from..to).and_then(|n| n.parse::<u32>().ok());
+    let within = |n: Option<u32>, least, most| n.is_some_and(|n| (least..=most).contains(&n));
+    within(part(0, 4), 1990, 2100) && within(part(4, 6), 1, 12) && within(part(6, 8), 1, 31)
+}
+
+/// Names that well-known tools give to folders they mean to delete, up to the made-up part and nothing after it.
 const TOOLS: [&str; 11] = [
-    "cargo-install",
-    "go-build",
-    "pip-build-env-",
-    "pip-ephem-wheel-cache-",
-    "pip-install-",
-    "pip-req-build-",
-    "pip-unpacked-wheel-",
-    "playwright-artifacts-",
-    "playwright_chromiumdev_profile-",
-    "puppeteer_dev_chrome_profile-",
-    "puppeteer_dev_firefox_profile-",
+    "tmp*",
+    "cargo-install*",
+    "pip-build-env-*",
+    "pip-ephem-wheel-cache-*",
+    "pip-install-*",
+    "pip-req-build-*",
+    "pip-unpacked-wheel-*",
+    "playwright-artifacts-*",
+    "playwright_chromiumdev_profile-*",
+    "puppeteer_dev_chrome_profile-*",
+    "puppeteer_dev_firefox_profile-*",
 ];
 /// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes.
 const NAMED: [&str; 4] = ["desktop-", "laptop-", "win-", "pvc-"];
@@ -179,9 +188,8 @@ const NAMED: [&str; 4] = ["desktop-", "laptop-", "win-", "pvc-"];
 /// Whether the made-up names of a family can only be those of leftovers.
 fn is_sure(pattern: &str, place: Place) -> bool {
     let pattern = pattern.to_lowercase();
-    let starts = |known: &[&str]| known.iter().any(|start| pattern.starts_with(start));
-    let tool = || pattern == "tmp*" || starts(&TOOLS);
-    !starts(&NAMED) && (place.temporary || tool())
+    let named = NAMED.iter().any(|start| pattern.starts_with(start));
+    !named && (place.temporary || TOOLS.contains(&pattern.as_str()))
 }
 
 /// The extensions among them that tell the kind of a file of any size.
@@ -448,6 +456,11 @@ impl Reader {
     }
 }
 
+/// Whether the folder `d` tells that the one it stands in holds a repository, a bare one included.
+const REPOSITORY: &str = "lower(d.name) IN ('.git','.hg','.svn','_svn','.jj','.bzr','cvs','_darcs')
+    OR lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=d.parent_id AND lower(r.name)='refs')";
+const BARE: &str = "lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=d.parent_id AND lower(r.name)='refs')";
+
 /// Families of folders, the outermost first: what stands in one is told with it.
 fn generated(
     places: &mut Places,
@@ -479,19 +492,24 @@ fn generated(
     )?;
     // Every folder with its date; the files that have no date, stand there under another name as well, or lead to the
     // repository of a worktree; and what tells a repository, a bare one included.
-    let mut within = conn.prepare(
+    let mut within = conn.prepare(&format!(
         "WITH RECURSIVE t(id,ft) AS MATERIALIZED (
             SELECT id,modified_ft FROM dir WHERE id=?1
             UNION ALL SELECT d.id,d.modified_ft FROM t CROSS JOIN dir d ON d.parent_id=t.id
                 WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0)
         SELECT ft,NULL,0,0,0 FROM t
-        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated,lower(f.name)='.git'
+        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated,lower(f.name) IN ('.git','.fslckout','_fossil_')
             FROM t CROSS JOIN file f ON f.dir_id=t.id
-            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0 OR lower(f.name)='.git')
+            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0 OR lower(f.name) IN ('.git','.fslckout','_fossil_'))
         UNION ALL SELECT NULL,NULL,0,0,2 FROM t CROSS JOIN dir d ON d.parent_id=t.id
-            WHERE d.listing_state!='absent_pending' AND (lower(d.name) IN ('.git','.hg','.svn','.jj','.bzr')
-                OR lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=t.id AND lower(r.name)='refs'))",
-    )?;
+            WHERE d.listing_state!='absent_pending' AND ({REPOSITORY})",
+    ))?;
+    let mut above = conn.prepare(&format!(
+        "WITH RECURSIVE a(id) AS (
+            SELECT ?1 UNION ALL SELECT d.parent_id FROM a CROSS JOIN dir d ON d.id=a.id WHERE d.parent_id IS NOT NULL)
+        SELECT EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.id=a.id WHERE {REPOSITORY})
+            OR EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE {BARE})"
+    ))?;
     let mut deep = DEEP;
     for (dir, siblings) in crowded {
         let place = places.get(dir)?;
@@ -534,7 +552,9 @@ fn generated(
                 let (bytes, count) = row.holds();
                 bytes < ask.floor && count < CROWD as u64
             };
-            let sure = is_sure(&family.pattern, place);
+            // What a repository keeps of its worktrees has names like those of the worktrees.
+            let inside: bool = above.query_row([dir], |r| r.get(0))?;
+            let sure = !inside && is_sure(&family.pattern, place);
             // With the names of one file counted as often as they stand: never less than the row will hold.
             let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
             for &at in family.names.iter().chain(&family.unsure) {
@@ -558,6 +578,7 @@ fn generated(
                     }
                     None => found.complete = false,
                 }
+                found.repository |= inside;
                 let seen = places.seen_at(found.seen)?;
                 row.add(found, sure, &mut most, seen, ask.recent_days);
             }
@@ -565,10 +586,11 @@ fn generated(
             if little(&row) {
                 continue;
             }
-            // What stands in the others may still be told by itself.
-            places
-                .told
-                .extend(family.names.iter().map(|&at| found[at].id));
+            // What stands in the others is told by itself too: a dump in the backup of a computer is one.
+            if sure {
+                let names = family.names.iter().map(|&at| found[at].id);
+                places.told.extend(names);
+            }
             out.rows.push(row);
         }
     }
@@ -703,6 +725,8 @@ mod tests {
             "my.login.log",
             "app.log.2026-12-01.gz",
             "a.log.gz",
+            "20261226.log",
+            "20261226_120000.log.1",
             "s3.log",
             "redocly.log",
             "events.log",
@@ -739,6 +763,7 @@ mod tests {
             "e0A.log.x",
             "vm.log.vmdk",
             "wedding.log.mp4",
+            "20269999.log",
             "REDO01A.LOG",
             "stby_redo_02.log",
             "O1_MF_1_K7X2P9QD_.LOG",
