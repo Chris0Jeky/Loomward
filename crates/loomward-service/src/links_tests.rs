@@ -93,12 +93,12 @@ fn the_sink_hands_over_every_link_whatever_their_number() {
     }
 }
 
-/// Links that cannot be kept cost the scan nothing: they read as unread. Revoked while its first scan runs, a root
-/// leaves none behind.
+/// Links that cannot be kept cost the scan nothing: they read as unread. Revoked while its first scan runs, or
+/// when that scan fails, a root leaves none behind.
 #[test]
 fn links_that_cannot_be_kept_never_stop_a_scan_and_a_revoked_root_leaves_none() {
     use loomward_engine::scan::source::{IdBasis, ListOutcome, OpenedIdentity};
-    for refuse in [true, false] {
+    for (refuse, ends) in [(true, ""), (false, "revoked"), (false, "failed")] {
         let tmp = temp_root();
         let svc = open(tmp.path(), DatasetClass::Synthetic);
         let (root, grant) = register(&svc, 7);
@@ -153,11 +153,20 @@ fn links_that_cannot_be_kept_never_stop_a_scan_and_a_revoked_root_leaves_none() 
         };
         if !refuse {
             assert_eq!(stored(), 1_000, "sent before the run ends");
-            let revoke = WriteCommand::RevokeGrant {
-                grant_id: grant,
-                revoked_at_ns: 9,
+            let run_id = sink.catalogue_run(&id, 41).unwrap();
+            let end = if ends == "revoked" {
+                WriteCommand::RevokeGrant {
+                    grant_id: grant,
+                    revoked_at_ns: 9,
+                }
+            } else {
+                WriteCommand::EndRun {
+                    run_id,
+                    state: ends.into(),
+                    finished_at_ns: 9,
+                }
             };
-            svc.inner.catalog.writer().call(revoke).unwrap();
+            svc.inner.catalog.writer().call(end).unwrap();
             assert_eq!(stored(), 0);
             continue;
         }

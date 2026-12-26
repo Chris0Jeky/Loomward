@@ -179,6 +179,7 @@ fn a_target_stands_for_the_link_that_was_read_and_no_other() {
     let first = [
         row("store", false, Some(r"\??\D:\Synthetic\store")),
         row("untold", false, None),
+        row("linux", true, None),
         row("note.txt", true, Some(r"..\note.txt")),
         row("store", false, Some(r"\??\D:\Synthetic\other")),
     ];
@@ -201,6 +202,7 @@ fn a_target_stands_for_the_link_that_was_read_and_no_other() {
         [
             row("store", false, None),
             row("untold", false, None),
+            row("linux", true, None),
             row("note.txt", true, Some(r"..\new.txt")),
         ]
     );
@@ -365,10 +367,43 @@ fn a_root_that_is_not_granted_is_unknown_and_not_empty() {
     assert!(!links(f.root).unwrap().whole, "still running");
     f.end(run, "completed");
     assert!(links(f.root).unwrap().whole);
-    // A run that ends early, or one for a few folders only, takes nothing back that is known.
+    // A run that finished with gaps takes nothing back that is known. One that was stopped may have moved a folder
+    // out of sight and not have come to its new place.
     let run = f.begin();
     f.end(run, "partial");
     assert!(links(f.root).unwrap().whole);
+    let run = f.begin();
+    f.end(run, "cancelled");
+    assert!(!links(f.root).unwrap().whole);
+    // Nobody looks into a cloud folder, and a folder that could not be opened again may hold anything by now.
+    for (attrs, flag, errors, whole) in [
+        (0x410, 4, 0, true),
+        (0x401400 | 0x10, 3, 0, false),
+        (0x10, 5, 0, true),
+        (0x10, 9, 1, false),
+    ] {
+        let run = f.begin();
+        let mut left_out = entry("left out", 7, attrs, None, 5);
+        left_out.reparse_tag = (attrs == 0x410).then_some(JUNCTION);
+        left_out.flags = 1 << flag;
+        f.catalog
+            .writer()
+            .call(WriteCommand::DirListing(DirListing {
+                run_id: run,
+                dir_id: f.top,
+                files: vec![],
+                dirs: vec![left_out],
+                state: "complete".into(),
+                skipped: 1 - errors,
+                errors,
+            }))
+            .unwrap();
+        if errors == 1 {
+            f.list(run, f.dir("left out"), vec![]);
+        }
+        f.end(run, "completed");
+        assert_eq!(links(f.root).unwrap().whole, whole, "{attrs:x}");
+    }
     assert!(matches!(links(f.root + 1), Err(Error::NotFound)));
     f.catalog
         .writer()
@@ -378,4 +413,38 @@ fn a_root_that_is_not_granted_is_unknown_and_not_empty() {
         })
         .unwrap();
     assert!(matches!(links(f.root), Err(Error::NotFound)));
+}
+
+/// Only a folder that was listed to its end in this run can say that a link is gone from it.
+#[test]
+fn a_folder_that_was_not_listed_again_keeps_what_is_known_of_its_links() {
+    let f = Fixture::new();
+    let run = f.begin();
+    let top = || vec![entry("inner", 2, 0x10, None, 1)];
+    f.list(run, f.top, top());
+    let inner = f.dir("inner");
+    f.list(run, inner, vec![store(Some(5), 3)]);
+    f.links(run, vec![seen(inner, "store", 5, r"\??\D:\x")])
+        .unwrap();
+    f.end(run, "completed");
+    let told = [row("store", false, Some(r"\??\D:\x"))];
+    let run = f.begin();
+    f.list(run, f.top, top());
+    f.end(run, "partial");
+    assert_eq!(f.told(), told, "not looked at");
+    let run = f.begin();
+    f.list(run, f.top, top());
+    let cut = DirListing {
+        run_id: run,
+        dir_id: inner,
+        files: vec![],
+        dirs: vec![],
+        state: "partial".into(),
+        skipped: 0,
+        errors: 0,
+    };
+    let w = f.catalog.writer();
+    w.call(WriteCommand::DirListing(cut)).unwrap();
+    f.end(run, "partial");
+    assert_eq!(f.told(), told, "looked at in part");
 }
