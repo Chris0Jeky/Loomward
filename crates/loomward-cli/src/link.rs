@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -19,6 +19,8 @@ const ID_CAP: usize = 64;
 const REPOS_CAP: usize = 64;
 /// Looks that wait while one runs. One more is refused, so a caller cannot pile up work here.
 const WAITING_CAP: usize = 4;
+/// Messages read before they are answered.
+const AHEAD: usize = 16;
 const IDLE: u64 = 120;
 const DEADLINE_MS: u64 = 600_000;
 
@@ -249,9 +251,14 @@ where
     let tell = teller(events.clone(), output.clone());
 
     // Reading blocks, so it has a thread of its own. It ends with the pipe, or with the program.
+    // It reads ahead by a few messages at most, so a program that asks faster than it listens waits instead of filling memory.
     let from_input = events.clone();
+    let (ahead, taken) = sync_channel::<()>(AHEAD);
     std::thread::spawn(move || {
         while let Some(line) = next_line(&mut input) {
+            if ahead.send(()).is_err() {
+                return;
+            }
             if from_input.send(Event::Asked(line)).is_err() {
                 return;
             }
@@ -280,7 +287,10 @@ where
     let (mut waiting, mut done, mut failed, mut closed) = (0usize, 0usize, 0usize, false);
     while !(closed && waiting == 0) {
         let line = match inbox.recv_timeout(idle) {
-            Ok(Event::Asked(line)) => line,
+            Ok(Event::Asked(line)) => {
+                let _ = taken.try_recv();
+                line
+            }
             Ok(Event::Looked(told)) => {
                 waiting -= 1;
                 done += usize::from(told);

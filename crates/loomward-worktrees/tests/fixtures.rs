@@ -139,6 +139,26 @@ fn a_worktree_says_how_much_it_holds_and_how_much_of_it_is_cache() {
 }
 
 #[test]
+fn a_cache_marker_that_is_a_link_is_not_followed() {
+    let lab = Lab::new();
+    let real = lab.root.join("marker");
+    std::fs::write(&real, "Signature: 8a477f597d28d172789f06886806bc55\n").unwrap();
+    let (own, linked) = (lab.root.join("own/target"), lab.root.join("linked/target"));
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::copy(&real, own.join("CACHEDIR.TAG")).unwrap();
+    assert!(loomward_worktrees::is_cache_dir(&own));
+    let tag = linked.join("CACHEDIR.TAG");
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&real, tag).is_ok();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&real, tag).is_ok();
+    // On Windows a link needs a right that not every account has.
+    assert!(made || cfg!(windows));
+    assert!(!loomward_worktrees::is_cache_dir(&linked));
+}
+
+#[test]
 fn a_size_that_was_not_measured_to_the_end_is_not_told() {
     let lab = Lab::new();
     let wt = lab.add("cut");

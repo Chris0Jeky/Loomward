@@ -987,8 +987,15 @@ pub fn is_cache_dir(path: &Path) -> bool {
     if !MARKED_CACHE_NAMES.contains(&name) {
         return false;
     }
-    if path.join("pyvenv.cfg").is_file() {
+    // A marker is a file of its own: a link is not followed, since it can lead anywhere.
+    let plain = |name: &str| {
+        std::fs::symlink_metadata(path.join(name)).is_ok_and(|m| m.is_file() && !is_link(&m))
+    };
+    if plain("pyvenv.cfg") {
         return true;
+    }
+    if !plain("CACHEDIR.TAG") {
+        return false;
     }
     let mut head = [0u8; 43];
     std::fs::File::open(path.join("CACHEDIR.TAG"))
@@ -1146,6 +1153,9 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
+    if past(DEADLINE.with(|d| d.get())) {
+        return Err("stopped at the time budget".into());
+    }
     let mut child = git_command(dir, args)
         .spawn()
         .map_err(|e| format!("git did not start: {e}"))?;

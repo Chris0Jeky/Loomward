@@ -37,6 +37,51 @@ fn ask(input: impl Into<Vec<u8>>) -> Vec<Value> {
     heard.lines()
 }
 
+/// Asks for ever, and counts what was taken.
+struct Endless(Arc<Mutex<usize>>);
+const HELLO: &[u8] = b"{\"id\":\"1\",\"ask\":\"hello\"}\n";
+
+impl std::io::Read for Endless {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        unreachable!("read by lines")
+    }
+}
+impl BufRead for Endless {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Ok(HELLO)
+    }
+    fn consume(&mut self, _: usize) {
+        *self.0.lock().unwrap() += 1;
+    }
+}
+
+/// Takes nothing until it is let go, and then says that nobody reads.
+struct Stuck(std::sync::mpsc::Receiver<()>);
+impl Write for Stuck {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.recv();
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn one_that_asks_and_never_listens_waits_instead_of_filling_memory() {
+    let taken = Arc::new(Mutex::new(0));
+    let (let_go, stuck) = channel();
+    let input = Endless(taken.clone());
+    let served = std::thread::spawn(move || {
+        serve(input, Stuck(stuck), Duration::from_secs(30), worktrees);
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let read = *taken.lock().unwrap();
+    assert!((1..=AHEAD + 2).contains(&read), "{read}");
+    drop(let_go);
+    served.join().unwrap();
+}
+
 fn code(line: &Value) -> &str {
     line["error"]["code"].as_str().unwrap_or("none")
 }
