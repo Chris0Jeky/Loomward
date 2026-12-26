@@ -79,16 +79,19 @@ also for a grant that is younger than that.
 
 `leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
 logs of 256 MiB or more, and folders whose names a program made up, such as thousands of leaked test folders. One line
-stands for all of a kind in one folder, from 64 MiB or a thousand folders up. It goes by names, sizes and dates and
+stands for all of a kind in one folder, from 64 MiB or a thousand folders up; dumps called `core.<number>` count from
+64 MiB each. It goes by names, sizes and dates and
 opens nothing.
 
 - **No verdict.** A dump may be the only record of a failure, and a log may be in use. With `modified` a line has the
   oldest and newest date and `active`, when something changed in the 7 days before the scan that saw it.
-- **`pattern`** is what the made-up names share, the clue to the tool. `unsure` counts folders that fit it with a word or
-  a plain number: somebody may have named them, so never select by the pattern alone. `with_git` counts folders that hold
+- **`pattern`** is what the made-up names share, the clue to the tool. `unsure` counts folders that fit it with
+  what may be a word, a number or a date. Many came about by chance and some may have been named by a person, so never
+  select by the pattern alone. `with_git` counts folders that hold
   a `.git`, such as worktrees.
-- **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, and process
-  numbers outside a folder called Temp or Tmp.
+- **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
+  outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
+  Not told apart from leaks: folders by customer or video id, and numbered orders kept directly in a Temp folder.
 
 `links` says who may use a folder through a junction or symbolic link, and where the links in it lead (LW-157): ask it
 before calling a folder unused. Scans note what is written in each link; the tool follows that on paper, also through

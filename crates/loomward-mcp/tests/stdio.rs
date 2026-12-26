@@ -855,7 +855,7 @@ mod live {
         assert!(name.starts_with("twin-14.bin\\u202E"), "{name}");
     }
 
-    /// LW-159: two real scans of a lab in which one folder grew, one is new and one went.
+    /// LW-161: a real scan of a lab with dumps, a dead download, logs and thirty folders that a program could have made.
     #[test]
     fn leftovers_are_one_line_for_a_kind_in_a_folder() {
         if loomward_windows::enumerate::skip_elevated_test() {
@@ -942,6 +942,7 @@ mod live {
         assert!(line.get("active").is_none() && line.get("newest_change").is_none());
     }
 
+    /// LW-159: two real scans of a lab in which one folder grew, one is new and one went.
     #[test]
     fn growth_names_the_folders_behind_a_change_between_two_scans() {
         if loomward_windows::enumerate::skip_elevated_test() {
@@ -1981,7 +1982,7 @@ mod live {
             let sql = "INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,listing_state,born_run,
                     seen_run,sub_logical,sub_complete)
                 SELECT root_id,id,?1,'path_observation','none',2,16,'complete',seen_run,seen_run,?2,1
-                FROM dir WHERE name='target'";
+                FROM dir WHERE name='target' AND parent_id=(SELECT id FROM dir WHERE parent_id IS NULL)";
             assert_eq!(db.execute(sql, rusqlite::params![name, bytes]).unwrap(), 1);
             db.last_insert_rowid()
         };
