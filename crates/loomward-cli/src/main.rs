@@ -10,7 +10,7 @@ mod plan_from_scan;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] [--max-seconds N] | scan-summary ROOT [MAX_ENTRIES] [--max-seconds N] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {
@@ -18,13 +18,9 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
             serde_json::json!({"native_build":"local_build","metadata_scan":true,"tier_simulation":true,"file_mutation":false,"process_mutation":false,"worktree_evidence":true,"native_content_hash":cfg!(windows)}),
         ),
         Some("receipt") if args.len() == 1 => receipt(io::stdin().lock()),
-        Some(cmd @ ("scan" | "scan-summary")) if (2..=3).contains(&args.len()) => {
-            let limit = if args.len() == 3 {
-                args[2].parse::<usize>().map_err(|e| e.to_string())?
-            } else {
-                50_000
-            };
-            let scan = observe(Path::new(&args[1]), limit)?;
+        Some(cmd @ ("scan" | "scan-summary")) if (2..=5).contains(&args.len()) => {
+            let (limit, budget) = scan_bounds(&args[2..])?;
+            let scan = observe(Path::new(&args[1]), limit, budget)?;
             Ok(if cmd == "scan" { scan } else { summarise(scan) })
         }
         Some("plan-from-scan") if args.len() == 2 => {
@@ -58,17 +54,50 @@ fn execute(args: &[String]) -> Result<serde_json::Value, String> {
         _ => Err(USAGE.into()),
     }
 }
+/// Longest wall-clock budget `--max-seconds` accepts: one day.
+const MAX_SCAN_SECONDS: u64 = 86_400;
+
+/// `[MAX_ENTRIES] [--max-seconds N]` after a scan's root, in either order (#1190).
+fn scan_bounds(rest: &[String]) -> Result<(usize, Option<std::time::Duration>), String> {
+    let mut limit = None;
+    let mut budget = None;
+    let mut it = rest.iter();
+    while let Some(arg) = it.next() {
+        if arg == "--max-seconds" {
+            let n = it
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .filter(|n| (1..=MAX_SCAN_SECONDS).contains(n))
+                .ok_or(format!(
+                    "--max-seconds must be a whole number from 1 to {MAX_SCAN_SECONDS}"
+                ))?;
+            if budget.replace(std::time::Duration::from_secs(n)).is_some() {
+                return Err("--max-seconds given twice".into());
+            }
+        } else if limit.is_none() && !arg.starts_with("--") {
+            limit = Some(arg.parse::<usize>().map_err(|e| e.to_string())?);
+        } else {
+            return Err(USAGE.into());
+        }
+    }
+    Ok((limit.unwrap_or(50_000), budget))
+}
+
 /// One read-only metadata scan of an explicit root, with the Windows probe when not elevated.
-fn observe(root: &Path, limit: usize) -> Result<serde_json::Value, String> {
+fn observe(
+    root: &Path,
+    limit: usize,
+    budget: Option<std::time::Duration>,
+) -> Result<serde_json::Value, String> {
     // Native opens refuse an elevated token, so skip the probe once rather than per file.
     let probe: Option<loomward_core::inventory::Probe<'_>> =
         (!elevated()).then_some(&windows_probe);
-    loomward_core::inventory::scan_with_probe(root, limit, 64, probe)
+    loomward_core::inventory::scan_with_budget(root, limit, 64, probe, budget)
 }
 
 /// The name-free `scan-summary` of one root.
 fn scan_summary(root: &Path, limit: usize) -> Result<serde_json::Value, String> {
-    observe(root, limit).map(summarise)
+    observe(root, limit, None).map(summarise)
 }
 
 /// Space on the volume holding one declared path; no volume enumeration.
@@ -330,6 +359,65 @@ mod tests {
         .unwrap();
         assert_eq!(summary["summary"]["file_count"], 0);
         assert!(summary["summary"]["newest_mtime_ns"].is_null());
+    }
+
+    #[test]
+    fn scan_bounds_take_entries_and_a_time_budget_in_either_order() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(scan_bounds(&s(&[])).unwrap(), (50_000, None));
+        assert_eq!(scan_bounds(&s(&["10"])).unwrap(), (10, None));
+        let ten_s = Some(std::time::Duration::from_secs(10));
+        assert_eq!(
+            scan_bounds(&s(&["7", "--max-seconds", "10"])).unwrap(),
+            (7, ten_s)
+        );
+        assert_eq!(
+            scan_bounds(&s(&["--max-seconds", "10", "7"])).unwrap(),
+            (7, ten_s)
+        );
+        assert_eq!(
+            scan_bounds(&s(&["--max-seconds", "10"])).unwrap(),
+            (50_000, ten_s)
+        );
+        for bad in [
+            &["--max-seconds"][..],
+            &["--max-seconds", "0"],
+            &["--max-seconds", "86401"],
+            &["--max-seconds", "x"],
+            &["--max-seconds", "1", "--max-seconds", "2"],
+            &["1", "2"],
+            &["--other"],
+        ] {
+            assert!(scan_bounds(&s(bad)).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn scan_with_a_time_budget_reports_it_and_stays_name_free_in_summary() {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("private-name.txt"), b"hello").unwrap();
+        let root = t.path().to_string_lossy().to_string();
+        let full = execute(&[
+            "scan".into(),
+            root.clone(),
+            "--max-seconds".into(),
+            "600".into(),
+        ])
+        .unwrap();
+        assert_eq!(full["coverage"]["budget_hit"], false);
+        assert_eq!(full["coverage"]["budget_seconds"], 600.0);
+        assert_eq!(full["coverage"]["complete_under_policy"], true);
+        let summary = execute(&[
+            "scan-summary".into(),
+            root,
+            "100".into(),
+            "--max-seconds".into(),
+            "600".into(),
+        ])
+        .unwrap();
+        assert_eq!(summary["coverage"]["budget_seconds"], 600.0);
+        assert_eq!(summary["coverage"]["max_entries"], 100);
+        assert!(!summary.to_string().contains("private-name"));
     }
 
     #[cfg(not(windows))]
