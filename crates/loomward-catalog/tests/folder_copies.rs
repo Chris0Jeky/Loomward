@@ -1049,3 +1049,78 @@ fn a_file_nobody_compared_is_not_lost_among_many_that_differ() {
         .collect();
     assert_eq!(lab.copies(&roots).files.len(), 12);
 }
+
+/// A look that was cut short leaves what it did not come by as it was. It may be gone, so it is no copy of anything:
+/// whoever relies on it deletes the other one.
+#[test]
+fn what_the_last_look_did_not_come_by_is_no_copy() {
+    let lab = Lab::new();
+    let files: [File; 4] = [
+        ("d/still.raw", 60 * MB, None),
+        ("d/gone.raw", 40 * MB, None),
+        ("d/sub/deep.raw", 30 * MB, None),
+        ("e/other.raw", 20 * MB, None),
+    ];
+    let a = lab.plain("A", "one", &files);
+    let b = lab.plain("B", "two", &files);
+    let whole = lab.copies(&[a, b]);
+    assert_eq!(whole.folders[0].matched, tally(4, 150 * MB));
+
+    let dir = lab.dir(b, "d");
+    let again = |names: &[(&str, u64)]| {
+        let w = lab.catalog.writer();
+        let grant = "SELECT grant_id FROM root WHERE id=?1";
+        let grant_id = lab.db().query_row(grant, [b], |r| r.get(0)).unwrap();
+        let begun = w.call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 9,
+        });
+        let WriteReply::Run(run_id) = begun.unwrap() else {
+            panic!()
+        };
+        let files = names
+            .iter()
+            .map(|(name, size)| Observation::file(*name, *size, Some(*size)));
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id: dir,
+            files: files.collect(),
+            dirs: vec![],
+            state: "partial".into(),
+            skipped: 0,
+            errors: 1,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id,
+            state: "partial".into(),
+            finished_at_ns: 10,
+        })
+        .unwrap();
+    };
+    again(&[("still.raw", 60 * MB)]);
+    let found = lab.copies(&[a, b]);
+    assert!(found.partial);
+    assert_eq!(found.folders.len(), 1, "{found:?}");
+    let copy = &found.folders[0];
+    assert_eq!(copy.matched, tally(2, 80 * MB));
+    let side = |root| copy.folders.iter().find(|side| side.root == root).unwrap();
+    assert_eq!(side(a).alone, tally(2, 70 * MB));
+    assert!(side(a).complete && !side(b).complete);
+    assert_eq!(side(b).alone, Tally::default());
+    assert_eq!(found.files, []);
+
+    // Nothing in the folder was come by: neither as a folder nor as single files are they copies.
+    again(&[]);
+    let mut reader = lab.catalog.reader().unwrap();
+    let found = reader.folder_copies(&[a, b], MB, MB, 50).unwrap();
+    let bytes: Vec<_> = found
+        .folders
+        .iter()
+        .map(|copy| copy.matched.bytes)
+        .collect();
+    assert_eq!(bytes, [20 * MB]);
+    assert_eq!(found.files, []);
+}
