@@ -74,7 +74,7 @@ fn machine_store_signature_produces_catalogue_advice() {
     lab.directory(cache, "content-v2", 100);
     lab.directory(cache, "index-v5", 23);
     let report = lab.report(200);
-    assert_eq!(report.rules_version, 5);
+    assert_eq!(report.rules_version, 6);
     assert!(!report.partial);
     assert!(!report.truncated);
     assert!(!report.budget_hit);
@@ -1648,7 +1648,7 @@ fn windows_leftover_rules_are_recognised_with_their_own_owner_steps() {
         ),
     ];
     let report = lab.report(200);
-    assert_eq!(report.rules_version, 5);
+    assert_eq!(report.rules_version, 6);
     assert!(!report.partial && !report.truncated && !report.budget_hit);
     assert_eq!(report.candidates.len(), expected.len());
     for (node, class, step) in expected {
@@ -2130,4 +2130,158 @@ fn other_roots_in_the_catalogue_do_not_add_work_to_a_walk() {
     let report = reader.machine_stores(lab.root, 200).unwrap();
     assert!(!report.budget_hit);
     assert_eq!(report.candidates.len(), 1);
+}
+
+// Rules v6 (LW-156): Unreal Engine and the Epic Games Launcher.
+#[test]
+fn unreal_and_epic_stores_are_candidates_with_their_rebuild_cost() {
+    let lab = Lab::new();
+    let project = lab.directory(lab.dir, "Harbour", 0);
+    lab.file(project, "Harbour.uproject", 1, Some(1));
+    let intermediate = lab.directory(project, "Intermediate", 90);
+    // The walk stops at the store: what is inside is never a candidate of its own.
+    let nested = lab.directory(intermediate, "models", 5);
+    lab.directory(nested, "blobs", 0);
+    lab.directory(nested, "manifests", 0);
+    let project_cache = lab.directory(project, "DerivedDataCache", 80);
+    let saved = lab.directory(project, "Saved", 75);
+    let cooked = lab.directory(saved, "Cooked", 70);
+    // A plugin builds into its own folder.
+    let plugins = lab.directory(project, "Plugins", 0);
+    let plugin = lab.directory(plugins, "Tides", 0);
+    lab.file(plugin, "Tides.uplugin", 1, Some(1));
+    let plugin_intermediate = lab.directory(plugin, "Intermediate", 60);
+    // The caches all projects share, up to Unreal 5.3 and since, for a user and for the machine.
+    let engine = lab.directory(lab.dir, "UnrealEngine", 0);
+    let common = lab.directory(engine, "Common", 0);
+    let shared = lab.directory(common, "DerivedDataCache", 50);
+    let zen = lab.directory(common, "Zen", 0);
+    let zen_user = lab.directory(zen, "Data", 40);
+    let epic = lab.directory(lab.dir, "Epic", 0);
+    let zen = lab.directory(epic, "Zen", 0);
+    let zen_machine = lab.directory(zen, "Data", 30);
+    let launcher = lab.directory(epic, "EpicGamesLauncher", 0);
+    let vault = lab.directory(launcher, "VaultCache", 20);
+    let games = lab.directory(lab.dir, "Epic Games", 0);
+    let launcher = lab.directory(games, "Launcher", 0);
+    let old_vault = lab.directory(launcher, "VaultCache", 10);
+
+    let report = lab.report(200);
+    assert!(!report.partial);
+    let cache = ("engine_cache", "unreal");
+    let expected = [
+        (intermediate, cache, 90, "at the next start"),
+        (project_cache, cache, 80, "at the next start"),
+        (
+            cooked,
+            ("project_build_output", "unreal"),
+            70,
+            "The rest of Saved is not part",
+        ),
+        (plugin_intermediate, cache, 60, "plugin without its source"),
+        (shared, cache, 50, "every project"),
+        (zen_user, cache, 40, "can hold cooked output"),
+        (zen_machine, cache, 30, "can hold cooked output"),
+        (
+            vault,
+            ("launcher_vault", "epic"),
+            20,
+            "can still be downloaded",
+        ),
+        (
+            old_vault,
+            ("launcher_vault", "epic"),
+            10,
+            "can still be downloaded",
+        ),
+    ];
+    let found: Vec<_> = report.candidates.iter().map(|c| c.node).collect();
+    assert_eq!(found, expected.map(|e| NodeKey::Dir(e.0)));
+    for (c, (_, class, bytes, caution)) in report.candidates.iter().zip(expected) {
+        assert_eq!((c.class, c.provider), class, "{}", c.name);
+        assert_eq!(c.logical_bytes, Some(bytes));
+        assert!(c.uncertainty.contains(caution), "{}", c.uncertainty);
+        assert_bounded(&MachineStoreCandidate {
+            relocation: c.relocation.or(Some("none")),
+            ..c.clone()
+        });
+    }
+}
+
+#[test]
+fn unreal_and_epic_names_without_their_marker_are_not_candidates() {
+    let lab = Lab::new();
+    // No project file, a near miss, and a project file that is a folder.
+    for (name, file) in [
+        ("bare", None),
+        ("near", Some("Near.uproject.bak")),
+        ("nameless", Some(".uproject")),
+    ] {
+        let dir = lab.directory(lab.dir, name, 0);
+        if let Some(file) = file {
+            lab.file(dir, file, 1, Some(1));
+        }
+        lab.directory(dir, "Intermediate", 1);
+        lab.directory(dir, "DerivedDataCache", 1);
+        let saved = lab.directory(dir, "Saved", 1);
+        lab.directory(saved, "Cooked", 1);
+    }
+    let folder = lab.directory(lab.dir, "folder", 0);
+    lab.directory(folder, "Folder.uproject", 0);
+    lab.directory(folder, "Intermediate", 1);
+    // Of a real project: everything in Saved but Cooked, its content, and what is not beside the file.
+    let project = lab.directory(lab.dir, "Harbour", 0);
+    lab.file(project, "Harbour.uproject", 1, Some(1));
+    let saved = lab.directory(project, "Saved", 9);
+    for name in ["Autosaves", "Backup", "Config", "SaveGames", "StagedBuilds"] {
+        lab.directory(saved, name, 1);
+    }
+    let content = lab.directory(project, "Content", 5);
+    lab.directory(content, "Intermediate", 1);
+    lab.directory(content, "Cooked", 1);
+    lab.directory(project, "Binaries", 1);
+    // An installed engine ships its own derived data.
+    let engine = lab.directory(lab.dir, "UE_5.7", 0);
+    let engine = lab.directory(engine, "Engine", 0);
+    lab.directory(engine, "DerivedDataCache", 1);
+    // Zen, Common and VaultCache are ordinary words elsewhere.
+    let other = lab.directory(lab.dir, "Other", 0);
+    let zen = lab.directory(other, "Zen", 0);
+    lab.directory(zen, "Data", 1);
+    lab.directory(other, "VaultCache", 1);
+    let common = lab.directory(other, "Common", 0);
+    lab.directory(common, "DerivedDataCache", 1);
+    let zen = lab.directory(common, "Zen", 0);
+    lab.directory(zen, "Data", 1);
+
+    let report = lab.report(200);
+    let names: Vec<_> = report.candidates.iter().map(|c| c.name.as_str()).collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+#[test]
+fn unreal_project_files_must_not_be_shielded_or_stale() {
+    let lab = Lab::new();
+    let project = lab.directory(lab.dir, "Harbour", 0);
+    let marker = lab.file(project, "Harbour.uproject", 1, Some(1));
+    let intermediate = lab.directory(project, "Intermediate", 90);
+    let saved = lab.directory(project, "Saved", 0);
+    let cooked = lab.directory(saved, "Cooked", 70);
+    let found = || -> Vec<_> { lab.report(200).candidates.iter().map(|c| c.node).collect() };
+    let both = [NodeKey::Dir(intermediate), NodeKey::Dir(cooked)];
+    assert_eq!(found(), both);
+    lab.shielding("file", marker, |set| assert!(found().is_empty(), "{set}"));
+    assert_eq!(found(), both);
+    // A listing that was cut short counts the file only if that same run saw it.
+    lab.db
+        .execute(
+            "UPDATE dir SET listing_state='incomplete',seen_run=2 WHERE id=?1",
+            [project],
+        )
+        .unwrap();
+    assert!(found().is_empty());
+    lab.db
+        .execute("UPDATE file SET seen_run=2 WHERE id=?1", [marker])
+        .unwrap();
+    assert_eq!(found(), both);
 }
