@@ -509,11 +509,29 @@ fn around(
     Ok(out)
 }
 
-/// The names in folders, read once for each folder.
+/// The names in folders, read once for each folder. `None` for two names that differ in case only, which some folders
+/// allow: nobody knows which one a link means.
 struct Inside<'a> {
     conn: &'a Connection,
-    folders: HashMap<i64, HashMap<Folded, i64>>,
-    files: HashMap<i64, HashMap<Folded, (i64, u64)>>,
+    folders: HashMap<i64, HashMap<Folded, Option<i64>>>,
+    files: HashMap<i64, HashMap<Folded, Option<(i64, u64)>>>,
+}
+fn one_each<T>(
+    rows: impl Iterator<Item = rusqlite::Result<(Folded, T)>>,
+) -> Result<HashMap<Folded, Option<T>>> {
+    let mut out = HashMap::new();
+    for row in rows {
+        let (name, found) = row?;
+        match out.entry(name) {
+            Entry::Vacant(new) => {
+                new.insert(Some(found));
+            }
+            Entry::Occupied(mut known) => {
+                known.insert(None);
+            }
+        }
+    }
+    Ok(out)
 }
 impl<'a> Inside<'a> {
     fn new(conn: &'a Connection) -> Self {
@@ -547,13 +565,19 @@ impl<'a> Inside<'a> {
     fn below<'p>(&mut self, mut dir: i64, names: impl Iterator<Item = &'p str>) -> Result<LinkEnd> {
         let mut names = names.peekable();
         while let Some(name) = names.next() {
-            if let Some(found) = self.folder(dir, name)? {
-                dir = found;
-                continue;
+            match self.folder(dir, name)? {
+                Some(Some(found)) => {
+                    dir = found;
+                    continue;
+                }
+                Some(None) => return Ok(LinkEnd::Unknown),
+                None => {}
             }
             if names.peek().is_none() {
-                if let Some((file, bytes)) = self.file(dir, name)? {
-                    return Ok(LinkEnd::File { file, bytes });
+                match self.file(dir, name)? {
+                    Some(Some((file, bytes))) => return Ok(LinkEnd::File { file, bytes }),
+                    Some(None) => return Ok(LinkEnd::Unknown),
+                    None => {}
                 }
             }
             let whole = "SELECT listing_state='complete' FROM dir WHERE id=?1";
@@ -580,21 +604,18 @@ impl<'a> Inside<'a> {
         })
     }
 
-    fn folder(&mut self, dir: i64, name: &str) -> Result<Option<i64>> {
+    fn folder(&mut self, dir: i64, name: &str) -> Result<Option<Option<i64>>> {
         if let Entry::Vacant(new) = self.folders.entry(dir) {
             let mut rows = self.conn.prepare_cached(
                 "SELECT name,id FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending'",
             )?;
-            let rows = rows.query_map([dir], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
-            new.insert(
-                rows.map(|row| row.map(|(name, id)| (fold(&name), id)))
-                    .collect::<rusqlite::Result<_>>()?,
-            );
+            let rows = rows.query_map([dir], |r| Ok((fold(&r.get::<_, String>(0)?), r.get(1)?)))?;
+            new.insert(one_each(rows)?);
         }
         Ok(self.folders[&dir].get(name).copied())
     }
 
-    fn file(&mut self, dir: i64, name: &str) -> Result<Option<(i64, u64)>> {
+    fn file(&mut self, dir: i64, name: &str) -> Result<Option<Option<(i64, u64)>>> {
         if let Entry::Vacant(new) = self.files.entry(dir) {
             let mut rows = self
                 .conn
@@ -605,7 +626,7 @@ impl<'a> Inside<'a> {
                     (r.get(1)?, r.get::<_, i64>(2)? as u64),
                 ))
             })?;
-            new.insert(rows.collect::<rusqlite::Result<_>>()?);
+            new.insert(one_each(rows)?);
         }
         Ok(self.files[&dir].get(name).copied())
     }
