@@ -509,25 +509,33 @@ fn around(
     Ok(out)
 }
 
-/// The names in folders, read once for each folder. `None` for two names that differ in case only, which some folders
-/// allow: nobody knows which one a link means.
+/// What stands under a name. An `Err` when it is not known: two names there may differ in case only, which some
+/// folders allow, or the last look at the folder was cut short and did not come by it.
+type Held<T> = std::result::Result<T, LinkEnd>;
+
+/// The names in folders, read once for each folder.
 struct Inside<'a> {
     conn: &'a Connection,
-    folders: HashMap<i64, HashMap<Folded, Option<i64>>>,
-    files: HashMap<i64, HashMap<Folded, Option<(i64, u64)>>>,
+    folders: HashMap<i64, HashMap<Folded, Held<i64>>>,
+    files: HashMap<i64, HashMap<Folded, Held<(i64, u64)>>>,
 }
-fn one_each<T>(
-    rows: impl Iterator<Item = rusqlite::Result<(Folded, T)>>,
-) -> Result<HashMap<Folded, Option<T>>> {
+
+fn held<T>(
+    rows: impl Iterator<Item = rusqlite::Result<(String, bool, T)>>,
+) -> Result<HashMap<Folded, Held<T>>> {
     let mut out = HashMap::new();
     for row in rows {
-        let (name, found) = row?;
-        match out.entry(name) {
+        let (name, seen, found) = row?;
+        match out.entry(fold(&name)) {
             Entry::Vacant(new) => {
-                new.insert(Some(found));
+                new.insert(if seen {
+                    Ok(found)
+                } else {
+                    Err(LinkEnd::NotRead)
+                });
             }
             Entry::Occupied(mut known) => {
-                known.insert(None);
+                *known.get_mut() = Err(LinkEnd::Unknown);
             }
         }
     }
@@ -566,17 +574,17 @@ impl<'a> Inside<'a> {
         let mut names = names.peekable();
         while let Some(name) = names.next() {
             match self.folder(dir, name)? {
-                Some(Some(found)) => {
+                Some(Ok(found)) => {
                     dir = found;
                     continue;
                 }
-                Some(None) => return Ok(LinkEnd::Unknown),
+                Some(Err(end)) => return Ok(end),
                 None => {}
             }
             if names.peek().is_none() {
                 match self.file(dir, name)? {
-                    Some(Some((file, bytes))) => return Ok(LinkEnd::File { file, bytes }),
-                    Some(None) => return Ok(LinkEnd::Unknown),
+                    Some(Ok((file, bytes))) => return Ok(LinkEnd::File { file, bytes }),
+                    Some(Err(end)) => return Ok(end),
                     None => {}
                 }
             }
@@ -604,29 +612,29 @@ impl<'a> Inside<'a> {
         })
     }
 
-    fn folder(&mut self, dir: i64, name: &str) -> Result<Option<Option<i64>>> {
+    fn folder(&mut self, dir: i64, name: &str) -> Result<Option<Held<i64>>> {
         if let Entry::Vacant(new) = self.folders.entry(dir) {
             let mut rows = self.conn.prepare_cached(
-                "SELECT name,id FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending'",
+                "SELECT d.name,p.listing_state='complete' OR d.seen_run=p.seen_run,d.id FROM dir p CROSS JOIN dir d ON d.parent_id=p.id
+                    WHERE p.id=?1 AND d.listing_state!='absent_pending'",
             )?;
-            let rows = rows.query_map([dir], |r| Ok((fold(&r.get::<_, String>(0)?), r.get(1)?)))?;
-            new.insert(one_each(rows)?);
+            let rows = rows.query_map([dir], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+            new.insert(held(rows)?);
         }
         Ok(self.folders[&dir].get(name).copied())
     }
 
-    fn file(&mut self, dir: i64, name: &str) -> Result<Option<Option<(i64, u64)>>> {
+    fn file(&mut self, dir: i64, name: &str) -> Result<Option<Held<(i64, u64)>>> {
         if let Entry::Vacant(new) = self.files.entry(dir) {
-            let mut rows = self
-                .conn
-                .prepare_cached("SELECT name,id,logical FROM file WHERE dir_id=?1")?;
+            let mut rows = self.conn.prepare_cached(
+                "SELECT f.name,p.listing_state='complete' OR f.seen_run=p.seen_run,f.id,f.logical FROM dir p CROSS JOIN file f ON f.dir_id=p.id
+                    WHERE p.id=?1",
+            )?;
             let rows = rows.query_map([dir], |r| {
-                Ok((
-                    fold(&r.get::<_, String>(0)?),
-                    (r.get(1)?, r.get::<_, i64>(2)? as u64),
-                ))
+                let file = (r.get(2)?, r.get::<_, i64>(3)? as u64);
+                Ok((r.get(0)?, r.get(1)?, file))
             })?;
-            new.insert(one_each(rows)?);
+            new.insert(held(rows)?);
         }
         Ok(self.files[&dir].get(name).copied())
     }
