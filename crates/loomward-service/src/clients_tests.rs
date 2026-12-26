@@ -2120,6 +2120,105 @@ fn clients_empty_root_path_is_absent_and_archive_fields_are_service_refusals() {
     }
 }
 
+/// LW-164: eight names of one file take its space once, and nothing is guessed when that is not known.
+#[test]
+fn stored_bytes_count_a_linked_file_once_and_stay_unknown_or_refused_otherwise() {
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let alpha = root(&svc, "Alpha", 1, None);
+    let grant = svc.inner.root_row(alpha.as_ref()).unwrap();
+    let (grant_id, dir_id): (i64, i64) = svc
+        .inner
+        .db()
+        .query_row(
+            "SELECT r.grant_id,d.id FROM main.root r JOIN main.dir d ON d.root_id=r.id AND d.parent_id IS NULL WHERE r.id=?1",
+            [grant],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    let scan = |edit: &dyn Fn(&mut Vec<Observation>), state: &str| {
+        let w = svc.inner.catalog.writer();
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "refresh".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 2,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let mut files: Vec<_> = (0..8)
+            .map(|n| {
+                let mut name = file(&format!("name {n}.bin"), 4000);
+                name.file_id = Some(vec![9; 16]);
+                name
+            })
+            .collect();
+        edit(&mut files);
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id,
+            files,
+            dirs: vec![],
+            state: state.into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run,
+            state: "completed".into(),
+            finished_at_ns: 3,
+        })
+        .unwrap();
+    };
+    svc.grant_client("mcp:plan", std::slice::from_ref(&alpha), &["size"], None)
+        .unwrap();
+    let soon = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let stored_by = |until| {
+        let node = root_node(&svc, &alpha);
+        svc.client_stored_bytes("mcp:plan", node.as_str().unwrap(), until)
+    };
+    let stored = || stored_by(soon);
+
+    scan(&|_| {}, "complete");
+    let row = ok(as_client(
+        &svc,
+        "mcp:plan",
+        "node.inspect",
+        json!({"node_id": root_node(&svc, &alpha)}),
+    ));
+    assert_eq!(row["row"]["logical_bytes"], "32000", "eight names");
+    assert_eq!(stored().unwrap(), Some(4000), "one file");
+
+    // A file nobody could identify may be any of the others; one without an allocation has an unknown size.
+    scan(&|files| files[0].file_id = None, "complete");
+    assert_eq!(stored().unwrap(), None);
+    scan(
+        &|files| files.iter_mut().for_each(|f| f.allocated = None),
+        "complete",
+    );
+    assert_eq!(stored().unwrap(), None);
+    scan(&|_| {}, "partial");
+    assert_eq!(stored().unwrap(), None);
+
+    // Outside the grant, or without `size`, there is no answer at all.
+    scan(&|_| {}, "complete");
+    let beta = root(&svc, "Beta", 2, Some(BETA));
+    let node = root_node(&svc, &beta);
+    let refused = svc
+        .client_stored_bytes("mcp:plan", node.as_str().unwrap(), soon)
+        .unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NotFound);
+    svc.grant_client("mcp:plan", std::slice::from_ref(&alpha), &["path"], None)
+        .unwrap();
+    assert_eq!(stored().unwrap_err().code, ErrorCode::PermissionDenied);
+    svc.revoke_client("mcp:plan").unwrap();
+    assert_eq!(stored().unwrap_err().code, ErrorCode::PermissionDenied);
+}
+
 /// LW-158: the largest copies on the granted roots, and not a word of the others.
 #[test]
 fn client_copies_stay_inside_the_grant_and_its_fields() {

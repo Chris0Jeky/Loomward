@@ -1706,6 +1706,43 @@ mod live {
         );
     }
 
+    /// LW-164: eight names of one 2 MiB file, on a disk with room for one of them and not for eight.
+    #[test]
+    fn a_plan_counts_every_name_and_says_what_the_disk_stores() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const FILE: u64 = 2 << 20;
+        let f = fixture_with(|lab| {
+            let links = lab.join("links");
+            std::fs::create_dir(&links).unwrap();
+            std::fs::write(links.join("one.bin"), vec![7u8; FILE as usize]).unwrap();
+            for n in 2..9 {
+                std::fs::hard_link(links.join("one.bin"), links.join(format!("{n}.bin"))).unwrap();
+            }
+        });
+        // The reserve is 1 GiB here, and room for two of them is left after it.
+        let free = (1 << 30) + 2 * FILE;
+        set_space(&f.state, Some(100_000_000_000), Some(free), true);
+        let mut server = Server::start_client(&f.state, true, "sizes-volumes", &[]);
+        let plan = plan_root(&mut server, &f.state);
+        let item = &plan["items"][0];
+        let number = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(number(&item["bytes"]), 8 * FILE + 28 * 9, "{plan}");
+        let stored = number(&item["stored_bytes"]);
+        assert!((FILE..FILE + (1 << 20)).contains(&stored), "{plan}");
+        assert_eq!(plan["total"]["stored_bytes"], item["stored_bytes"]);
+        assert_eq!(plan["space"]["fits"], false, "{plan}");
+        assert_eq!(
+            codes(&plan),
+            [
+                "expands_on_copy",
+                "same_volume",
+                "sole_copy_after_retirement"
+            ]
+        );
+    }
+
     #[test]
     fn a_folder_walk_past_32_pages_is_marked_incomplete() {
         if loomward_windows::enumerate::skip_elevated_test() {
