@@ -468,6 +468,35 @@ fn a_home_that_became_a_file_or_a_link_takes_nothing_back() {
     }
 }
 
+/// Folders that are still at home do not vouch for the folder that holds them.
+#[test]
+fn a_folder_seen_at_home_does_not_hide_what_is_wrong_with_home_itself() {
+    let mut lab = Lab::new();
+    lab.manifest.entries.retain(|e| e.name == "empty");
+    let mut archive = observe(&lab.archive());
+    archive
+        .nodes
+        .retain(|path, _| ["", "empty"].map(Path::new).contains(&path.as_path()));
+    std::fs::create_dir(lab.home().join("empty")).unwrap();
+    let verdict = |plant: fn(&mut Tree)| {
+        let mut original = lab.original();
+        plant(&mut original.tree);
+        dry_run(&lab.manifest, &archive, &original)
+            .unwrap()
+            .verdict()
+    };
+    assert_eq!(verdict(|_| {}), Verdict::Clear);
+    assert_eq!(verdict(|t| make_link(node(t, ""))), Verdict::Blocked);
+    let file = |t: &mut Tree| node(t, "").as_mut().unwrap().kind = Kind::File;
+    assert_eq!(verdict(file), Verdict::Blocked);
+    let unread = |t: &mut Tree| *node(t, "") = Err("access_denied");
+    assert_eq!(verdict(unread), Verdict::Unknown);
+    let unseen = |t: &mut Tree| drop(t.nodes.remove(Path::new("")));
+    assert_eq!(verdict(unseen), Verdict::Unknown);
+    let never_asked = |t: &mut Tree| node(t, "").as_mut().unwrap().metadata.clear();
+    assert_eq!(verdict(never_asked), Verdict::Unknown);
+}
+
 /// An obstacle on a volume nobody could identify may not be the original's. It is shown and does not decide.
 #[test]
 fn an_obstacle_on_an_unidentified_volume_leaves_the_answer_unknown() {

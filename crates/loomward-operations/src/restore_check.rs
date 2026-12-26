@@ -133,7 +133,8 @@ pub struct DryRun {
     pub archive: Vec<Difference>,
     pub volume: Volume,
     /// Entries whose name is taken at the original location, by anything but a plain folder where a folder
-    /// returns. A link in place of a folder counts: writing through it would land somewhere else.
+    /// returns. A link in place of a folder counts: writing through it would land somewhere else. When
+    /// the original folder itself is a file or a link, that is every top-level entry.
     pub collisions: Vec<String>,
     /// Entries whose names differ only in case, which cannot return to one folder together.
     pub same_but_for_case: Vec<String>,
@@ -368,11 +369,15 @@ fn places<'a>(manifest: &'a ArchiveManifest, tree: &Tree) -> Vec<(&'a ArchiveEnt
         let here = match (seen.get(&fold(&entry.name)), entry.name.rsplit_once('/')) {
             (Some(nodes), _) => place(nodes, entry.kind),
             // Not seen. That proves it is not there only inside a folder that was listed completely.
-            (None, None) => match root {
-                Place::Taken => Place::Taken,
-                other => inside(other),
-            },
+            (None, None) => inside(root),
             (None, Some((parent, _))) => inside(known[parent]),
+        };
+        // What was seen in the original folder counts only if that is a plain folder itself.
+        let here = match (root, here) {
+            _ if entry.name.contains('/') => here,
+            (Place::Taken, _) => Place::Taken,
+            (Place::Unknown(reason), Place::Free | Place::Folder(_)) => Place::Unknown(reason),
+            _ => here,
         };
         known.insert(&entry.name, here);
         out.push((entry, here));
