@@ -98,10 +98,12 @@ opens nothing.
 - **`pattern`** is what the made-up names share, the clue to the tool. `count` and `bytes` hold only folders below a
   Temp folder or with a name of a known tool. All others are in `unsure`, since backups by computer, volumes of
   containers and customers by code have names just like that, so never select by the pattern alone.
-- **`with_repository`** counts folders with a clone or worktree of Git, Mercurial, Subversion or the like at any depth.
-  It is null when none was seen but not everything was looked at.
+  What stands in an unsure folder may have lines of its own as well, so lines do not add up.
+- **`with_repository`** counts folders that hold a repository or worktree of Git, Mercurial, Subversion, Jujutsu, Bazaar,
+  Fossil, CVS or Darcs at any depth, or stand inside one. It is null when none was seen but not everything was looked at.
 - **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
   outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
+  Logs named only by a number, or like those of Oracle, Db2 and Windows databases, hold data and are left out too.
   Not told apart from leaks: folders by customer or video id, and numbered orders kept directly in a Temp folder.
 
 `links` says who may use a folder through a junction or symbolic link, and where the links in it lead (LW-157): ask it
