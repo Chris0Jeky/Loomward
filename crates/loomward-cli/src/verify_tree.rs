@@ -328,9 +328,12 @@ fn archive_manifest(
 /// The line to say when a manifest was asked for and there is none.
 fn no_manifest(asked: &serde_json::Value) -> Option<String> {
     let reason = asked["reason"].as_str()?;
-    let at = asked["path"].as_str().unwrap_or_default();
+    let at = match asked["path"].as_str() {
+        None | Some("") => "the folder itself".into(),
+        Some(path) => format!("{path:?}"),
+    };
     Some(format!(
-        "\n  no archive manifest was made, because of {at:?}: {reason}"
+        "\n  no archive manifest was made, because of {at}: {reason}"
     ))
 }
 
@@ -441,6 +444,12 @@ mod tests {
         assert_eq!(
             line,
             "\n  no archive manifest was made, because of \"nul\": name_not_portable"
+        );
+        let whole = serde_json::json!({"format": null, "path": "", "reason": "nothing_archived"});
+        let line = no_manifest(&whole).unwrap();
+        assert!(
+            line.ends_with("because of the folder itself: nothing_archived"),
+            "{line}"
         );
         for made in [
             serde_json::Value::Null,

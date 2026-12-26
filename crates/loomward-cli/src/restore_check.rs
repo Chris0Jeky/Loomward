@@ -276,17 +276,20 @@ fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
     let added = run.archive.iter().filter(extra).count();
     let damaged = run.archive.len() - added;
     let mut parts = Vec::new();
-    let unread = |u: &Unknown| matches!(u, Unknown::Archive { .. });
+    let unread = |u: &&Unknown| matches!(u, Unknown::Archive { .. });
+    let unread = run.unknowns.iter().filter(unread).count();
     if damaged > 0 {
         parts.push(format!("recorded entries missing or changed: {damaged}"));
-    } else if run.unknowns.iter().any(unread) {
-        parts.push("part of the archive could not be read".into());
-    } else {
+    }
+    if unread > 0 {
+        parts.push(format!("archive entries that could not be read: {unread}"));
+    }
+    if damaged + unread == 0 {
         parts.push("the archive still holds everything recorded".into());
     }
     if let Some(paths) = selected {
         parts.push(format!(
-            "only {paths} chosen path(s) of the original were ever recorded"
+            "this record covers only {paths} chosen path(s) of the original"
         ));
     }
     match run.volume {
@@ -318,8 +321,9 @@ fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
             parts.push("whether the original volume is read-only could not be read".into());
         }
     }
-    if !run.unknowns.is_empty() {
-        parts.push(format!("answers unknown: {}", run.unknowns.len()));
+    if run.unknowns.len() > unread {
+        let others = run.unknowns.len() - unread;
+        parts.push(format!("other answers unknown: {others}"));
     }
     if added > 0 {
         parts.push(format!("entries added to the archive since: {added}"));
@@ -730,7 +734,15 @@ mod tests {
         let (line, _) = look(|archive, _| {
             *archive.nodes.values_mut().last().unwrap() = Err("access_denied");
         });
-        let start = r"unknown for D:\Photos: part of the archive could not be read";
+        let start = r"unknown for D:\Photos: archive entries that could not be read: 1";
+        assert_eq!(line, start);
+        // Damage does not hide that more was not read.
+        let (line, _) = look(|archive, _| {
+            let mut nodes = archive.nodes.values_mut().rev();
+            *nodes.next().unwrap() = Err("byte_budget");
+            nodes.next().unwrap().as_mut().unwrap().kind = Kind::File;
+        });
+        let start = r"blocked for D:\Photos: recorded entries missing or changed: 1; archive entries that could not be read: 1";
         assert!(line.starts_with(start), "{line}");
     }
 
@@ -744,8 +756,8 @@ mod tests {
         let line = sentence(&run, Path::new("place"), manifest.selected);
         assert_eq!(
             line,
-            "clear for place: the archive still holds everything recorded; only 2 chosen path(s) of the original \
-             were ever recorded; nothing seen stands in its way"
+            "clear for place: the archive still holds everything recorded; this record covers only 2 chosen path(s) \
+             of the original; nothing seen stands in its way"
         );
         let json = render(&run, Path::new("place"), There::Nothing, &manifest);
         assert_eq!(json["archive"]["recorded_only_chosen_paths"], 2);

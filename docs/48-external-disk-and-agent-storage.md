@@ -206,7 +206,7 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   version 1). They guard against damage and are no signature. Loomward writes no file: redirect the output and keep
   it, off the archive's own disk. With this option the output is plain ASCII, so a console that re-encodes a redirect
   cannot change a name. With `--only` there is a manifest too, because the destination is always compared in full. It
-  then carries `selected_paths`, their number, under the checksum too: what was not chosen was never archived.
+  then carries `selected_paths`, their number, under the checksum too: this record says nothing of what was not chosen.
   When an entry differs in more than metadata, is a link, or was not read, there is none: `format` is `null`, and
   `path` and `reason` name the folder that holds the cause; stderr says so, and the exit code is not 0 even when both
   sides are equal, so a script cannot take a run without a record for one that kept it. Metadata, named streams included, is not recorded, and
@@ -263,7 +263,7 @@ hold what it held, and could it go back to where it came from?
   Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
 - ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
   `extra`, `not_the_same_kind` or `link`. An extra entry does not block: everything recorded is still there.
-  The line on stderr starts with whether everything recorded is still there, whatever else blocks. For a record made
+  The line on stderr starts with whether everything recorded is still there, whatever else blocks, and counts what could not be read. For a record made
   with `--only` it adds how many paths were chosen, and the report has `recorded_only_chosen_paths`.
 - ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above
   it says which volume it is on, and it is looked at again at the end; if it changed meanwhile the run ends without an

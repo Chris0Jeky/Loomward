@@ -65,7 +65,7 @@ The source disk's own speed is not counted, and the plan still writes, approves 
   A clear answer covers content, the volume (the same one, and not read-only), names and space, and nothing else. It does not check permission to write,
   the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
   folder there is the original one, short (8.3) names, the length of the original folder's own path, or metadata.
-  It speaks of what was recorded: when only chosen paths of the original were archived, it says so with their number.
+  It speaks of what this record holds: when that is only chosen paths of the original, it says so with their number.
 - **LW-154** is accounting, as LeaseBroker is: a reservation is shown, never enforced by the operating system.
 
 ## 5. What this design deliberately does not do

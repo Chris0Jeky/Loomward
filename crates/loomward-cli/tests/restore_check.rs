@@ -53,6 +53,11 @@ mod native {
     impl Lab {
         /// An original, its copy and the kept report, or `None` when this process is elevated.
         fn new() -> Option<Lab> {
+            Self::of(None)
+        }
+        /// As `new`, or with a record of the chosen paths only, one in a line; a file `stays.txt` is then in the
+        /// original alone.
+        fn of(chosen: Option<&str>) -> Option<Lab> {
             if loomward_windows::enumerate::skip_elevated_test() {
                 return None;
             }
@@ -73,8 +78,14 @@ mod native {
                 let text = path.display().to_string();
                 format!("'{}'", text.strip_prefix(r"\\?\").unwrap_or(&text))
             };
+            let only = chosen.map_or(String::new(), |paths| {
+                let list = lab.temp.path().join("chosen.txt");
+                std::fs::write(&list, paths).unwrap();
+                std::fs::write(lab.original().join("stays.txt"), b"not archived").unwrap();
+                format!("--only {}", quoted(&list))
+            });
             let script = format!(
-                "& {} verify-tree {} {} --state-dir {} --archive-manifest > {}",
+                "& {} verify-tree {} {} --state-dir {} --archive-manifest {only} > {}",
                 quoted(Path::new(BIN)),
                 quoted(&lab.original()),
                 quoted(&lab.archive()),
@@ -156,6 +167,24 @@ mod native {
     }
 
     #[test]
+    fn a_record_of_chosen_paths_says_so_when_the_original_is_gone() {
+        let Some(lab) = Lab::of(Some("album\nnotes.txt\n")) else {
+            return;
+        };
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        let output = lab.output(&lab.original(), &[]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            said.contains("the archive still holds everything recorded; this record covers only 2 chosen path(s)"),
+            "{said}"
+        );
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(json["archive"]["recorded_only_chosen_paths"], 2);
+        assert_eq!(json["archive"]["recorded_entries"], 5);
+    }
+
+    #[test]
     fn a_damaged_archive_is_found_after_the_original_is_gone() {
         let Some(lab) = Lab::new() else { return };
         std::fs::remove_dir_all(lab.original()).unwrap();
@@ -198,6 +227,14 @@ mod native {
         assert_eq!(code, Some(1), "{json}");
         assert_eq!(json["original"]["found"], "folder");
         assert_eq!(json["original"]["names_taken"]["count"], 3);
+        // Blocked is no word on the archive, so the line says that first.
+        let output = lab.output(&lab.original(), &[]);
+        let said = String::from_utf8_lossy(&output.stderr);
+        let line = said.split_once(": the archive still holds everything recorded; ");
+        assert!(
+            line.is_some_and(|(start, _)| start.contains("blocked for ")),
+            "{said}"
+        );
 
         // Only one is, in another case, beside a file of its own.
         std::fs::remove_dir_all(lab.original()).unwrap();
