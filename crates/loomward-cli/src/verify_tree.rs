@@ -168,16 +168,7 @@ pub(super) fn admit(
     let roots = paths::validate_roots(
         &[args.source.clone(), args.destination.clone()],
         Some(&args.state_dir),
-    )
-    .map_err(|reason| {
-        if reason.contains("protected_profile_or_store") {
-            "whole user-profile folders, credential or browser stores, and tool stores outside their known cache \
-             folders are not eligible"
-                .into()
-        } else {
-            reason
-        }
-    })?;
+    )?;
     // The shared Windows fence uses OS known folders; also honour the explicit USERPROFILE folder.
     if let Some(profile) = std::env::var_os("USERPROFILE") {
         let profile = PathBuf::from(profile)

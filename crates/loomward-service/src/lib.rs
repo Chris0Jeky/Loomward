@@ -443,7 +443,7 @@ impl Service {
 /// one-shot verification open, have none, so the text must not send their users to it (#903).
 pub(crate) fn grant_refusal(number: usize, refused: &Refused, flag_offered: bool) -> String {
     let rule = match refused {
-        Refused::Rule(r) => refusal_name(*r),
+        Refused::Rule(r) => format!("{} ({})", refusal_name(*r), paths::refusal_remedy(*r)),
         Refused::RootLimit => format!(
             "root_limit_reached ({} folders are granted already, the most there can be; {})",
             db::MAX_ACTIVE_ROOTS,

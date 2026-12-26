@@ -65,8 +65,9 @@ becomes stale, or required structure is excluded or shielded: unusable cache str
 the enclosing ComfyUI model-folder advice. Existing precedence for mixed provider signatures is retained. The signature
 rows (`comfy`, `custom_nodes`, `Stable-diffusion`, `webui.py`, `appmanifest_*.acf`) must be unshielded and, where a file,
 observed in the same run as an incomplete listing. A granted root that is itself a `models` folder or `steamapps/common`
-yields no candidates and no "not assessed" signal, because the parent that proves the layout is outside the grant (the
-LM Studio rule behaves the same).
+yields no candidate of its own, because the parent that proves the layout is outside the grant (the LM Studio rule behaves
+the same). The plan then lists it under Informational as `layout_not_checked`, with the step "add the folder above this one"
+(LW-163).
 
 **Driver extracts (rules v4).** Names cannot show that a grant is a volume root, so `driver-extract` does not rely on one:
 an `AMD` or `NVIDIA` directory directly under the granted root is recognised only when it holds an installer payload,

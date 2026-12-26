@@ -2637,3 +2637,36 @@ fn a_capacity_change_between_samples_is_flagged_and_unknown_capacity_is_not() {
         "an unreadable capacity is unknown, not unchanged"
     );
 }
+
+/// LW-163: a granted `models` folder shows nothing above it, so the plan says what to add instead of nothing found.
+#[test]
+fn reclaim_plan_says_when_a_granted_folder_can_only_be_judged_by_its_parent() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    fixture(&svc);
+    let notes = || -> Vec<Value> {
+        reclaim(&svc)["groups"][3]["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["class"] == "layout_not_checked")
+            .cloned()
+            .collect()
+    };
+    assert!(notes().is_empty());
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET name='models' WHERE parent_id IS NULL",
+            [],
+        )
+        .unwrap();
+    let notes = notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["name"], "models");
+    assert!(notes[0]["node_id"].is_null() && notes[0]["allocated_bytes"].is_null());
+    assert!(notes[0]["owner_step"]
+        .as_str()
+        .unwrap()
+        .contains("add the folder above"));
+}

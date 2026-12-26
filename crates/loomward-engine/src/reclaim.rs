@@ -36,6 +36,11 @@ const SYSTEM_MANAGED: &str = "managed by Windows; never counted as reclaimable";
 const BIN_STEP: &str =
     "Emptying the Recycle Bin in Explorer is the owner's step after reviewing its contents.";
 const BIN_UNCERTAINTY: &str = "Recycling on this volume frees nothing here until the bin is emptied, and its contents and recoverability are unverified. This is advice, never a disposability claim.";
+/// Names of folders that a machine-store rule knows only by what stands above them (LW-163).
+pub const JUDGED_BY_PARENT: [&str; 2] = ["models", "common"];
+const LAYOUT_NOT_CHECKED: &str = "layout not checked: the folder above this one is not added";
+const LAYOUT_STEP: &str = "Layout not checked: add the folder above this one to Loomward instead and scan it, to see which tool these files belong to.";
+const LAYOUT_UNCERTAINTY: &str = "Nothing is known about whose files these are, and some may exist nowhere else. This is advice, never a disposability claim.";
 const DEVELOPER_UNCERTAINTY: &str = "Names only: contents may contain unique source or datasets. Prerequisites, offline availability, active builds and rebuild cost are unknown. This is advice, never a disposability claim.";
 
 /// Observed physics of the volume under pressure; unknown stays `None`.
@@ -97,6 +102,8 @@ pub struct ReclaimInput {
     /// Verified relief `reclaim.observe` stored for this catalogue generation (docs/52 section 6.1),
     /// already computed by [`reclaimable`] from the same candidate; unknown results are absent.
     pub observed: HashMap<NodeKey, u64>,
+    /// Granted folders named as in [`JUDGED_BY_PARENT`]: their node and name.
+    pub unjudged_roots: Vec<(NodeKey, String)>,
     /// `loomward_windows::recycle_bin::query`, made only for a volume-root grant.
     pub recycle_bin: Option<RecycleBinSize>,
     /// The volume the owner might relocate stores to (docs/07 tiers), when one is known.
@@ -241,6 +248,7 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 candidate.allocated_bytes.is_none(),
                 Reverse(candidate.allocated_bytes),
                 candidate.node_id.clone(),
+                candidate.name.clone(),
             ),
             candidate,
         );
@@ -376,6 +384,37 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 },
             );
         }
+    }
+    // Without a node, so that it neither takes in the advice for what is inside nor can be selected.
+    let mut unjudged = BTreeMap::new();
+    for (node, name) in &input.unjudged_roots {
+        if !seen.contains(node) {
+            *unjudged.entry(name).or_insert(0) += 1;
+        }
+    }
+    for (name, roots) in unjudged {
+        push(
+            GroupKind::Informational,
+            ReclaimCandidate {
+                node_id: None,
+                name: Some(name.clone()),
+                class: "layout_not_checked",
+                provider: "unknown",
+                kind: None,
+                logical_bytes: None,
+                allocated_bytes: None,
+                reclaimable_bytes: None,
+                reclaimable_reason: Some(LAYOUT_NOT_CHECKED),
+                coverage: "unknown".into(),
+                owner_step: LAYOUT_STEP,
+                relocation: None,
+                evidence: vec![format!(
+                    "{roots} added folder{} the name \"{name}\", which model and game tools use. Only the folder above shows which tool it is.",
+                    if roots == 1 { " has" } else { "s have" }
+                )],
+                uncertainty: LAYOUT_UNCERTAINTY,
+            },
+        );
     }
     if let (false, Some(bin)) = (bin_listed, input.recycle_bin) {
         push(
