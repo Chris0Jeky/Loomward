@@ -634,3 +634,30 @@ fn what_the_last_look_did_not_come_by_is_not_said_to_stand() {
         .iter()
         .any(|end| matches!(end, LinkEnd::File { bytes: 6, .. })));
 }
+
+/// A disk mounted in a folder can have a letter as well, which a link may use. That is not known, and not nothing.
+#[test]
+fn a_letter_that_may_be_a_mounted_disk_is_told_as_unknown() {
+    let mut f = Fixture::new();
+    let disk = f.root(
+        r"C:\mnt\disk",
+        "d",
+        &[("store", Dir), ("store\\x", File(9))],
+    );
+    let links = [
+        ("one", Link(r"E:\store")),
+        ("two", Link(r"C:\mnt\disk\store")),
+    ];
+    f.root(r"D:\work", "w", &links);
+    let known = f.around(r"C:\mnt\disk\store");
+    assert_eq!((known.into.len(), known.unknown), (1, 0));
+    let state = rusqlite::Connection::open(f._temp.path().join("state.db")).unwrap();
+    let mounted = "UPDATE root_grant SET root_file_id=x'05000000000005000000000000000000' WHERE display_path=?1";
+    assert_eq!(
+        state.execute(mounted, [r"C:\mnt\disk"]).unwrap(),
+        1,
+        "{disk}"
+    );
+    let mounted = f.around(r"C:\mnt\disk\store");
+    assert_eq!((mounted.into.len(), mounted.unknown), (1, 1));
+}

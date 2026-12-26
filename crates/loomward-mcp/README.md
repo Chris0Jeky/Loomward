@@ -87,8 +87,8 @@ several links, and opens nothing. Links are noted from the first scan with a bui
   known. Without it they are in the order of their places. Otherwise `target.state` is `outside` (not in this grant,
   and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
 - **None seen is not none.** `links_unknown` may lead here: they could not be read, were made by Linux tools, or are
-  written with a short name such as `PROGRA~1`, a device name, or a drive letter that stands for more than one granted
-  disk. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
+  written with a short name such as `PROGRA~1`, a device name, a drive letter that stands for more than one granted
+  disk, or, where the top folder of an NTFS disk mounted in a folder is granted, a letter that may be that disk's. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
   with a part that no scan has read, cloud folders included, or whose newest scan was stopped. Links made or moved
   after `oldest_whole_scan` may be missing; when it is null some root was never read whole, so any may.
 - **Not seen at all:** links outside the grant, links that go on through one outside it, network shares, substituted
