@@ -87,7 +87,7 @@ impl Host {
 }
 
 /// The bytes of `value` in a response, once as it is and once more as text inside a string.
-fn encoded(value: &Value) -> usize {
+pub(super) fn encoded(value: &Value) -> usize {
     let mut value = value.clone();
     crate::text::escape(&mut value);
     let once = value.to_string();

@@ -2200,3 +2200,97 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
         );
     }
 }
+
+/// LW-159: what grew in a granted root, and nothing of one that is not granted.
+#[test]
+fn client_growth_reads_only_a_granted_root_and_needs_sizes() {
+    const MIB: u64 = 1 << 20;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let alpha = root(&svc, "Alpha", 95, Some(&[("disk.vhdx", 100 * MIB)]));
+    let beta = root(&svc, "Beta", 96, Some(&[("disk.vhdx", 100 * MIB)]));
+    let ask = |root: &RootId, days| svc.client_growth("mcp:growth", root.as_ref(), days, 9);
+    let grant = |fields: &[&str]| {
+        let roots = std::slice::from_ref(&alpha);
+        svc.grant_client("mcp:growth", roots, fields, None).unwrap();
+    };
+    let denied = ErrorCode::PermissionDenied;
+    assert_eq!(ask(&alpha, None).unwrap_err().code, denied);
+    grant(&["path"]);
+    assert_eq!(ask(&alpha, None).unwrap_err().code, denied);
+    grant(&["size"]);
+    assert_eq!(ask(&alpha, None).unwrap(), None, "one scan");
+    assert_eq!(ask(&beta, None).unwrap_err().code, ErrorCode::NotFound);
+
+    let row = svc.inner.root_row(alpha.as_ref()).unwrap();
+    let sql =
+        "SELECT r.grant_id,d.id,(SELECT id FROM main.dir WHERE parent_id=d.id) FROM main.root r
+        JOIN main.dir d ON d.root_id=r.id AND d.parent_id IS NULL WHERE r.id=?1";
+    let (grant_id, top, sub): (i64, i64, i64) = svc
+        .inner
+        .db()
+        .query_row(sql, [row], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    let w = svc.inner.catalog.writer();
+    let WriteReply::Run(run_id) = w
+        .call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 2,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let mut folder = Observation::file("report drafts", 0, Some(0));
+    folder.family = "none".into();
+    for (dir_id, files, dirs) in [
+        (top, vec![file("disk.vhdx", 400 * MIB)], vec![folder]),
+        (sub, vec![file("report outline.txt", 200 * MIB)], vec![]),
+    ] {
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id,
+            files,
+            dirs,
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+    }
+    w.call(WriteCommand::EndRun {
+        run_id,
+        state: "completed".into(),
+        finished_at_ns: 86_400_000_000_000,
+    })
+    .unwrap();
+
+    let grown = ask(&alpha, Some(3)).unwrap().unwrap();
+    assert_eq!(grown.after.scanned_at, "1970-01-02T00:00:00.000Z");
+    assert_eq!(grown.total, Some(500 * MIB as i64 - 7));
+    let lines: Vec<_> = grown
+        .folders
+        .iter()
+        .map(|f| (f.name.as_str(), f.change.low, f.besides))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("Alpha", 300 * MIB as i64, true),
+            ("report drafts", 200 * MIB as i64 - 7, false)
+        ]
+    );
+    for folder in &grown.folders {
+        assert_eq!(folder.path, None);
+        let node = folder.node_id.as_deref().unwrap();
+        svc.client_reference("mcp:growth", node).unwrap();
+    }
+    grant(&["size", "path"]);
+    let grown = ask(&alpha, None).unwrap().unwrap();
+    assert_eq!(
+        grown.folders[1].path.as_deref(),
+        Some("Alpha\\report drafts")
+    );
+}

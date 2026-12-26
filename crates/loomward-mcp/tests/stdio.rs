@@ -109,7 +109,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn both_eras_discover_and_list_nine_read_tools_without_opening_state() {
+fn both_eras_discover_and_list_ten_read_tools_without_opening_state() {
     let tmp = tempfile::tempdir().unwrap();
     for modern in [false, true] {
         let state = tmp.path().join(if modern { "modern" } else { "legacy" });
@@ -133,6 +133,7 @@ fn both_eras_discover_and_list_nine_read_tools_without_opening_state() {
                 "breakdown",
                 "clutter",
                 "copies",
+                "growth",
                 "plan_archive"
             ]
         );
@@ -438,6 +439,34 @@ mod live {
         }
     }
 
+    /// The owner scans the lab again.
+    fn rescan(state: &Path) {
+        let service = Service::open(Config {
+            state_dir: state.into(),
+            dataset: DatasetClass::Synthetic,
+            allow_personal: false,
+            allow_identity_unverified: false,
+            grant_roots: vec![],
+        })
+        .unwrap();
+        let root = owner(&service, "roots.list", json!({}))["roots"][0]["root_id"].clone();
+        let job = owner(
+            &service,
+            "scan.start",
+            json!({"root_id":root,"mode":"full"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = owner(&service, "jobs.get", json!({"job_id":job["job"]["job_id"]}));
+            if status["job"]["state"] == "completed" {
+                break;
+            }
+            assert_ne!(status["job"]["state"], "failed", "{status}");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     // Compare values of every table, including BLOBs and sqlite_sequence, independently of WAL bytes.
     fn dump(path: &Path) -> Vec<(String, Vec<String>)> {
         let db =
@@ -668,7 +697,7 @@ mod live {
 
     fn data(server: &mut Server, state: &Path, name: &str, args: Value) -> Value {
         let before = dump(&state.join("state.db"));
-        let catalog = ["copies", "plan_archive"]
+        let catalog = ["copies", "growth", "plan_archive"]
             .contains(&name)
             .then(|| dump(&state.join("catalog.db")));
         let value = server.tool(name, args);
@@ -822,6 +851,70 @@ mod live {
         assert_eq!(copies["more_files"], 15 - shown);
         let name = copies["files"][0]["places"][0]["name"].as_str().unwrap();
         assert!(name.starts_with("twin-14.bin\\u202E"), "{name}");
+    }
+
+    /// LW-159: two real scans of a lab in which one folder grew, one is new and one went.
+    #[test]
+    fn growth_names_the_folders_behind_a_change_between_two_scans() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let write = |lab: &Path, path: &str, mib: u64| {
+            let path = lab.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Never written: a scan sees the size of the file.
+            let file = std::fs::File::create(path).unwrap();
+            file.set_len(mib * MIB).unwrap();
+        };
+        let f = fixture_with(|lab| {
+            write(lab, "vm\\disk.vhdx", 100);
+            write(lab, "cache\\old\\a.bin", 90);
+            write(lab, "docs\\book.pdf", 10);
+        });
+        let mut server = Server::start_client(&f.state, true, "all", &["--idle-release-secs", "1"]);
+        let ask = |server: &mut Server| {
+            let roots = data(server, &f.state, "roots", json!({}));
+            let root = roots["roots"][0]["reference"].clone();
+            data(server, &f.state, "growth", json!({"root_reference":root}))
+        };
+        let once = ask(&mut server);
+        assert_eq!(once["compared"], false, "{once}");
+        drop(server);
+        write(&f.lab, "vm\\disk.vhdx", 400);
+        write(&f.lab, "game\\data\\x.pak", 200);
+        write(&f.lab, "docs\\book.pdf", 11);
+        std::fs::remove_dir_all(f.lab.join("cache")).unwrap();
+        rescan(&f.state);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let growth = ask(&mut server);
+        assert_eq!(
+            growth["change_bytes"],
+            (411 * MIB as i64).to_string(),
+            "{growth}"
+        );
+        assert_eq!(growth["unexplained_bytes"], MIB.to_string());
+        assert_eq!(growth["folders_not_compared"], 0);
+        let lines = growth["folders"].as_array().unwrap();
+        let told: Vec<_> = lines
+            .iter()
+            .map(|l| (l["name"].as_str().unwrap(), l["change"].as_str().unwrap()))
+            .collect();
+        assert_eq!(told, [("vm", "grew"), ("game", "new"), ("cache", "gone")]);
+        assert_eq!(lines[0]["change_bytes"], (300 * MIB).to_string());
+        assert_eq!(lines[0]["earlier_bytes"], (100 * MIB).to_string());
+        assert_eq!(lines[2]["change_bytes"], (-90 * MIB as i64).to_string());
+        assert!(lines[2].get("reference").is_none(), "nothing to refer to");
+        let path = lines[1]["path"].as_str().unwrap();
+        assert!(path.ends_with("\\\\game"), "{path}");
+        let described = json!({"reference":lines[0]["reference"]});
+        let described = data(&mut server, &f.state, "describe", described);
+        assert_eq!(described["row"]["name"], "vm");
+        drop(server);
+        // The other grant has no `path`.
+        let mut server = Server::start(&f.state, true, &[]);
+        let growth = ask(&mut server);
+        assert!(growth["folders"][0].get("path").is_none());
     }
 
     #[test]
@@ -1028,6 +1121,7 @@ mod live {
                 ("breakdown", json!({"reference":root,"by":"extension"})),
                 ("clutter", json!({"root_reference":root})),
                 ("copies", json!({})),
+                ("growth", json!({"root_reference":root})),
                 (
                     "plan_archive",
                     json!({"references":[root],"destination_volume":"synthetic"}),
@@ -1058,6 +1152,9 @@ mod live {
             ("breakdown", json!({"reference":root,"by":"unsupported"})),
             ("clutter", json!({"root_reference":root,"limit":51})),
             ("copies", json!({"limit":16})),
+            ("growth", json!({"root_reference":root,"limit":51})),
+            ("growth", json!({"root_reference":root,"days":0})),
+            ("growth", json!({"days":3})),
             ("copies", json!({"reference":root})),
             ("roots", json!({"root_id":"rt_forged"})),
             ("volumes", json!({"anything":true})),
@@ -1189,31 +1286,7 @@ mod live {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(50));
         };
-        let service = Service::open(Config {
-            state_dir: f.state.clone(),
-            dataset: DatasetClass::Synthetic,
-            allow_personal: false,
-            allow_identity_unverified: false,
-            grant_roots: vec![],
-        })
-        .unwrap();
-        let root = owner(&service, "roots.list", json!({}))["roots"][0]["root_id"].clone();
-        let job = owner(
-            &service,
-            "scan.start",
-            json!({"root_id":root,"mode":"full"}),
-        );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let status = owner(&service, "jobs.get", json!({"job_id":job["job"]["job_id"]}));
-            if status["job"]["state"] == "completed" {
-                break;
-            }
-            assert_ne!(status["job"]["state"], "failed", "{status}");
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        drop(service);
+        rescan(&f.state);
         drop(lock);
         let refused = server.tool("describe", json!({"reference":reference}));
         assert_eq!(
@@ -1806,6 +1879,7 @@ mod live {
                     .collect(),
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
                 "copies" => vec![json!({}), json!({"limit":1})],
+                "growth" => vec![json!({"root_reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
                     json!({"references":mine[..2],"destination_volume":volume,"folder_name":"Archive; rm -rf x"}),

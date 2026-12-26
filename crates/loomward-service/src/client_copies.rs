@@ -1,6 +1,6 @@
 //! Folders and files that look like copies, for an in-process client host (LW-158). It answers with what the
-//! client's grant discloses and nothing of any other root, not even that a copy exists there. The one read a
-//! client has beside the commands of `clients::open_to_clients`; it checks the live grant the same way.
+//! client's grant discloses and nothing of any other root, not even that a copy exists there. One of the reads
+//! a client has beside the commands of `clients::open_to_clients`; it checks the live grant the same way.
 use crate::{catalog_error, db, fail, sql_error, ts_ns, Service};
 use loomward_catalog::{FolderSide, NodeKey, Reader};
 use loomward_protocol::{ErrorBody, ErrorCode};
@@ -188,7 +188,7 @@ fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown node")
 }
 
-fn last_chars(path: &str) -> String {
+pub(crate) fn last_chars(path: &str) -> String {
     let over = path.chars().count().saturating_sub(PATH_CHARS);
     if over == 0 {
         return path.into();
