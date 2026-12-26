@@ -1,6 +1,6 @@
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_engine::{scan::CatalogRootIdentity, scan::GrantedRoot, Engine, EngineConfig};
-use loomward_operations::tree::{DifferenceKind, Report};
+use loomward_operations::tree::{DifferenceKind, Report, Tree};
 use loomward_protocol::{DatasetClass, RootId};
 use loomward_service::{paths, Config, Service};
 use std::{collections::BTreeSet, path::PathBuf, time::Duration};
@@ -208,15 +208,54 @@ pub(super) fn admit(
     Ok((engine, source, destination))
 }
 
+/// Why parts of a tree were not read. A report can turn these into what follows from them.
+pub(super) fn unread_in(tree: &Tree) -> impl Iterator<Item = &'static str> + '_ {
+    tree.nodes.values().flat_map(|node| {
+        match node {
+            Ok(node) => [node.children.err(), node.content.err()],
+            Err(reason) => [Some(*reason), None],
+        }
+        .into_iter()
+        .flatten()
+    })
+}
+
+/// One line for each limit that cut a run short (LW-163): its option, its value and the way past it.
+pub(super) fn limits_reached(args: &Args, reasons: impl Iterator<Item = &'static str>) -> String {
+    let reached: BTreeSet<_> = reasons.collect();
+    let entries = args.max_entries as u64;
+    [
+        // The verifier's own cap (docs/48); a larger value reads nothing.
+        (
+            "entry_budget",
+            "--max-entries",
+            entries,
+            "the most is 200000",
+        ),
+        (
+            "byte_budget",
+            "--budget-bytes",
+            args.budget_bytes,
+            "pass more",
+        ),
+        (
+            "time_budget",
+            "--budget-secs",
+            args.budget_secs,
+            "pass more",
+        ),
+    ]
+    .iter()
+    .filter(|limit| reached.contains(limit.0))
+    .map(|(_, option, value, remedy)| format!("\n  cut short by {option} {value}: {remedy}"))
+    .collect()
+}
+
 /// Custody evidence (#875, docs/48 section 4.5): the destination's per-directory manifest roots over
 /// the entries this run read and hashed. A directory without a complete, equal listing reports `null`
 /// and a reason; a selected set (`--only`) is not a whole directory, so it reports no directories.
 /// Directory labels are display paths (lossy for a non-Unicode name); the roots hash the exact names.
-fn manifest_roots(
-    destination: &loomward_operations::tree::Tree,
-    report: &Report,
-    selected_set: bool,
-) -> serde_json::Value {
+fn manifest_roots(destination: &Tree, report: &Report, selected_set: bool) -> serde_json::Value {
     let mut out = serde_json::json!({
         "collation_version": loomward_operations::COLLATION_V1,
         "digest_algorithm": "sha256",
@@ -285,10 +324,13 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     let scope = only.as_ref().map_or(String::new(), |paths| {
         format!(" over {} selected path(s)", paths.len())
     });
+    let unread = report.unknowns.iter().map(|u| u.reason);
+    let unread = unread.chain(unread_in(&destination_tree));
     eprintln!(
-        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s)",
+        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}",
         report.differences.len(),
-        report.unknowns.len()
+        report.unknowns.len(),
+        limits_reached(&args, unread)
     );
     Ok((json, status))
 }
@@ -296,6 +338,42 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reached_limit_names_its_option_its_value_and_its_maximum() {
+        let hint = |options: &[&str], reasons: &[&'static str]| {
+            let words = [&["a", "b", "--state-dir", "s"], options].concat();
+            limits_reached(&parse(&args(&words)).unwrap(), reasons.iter().copied())
+        };
+        assert_eq!(hint(&[], &["reparse_point"]), "");
+        assert_eq!(
+            hint(&[], &["entry_budget", "entry_budget", "time_budget"]),
+            "\n  cut short by --max-entries 50000: the most is 200000\
+             \n  cut short by --budget-secs 60: pass more"
+        );
+        assert!(hint(&["--budget-bytes", "7"], &["byte_budget"]).contains("--budget-bytes 7: pass"));
+    }
+
+    #[test]
+    fn a_listing_or_content_cut_short_is_found_in_the_tree_itself() {
+        use loomward_operations::tree::{Kind, Node};
+        let node = |children, content| Node {
+            kind: Kind::Directory,
+            size: Ok(0),
+            content,
+            metadata: Default::default(),
+            children,
+        };
+        let mut tree = Tree::default();
+        let mut add = |name: &str, node| tree.nodes.insert(name.into(), node);
+        add("", Ok(node(Err("entry_budget"), Ok([0; 32]))));
+        add("a", Ok(node(Ok(()), Err("byte_budget"))));
+        add("b", Err("time_budget"));
+        assert_eq!(
+            unread_in(&tree).collect::<Vec<_>>(),
+            ["entry_budget", "byte_budget", "time_budget"]
+        );
+    }
 
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| (*word).into()).collect()

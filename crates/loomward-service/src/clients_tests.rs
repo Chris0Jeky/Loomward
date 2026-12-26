@@ -1990,6 +1990,13 @@ fn verification_open_names_no_flag_verify_tree_does_not_have() {
     use crate::{grant_refusal, Refused};
     let flagged = grant_refusal(1, &Refused::IdentityUnverified, true);
     assert!(flagged.contains("--allow-identity-unverified"), "{flagged}");
+    // LW-163: the cap names itself and the way past it.
+    let full = grant_refusal(3, &Refused::RootLimit, true);
+    assert!(
+        full.contains("root_limit_reached (64 folders") && full.contains("revoke one"),
+        "{full}"
+    );
+    assert!(grant_refusal(4, &Refused::RootLimit, false).contains("fresh --state-dir"));
     let plain = grant_refusal(2, &Refused::IdentityUnverified, false);
     assert!(
         plain.starts_with("grant root #2 refused: identity_unverified"),
