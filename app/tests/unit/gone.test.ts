@@ -139,6 +139,41 @@ describe('the pieces', () => {
     expect(p.tileOf.get('nd_dir_5')).toBe('nd_dir_2');
     expect(p.tileOf.has('nd_dir_1')).toBe(false);
   });
+  it('gives the last drawn tile to the larger exact byte count, even one byte above 2^53', () => {
+    const large = 9007199254740992n;
+    const sizes = [...Array<string>(23).fill(String(large + 4n)), String(large), String(large + 1n)];
+    const p = pieces(slice([node(0, null, 25, 0, { logical_bytes: String(sizes.reduce((a, b) => a + BigInt(b), 0n)) }),
+      ...sizes.map((logical_bytes, i) => node(i + 1, 0, 1, 0, { logical_bytes }))]))!;
+    expect(p.tiles.map(t => t.name)).toEqual([...Array.from({ length: 23 }, (_, i) => `f${i + 1}`), 'f25']);
+    expect(p.small.map(t => t.name)).toEqual(['f24']);
+    expect(p.tileOf.has('nd_dir_24')).toBe(false);
+    expect(p.tileOf.get('nd_dir_25')).toBe('nd_dir_25');
+  });
+  it('sorts measured empty folders before unknown sizes, preserving ties within each group', () => {
+    const sizes = [null, '0', '0', null];
+    const p = pieces(slice([node(0, null, 0, 0), ...sizes.map((logical_bytes, i) => node(i + 1, 0, 0, 0, { logical_bytes }))]))!;
+    expect(p.tiles.map(t => [t.name, t.bytes])).toEqual([['f2', '0'], ['f3', '0'], ['f1', null], ['f4', null]]);
+  });
+  it.each([
+    [null, 1, '1'], ['100', null, '1'], ['100', 1, null],
+    ['100', 3, '1'], ['100', 1, '11'],
+  ] as const)('does not replace a folder with children whose coverage is unknown or inconsistent (%s,%s,%s)', (parentSize, count, size) => {
+    const p = pieces(slice([node(0, null, 10, 100), node(1, 0, 10, 0, { logical_bytes: parentSize }),
+      node(2, 1, 9, 90), node(3, 1, count, 0, { logical_bytes: size })]))!;
+    expect(p.tiles.map(t => t.name)).toEqual(['f1']);
+    expect(p.tileOf.get('nd_dir_2')).toBe('nd_dir_1');
+  });
+  it('opens at exactly 90% of known bytes, not one byte below it after rounding', () => {
+    const pick = (second: bigint) => pieces(slice([node(0, null, 10, 0, { logical_bytes: '100000000000000000' }),
+      node(1, 0, 10, 0, { logical_bytes: '100000000000000000' }),
+      node(2, 1, 8, 0, { logical_bytes: '80000000000000000' }), node(3, 1, 1, 0, { logical_bytes: String(second) })]))!.tiles.map(t => t.name);
+    expect(pick(10000000000000000n)).toEqual(['f2', 'f3']);
+    expect(pick(9999999999999999n)).toEqual(['f1']);
+  });
+  it('reports the number outside the shown folders as unknown when their counts exceed the root', () => {
+    const p = pieces(slice([node(0, null, 10, 100), node(1, 0, 8, 70), node(2, 0, 5, 30)]))!;
+    expect(p.loose).toBeNull();
+  });
   it('draws 24, lists 40 and counts the rest', () => {
     const p = pieces(slice([node(0, null, 300, 3000), ...Array.from({ length: 100 }, (_, i) => node(i + 1, 0, 3, 30))]))!;
     expect([p.tiles.length, p.small.length, p.more, p.loose]).toEqual([24, 40, 36, 108]);

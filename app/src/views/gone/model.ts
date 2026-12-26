@@ -41,29 +41,46 @@ export function pieces(slices: TreeSlice[]): Pieces | null {
   for (const { nodes: part } of slices) {
     const at = nodes.length;
     if (part.length) roots.push(at);
-    for (const n of part) nodes.push(n.parent === null ? n : { ...n, parent: n.parent + at });
+    for (const n of part) nodes.push(at === 0 || n.parent === null ? n : { ...n, parent: n.parent + at });
   }
   if (!roots.length) return null;
   const kids = nodes.map(() => [] as number[]);
   nodes.forEach((n, i) => { if (n.kind === 'dir' && n.parent !== null) kids[n.parent]?.push(i); });
-  const size = (i: number) => bytesToNumber(nodes[i]!.logical_bytes) ?? 0;
+  // Ranking decides which folders are selectable, not just their drawn geometry. Keep exact bytes;
+  // parse each candidate once even when sort compares it many times. -1n ranks unknown after zero.
+  const sizes = new Array<bigint | undefined>(nodes.length);
+  const size = (i: number) => sizes[i] ??= parseBytes(nodes[i]!.logical_bytes) ?? -1n;
+  const bySize = (a: number, b: number) => {
+    const x = size(a), y = size(b);
+    return x === y ? 0 : x > y ? -1 : 1;
+  };
   const files = (i: number) => nodes[i]!.files;
   // A folder is opened only when nearly all it holds is in its folders: loose files could no longer be pulled out.
   const opens = (i: number) => {
     const own = files(i), inside = kids[i]!;
     if (own === null || inside.length < 2) return false;
-    const below = inside.reduce((n, k) => n + (files(k) ?? 0), 0);
-    return own - below <= own * 0.1 && size(i) - inside.reduce((n, k) => n + size(k), 0) <= size(i) * 0.1;
+    const bytes = size(i);
+    if (bytes < 0n) return false;
+    let below = 0, covered = 0n;
+    for (const child of inside) {
+      const count = files(child), amount = size(child);
+      if (count === null || amount < 0n) return false;
+      below += count;
+      covered += amount;
+    }
+    // Missing or contradictory observations cannot establish that opening keeps at least 90%.
+    return below <= own && own - below <= Math.floor(own / 10)
+      && covered <= bytes && (bytes - covered) * 10n <= bytes;
   };
   let open = roots.length > 1 ? [...roots] : [...kids[roots[0]!]!];
   const shut = new Set<number>();
   while (open.length < WANTED) {
-    const at = open.filter((i) => !shut.has(i) && opens(i)).sort((a, b) => size(b) - size(a))[0];
+    const at = open.filter((i) => !shut.has(i) && opens(i)).sort(bySize)[0];
     if (at === undefined) break;
     if (open.length - 1 + kids[at]!.length > DRAWN) shut.add(at);
     else open = open.flatMap((i) => (i === at ? kids[at]! : [i]));
   }
-  open.sort((a, b) => size(b) - size(a) || a - b);
+  open.sort((a, b) => bySize(a, b) || a - b);
   const within = (n: SliceNode) => {
     const path: string[] = [];
     for (let p = n.parent; p !== null && (roots.length > 1 || p !== roots[0]); p = nodes[p]!.parent) path.unshift(nodes[p]!.name);
@@ -79,7 +96,7 @@ export function pieces(slices: TreeSlice[]): Pieces | null {
   });
   return {
     whole: roots.map(tile), tiles: open.slice(0, DRAWN).map(tile), small: open.slice(DRAWN, DRAWN + LISTED).map(tile), more: open.length - shown.length, tileOf,
-    loose: total === null || counted === null ? null : total - counted,
+    loose: total === null || counted === null || counted > total ? null : total - counted,
   };
 }
 
