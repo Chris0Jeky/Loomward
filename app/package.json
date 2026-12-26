@@ -9,7 +9,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && node scripts/check-viz.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:repeat": "vitest run --config vitest.repeat.config.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.12.2"

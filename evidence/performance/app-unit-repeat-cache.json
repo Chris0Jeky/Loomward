@@ -1,0 +1,126 @@
+{
+  "timing": {
+    "cold_processes": [
+      {
+        "mode": "ordinary",
+        "seconds": 17.659,
+        "child_cpu_seconds": 100.717,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "guarded",
+        "seconds": 14.327,
+        "child_cpu_seconds": 78.589,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      }
+    ],
+    "alternating_warm_processes": [
+      {
+        "mode": "guarded",
+        "seconds": 13.203,
+        "child_cpu_seconds": 84.521,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "ordinary",
+        "seconds": 16.161,
+        "child_cpu_seconds": 91.07,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "ordinary",
+        "seconds": 11.547,
+        "child_cpu_seconds": 66.356,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "guarded",
+        "seconds": 10.398,
+        "child_cpu_seconds": 67.119,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "guarded",
+        "seconds": 9.947,
+        "child_cpu_seconds": 62.951,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      },
+      {
+        "mode": "ordinary",
+        "seconds": 12.85,
+        "child_cpu_seconds": 74.649,
+        "exit": 0,
+        "files": 98,
+        "passed": 1254,
+        "pending": 0,
+        "todo": 0,
+        "failed": [],
+        "inventory": "b41274d930747c03fe94271a11a03ca64937bb6c313f47e07b6ca57fda9c8159"
+      }
+    ],
+    "final_cache_files": 531,
+    "final_cache_bytes": 15257508
+  },
+  "controls": {
+    "external_preprocessor_input": {
+      "ordinary": "assertion failed",
+      "guarded": "assertion failed",
+      "stock": "false green"
+    },
+    "TypeScript": "assertion failed",
+    "changed_test": "assertion failed",
+    "generated_contract": "assertion failed",
+    "Svelte_markup": "assertion failed",
+    "Svelte_rune": "assertion failed",
+    "added_glob_member": "assertion failed",
+    "shadowed_import": {
+      "ordinary": "assertion failed",
+      "guarded": "assertion failed",
+      "stock": "false green"
+    },
+    "lock_change": "new compiled key, assertion re-executed",
+    "tsconfig_change": "new compiled key, assertion re-executed"
+  }
+}
