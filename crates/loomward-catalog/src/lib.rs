@@ -45,6 +45,7 @@ pub use machine_stores::{MachineStoreCandidate, MachineStores};
 pub use new_since::{NewFile, NewFolder, NewSince, NewSinceTotals, ScanRunInfo};
 mod query;
 mod search;
+mod size_history;
 mod slice;
 #[cfg(test)]
 #[allow(unsafe_code)]
@@ -53,6 +54,7 @@ mod writer;
 pub use model::*;
 pub use query::Reader;
 pub use search::{RankOptions, ALL_TIERS, TIER_CONTEXT, TIER_TOKEN, TIER_TRIGRAM};
+pub use size_history::{Between, SizeChange, SizeChangeKind, SizeChanges, SizeSample};
 pub use writer::{
     BytePermit, Cancellation, Receipt, Writer, WriterTimings, CHUNK_ENTRIES, QUEUE_BYTES,
 };
