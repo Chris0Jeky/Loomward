@@ -295,7 +295,12 @@ fn byte_time_and_entry_budget_exhaustion_exit_two() {
             !report["unknowns"].as_array().unwrap().is_empty(),
             "{report}"
         );
-        assert!(String::from_utf8_lossy(&output.stderr).contains("unknown"));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("unknown"));
+        assert!(
+            stderr.contains(&format!("cut short by {option} 0:")),
+            "{stderr}"
+        );
     }
 }
 
