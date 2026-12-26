@@ -574,3 +574,63 @@ fn names_that_differ_in_case_only_are_not_guessed_at() {
         .collect();
     assert_eq!(ends, [LinkEnd::Unknown, LinkEnd::Unknown, LinkEnd::Unknown]);
 }
+
+/// A look that was cut short leaves what it did not come by as it was. Nobody knows whether that still stands.
+#[test]
+fn what_the_last_look_did_not_come_by_is_not_said_to_stand() {
+    let mut f = Fixture::new();
+    let root = f.root(
+        r"C:\r",
+        "c",
+        &[
+            ("work", Dir),
+            ("work\\a", Link(r"C:\r\store\file")),
+            ("work\\b", Link(r"C:\r\store\dir")),
+            ("work\\c", Link(r"C:\r\store\dir\deep")),
+            ("work\\d", Link(r"C:\r\store\still")),
+            ("store", Dir),
+            ("store\\file", File(5)),
+            ("store\\still", File(6)),
+            ("store\\dir", Dir),
+            ("store\\dir\\deep", File(7)),
+        ],
+    );
+    let ends = |f: &Fixture| -> Vec<_> {
+        let out = f.around(r"C:\r\work").out_of;
+        out.into_iter().map(|link| link.end).collect()
+    };
+    let before = ends(&f);
+    assert!(!before.contains(&LinkEnd::NotRead), "{before:?}");
+    let NodeKey::Dir(store) = f.nodes[r"C:\r\store"] else {
+        panic!()
+    };
+    let conn = rusqlite::Connection::open(f._temp.path().join("catalog.db")).unwrap();
+    let grant = "SELECT grant_id FROM root WHERE id=?1";
+    let grant_id: i64 = conn.query_row(grant, [root], |r| r.get(0)).unwrap();
+    let w = f.catalog.writer();
+    let begun = w.call(WriteCommand::BeginRun {
+        grant_id,
+        mode: "full".into(),
+        strategy: "fixture".into(),
+        started_at_ns: 9,
+    });
+    let WriteReply::Run(run_id) = begun.unwrap() else {
+        panic!()
+    };
+    w.call(WriteCommand::DirListing(DirListing {
+        run_id,
+        dir_id: store,
+        files: vec![Observation::file("still", 6, Some(6))],
+        dirs: vec![],
+        state: "partial".into(),
+        skipped: 0,
+        errors: 1,
+    }))
+    .unwrap();
+    let after = ends(&f);
+    let unread = after.iter().filter(|end| **end == LinkEnd::NotRead);
+    assert_eq!(unread.count(), 3, "{after:?}");
+    assert!(after
+        .iter()
+        .any(|end| matches!(end, LinkEnd::File { bytes: 6, .. })));
+}
