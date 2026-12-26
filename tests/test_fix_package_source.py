@@ -225,3 +225,57 @@ class PackageSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Untracked source files"):
                     package_source.source_files(root)
                 self.assertEqual(outside.read_text(), "preserve this fixture\n")
+
+    def test_missing_tracked_source_is_not_a_successful_partial_package(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"
+            root.mkdir()
+            self.init_repo(root)
+            (root / "a.txt").unlink()
+            output = Path(t) / "source.zip"
+            with patch.object(package_source, "ROOT", root), \
+                 patch("sys.argv", ["package_source.py", "--output", str(output)]), \
+                 self.assertRaisesRegex(SystemExit, "tracked source"):
+                package_source.main()
+            self.assertFalse(output.exists())
+
+    def test_source_changed_after_manifest_is_not_reported_as_verified(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"
+            root.mkdir()
+            self.init_repo(root)
+            output = Path(t) / "source.zip"
+            actual_open = zipfile.ZipFile.open
+
+            def change_after_manifest(archive, name, mode="r", *args, **kwargs):
+                if mode == "w" and getattr(name, "filename", name) == "loomward/MANIFEST.sha256":
+                    (root / "a.txt").write_bytes(b"changed")
+                return actual_open(archive, name, mode, *args, **kwargs)
+
+            with patch.object(package_source, "ROOT", root), \
+                 patch("sys.argv", ["package_source.py", "--output", str(output)]), \
+                 patch.object(zipfile.ZipFile, "open", change_after_manifest), \
+                 self.assertRaisesRegex(SystemExit, "changed during packaging"):
+                package_source.main()
+            self.assertFalse(output.exists())
+
+    def test_payload_and_output_are_never_read_whole(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"
+            root.mkdir()
+            self.init_repo(root)
+            source = root / "a.txt"
+            source.write_bytes(b"abc" * 900_000)
+            output = Path(t) / "source.zip"
+            payload_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            log = io.StringIO()
+            with patch.object(package_source, "ROOT", root), \
+                 patch("sys.argv", ["package_source.py", "--output", str(output)]), \
+                 patch.object(Path, "read_bytes", side_effect=AssertionError("whole-file read")), \
+                 contextlib.redirect_stdout(log):
+                package_source.main()
+            self.assertIn(hashlib.sha256(output.read_bytes()).hexdigest(), log.getvalue())
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(hashlib.sha256(archive.read("loomward/a.txt")).hexdigest(), payload_digest)
+                self.assertEqual(archive.read("loomward/MANIFEST.sha256"),
+                                 (payload_digest + "  a.txt\n").encode("utf-8"))

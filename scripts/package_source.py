@@ -4,6 +4,8 @@ Run after review/testing. The manifest lives only in the ZIP and is not self-has
 from __future__ import annotations
 import argparse
 import hashlib
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import zipfile
@@ -24,30 +26,68 @@ def source_files(root: Path) -> list[Path]:
     for name in sorted(n.decode('utf-8','surrogateescape') for n in proc.stdout.split(b'\0') if n):
         rel=Path(name)
         f=root/rel
-        if any(x in EXCLUDED for x in rel.parts) or not f.is_file():continue
+        if any(x in EXCLUDED for x in rel.parts):continue
         if f.is_symlink():raise SystemExit('Source package cannot contain symlinks')
         if f.name=='MANIFEST.sha256':continue
+        if not f.is_file():raise SystemExit('Missing or non-regular tracked source: '+str(rel))
         if f.name=='.env' or f.suffix.lower() in {'.db','.sqlite','.sqlite3','.pem','.pfx','.key','.pyc','.zip','.bundle'}:raise SystemExit('Unexpected state/private/archive file in source tree: '+str(rel))
         files.append(f)
     return files
+def digest_file(path: Path) -> str:
+    with path.open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def write_checked(raw, files):
+    # Keep the portable name order, fixed metadata and original manifest placement.
+    entries = {f.relative_to(ROOT).as_posix(): f for f in files}
+    digests = {name: digest_file(path) for name, path in entries.items()}
+    manifest = ''.join(f'{digest}  {name}\n' for name, digest in digests.items()).encode('utf-8')
+    names = sorted([*entries, 'MANIFEST.sha256'])
+    with zipfile.ZipFile(raw, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in names:
+            info = zipfile.ZipInfo('loomward/' + name, date_time=(2026, 10, 9, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o100644 << 16
+            if name == 'MANIFEST.sha256':
+                archive.writestr(info, manifest)
+            else:
+                with entries[name].open('rb') as source:
+                    info.file_size = os.fstat(source.fileno()).st_size  # choose ZIP64 when needed
+                    with archive.open(info, 'w') as target:
+                        shutil.copyfileobj(source, target, length=256 * 1024)
+    # Reading each entry to EOF verifies its CRC too. CRC alone cannot detect a
+    # file changing between the manifest pass and the write.
+    with zipfile.ZipFile(raw) as archive:
+        for name, expected in digests.items():
+            with archive.open('loomward/' + name) as member:
+                if hashlib.file_digest(member, 'sha256').hexdigest() != expected:
+                    raise SystemExit('Source changed during packaging: ' + name)
+        if archive.read('loomward/MANIFEST.sha256') != manifest:
+            raise SystemExit('ZIP manifest verification failed')
+    raw.seek(0)
+    return len(names), hashlib.file_digest(raw, 'sha256').hexdigest()
+
+
 def main():
     p=argparse.ArgumentParser();p.add_argument('--output',type=Path,required=True);a=p.parse_args()
     output=a.output.absolute()
     if output==ROOT or ROOT in output.parents:raise SystemExit('Select an output ZIP outside the source tree')
     if output.exists():raise SystemExit('Refusing to overwrite an existing artifact')
     files=source_files(ROOT)
-    # Never create or overwrite a checkout file, including an existing tracked manifest.
-    manifest=''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.relative_to(ROOT).as_posix()+'\n' for f in files).encode('utf-8')
-    entries={f.relative_to(ROOT).as_posix():f for f in files}
-    entries['MANIFEST.sha256']=None
-    with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
-        # POSIX names have the same order on every host; Windows Path ordering case-folds.
-        for name in sorted(entries):
-            info=zipfile.ZipInfo('loomward/'+name,date_time=(2026,10,9,0,0,0))
-            info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
-            f=entries[name]
-            z.writestr(info,manifest if f is None else f.read_bytes())
-    with zipfile.ZipFile(output) as z:
-        if z.testzip() is not None:raise SystemExit('ZIP integrity verification failed')
-    print(f'Created {output.name}: {len(entries)} source entries, SHA-256 '+hashlib.sha256(output.read_bytes()).hexdigest())
+    raw = output.open('x+b')  # do not remove a pre-existing destination on failure
+    identity = os.fstat(raw.fileno())
+    try:
+        with raw:
+            count, digest = write_checked(raw, files)
+    except BaseException:
+        # A failed verification must not leave a plausible-looking artifact. Do
+        # not remove a different file if the destination was replaced meanwhile.
+        try:
+            if os.path.samestat(identity, output.lstat()):
+                output.unlink()
+        except FileNotFoundError:
+            pass
+        raise
+    print(f'Created {output.name}: {count} source entries, SHA-256 {digest}')
 if __name__=='__main__':main()
