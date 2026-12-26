@@ -757,6 +757,106 @@ fn lab_tree_is_copied_verified_published_and_c1_agrees() {
     assert_eq!(source_snapshot(&lab.src()), before, "the source changed");
 }
 
+/// The restore of docs/47 section 10 without the power cut: with the originals gone, the same
+/// operation copies a committed copy back into a new folder, and what comes back equals what C1 saw of
+/// the originals before they were lost, in content and in every section 6 class.
+#[test]
+fn a_committed_copy_comes_back_equal_after_the_originals_are_lost() {
+    for crash in [false, true] {
+        let Some(mut lab) = Lab::new() else { return };
+        tree_fixture(&lab.src());
+        let original = c1(&lab.src().join("top"));
+        let op = lab.start(&["top"]);
+        let out = run(&lab.store, op, &Control::new(false)).unwrap();
+        assert_eq!(out.state, OpState::Committed, "{out:?}");
+
+        // The originals are gone; the lab removes them, Loomward never does.
+        set_attributes(&lab.src().join("top/readonly.txt"), FILE_ATTRIBUTE_NORMAL);
+        fs::remove_dir_all(lab.src().join("top")).unwrap();
+        let archive = source_snapshot(&lab.dest());
+
+        let back = lab.tmp.path().join("back");
+        fs::create_dir(&back).unwrap();
+        let back = fs::canonicalize(back).unwrap();
+        let op = lab.start_between(&lab.dest(), &back, &["top"], |_| {});
+        let control = Control::new(false).with_hook(move |p, _| {
+            if crash && p == Point::AfterPublish {
+                Flow::Crash
+            } else {
+                Flow::Continue
+            }
+        });
+        let ran = run(&lab.store, op, &control);
+        let restored = if crash {
+            assert!(matches!(ran, Err(Fault::Crashed)));
+            lab.reopen();
+            recover(&lab.store, op, &Control::new(false)).unwrap()
+        } else {
+            ran.unwrap()
+        };
+        assert_eq!(restored.state, OpState::Committed, "{restored:?}");
+
+        let report = tree::compare(&original, &c1(&back.join("top")));
+        assert!(report.equal(), "crash {crash}: {report:#?}");
+        assert_eq!(
+            fs::read(back.join("top/streamed.txt:Zone.Identifier")).unwrap(),
+            b"[ZoneTransfer]\r\nZoneId=3\r\n"
+        );
+        assert_eq!(
+            source_snapshot(&lab.dest()),
+            archive,
+            "the copy itself changed"
+        );
+    }
+}
+
+/// Copying back proves the bytes on hand were copied, not that they are still the right ones: a copy
+/// damaged in between comes back `committed`, and only an observation kept from before finds it.
+#[test]
+fn a_copy_damaged_in_between_commits_when_copied_back_and_differs_from_the_original() {
+    let Some(lab) = Lab::new() else { return };
+    tree_fixture(&lab.src());
+    let original = c1(&lab.src().join("top"));
+    let op = lab.start(&["top"]);
+    let out = run(&lab.store, op, &Control::new(false)).unwrap();
+    assert_eq!(out.state, OpState::Committed, "{out:?}");
+
+    // One byte, same length, times put back: nothing but the content says so.
+    let hurt = lab.dest().join("top").join("odd.bin");
+    let times = fs::metadata(&hurt).unwrap();
+    let mut bytes = fs::read(&hurt).unwrap();
+    bytes[4000] ^= 1;
+    fs::write(&hurt, bytes).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&hurt)
+        .unwrap()
+        .set_times(fs::FileTimes::new().set_modified(times.modified().unwrap()))
+        .unwrap();
+
+    let back = lab.tmp.path().join("back");
+    fs::create_dir(&back).unwrap();
+    let back = fs::canonicalize(back).unwrap();
+    let op = lab.start_between(&lab.dest(), &back, &["top"], |_| {});
+    let out = run(&lab.store, op, &Control::new(false)).unwrap();
+    assert_eq!(out.state, OpState::Committed, "{out:?}");
+
+    let copied = tree::compare(&c1(&lab.dest().join("top")), &c1(&back.join("top")));
+    assert!(copied.equal(), "{copied:#?}");
+    let report = tree::compare(&original, &c1(&back.join("top")));
+    assert!(!report.equal());
+    assert!(report.unknowns.is_empty(), "{report:#?}");
+    assert_eq!(
+        report
+            .differences
+            .iter()
+            .map(|d| d.path.as_path())
+            .collect::<Vec<_>>(),
+        [Path::new("odd.bin")],
+        "{report:#?}"
+    );
+}
+
 #[test]
 fn a_multi_item_selection_lands_in_one_new_dated_folder() {
     let Some(lab) = Lab::new() else { return };
