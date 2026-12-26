@@ -43,8 +43,8 @@ pub struct Cache {
     /// The sizes of its files added up, without links. A file with several names here counts once for each. None when
     /// it was not read to its end.
     pub size_bytes: Option<u64>,
-    pub files: u64,
-    /// Days since the newest change of a file or folder in it. Where using it leaves no trace in it (an installed
+    pub files: Option<u64>,
+    /// Days since the newest change of a file or folder in it, None when it was not read to its end. Where using it leaves no trace in it (an installed
     /// package is only read), since the last work in its checkout when that is later.
     pub idle_days: Option<f64>,
     pub verdict: CacheVerdict,
@@ -64,14 +64,15 @@ pub struct Small {
 #[derive(Debug, Clone, Serialize)]
 pub struct RepoCaches {
     pub repo: String,
-    /// Largest first.
+    /// Those of unknown size, then the largest first.
     pub caches: Vec<Cache>,
     /// Those under `SMALL_BYTES`.
     pub small: Small,
-    /// Listed caches left out for want of room, the smallest ones.
+    /// Listed caches left out for want of room, the smallest ones. They are in the totals.
     pub more: usize,
-    /// Checkouts that were not searched to their end: they may hold more.
-    pub unread: usize,
+    pub totals: CacheTotals,
+    /// Checkouts that were not searched, or not to their end: they may hold more.
+    pub unread: Vec<String>,
     pub error: Option<String>,
     pub deadline_hit: bool,
 }
@@ -85,7 +86,8 @@ pub fn caches_of(repo: &Path, options: Options, now: SystemTime) -> RepoCaches {
         caches: Vec::new(),
         small: Small::default(),
         more: 0,
-        unread: 0,
+        totals: CacheTotals::default(),
+        unread: Vec::new(),
         error: None,
         deadline_hit: false,
     };
@@ -103,20 +105,22 @@ pub fn caches_of(repo: &Path, options: Options, now: SystemTime) -> RepoCaches {
             }
             for (index, entry) in entries.iter().enumerate() {
                 let path = Path::new(&entry.path);
-                if entry.bare || !path.is_dir() {
+                if entry.bare {
                     continue;
                 }
-                if past(options.deadline) || barred(path, options.may_open) {
-                    out.unread += 1;
-                    continue;
+                // Asked first: already whether it is there would reach over the network.
+                if barred(path, options.may_open) || past(options.deadline) {
+                    out.unread.push(entry.path.clone());
+                } else if path.is_dir() {
+                    in_checkout(entry, index == 0, options, now, &mut out);
                 }
-                in_checkout(entry, index == 0, options, now, &mut out);
             }
         }
         Err(why) => out.error = Some(why),
     }
+    out.totals = tally(&out);
     out.caches
-        .sort_by_key(|c| std::cmp::Reverse(c.size_bytes.unwrap_or(0)));
+        .sort_by_key(|c| std::cmp::Reverse(c.size_bytes.unwrap_or(u64::MAX)));
     out.more = out.caches.len().saturating_sub(LISTED);
     out.caches.truncate(LISTED);
     out.deadline_hit = past(options.deadline);
@@ -132,7 +136,9 @@ fn in_checkout(
 ) {
     let root = Path::new(&entry.path);
     let (found, whole) = find(root, options.walk_budget);
-    out.unread += usize::from(!whole);
+    if !whole {
+        out.unread.push(entry.path.clone());
+    }
     let worked = last_work(root, git_dir_of(root).as_deref());
     let mut large = Vec::new();
     for dir in found {
@@ -150,6 +156,7 @@ fn in_checkout(
             let tracked = tracked.as_ref().map(|t| t.contains(dir));
             let kind = kind_of(dir, root);
             let last = match (kind.use_shows, worked) {
+                _ if !read.whole => None,
                 (false, Some(w)) => read.newest.map(|n| n.max(w)),
                 (false, None) => None,
                 (true, _) => read.newest,
@@ -189,7 +196,7 @@ fn judge(
             (d * 10.0).floor() / 10.0,
             options.idle_days
         )),
-        None => unknown.push("last use unreadable".into()),
+        None => unknown.push("last use not known".into()),
         _ => {}
     }
     if !read.whole {
@@ -246,7 +253,7 @@ fn judge(
         primary,
         branch: entry.branch.clone(),
         size_bytes: read.whole.then_some(read.bytes),
-        files: read.files,
+        files: read.whole.then_some(read.files),
         idle_days: idle,
         verdict,
         reasons,
@@ -320,7 +327,7 @@ struct Measured {
     bytes: u64,
     files: u64,
     newest: Option<SystemTime>,
-    /// Folders in it with a `.git`.
+    /// Checkouts in it. What they hold is no cache and is not counted here.
     checkouts: u64,
     whole: bool,
 }
@@ -337,6 +344,7 @@ fn measure(root: &Path) -> Measured {
             out.whole = false;
             continue;
         };
+        let (mut inside, mut files, mut bytes, mut other) = (Vec::new(), 0u64, 0u64, false);
         for item in read {
             seen += 1;
             if seen % 1024 == 0 && past(DEADLINE.with(|d| d.get())) {
@@ -349,16 +357,23 @@ fn measure(root: &Path) -> Measured {
                 continue;
             };
             out.newest = out.newest.max(meta.modified().ok());
-            out.checkouts += u64::from(item.file_name() == ".git");
+            other |= item.file_name() == ".git";
             if is_link(&meta) {
                 continue;
             }
             if meta.is_dir() {
-                stack.push(item.path());
+                inside.push(item.path());
             } else {
-                out.files += 1;
-                out.bytes = out.bytes.saturating_add(meta.len());
+                files += 1;
+                bytes = bytes.saturating_add(meta.len());
             }
+        }
+        if other {
+            out.checkouts += 1;
+        } else {
+            stack.append(&mut inside);
+            out.files += files;
+            out.bytes = out.bytes.saturating_add(bytes);
         }
     }
     out
@@ -377,7 +392,7 @@ struct Kind {
 
 fn kind_of(dir: &Path, root: &Path) -> Kind {
     let name = dir.file_name().and_then(OsStr::to_str).unwrap_or("");
-    let plain = |p: PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
+    let plain = |p: PathBuf| own(&p).is_some_and(|m| m.is_file());
     // Beside it, or further up in the same checkout, where a workspace keeps the one file for all its parts.
     let lock = |names: &[(&str, &'static str)]| {
         dir.ancestors()
@@ -430,9 +445,19 @@ fn kind_of(dir: &Path, root: &Path) -> Kind {
     out
 }
 
-/// What lies at the top of a Cargo target folder and is not Cargo's: evidence, logs, a program's own data.
+/// What is there itself. None: nothing, or a link, which is never followed.
+fn own(path: &Path) -> Option<std::fs::Metadata> {
+    std::fs::symlink_metadata(path).ok().filter(|m| !is_link(m))
+}
+
+fn own_dir(path: &Path) -> bool {
+    own(path).is_some_and(|m| m.is_dir())
+}
+
+/// What lies at the top of a Cargo target folder and is not Cargo's: evidence, logs, settings, a program's own data, a
+/// link. What a person put among the built programs of a profile cannot be told from those.
 fn strangers(target: &Path) -> Vec<String> {
-    const CARGOS: [&str; 8] = [
+    const CARGOS: [&str; 13] = [
         "debug",
         "release",
         "doc",
@@ -441,38 +466,52 @@ fn strangers(target: &Path) -> Vec<String> {
         "build",
         "cargo-timings",
         "CACHEDIR.TAG",
+        ".rustc_info.json",
+        ".future-incompat-report.json",
+        ".cargo-lock",
+        ".cargo-build-lock",
+        ".cargo-artifact-lock",
     ];
-    // A profile's folder, or that of another target folder or platform, which holds profiles.
     let profile = |p: &Path| {
-        p.join(".fingerprint").is_dir() || p.join(".cargo-lock").is_file() || {
-            p.join("deps").is_dir() && p.join("build").is_dir()
+        own_dir(p)
+            && (own_dir(&p.join(".fingerprint"))
+                || own(&p.join(".cargo-lock")).is_some()
+                || own_dir(&p.join("deps")) && own_dir(&p.join("build")))
+    };
+    let mut out = Vec::new();
+    // The folder itself, then every other target folder and platform in it, each as strictly.
+    let mut stack = vec![(target.to_path_buf(), String::new())];
+    while let Some((dir, before)) = stack.pop() {
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            let Some(meta) = own(&p) else {
+                out.push(format!("{before}{name}"));
+                continue;
+            };
+            if CARGOS.contains(&name.as_str()) || profile(&p) {
+                continue;
+            }
+            if profile(&p.join("debug"))
+                || profile(&p.join("release"))
+                || own(&p.join(".rustc_info.json")).is_some()
+            {
+                stack.push((p, format!("{before}{name}/")));
+            } else if !meta.is_dir()
+                || std::fs::read_dir(&p).map_or(true, |mut r| r.next().is_some())
+            {
+                out.push(format!("{before}{name}"));
+            }
         }
-    };
-    let Ok(read) = std::fs::read_dir(target) else {
-        return Vec::new();
-    };
-    let mut out: Vec<String> = read
-        .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            let p = e.path();
-            let empty = || std::fs::read_dir(&p).is_ok_and(|mut r| r.next().is_none());
-            !(name.starts_with('.')
-                || CARGOS.contains(&name.as_ref())
-                || empty()
-                || profile(&p)
-                || profile(&p.join("debug"))
-                || profile(&p.join("release")))
-        })
-        .map(|e| e.file_name().to_string_lossy().chars().take(60).collect())
-        .collect();
+    }
     out.sort();
     cap(&mut out);
-    out
+    out.iter().map(|n| n.chars().take(80).collect()).collect()
 }
 
 fn programs(release: &Path) -> Vec<String> {
+    if !own_dir(release) {
+        return Vec::new();
+    }
     let mut out: Vec<String> = std::fs::read_dir(release)
         .into_iter()
         .flatten()
@@ -485,7 +524,8 @@ fn programs(release: &Path) -> Vec<String> {
     out
 }
 
-/// Which of these folders hold a file that Git tracks.
+/// Which of these folders hold a file that Git tracks. The case of a name does not count: Git keeps the one a folder had
+/// when it was added, which on Windows need not be the one it has now.
 fn tracked_in<'a>(
     root: &Path,
     dirs: impl Iterator<Item = &'a Path>,
@@ -496,20 +536,22 @@ fn tracked_in<'a>(
             Some((d, rel))
         })
         .collect();
-    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
-    args.extend(dirs.iter().map(|(_, rel)| rel.as_str()));
+    let paths: Vec<String> = dirs
+        .iter()
+        .map(|(_, rel)| format!(":(top,literal,icase){rel}"))
+        .collect();
+    let mut args = vec!["ls-files", "-z", "--"];
+    args.extend(paths.iter().map(String::as_str));
     if dirs.is_empty() {
         return Ok(Vec::new());
     }
     let out = git(root, &args)?;
-    let files: Vec<&str> = out.split('\0').filter(|f| !f.is_empty()).collect();
+    let files: Vec<String> = out.split('\0').map(str::to_lowercase).collect();
     Ok(dirs
         .iter()
         .filter(|(_, rel)| {
-            files.iter().any(|f| {
-                f.strip_prefix(rel.as_str())
-                    .is_some_and(|r| r.starts_with('/'))
-            })
+            let inside = format!("{}/", rel.to_lowercase());
+            files.iter().any(|f| f.starts_with(&inside))
         })
         .map(|(d, _)| d.to_path_buf())
         .collect())
@@ -625,36 +667,104 @@ pub fn store_at(place: &Place, deadline: Option<Instant>, now: SystemTime) -> St
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize)]
 pub struct CacheTotals {
-    /// Listed caches; the small ones are only in `bytes`.
+    /// Without the small ones, which are only in `bytes`.
     pub caches: usize,
     pub clear_candidate: usize,
     pub keep: usize,
     pub review: usize,
     pub unknown: usize,
+    /// Caches without a size: the bytes are the least there is.
+    pub unmeasured: usize,
     pub bytes: u64,
     pub clear_bytes: u64,
 }
 
-pub fn tally_caches(repos: &[RepoCaches]) -> CacheTotals {
-    let mut out = CacheTotals::default();
-    for repo in repos {
-        out.bytes += repo.small.bytes;
-        for c in &repo.caches {
-            let size = c.size_bytes.unwrap_or(0);
-            out.caches += 1;
-            out.bytes += size;
-            match c.verdict {
-                CacheVerdict::ClearCandidate => {
-                    out.clear_candidate += 1;
-                    out.clear_bytes += size;
-                }
-                CacheVerdict::Keep => out.keep += 1,
-                CacheVerdict::Review => out.review += 1,
-                CacheVerdict::Unknown => out.unknown += 1,
+fn tally(repo: &RepoCaches) -> CacheTotals {
+    let mut out = CacheTotals {
+        bytes: repo.small.bytes,
+        ..CacheTotals::default()
+    };
+    for c in &repo.caches {
+        let size = c.size_bytes.unwrap_or(0);
+        out.caches += 1;
+        out.unmeasured += usize::from(c.size_bytes.is_none());
+        out.bytes += size;
+        match c.verdict {
+            CacheVerdict::ClearCandidate => {
+                out.clear_candidate += 1;
+                out.clear_bytes += size;
             }
+            CacheVerdict::Keep => out.keep += 1,
+            CacheVerdict::Review => out.review += 1,
+            CacheVerdict::Unknown => out.unknown += 1,
         }
     }
     out
+}
+
+pub fn tally_caches(repos: &[RepoCaches]) -> CacheTotals {
+    repos
+        .iter()
+        .map(|r| r.totals)
+        .fold(CacheTotals::default(), |a, b| CacheTotals {
+            caches: a.caches + b.caches,
+            clear_candidate: a.clear_candidate + b.clear_candidate,
+            keep: a.keep + b.keep,
+            review: a.review + b.review,
+            unknown: a.unknown + b.unknown,
+            unmeasured: a.unmeasured + b.unmeasured,
+            bytes: a.bytes + b.bytes,
+            clear_bytes: a.clear_bytes + b.clear_bytes,
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cache_that_was_not_read_to_its_end_is_unknown_and_has_no_numbers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("node_modules");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(tmp.path().join("package-lock.json"), "{}").unwrap();
+        // More than are read between two looks at the clock.
+        for n in 0..1100 {
+            std::fs::write(dir.join(n.to_string()), "x").unwrap();
+        }
+        let entry = ListEntry {
+            path: tmp.path().display().to_string(),
+            ..ListEntry::default()
+        };
+        let later = SystemTime::now() + std::time::Duration::from_secs(30 * 86_400);
+        let cache = |read: Measured| {
+            let kind = kind_of(&dir, tmp.path());
+            let last = read.whole.then_some(read.newest).flatten();
+            judge(
+                &entry,
+                true,
+                &dir,
+                &read,
+                last,
+                kind,
+                Ok(false),
+                Options::default(),
+                later,
+            )
+        };
+        let whole = cache(measure(&dir));
+        assert_eq!(whole.verdict, CacheVerdict::ClearCandidate);
+        assert_eq!((whole.size_bytes, whole.files), (Some(1100), Some(1100)));
+        DEADLINE.with(|d| d.set(Some(Instant::now())));
+        let cut = cache(measure(&dir));
+        DEADLINE.with(|d| d.set(None));
+        assert_eq!(cut.verdict, CacheVerdict::Unknown);
+        assert_eq!(
+            (cut.size_bytes, cut.files, cut.idle_days),
+            (None, None, None)
+        );
+        assert_eq!(cut.owner_step, None);
+    }
 }

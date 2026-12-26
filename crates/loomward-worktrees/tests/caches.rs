@@ -135,7 +135,7 @@ fn build_output_may_go_once_nobody_built_for_a_week_and_nothing_is_changed() {
     assert_eq!(c.verdict, CacheVerdict::ClearCandidate, "{:?}", c.reasons);
     assert!(c.primary);
     assert!(c.size_bytes.unwrap() > BIG && c.size_bytes.unwrap() < BIG + 1000);
-    assert_eq!((c.files, c.rebuild), (4, Some("`cargo build`")));
+    assert_eq!((c.files, c.rebuild), (Some(4), Some("`cargo build`")));
     let step = c.owner_step.as_deref().unwrap();
     assert!(
         step.starts_with("cargo clean --manifest-path \"")
@@ -184,19 +184,38 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
     assert_eq!(the_one(&found).verdict, CacheVerdict::Keep);
     assert!(the_one(&found).reasons[0].contains("Git tracks"));
 
-    // It holds more than the build made.
-    let lab = Lab::new();
-    file(lab.target("target").join("evidence/run.log"), 5);
-    let found = lab.after(30);
-    assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
-    assert!(the_one(&found).reasons[0].ends_with("evidence"));
+    // The same, when the folder was called otherwise as Git took it in.
+    std::fs::rename(lab.repo.join("node_modules"), lab.repo.join("moved")).unwrap();
+    std::fs::create_dir(lab.repo.join("App")).unwrap();
+    std::fs::rename(lab.repo.join("moved"), lab.repo.join("App/node_modules")).unwrap();
+    sh(&lab.repo, &["add", "-f", "App/node_modules/ours.js"]);
+    std::fs::rename(lab.repo.join("App"), lab.repo.join("moved")).unwrap();
+    std::fs::rename(lab.repo.join("moved"), lab.repo.join("app")).unwrap();
+    assert_eq!(the_one(&lab.after(30)).verdict, CacheVerdict::Keep);
 
-    // It holds a checkout.
+    // It holds more than the build made: at its top, hidden, or beside the profiles of another target folder in it.
+    for (stranger, told) in [
+        ("evidence/run.log", "evidence"),
+        (".env", ".env"),
+        ("verify/evidence/run.log", "verify/evidence"),
+    ] {
+        let lab = Lab::new();
+        let target = lab.target("target");
+        file(target.join("verify/debug/.fingerprint/x/lib"), 1);
+        file(target.join(stranger), 5);
+        let found = lab.after(30);
+        assert_eq!(the_one(&found).verdict, CacheVerdict::Review, "{stranger}");
+        assert!(the_one(&found).reasons[0].ends_with(&format!(": {told}")));
+    }
+
+    // It holds a checkout, whose files are none of the cache's.
     let lab = Lab::new();
-    std::fs::create_dir_all(lab.target("target").join("debug/build/dep/.git")).unwrap();
+    file(lab.target("target").join("debug/build/dep/.git/x"), BIG);
+    file(lab.repo.join("target/debug/build/dep/work.bin"), BIG);
     let found = lab.after(30);
     assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
     assert!(the_one(&found).reasons[0].contains("Git checkout"));
+    assert!(the_one(&found).size_bytes.unwrap() < BIG + 1000);
 
     // Nothing beside it says what it was made from.
     let lab = Lab::new();
@@ -259,7 +278,58 @@ fn every_checkout_is_read_once_and_a_link_never() {
     assert!(c.worktree.ends_with("inner/side"));
     assert_eq!(c.branch.as_deref(), Some("side"));
     assert_eq!((found.small.folders, found.small.bytes), (1, 100));
-    assert_eq!((found.unread, found.more), (0, 0));
+    assert_eq!((found.unread.len(), found.more), (0, 0));
+}
+
+#[test]
+fn a_link_in_a_build_folder_is_named_and_not_followed() {
+    let lab = Lab::new();
+    let target = lab.target("target");
+    // Followed, each would look like a part of the build: a platform with its profile, and a folder with programs.
+    let outside = lab.tmp.path().join("outside");
+    file(outside.join("debug/.fingerprint/x/lib"), 1);
+    file(outside.join("tool.exe"), 1);
+    link(&target.join("platform"), &outside);
+    link(&target.join("release"), &outside);
+    let found = lab.after(30);
+    let c = the_one(&found);
+    assert_eq!(c.verdict, CacheVerdict::Review);
+    assert!(c.reasons[0].ends_with(": platform, release"), "{c:?}");
+    assert!(c.size_bytes.unwrap() < BIG + 1000);
+}
+
+#[test]
+fn a_worktree_that_may_not_be_opened_is_named() {
+    let lab = Lab::new();
+    lab.target("target");
+    sh(&lab.repo, &["worktree", "add", "-q", "-b", "far", "../far"]);
+    // Also when it cannot be seen from here, as a share that is away.
+    for _ in 0..2 {
+        let options = Options {
+            may_open: Some(|p| !p.ends_with("far")),
+            ..Options::default()
+        };
+        let found = caches_of(&lab.repo, options, SystemTime::now());
+        assert_eq!(found.caches.len(), 1);
+        assert_eq!(found.unread.len(), 1);
+        assert!(found.unread[0].ends_with("/far"));
+        let far = lab.tmp.path().join("far");
+        if far.exists() {
+            std::fs::remove_dir_all(far).unwrap();
+        }
+    }
+}
+
+#[test]
+fn what_does_not_fit_in_the_list_is_in_the_totals() {
+    let lab = Lab::new();
+    for n in 0..203 {
+        file(lab.repo.join(format!("p{n}/node_modules/x.js")), BIG);
+    }
+    let found = lab.after(30);
+    assert_eq!((found.caches.len(), found.more), (200, 3));
+    let totals = tally_caches(&[found]);
+    assert_eq!((totals.caches, totals.bytes), (203, 203 * BIG));
 }
 
 #[test]
@@ -272,14 +342,14 @@ fn what_was_not_read_to_its_end_is_said_and_never_a_candidate() {
     };
     let found = caches_of(&lab.repo, late, SystemTime::now());
     assert!(found.deadline_hit);
-    assert!(found.caches.is_empty() && (found.unread > 0 || found.error.is_some()));
+    assert!(found.caches.is_empty() && (!found.unread.is_empty() || found.error.is_some()));
 
     let little = Options {
         walk_budget: 1,
         ..Options::default()
     };
     let found = caches_of(&lab.repo, little, SystemTime::now());
-    assert_eq!(found.unread, 1);
+    assert_eq!(found.unread.len(), 1);
 
     let nowhere = Options {
         may_open: Some(|_| false),

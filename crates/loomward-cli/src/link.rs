@@ -239,7 +239,9 @@ fn caches(look: &Look, began: Instant, options: Options, tell: &dyn Fn(Value) ->
         }
     }
     let unread = all.iter().filter(|r| r.error.is_some()).count();
-    let searched = all.iter().all(|r| r.error.is_none() && r.unread == 0);
+    let searched = all
+        .iter()
+        .all(|r| r.error.is_none() && r.unread.is_empty() && r.totals.unmeasured == 0);
     let late = began.elapsed() >= look.deadline;
     tell(json!({"re": look.id, "answer": {
         "schema": caches::SCHEMA,
