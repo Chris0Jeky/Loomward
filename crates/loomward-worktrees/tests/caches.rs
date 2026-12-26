@@ -186,7 +186,11 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
 
     // The same, when the folder was called otherwise as Git took it in.
     let mut at = lab.repo.join("node_modules");
-    for (was, is) in [("App", "app"), ("\u{c9}t", "\u{e9}t")] {
+    for (was, is) in [
+        ("App", "app"),
+        ("\u{c9}t", "\u{e9}t"),
+        ("\u{39f}\u{3a3}", "\u{3bf}\u{3c3}"),
+    ] {
         let folder = lab.repo.join(was);
         std::fs::create_dir(&folder).unwrap();
         std::fs::rename(&at, folder.join("node_modules")).unwrap();
@@ -215,13 +219,28 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
     }
 
     // It holds a checkout, whose files are none of the cache's.
+    for git in [".git", ".GIT"] {
+        let lab = Lab::new();
+        let dep = lab.target("target").join("debug/build/dep");
+        file(dep.join(git).join("x"), BIG);
+        file(dep.join("work.bin"), BIG);
+        let found = lab.after(30);
+        assert_eq!(the_one(&found).verdict, CacheVerdict::Review, "{git}");
+        assert!(the_one(&found).reasons[0].contains("Git checkout"));
+        assert!(the_one(&found).size_bytes.unwrap() < BIG + 1000);
+    }
+
+    // Python writes one kind of file there, also half of one.
     let lab = Lab::new();
-    file(lab.target("target").join("debug/build/dep/.git/x"), BIG);
-    file(lab.repo.join("target/debug/build/dep/work.bin"), BIG);
+    let python = lab.repo.join("__pycache__");
+    file(python.join("a.cpython-312.pyc"), BIG);
+    file(python.join("b.cpython-312.pyc.2183746"), 1);
+    let found = lab.after(30);
+    assert_eq!(the_one(&found).verdict, CacheVerdict::ClearCandidate);
+    file(python.join("original.zip"), 1);
     let found = lab.after(30);
     assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
-    assert!(the_one(&found).reasons[0].contains("Git checkout"));
-    assert!(the_one(&found).size_bytes.unwrap() < BIG + 1000);
+    assert!(the_one(&found).reasons[0].ends_with(": original.zip"));
 
     // Nothing beside it says what it was made from.
     let lab = Lab::new();
@@ -229,6 +248,16 @@ fn what_a_tool_cannot_make_again_is_no_candidate() {
     let found = lab.after(30);
     assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
     assert_eq!(the_one(&found).owner_step, None);
+
+    // The path that is told has this name otherwise.
+    #[cfg(unix)]
+    {
+        let lab = Lab::new();
+        file(lab.repo.join("a\\b/node_modules/x.js"), BIG);
+        let found = lab.after(30);
+        assert_eq!(the_one(&found).verdict, CacheVerdict::Review);
+        assert_eq!(the_one(&found).owner_step, None);
+    }
 
     // A command with this path in it could mean something else to a shell, or remove another folder.
     for odd in ["50%off%", "a&b", "a,b", "a;b", "a^b", "a(b)", "a=b"] {
@@ -334,6 +363,23 @@ fn a_worktree_that_may_not_be_opened_is_named() {
 }
 
 #[test]
+fn a_checkout_that_is_away_is_named_and_one_that_is_gone_is_not() {
+    let lab = Lab::new();
+    lab.target("target");
+    for name in ["gone", "away"] {
+        let to = format!("../{name}");
+        sh(&lab.repo, &["worktree", "add", "-q", "-b", name, &to]);
+        std::fs::remove_dir_all(lab.tmp.path().join(name)).unwrap();
+    }
+    assert!(lab.after(30).unread.is_empty());
+    // Git's own mark for one on a disk that is not always there.
+    sh(&lab.repo, &["worktree", "lock", "../away"]);
+    let found = lab.after(30);
+    assert_eq!(found.unread.len(), 1);
+    assert!(found.unread[0].ends_with("/away"));
+}
+
+#[test]
 fn what_does_not_fit_in_the_list_is_in_the_totals() {
     let lab = Lab::new();
     for n in 0..203 {
@@ -416,7 +462,15 @@ fn a_store_is_found_where_its_tool_keeps_it_and_where_a_person_moved_it() {
     // The place it takes room in is the one that is told.
     assert!(found[2].path.ends_with("away/models"), "{}", found[2].path);
     assert!(found[0].idle_days.unwrap() > 2.9);
-    assert!(stores(var, Some(|_| false)).is_empty());
+
+    // What may not be opened is named, and never touched: here the place that a link leads to.
+    let barred = stores(var, Some(|p| !p.ends_with("away/models")));
+    let seen: Vec<_> = barred.iter().map(|p| store_at(p, None, now)).collect();
+    assert_eq!(seen.len(), 3);
+    assert_eq!((seen[2].store, seen[2].size_bytes), ("LM Studio", None));
+    assert!(seen[2].path.ends_with(".lmstudio/models"));
+    assert!(seen[2].say.starts_with("Not looked at"));
+    assert_eq!(seen[0].size_bytes, Some(5));
 
     // More files than are read between two looks at the clock.
     for n in 0..1100 {

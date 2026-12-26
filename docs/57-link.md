@@ -43,7 +43,7 @@ what was found survives one that is cut short:
 |---|---|
 | `{"re":"1","progress":{"done":0,"of":1}}` | Before each part |
 | `{"re":"1","part":{...}}` | One repository, as in the schema of the look, or one store |
-| `{"re":"1","answer":{...}}` | The end: `schema`, `totals`, `repos_unread`, `complete`, `seconds`, `note`. `complete` is false when the time ran out or a repository could not be read |
+| `{"re":"1","answer":{...}}` | The end: `schema`, `totals`, `repos_unread`, `complete`, `seconds`, `note`. `complete` is false when the time ran out or something that was asked for could not be read |
 
 Looks run one at a time. Four more may wait, the next is refused as `busy`. `hello` and `health` are answered while one runs.
 
@@ -65,17 +65,19 @@ taken for a cache because of its size or its name alone. A nested checkout is re
 |---|---|
 | `size_bytes`, `files` | The files in it, added up, without those of a checkout in it, which is listed for itself if it is one of the repository's; null when it was not read to its end. A file with several names in it counts once for each, so clearing a Rust `target` frees somewhat less |
 | `idle_days` | Since the newest change in it, null when it was not read to its end. An installed package is only read, so there it is since the last work in its checkout when that is later |
-| `verdict` | `clear_candidate`, `keep` (used within `idle_days`, 7 when left out, or Git tracks files in it), `review` (it holds a checkout or something the build did not make, which is only seen beside the profiles and not among their programs, or nothing beside it says how it is made again) or `unknown` |
+| `verdict` | `clear_candidate`, `keep` (used within `idle_days`, 7 when left out, or Git tracks files in it), `review` (it holds a checkout or something its tool did not make, which is seen in `__pycache__` and beside the profiles of a `target`, not among their programs or in installed packages, or nothing beside it says how it is made again) or `unknown` |
 | `rebuild`, `reasons` | What makes it again, and why the verdict. A candidate with release programs in it names them, since something may start them from there |
 | `owner_step` | The command for the owner, only for a candidate: `cargo clean` where that is the tool, otherwise the system's own removal of one folder, which removes a link and never what it leads to. There is none for a path with a character that a shell could read as more than a name |
 
 Caches under 10 MB are only counted together (`small`), and at most 200 are listed: `more` says how many were left out, and
-`totals` holds them all. `unread` names the checkouts that were not searched, or not to their end.
+`totals` holds them all. `unread` names the checkouts that were not searched, or not to their end, and those on a drive that
+is away. One whose folder is gone holds nothing and is left out.
 
 With `stores` it also measures what package tools keep once per person: npm, pnpm, Yarn, Bun, pip, uv, NuGet, Cargo,
 Gradle, Go, Playwright and Puppeteer, each with the tool's own command where it has one. Hugging Face, LM Studio and Ollama
 are `model_store`: a person chose those, so there is a size and no command. Only these known places on Windows are
-looked at, where the tool's own variable or a link may have moved them.
+looked at, where the tool's own variable or a link may have moved them. One that may not or could not be opened is told
+without a size and without a command, and its `say` says so.
 
 ## Rules
 

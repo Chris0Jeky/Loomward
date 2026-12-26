@@ -113,6 +113,11 @@ pub fn caches_of(repo: &Path, options: Options, now: SystemTime) -> RepoCaches {
                     out.unread.push(entry.path.clone());
                 } else if path.is_dir() {
                     in_checkout(entry, index == 0, options, now, &mut out);
+                } else if entry.locked.is_some()
+                    || !path.ancestors().last().is_some_and(Path::is_dir)
+                {
+                    // On a drive that is not here now. One that is merely gone holds nothing.
+                    out.unread.push(entry.path.clone());
                 }
             }
         }
@@ -217,7 +222,8 @@ fn judge(
     if kind.rebuild.is_none() {
         review.push("nothing beside it says how it is made again".into());
     }
-    if !plain_words(&path) {
+    // Elsewhere a backslash is a letter of the name, and `path` no longer has it.
+    if !plain_words(&path) || !cfg!(windows) && dir.to_string_lossy().contains('\\') {
         review.push(
             "its path holds a character that means something to a shell: clear it by hand".into(),
         );
@@ -285,6 +291,11 @@ fn clear_step(path: &str, manifest: Option<&Path>) -> String {
     }
 }
 
+/// As Windows and macOS compare names, `.GIT` is that folder too.
+fn is_git(name: &OsStr) -> bool {
+    name.eq_ignore_ascii_case(".git")
+}
+
 /// The caches of one checkout, and whether all of it was searched. Links are not followed, and a folder with a `.git` of
 /// its own is another checkout: it is read when its own repository is.
 fn find(root: &Path, budget: usize) -> (Vec<PathBuf>, bool) {
@@ -305,7 +316,7 @@ fn find(root: &Path, budget: usize) -> (Vec<PathBuf>, bool) {
                 whole = false;
                 continue;
             };
-            if item.file_name() == ".git" {
+            if is_git(&item.file_name()) {
                 other = dir != root;
             } else if meta.is_dir() && !is_link(&meta) {
                 inside.push(item.path());
@@ -362,7 +373,7 @@ fn measure(root: &Path) -> Measured {
                 continue;
             };
             out.newest = out.newest.max(meta.modified().ok());
-            other |= item.file_name() == ".git";
+            other |= is_git(&item.file_name());
             if is_link(&meta) {
                 continue;
             }
@@ -437,6 +448,17 @@ fn kind_of(dir: &Path, root: &Path) -> Kind {
         ]);
     } else if name == "__pycache__" {
         out.rebuild = Some("Python");
+        out.strangers = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                !(is_compiled(&e.file_name()) && own(&e.path()).is_some_and(|m| m.is_file()))
+            })
+            .map(|e| e.file_name().to_string_lossy().chars().take(80).collect())
+            .collect();
+        out.strangers.sort();
+        cap(&mut out.strangers);
     } else if plain(dir.join(".rustc_info.json")) {
         out.use_shows = true;
         out.strangers = strangers(dir);
@@ -448,6 +470,15 @@ fn kind_of(dir: &Path, root: &Path) -> Kind {
         out.rebuild = out.manifest.is_some().then_some("`cargo build`");
     }
     out
+}
+
+/// What Python writes: `name.cpython-312.pyc`, and while it writes, that with a number behind it.
+fn is_compiled(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let name = name
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end_matches('.');
+    name.ends_with(".pyc") || name.ends_with(".pyo")
 }
 
 /// What is there itself. None: nothing, or a link, which is never followed.
@@ -530,6 +561,12 @@ fn programs(release: &Path) -> Vec<String> {
     out
 }
 
+/// Names that Windows takes for the same become the same. Letter by letter, as Windows does it: `to_lowercase` looks at
+/// a whole word, and there a sigma at its end is another letter.
+fn folded(name: &str) -> String {
+    name.chars().flat_map(char::to_uppercase).collect()
+}
+
 /// Which of these folders hold a file that Git tracks. The case of a name does not count: Git keeps the one a folder had
 /// when it was added, which on Windows need not be the one it has now.
 fn tracked_in<'a>(
@@ -555,11 +592,11 @@ fn tracked_in<'a>(
         return Ok(Vec::new());
     }
     let out = git(root, &args)?;
-    let files: Vec<String> = out.split('\0').map(str::to_lowercase).collect();
+    let files: Vec<String> = out.split('\0').map(folded).collect();
     Ok(dirs
         .iter()
         .filter(|(_, rel)| {
-            let inside = format!("{}/", rel.to_lowercase());
+            let inside = format!("{}/", folded(rel));
             files.iter().any(|f| f.starts_with(&inside))
         })
         .map(|(d, _)| d.to_path_buf())
@@ -619,22 +656,39 @@ const STORES: [Known; 16] = [
     Known { store: "Ollama", kind: "model_store", moved: ("OLLAMA_MODELS", ""), usual: (HOME, ".ollama/models"), step: None, say: MODELS },
 ];
 
-/// A store that is there. Only named folders are looked for; nothing is searched.
-pub struct Place(&'static Known, PathBuf);
+/// A store that is there, or that may be: false where it was not looked at. Only named folders are looked for; nothing
+/// is searched.
+pub struct Place(&'static Known, PathBuf, bool);
 
-/// The folder itself, also where a person moved it to another drive and left a link in its place.
-fn real_dir(path: PathBuf, may_open: Option<fn(&Path) -> bool>) -> Option<PathBuf> {
-    // Asked first: finding out what a link leads to must not touch what may not be opened.
-    if barred(&path, may_open) {
-        return None;
-    }
-    let meta = std::fs::symlink_metadata(&path).ok()?;
+/// The folder itself, also where a person moved it to another drive and left a link in its place. None: it is not
+/// there. False: that is not known, since it may not be opened or could not be.
+fn real_dir(path: PathBuf, may_open: Option<fn(&Path) -> bool>) -> Option<(PathBuf, bool)> {
+    let look = |path: &Path| match barred(path, may_open) {
+        // Asked first: finding out what a link leads to must not touch what may not be opened.
+        true => Err(false),
+        false => {
+            std::fs::symlink_metadata(path).map_err(|e| e.kind() == std::io::ErrorKind::NotFound)
+        }
+    };
+    let meta = match look(&path) {
+        Ok(meta) => meta,
+        Err(gone) => return (!gone).then_some((path, false)),
+    };
     if !is_link(&meta) {
-        return meta.is_dir().then_some(path);
+        return meta.is_dir().then_some((path, true));
     }
-    let to = path.parent()?.join(std::fs::read_link(&path).ok()?);
-    let there = std::fs::symlink_metadata(&to).is_ok_and(|m| m.is_dir() && !is_link(&m));
-    there.then_some(to)
+    let Some(to) = std::fs::read_link(&path)
+        .ok()
+        .and_then(|to| Some(path.parent()?.join(to)))
+    else {
+        return Some((path, false));
+    };
+    match look(&to) {
+        // A link to a link is not gone after.
+        Ok(meta) if is_link(&meta) => Some((path, false)),
+        Ok(meta) => meta.is_dir().then_some((to, true)),
+        Err(gone) => (!gone).then_some((path, false)),
+    }
 }
 
 /// `var` reads the environment.
@@ -652,15 +706,18 @@ pub fn stores(
         .iter()
         .filter_map(|k| {
             let path = at(k.moved).or_else(|| at(k.usual))?;
-            real_dir(path, may_open).map(|path| Place(k, path))
+            real_dir(path, may_open).map(|(path, seen)| Place(k, path, seen))
         })
         .collect()
 }
 
 pub fn store_at(place: &Place, deadline: Option<Instant>, now: SystemTime) -> Store {
     DEADLINE.with(|d| d.set(deadline));
-    let Place(k, path) = place;
-    let read = measure(path);
+    let Place(k, path, seen) = place;
+    let read = match seen {
+        true => measure(path),
+        false => Measured::default(),
+    };
     Store {
         store: k.store,
         kind: k.kind,
@@ -671,8 +728,11 @@ pub fn store_at(place: &Place, deadline: Option<Instant>, now: SystemTime) -> St
             .newest
             .filter(|_| read.whole)
             .map(|t| now.duration_since(t).unwrap_or_default().as_secs_f64() / 86_400.0),
-        owner_step: k.step,
-        say: k.say,
+        owner_step: k.step.filter(|_| *seen),
+        say: match seen {
+            true => k.say,
+            false => "Not looked at: it lies on another machine, or could not be opened.",
+        },
     }
 }
 
@@ -718,7 +778,11 @@ pub fn tally_caches(repos: &[RepoCaches]) -> CacheTotals {
     repos
         .iter()
         .enumerate()
-        .filter(|(n, r)| r.error.is_some() || !repos[..*n].iter().any(|b| b.repo == r.repo))
+        .filter(|(n, r)| {
+            !repos[..*n]
+                .iter()
+                .any(|b| b.error.is_none() && b.repo == r.repo)
+        })
         .map(|(_, r)| r)
         .map(|r| r.totals)
         .fold(CacheTotals::default(), |a, b| CacheTotals {
