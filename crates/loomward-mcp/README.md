@@ -56,16 +56,18 @@ Freshness comes from the service search observation; scan completion alone never
 `copies` lists folders, and single files, that look like copies on any of the granted roots and volumes,
 largest first (LW-158). It goes by name and size in the catalogue and opens no file, so `content` is always
 `not compared`: before anything is removed, compare the two (`loomward-native covers`, docs/48). Every place
-says how old that view is (`scan_state`, `scanned_at` for the last whole scan, `last_scan_at` for one that may have
-missed parts, and `online` with `volumes`). At most six places of a set
+says how old that view is (`scan_state`, `scanned_at` for the last whole scan, `last_scan_at` for one that ended and
+may have missed parts, and `online` with `volumes`). At most six places of a set
 are named; `copies` counts them all. The same folder can stand in several sets, so they do not add up.
 
-- **Not the same after all.** Pairs that an earlier comparison found to differ are left out. With `modified` an entry says
+- **Not the same after all.** Files that the latest comparison of their size found to differ are not called copies. With `modified` an entry says
   how many matching files have one date on both sides (`same_date_files`) and how many do not (`other_date_files`): a
   database written on after its backup keeps its name and size. For single files that is `same_date`, null when a date
   is missing.
-- **What a place has alone.** `unmatched_files` are 1 MiB or more and match nothing in the others. `smaller_files` were not
-  looked at. The innermost folder that holds all of the match is named, not one that holds other things beside it.
+- **What a place has alone.** `unmatched_files` are 1 MiB or more and were not matched at the same place in the others.
+  `not_looked_at_files` are smaller, or left out where `partial` says so. Where `complete` is false both are at least so
+  many, and null for none. The innermost folder that holds all of the match is named, unless both sides hold equally
+  many files and bytes beside it.
 - **Links.** Names known to be one file are never copies of each other. `maybe_linked_bytes` could not be told apart, which
   also says that the two are, or may be, on one volume. `also_linked_bytes` have another name inside the grant and may
   stay when that place goes. Names outside the grant are not mentioned.

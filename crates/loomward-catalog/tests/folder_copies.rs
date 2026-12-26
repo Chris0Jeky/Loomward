@@ -890,7 +890,10 @@ fn the_innermost_copy_is_named_and_what_has_no_partner_is_counted() {
     let copies = lab.copies(&[a, b]);
     assert_eq!(lab.told(&copies), ["one:A/Me/Photos = two:B/Me/Photos"]);
     for side in &copies.folders[0].folders {
-        assert_eq!((side.alone, side.small), (tally(0, 0), Some(tally(1, 9))));
+        assert_eq!(
+            (side.alone, side.not_looked_at),
+            (tally(0, 0), Some(tally(1, 9)))
+        );
     }
     let c = lab.plain("C", "three", &with(("Me/Photos/new.raw", 9 * MB, None)));
     let copies = lab.copies(&[a, c]);
@@ -902,7 +905,7 @@ fn the_innermost_copy_is_named_and_what_has_no_partner_is_counted() {
     let copies = lab.copies(&[a, c]);
     let side = copies.folders[0].folders.iter().find(|side| side.root == c);
     let side = side.unwrap();
-    assert_eq!((side.alone, side.small), (tally(1, 9 * MB), None));
+    assert_eq!((side.alone, side.not_looked_at), (tally(1, 9 * MB), None));
 }
 
 /// A database written on after its backup keeps its size.
@@ -933,6 +936,12 @@ fn other_dates_are_told() {
     assert_eq!(copy.matched, tally(4, 150 * MB));
     assert_eq!(copy.same_date, tally(2, 70 * MB));
     assert_eq!(copy.other_date, tally(1, 60 * MB));
+    // Of three folders the two that are furthest apart speak.
+    let d = root("D", "four", [Some(day), Some(9 * day), Some(5 * day), None]);
+    let three = lab.copies(&[a, b, d]);
+    assert_eq!(three.folders[0].folders.len(), 3);
+    assert_eq!(three.folders[0].same_date, tally(0, 0));
+    assert_eq!(three.folders[0].other_date, tally(3, 130 * MB));
     let newest = |root| {
         copy.folders
             .iter()
@@ -972,4 +981,71 @@ fn folders_stand_together_only_for_the_same_files() {
         .map(|c| (c.folders.len(), c.matched))
         .collect();
     assert_eq!(sets, [(2, tally(1, 50 * MB)); 3]);
+}
+
+/// One name and size at three places is no file that stands three times.
+#[test]
+fn folders_stand_together_only_for_the_same_places() {
+    let lab = Lab::new();
+    let paths = ["x/a/f", "x/b/f", "y/b/f", "y/c/f", "z/a/f", "z/c/f"];
+    let a = lab.plain("A", "one", &paths.map(|path| (path, 50 * MB, None)));
+    // The folders inside match each other too, and are no matter here.
+    let tops = |root: i64| -> Vec<usize> {
+        let tops = ["x", "y", "z"].map(|name| lab.dir(root, name));
+        let copies = lab.copies(&[root]).folders;
+        let sets = copies.iter().map(|copy| &copy.folders);
+        let sets = sets.filter(|set| set.iter().all(|side| tops.contains(&side.dir)));
+        sets.map(Vec::len).collect()
+    };
+    assert_eq!(tops(a), [2, 2, 2]);
+    let paths = ["x/a/f", "x/b/f", "y/a/f", "y/b/f", "z/a/f", "z/b/f"];
+    let b = lab.plain("B", "two", &paths.map(|path| (path, 50 * MB, None)));
+    assert_eq!(tops(b), [3]);
+}
+
+/// Many that differ do not hide the one that nobody compared, and rounds do not multiply the answers.
+#[test]
+fn a_file_nobody_compared_is_not_lost_among_many_that_differ() {
+    let lab = Lab::new();
+    let paths: Vec<String> = (0..17).map(|n| format!("d{n}/f")).collect();
+    let files: Vec<File> = (1..)
+        .zip(&paths)
+        .map(|(n, p)| (p.as_str(), 40 * MB, Some(n)))
+        .collect();
+    let date = |_: &str, file: &mut Observation| {
+        (file.modified_ft, file.changed_ft) = (Some(50), Some(60));
+    };
+    let record = |root: i64, numbers: std::ops::RangeInclusive<u64>| {
+        let group = numbers.map(|n| ComparedFile {
+            root,
+            file_id: lab.id(Some(n)),
+            size: 40 * MB,
+            modified: 50,
+            changed: 60,
+            found: Found::Part(n as u32),
+        });
+        let groups = WriteCommand::Compared {
+            groups: vec![group.collect()],
+            round: None,
+            at_ns: 9,
+        };
+        lab.catalog.writer().call(groups).unwrap();
+    };
+    let a = lab.root("A", "one", &files, date);
+    let new = lab.root("New", "two", &[("e/f", 40 * MB, None)], date);
+    record(a, 1..=17);
+    assert_eq!(lab.copies(&[a]), FolderCopies::default());
+    let found = lab.copies(&[a, new]);
+    assert_eq!(
+        (found.files.len(), found.unpaired),
+        (0, tally(18, 18 * 40 * MB))
+    );
+    let roots: Vec<i64> = (0..5)
+        .map(|n| {
+            let root = lab.root(&format!("R{n}"), &format!("v{n}"), &files[..12], date);
+            record(root, 1..=12);
+            root
+        })
+        .collect();
+    assert_eq!(lab.copies(&roots).files.len(), 12);
 }

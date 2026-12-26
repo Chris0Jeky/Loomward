@@ -795,7 +795,7 @@ mod live {
         assert_eq!(small["unmatched_files"], 0);
         assert_eq!(large["unmatched_files"], 1);
         assert_eq!(large["unmatched_bytes"], MIB.to_string());
-        assert_eq!(large["smaller_files"], 0);
+        assert_eq!(large["not_looked_at_files"], 0);
         assert!(small["newest_change"].is_string() && small["last_scan_at"].is_string());
         let files = copies["files"].as_array().unwrap();
         assert_eq!(

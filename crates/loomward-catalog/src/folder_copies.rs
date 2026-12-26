@@ -34,11 +34,12 @@ pub struct FolderSide {
     /// Of the matched files, those with another name in the roots asked about: without this folder they may
     /// stay.
     pub also_linked: Tally,
-    /// Large files below it that match nothing in the others.
+    /// Large files below it that were not matched at their place in the others. At least so many when not `complete`.
     pub alone: Tally,
-    /// Files below it that were too small to be looked at, so nobody knows whether the others have them. Unknown as
-    /// `bytes` is.
-    pub small: Option<Tally>,
+    /// Files below it that were not looked at, for they are too small, have a name that cannot be compared or came
+    /// after the most that are looked at. Nobody knows whether the others have them. Unknown as `bytes` is, and at
+    /// least so many when not `complete`.
+    pub not_looked_at: Option<Tally>,
     /// The latest date known of any file below it, as a FILETIME.
     pub newest_ft: Option<i64>,
 }
@@ -51,15 +52,15 @@ pub struct FolderCopy {
     /// Large files at the same path below any two of them, with the same size. None is known to differ in content.
     pub matched: Tally,
     /// Of those, files that were last written at the same time on both sides, and files known to have other dates,
-    /// for the two folders where that is worst. Of the rest some date is unknown.
+    /// for the two folders with the most of those. Of the rest some date is unknown.
     pub same_date: Tally,
     pub other_date: Tally,
     /// Of those, files that may be one file under two names, because an identity is not known.
     pub maybe_linked: Tally,
 }
 
-/// Files with one name and one size that the folders given do not account for. None is known to differ in content from
-/// another. One that nobody compared can stand in several of these.
+/// Files with one name and one size that the folders given do not account for. None was found to
+/// differ in content from another when files of this size were last compared. One that nobody compared can stand in several of these.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileCopies {
     pub size: u64,
@@ -89,7 +90,8 @@ pub struct FolderCopies {
     pub more_files: usize,
     /// There were more large files than are looked at in one go; the smallest were left out.
     pub files_left_out: bool,
-    /// File rows whose name and size stand under so many names that their folders were not compared.
+    /// File rows whose name and size stand under so many names that their folders were not compared, or so many that
+    /// differ that one nobody compared is not told with each.
     pub unpaired: Tally,
     /// Some folder of the roots asked about was never read or changed since, or a large file has a name that
     /// cannot be compared, so there may be copies that are not given.
@@ -302,8 +304,8 @@ impl Large {
 #[derive(Default)]
 struct Pair {
     matched: Tally,
-    /// Stands for which files matched, so that two pairs can be told to match in the same ones.
-    which: u64,
+    /// Stands for the files that matched on each side, so that two pairs can be told to match in the same ones.
+    which: [u64; 2],
     maybe_linked: Tally,
     same_date: Tally,
     other_date: Tally,
@@ -528,11 +530,11 @@ fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
             met.insert((file.volume.root, file.object.is_some()), n);
             files.push(n);
         }
-        let sets = apart(large, files);
+        let (sets, left_out) = apart(large, files);
+        if left_out || !sets.is_empty() && names.len() > CROWD {
+            unpaired.add(names.len(), size);
+        }
         if !sets.is_empty() {
-            if names.len() > CROWD {
-                unpaired.add(names.len(), size);
-            }
             out.push(Group {
                 names,
                 sets,
@@ -543,37 +545,35 @@ fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
     out
 }
 
-/// Two or more files at a time of which none is known to differ from another. One that was not compared with the
-/// others may be a copy of any.
-fn apart(large: &[Large], files: Vec<usize>) -> Vec<Vec<usize>> {
-    let mut rounds: HashMap<i64, BTreeMap<i64, Vec<usize>>> = HashMap::new();
+/// Two or more files at a time of which none is known to differ from another, by the newest comparison that found any
+/// to differ. One that it did not read may be a copy of any. And whether that would be told over and over, for very many
+/// different ones, and is not.
+fn apart(large: &[Large], files: Vec<usize>) -> (Vec<Vec<usize>>, bool) {
+    let mut rounds: BTreeMap<i64, BTreeMap<i64, Vec<usize>>> = BTreeMap::new();
     for &n in &files {
         if let Some((round, part)) = large[n].settled {
             let parts = rounds.entry(round).or_default();
             parts.entry(part).or_default().push(n);
         }
     }
-    let telling = rounds.into_iter().filter(|(_, parts)| parts.len() > 1);
-    let mut out = Vec::new();
-    if let Some((round, parts)) = telling.max_by_key(|(round, _)| *round) {
-        let in_round = |n: &usize| large[*n].settled.is_some_and(|settled| settled.0 == round);
-        let others: Vec<usize> = files.into_iter().filter(|n| !in_round(n)).collect();
-        // With very many different ones the others would be told over and over.
-        let many = parts.len() > CROWD;
-        if many {
-            out.extend(apart(large, others.clone()));
+    let told_apart = rounds.into_iter().rfind(|(_, parts)| parts.len() > 1);
+    let Some((round, parts)) = told_apart else {
+        let sets = if files.len() > 1 { vec![files] } else { vec![] };
+        return (sets, false);
+    };
+    let in_round = |n: &usize| large[*n].settled.is_some_and(|settled| settled.0 == round);
+    let others: Vec<usize> = files.into_iter().filter(|n| !in_round(n)).collect();
+    let many = parts.len() > CROWD;
+    let mut sets = if many { vec![others.clone()] } else { vec![] };
+    for mut part in parts.into_values() {
+        if !many {
+            part.extend(&others);
+            part.sort_unstable();
         }
-        for mut part in parts.into_values() {
-            if !many {
-                part.extend(&others);
-                part.sort_unstable();
-            }
-            out.extend(apart(large, part));
-        }
-    } else if files.len() > 1 {
-        out.push(files);
+        sets.push(part);
     }
-    out
+    sets.retain(|set| set.len() > 1);
+    (sets, many && !others.is_empty())
 }
 
 /// The folders of two matching files, and those above them for as long as the names on both sides are the
@@ -603,19 +603,22 @@ fn climb(
 #[derive(Clone, Copy, Default)]
 struct Match {
     size: u64,
-    group: u64,
+    /// The two files, as numbers mixed well, so that sums of a few seldom meet by chance.
+    files: [u64; 2],
     same_date: Option<bool>,
     maybe_linked: bool,
     also_linked: [bool; 2],
 }
 impl Match {
     /// By the order of the two files, as a pair with that order for a key has them.
-    fn of(one: &Large, two: &Large, group: usize) -> Match {
-        // Mixed well, so that sums of a few seldom meet by chance.
-        let mixed = (group as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    fn of(one: &Large, two: &Large) -> Match {
+        let mix = |row: i64| {
+            let mixed = (row as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            (mixed ^ mixed >> 32).wrapping_mul(0xD6E8_FEB8_6659_FD93)
+        };
         Match {
             size: one.size,
-            group: (mixed ^ mixed >> 32).wrapping_mul(0xD6E8_FEB8_6659_FD93),
+            files: [mix(one.row), mix(two.row)],
             same_date: one.same_date(two),
             maybe_linked: one.may_also_be(two),
             also_linked: [one.also_linked, two.also_linked],
@@ -625,7 +628,6 @@ impl Match {
 impl Pair {
     fn add(&mut self, found: Match, turned: bool) {
         self.matched.add(1, found.size);
-        self.which = self.which.wrapping_add(found.group);
         match found.same_date {
             Some(true) => self.same_date.add(1, found.size),
             Some(false) => self.other_date.add(1, found.size),
@@ -635,6 +637,8 @@ impl Pair {
             self.maybe_linked.add(1, found.size);
         }
         for side in [0, 1] {
+            let which = &mut self.which[side ^ usize::from(turned)];
+            *which = which.wrapping_add(found.files[side]);
             if found.also_linked[side] {
                 self.also_linked[side ^ usize::from(turned)].add(1, found.size);
             }
@@ -642,11 +646,12 @@ impl Pair {
     }
     fn join(&mut self, other: &Pair, turned: bool) {
         self.matched.join(other.matched);
-        self.which = self.which.wrapping_add(other.which);
         self.same_date.join(other.same_date);
         self.other_date.join(other.other_date);
         self.maybe_linked.join(other.maybe_linked);
         for side in [0, 1] {
+            let which = &mut self.which[side ^ usize::from(turned)];
+            *which = which.wrapping_add(other.which[side]);
             self.also_linked[side ^ usize::from(turned)].join(other.also_linked[side]);
         }
     }
@@ -669,7 +674,7 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
     let mut pairs: HashMap<Key, Pair> = HashMap::new();
     let mut direct: HashMap<Key, Pair> = HashMap::new();
     let mut same_path: HashMap<Key, bool> = HashMap::new();
-    for (group, names) in groups.iter().map(|group| &group.names).enumerate() {
+    for names in groups.iter().map(|group| &group.names) {
         if names.len() > CROWD {
             continue;
         }
@@ -697,7 +702,7 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
                 let (one, two) = (&large[a], &large[b]);
                 let key = key(one.dir, two.dir);
                 let pair = direct.entry(key).or_default();
-                pair.add(Match::of(one, two, group), one.dir != key.0);
+                pair.add(Match::of(one, two), one.dir != key.0);
             }
             continue;
         }
@@ -710,7 +715,7 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
                 if !told.contains(&(key, a)) && !told.contains(&(key, b)) {
                     told.extend([(key, a), (key, b)]);
                     let pair = pairs.entry(key).or_default();
-                    pair.add(Match::of(one, two, group), x != key.0);
+                    pair.add(Match::of(one, two), x != key.0);
                 }
                 true
             })?;
@@ -897,7 +902,7 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
         if told.contains(&(x, y)) {
             continue;
         }
-        let mut members = vec![x, y];
+        let mut members = vec![(x, pair.which[0]), (y, pair.which[1])];
         // Whoever stands with both is beside either, and one of them can have very many.
         let few = if beside[&x].len() <= beside[&y].len() {
             x
@@ -906,16 +911,26 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
         };
         for &other in &beside[&few] {
             folders.steps.take()?;
-            let alike = |&member: &i64| {
+            if other == x || other == y {
+                continue;
+            }
+            // With each of the members the same files of that member match, and the same files of this one.
+            let mut own = None;
+            let alike = |&(member, files): &(i64, u64)| {
                 let key = key(member, other);
-                let pair_of = kept.get(&key).filter(|_| !told.contains(&key));
-                pair_of
-                    .is_some_and(|other| other.matched == pair.matched && other.which == pair.which)
+                let Some(found) = kept.get(&key).filter(|_| !told.contains(&key)) else {
+                    return false;
+                };
+                let side = usize::from(member != key.0);
+                found.matched == pair.matched
+                    && found.which[side] == files
+                    && *own.get_or_insert(found.which[1 - side]) == found.which[1 - side]
             };
-            if other != x && other != y && members.iter().all(alike) {
-                members.push(other);
+            if members.iter().all(alike) {
+                members.push((other, own.expect("there are members")));
             }
         }
+        let members: Vec<i64> = members.into_iter().map(|(member, _)| member).collect();
         let mut sides = Vec::new();
         let mut maybe_linked = Tally::default();
         let (mut same_date, mut other_date) = (pair.same_date, pair.other_date);
@@ -928,9 +943,11 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
                 let pair = &kept[&key];
                 also_linked = most(also_linked, pair.also_linked[usize::from(dir != key.0)]);
                 maybe_linked = most(maybe_linked, pair.maybe_linked);
-                other_date = most(other_date, pair.other_date);
-                if pair.same_date.bytes < same_date.bytes {
-                    same_date = pair.same_date;
+                let worse = |a: Tally, b: Tally| (a.files, a.bytes) > (b.files, b.bytes);
+                if worse(pair.other_date, other_date)
+                    || pair.other_date == other_date && worse(same_date, pair.same_date)
+                {
+                    (same_date, other_date) = (pair.same_date, pair.other_date);
                 }
             }
             sides.push(FolderSide {
@@ -940,7 +957,7 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
                 complete: folder.complete,
                 also_linked,
                 alone: Tally::default(),
-                small: None,
+                not_looked_at: None,
                 newest_ft: folder.newest,
             });
         }
@@ -988,7 +1005,7 @@ fn tell_the_rest(copies: &mut [FolderCopy], large: &[Large], folders: &mut Folde
             let held = below[&side.dir];
             side.alone = less(held, copy.matched);
             let all = folders.get(side.dir)?.files.zip(side.bytes);
-            side.small = all.map(|(files, bytes)| less(Tally { files, bytes }, held));
+            side.not_looked_at = all.map(|(files, bytes)| less(Tally { files, bytes }, held));
         }
     }
     Ok(())
