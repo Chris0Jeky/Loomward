@@ -77,6 +77,15 @@ class PlanTests(unittest.TestCase):
         self.assertRegex(WORKFLOW, r"- id: plan\n        shell: bash ")  # without pipefail a crash would skip every job
         self.assertRegex(WORKFLOW, r"github\.event_name != 'pull_request' && '--all'")
 
+    def test_only_linux_delegates_its_production_build_to_the_live_gate(self):
+        app = WORKFLOW.split("\n  app:\n", 1)[1]
+        self.assertIn("- if: runner.os != 'Linux'\n        run: npm --prefix app run build", app)
+        self.assertEqual(app.count("run: npm --prefix app run build"), 1)
+        self.assertRegex(app, r"- name: Live HTTP browser checks\n        if: runner.os == 'Linux'\n"
+                              r"        run: python scripts/test_app.py --live-serve(?:\n|$)")
+        self.assertRegex(app, r"- if: runner.os == 'Linux' && needs.plan.outputs.app == 'true'\n"
+                              r"        run: python scripts/test_app.py\n")
+
     def test_the_crates_behind_the_desktop_and_the_live_server_are_complete(self):
         native = (ROOT / "native/Cargo.toml").read_text(encoding="utf-8")
         broker = (ROOT / "scripts/build_broker.py").read_text(encoding="utf-8")

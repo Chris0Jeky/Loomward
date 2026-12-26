@@ -1,0 +1,157 @@
+{
+  "pairs": 3,
+  "node": "v24.24.0",
+  "base_head": "73de16587924c53f4adbe88a8077c8bcff5b9392",
+  "routes": {
+    "app": {
+      "builds_before": 3,
+      "builds_after": 2,
+      "median_seconds": {
+        "before": 12.6974,
+        "after": 10.4824
+      },
+      "paired_samples": [
+        {
+          "before": {
+            "seconds": 15.443,
+            "stage_seconds": [
+              4.9467,
+              4.5167,
+              5.9796
+            ],
+            "child_cpu_seconds": 22.4858
+          },
+          "after": {
+            "seconds": 12.1271,
+            "stage_seconds": [
+              6.5966,
+              5.5305
+            ],
+            "child_cpu_seconds": 18.4346
+          }
+        },
+        {
+          "after": {
+            "seconds": 10.4824,
+            "stage_seconds": [
+              6.5274,
+              3.955
+            ],
+            "child_cpu_seconds": 17.4026
+          },
+          "before": {
+            "seconds": 12.6974,
+            "stage_seconds": [
+              3.5047,
+              4.1001,
+              5.0926
+            ],
+            "child_cpu_seconds": 20.2906
+          }
+        },
+        {
+          "before": {
+            "seconds": 12.6396,
+            "stage_seconds": [
+              3.937,
+              3.9305,
+              4.7721
+            ],
+            "child_cpu_seconds": 20.42
+          },
+          "after": {
+            "seconds": 10.1652,
+            "stage_seconds": [
+              5.8888,
+              4.2764
+            ],
+            "child_cpu_seconds": 16.9743
+          }
+        }
+      ]
+    },
+    "rust-live": {
+      "builds_before": 2,
+      "builds_after": 1,
+      "median_seconds": {
+        "before": 10.1422,
+        "after": 6.458
+      },
+      "paired_samples": [
+        {
+          "before": {
+            "seconds": 14.155,
+            "stage_seconds": [
+              7.6132,
+              6.5418
+            ],
+            "child_cpu_seconds": 20.5504
+          },
+          "after": {
+            "seconds": 5.5694,
+            "stage_seconds": [
+              5.5694
+            ],
+            "child_cpu_seconds": 7.5261
+          }
+        },
+        {
+          "after": {
+            "seconds": 7.075,
+            "stage_seconds": [
+              7.075
+            ],
+            "child_cpu_seconds": 6.7337
+          },
+          "before": {
+            "seconds": 10.1422,
+            "stage_seconds": [
+              5.6667,
+              4.4755
+            ],
+            "child_cpu_seconds": 13.1331
+          }
+        },
+        {
+          "before": {
+            "seconds": 6.8102,
+            "stage_seconds": [
+              3.1455,
+              3.6647
+            ],
+            "child_cpu_seconds": 10.3217
+          },
+          "after": {
+            "seconds": 6.458,
+            "stage_seconds": [
+              6.458
+            ],
+            "child_cpu_seconds": 6.6941
+          }
+        }
+      ]
+    }
+  },
+  "build_only": true,
+  "browser_control": {
+    "inherited_development": "Today",
+    "fresh_production": "Unavailable",
+    "stale_marker_removed": true
+  },
+  "sha256_by_mode": {
+    "production": {
+      "assets/core-Djq8_Zg8.js": "a64495ef3561daa203e44daa94e41b134dbb623da1392bcf66eda12944024bec",
+      "assets/index-DEBeoNMS.js": "3a8e99aadf942fec9a38ff347c45d7805b6bc780cc74f7bc1a3d0dad91521826",
+      "assets/index-DyrPKSmv.css": "55c3e243bad9cf6c7241bfb48a71860bc480cbcf4155d3409ff836fb94406e4d",
+      "assets/tauri-DHgmL1OX.js": "9f9cc217f1baab46f1ad3e93b3c94146f49a9525aaf11484fcd3f286773b2d8b",
+      "index.html": "359adc9c0bd7d00d215d3bce691b1fff72ba2442a28d2bd3591a974abf90e006"
+    },
+    "development": {
+      "assets/core-Djq8_Zg8.js": "a64495ef3561daa203e44daa94e41b134dbb623da1392bcf66eda12944024bec",
+      "assets/index-DyrPKSmv.css": "55c3e243bad9cf6c7241bfb48a71860bc480cbcf4155d3409ff836fb94406e4d",
+      "assets/index-N1kP1REz.js": "941d7cb8389686ef9b96a068df7096b580993491e8d3ca86f540f75d084b86dc",
+      "assets/tauri-B3VyIcYY.js": "eeca8b7d471553c25ac928645cd5ddc029f5b02bf5d8219f6dd1f9e00f56673f",
+      "index.html": "5503576c8df05169ef78be57241c3c478eecddda6478ea31700148133f60d2cc"
+    }
+  }
+}

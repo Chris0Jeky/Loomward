@@ -15,6 +15,7 @@ import types
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -122,6 +123,44 @@ class TestAppMutationPins(unittest.TestCase):
             (dist / name).write_bytes(data)
         test_app.DIST = dist
         return dist
+
+    def test_builds_own_mode_even_when_caller_exports_the_opposite(self):
+        for development, inherited, expected in [
+            (True, 'production', 'development'), (False, 'development', 'production'),
+        ]:
+            with self.subTest(development=development), patch.dict(test_app.os.environ, NODE_ENV=inherited), \
+                    patch.object(test_app.subprocess, 'run') as invoke:
+                out = Path('/fixture') if development else None
+                test_app.build_app(out, development)
+                command = invoke.call_args.args[0]
+                self.assertEqual(command[1:5], ['--prefix', 'app', 'run', 'build'])
+                self.assertEqual(command[5:], ['--', '--outDir', str(out)] if development else [])
+                self.assertEqual(invoke.call_args.kwargs['env']['NODE_ENV'], expected)
+                self.assertTrue(invoke.call_args.kwargs['check'])
+
+    def test_live_refuses_old_dist_when_rebuild_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dist = root / 'app/dist'
+            dist.mkdir(parents=True)
+            (dist / 'index.html').write_text('old', encoding='utf-8')
+            with patch.object(test_app, 'ROOT', root), patch.object(sys, 'argv', ['test_app', '--live-serve']), \
+                    patch.object(test_app, 'build_app', side_effect=RuntimeError('build failed')) as build, \
+                    patch.object(test_app, 'run_live_serve') as serve:
+                with self.assertRaisesRegex(RuntimeError, 'build failed'):
+                    test_app.main()
+                build.assert_called_once_with(None, development=False)
+                serve.assert_not_called()
+
+    def test_mock_gate_needs_fresh_fixture_not_a_production_index(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(test_app, 'ROOT', root), patch.object(sys, 'argv', ['test_app']), \
+                    patch.object(test_app, 'build_app') as build, patch.object(test_app, 'ThreadingHTTPServer') as server:
+                with self.assertRaisesRegex(SystemExit, 'no index.html'):
+                    test_app.main()
+                build.assert_called_once_with(root / '.loomward/app-e2e', development=True)
+                server.assert_not_called()
 
     def test_envelope_ok_true_when_result_given(self):
         # Mutant: `if error:` -> `if not error:` in envelope().

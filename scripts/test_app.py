@@ -6,7 +6,7 @@ server and drives them with Chromium (production app/dist never enables the mock
   - no engine: "unavailable", never demo data;
   - http mode against a small in-process fake engine: token header, fragment scrubbed, SSE held open,
     and a dropped engine flips the shell to "unavailable" and back.
-Run `npm.cmd --prefix app run build` first.
+Install app dependencies first. Each leg builds the exact assets it will serve; no prior app/dist is required.
 
 `--a11y` runs only the WCAG 2.2 AA leg (scripts/test_app_a11y.py, lane L18): names, focus, announcements,
 zoom reflow, control-edge contrast, canvas keyboard and forced-colours states, on the mock transport.
@@ -899,7 +899,8 @@ def build_app(out: Path | None, development: bool) -> None:
     args = ['npm.cmd' if os.name == 'nt' else 'npm', '--prefix', 'app', 'run', 'build']
     if out is not None:
         args += ['--', '--outDir', str(out)]
-    subprocess.run(args, cwd=ROOT, env=dict(os.environ, NODE_ENV='development') if development else None, check=True)
+    # An inherited development environment must never enable the mock transport in a live build.
+    subprocess.run(args, cwd=ROOT, env=dict(os.environ, NODE_ENV='development' if development else 'production'), check=True)
 
 
 def live_backups(page: Page, token: str) -> None:
@@ -1165,18 +1166,19 @@ def main() -> None:
     ap.add_argument('--live-serve', action='store_true', help='run the http leg against the real loomward-serve binary')
     a = ap.parse_args()
     if a.live_serve:
-        # The live legs serve app/dist, which is gitignored and goes stale (e.g. after a merge): rebuild it first.
+        # Never trust a cached app/dist or a mock fixture. This is the CI Linux production build.
+        DIST = ROOT / 'app' / 'dist'
         print('live serve: rebuilding app/dist before the live legs', flush=True)
         build_app(None, development=False)
-    if not (DIST / 'index.html').exists():
-        sys.exit('app/dist is missing: run `npm.cmd --prefix app run build` first')
+    else:
+        DIST = ROOT / '.loomward/app-e2e'
+        build_app(DIST, development=True)
+    if not (DIST / 'index.html').is_file():
+        sys.exit(f'the app build produced no index.html in {DIST}')
     subprocess.run([sys.executable, str(ROOT / 'scripts/test_app_timing.py')], check=True)
     if a.live_serve:
         return run_live_serve(a.browser)
 
-    DIST = ROOT / '.loomward/app-e2e'
-    build_app(DIST, development=True)
-    assert (DIST / 'index.html').is_file(), 'development fixtures were not built'
     test_app_views.DIST = DIST  # the views' fake engine serves this build, the one just made
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)

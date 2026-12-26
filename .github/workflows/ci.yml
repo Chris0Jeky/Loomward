@@ -235,7 +235,9 @@ jobs:
       - run: npm ci --prefix app
       - run: npm --prefix app run check
       - run: npm --prefix app run test
-      - run: npm --prefix app run build
+      # The Linux live gate builds fresh production assets itself; mock checks build separate fixtures.
+      - if: runner.os != 'Linux'
+        run: npm --prefix app run build
       - if: runner.os == 'Linux'
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:

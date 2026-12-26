@@ -1,7 +1,7 @@
 """WCAG 2.2 AA checks for the Svelte app in app/ (lane L18, issue #157, follow-ups of #156).
 
-Run with `py -3 scripts/test_app.py --a11y` after `npm.cmd --prefix app run build`. Everything runs on the
-mock transport against the built app/dist; each check names the success criterion it pins. It measures what
+Run `py -3 scripts/test_app.py --a11y` after installing app dependencies. Everything runs on the
+mock transport against the development fixture; each check names the success criterion it pins. It measures what
 a script can measure (names, focus, geometry, contrast, forced-colours styles). What a screen reader
 actually says is NOT proven here: that needs NVDA or Narrator (see the list in the issue).
 """
