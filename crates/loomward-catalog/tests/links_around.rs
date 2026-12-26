@@ -373,6 +373,9 @@ fn what_may_lead_here_is_counted_and_never_called_none() {
             ("Long Folder Name\\inner", Dir),
             ("Long Way Round", Link(r"\??\C:\far")),
             ("far", Dir),
+            ("Program Files", Dir),
+            ("Program Files\\Vendor", Dir),
+            ("Program Files\\Vendor\\app", Link(r"\??\C:\far")),
             ("other", Dir),
             ("other\\short", Link(r"\??\C:\LONGFO~1\inner")),
             ("other\\dark", Unread),
@@ -384,7 +387,7 @@ fn what_may_lead_here_is_counted_and_never_called_none() {
     assert_eq!((found.into.len(), found.unknown), (0, 3));
     // It may also stand for a link beside it that leads here.
     let far = f.around(r"C:\far");
-    assert_eq!((far.into.len(), far.unknown), (1, 3));
+    assert_eq!((far.into.len(), far.unknown), (2, 3));
     // The short name stands for something beside `other`, so it cannot be about what is inside `other`.
     let found = f.around(r"C:\other");
     assert_eq!(found.unknown, 0);
@@ -457,14 +460,18 @@ fn links_whose_places_look_alike_are_all_told() {
             ("w", Dir),
             ("w\\Lib", Link(r"\??\C:\r\a")),
             ("w\\lib", Link(r"\??\C:\r\b")),
+            ("w\\Same", Link(r"\??\C:\r\a\in")),
+            ("w\\same", Link(r"\??\C:\r\a\in")),
+            ("a\\in", Dir),
             ("w\\through", Link(r"LIB\x")),
         ],
     );
     let here = LinkPoint::Here;
-    assert_eq!(f.users(r"C:\r\a"), rows(&[(r"C:\r\w\Lib", here)]));
+    assert_eq!(f.users(r"C:\r\a")[..1], rows(&[(r"C:\r\w\Lib", here)]));
+    assert_eq!(f.around(r"C:\r\a\in").into.len(), 3, "Lib, Same and same");
     assert_eq!(f.users(r"C:\r\b"), rows(&[(r"C:\r\w\lib", here)]));
     assert_eq!(f.around(r"C:\r\b").unknown, 1, "through one of them");
-    assert_eq!(f.around(r"C:\r\w").out_of.len(), 3);
+    assert_eq!(f.around(r"C:\r\w").out_of.len(), 5);
 
     // Two disks that had one letter in turn: what a link means by it, nobody knows.
     let mut f = Fixture::new();
@@ -482,6 +489,36 @@ fn links_whose_places_look_alike_are_all_told() {
     let photos = f.around(r"E:\photos\x");
     assert_eq!((photos.into.len(), photos.unknown), (0, 1));
     assert_eq!(f.around(r"E:\work").within, 1);
+}
+
+/// Sums that are to be made up again are no size, and links to what cannot be told end in no "missing".
+#[test]
+fn sums_that_no_longer_hold_are_not_told() {
+    let mut f = Fixture::new();
+    f.root(
+        r"D:\s",
+        "d",
+        &[
+            ("a", Dir),
+            ("a\\x", File(9)),
+            ("b", Dir),
+            ("b\\l", Link(r"..\a")),
+        ],
+    );
+    assert_eq!(
+        f.out_of(r"D:\s\b"),
+        rows(&[(r"D:\s\b\l", r"D:\s\a all of Some(9)".to_owned())])
+    );
+    let conn = rusqlite::Connection::open(f._temp.path().join("catalog.db")).unwrap();
+    conn.execute(
+        "UPDATE dir SET dirty_rev=agg_valid_rev+1 WHERE name='a'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        f.out_of(r"D:\s\b"),
+        rows(&[(r"D:\s\b\l", r"D:\s\a at least None".to_owned())])
+    );
 }
 
 /// Only one of two roots, one inside the other, has read a place, and only one has read a link.

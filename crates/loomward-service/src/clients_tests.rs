@@ -2361,6 +2361,7 @@ fn client_links_tells_only_of_granted_roots_and_sizes_only_with_the_field() {
         for (name, target) in [
             ("disk", r"\??\A:\Synthetic\DISK.vhdx".to_owned()),
             ("other", format!(r"\??\{other}:\Synthetic\report drafts")),
+            ("another", r"\??\Q:\x".to_owned()),
         ] {
             db.execute(
                 "INSERT INTO main.file(dir_id,name,logical,changed_ft,attrs,reparse_tag,flags,born_run,seen_run)
@@ -2397,7 +2398,7 @@ fn client_links_tells_only_of_granted_roots_and_sizes_only_with_the_field() {
     assert_eq!(found.into[0].link.path.as_deref(), Some(r"Beta\disk"));
     assert_eq!(found.into[0].points, LinkPoint::Inside);
     let out = ask(top(&beta).1).unwrap().out_of;
-    assert_eq!(out.len(), 2);
+    assert_eq!(out.len(), 3);
     assert_eq!(
         (out[0].state, out[0].bytes),
         (LinkState::File, Some((Some(700), true)))
@@ -2417,4 +2418,20 @@ fn client_links_tells_only_of_granted_roots_and_sizes_only_with_the_field() {
     grant(&[alpha.clone(), beta.clone()], &["path"]);
     let out = ask(top(&beta).1).unwrap().out_of;
     assert!(out.iter().all(|link| link.bytes.is_none()));
+    let names: Vec<_> = out.iter().map(|link| link.link.name.as_str()).collect();
+    assert_eq!(names, ["another", "disk", "other"], "not by size");
+    // The view is as old as the oldest whole scan of these roots, and of no known age when one never had any.
+    let sample = |id: &RootId, sql: &str| {
+        let root = top(id).0;
+        assert_eq!(svc.inner.db().execute(sql, [root]).unwrap(), 1);
+    };
+    let at = "UPDATE main.size_sample SET finished_at_ns=";
+    sample(&alpha, &format!("{at}5000000000 WHERE root_id=?1"));
+    sample(&beta, &format!("{at}3000000000 WHERE root_id=?1"));
+    let oldest = || ask(alpha_dir).unwrap().oldest_scan;
+    assert_eq!(oldest().as_deref(), Some("1970-01-01T00:00:03.000Z"));
+    let gap = "UPDATE main.size_folder SET coverage=0 WHERE parent_id IS NULL
+        AND run_id IN (SELECT run_id FROM main.size_sample WHERE root_id=?1)";
+    sample(&beta, gap);
+    assert_eq!(oldest(), None);
 }

@@ -86,12 +86,14 @@ several links, and opens nothing. Links are noted from the first scan with a bui
   `size`, the largest target comes first, with its `bytes`: at least that much when `complete` is false, null when not
   known. Without it they are in the order of their places. Otherwise `target.state` is `outside` (not in this grant,
   and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
-- **None seen is not none.** `links_unknown` may lead here: they could not be read, or their target is written with a short name
-  such as `PROGRA~1`, a device name, or a drive letter or volume that stands for more than one granted disk.
-  `too_many_links` says that more than 200,000 links stand in the grant, `roots_not_whole` counts granted roots with a
-  part that no scan has read, and links made after `oldest_whole_scan` may be missing. Not seen at all: links outside the
-  grant, links that go on through one outside it, network shares, substituted drive letters, hard links, shortcuts,
-  settings and programs that know the path.
+- **None seen is not none.** `links_unknown` may lead here: they could not be read, were made by Linux tools, or are
+  written with a short name such as `PROGRA~1`, a device name, or a drive letter that stands for more than one granted
+  disk. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
+  with a part that no scan has read, cloud folders included, or whose newest scan was stopped. Links made or moved
+  after `oldest_whole_scan` may be missing; when it is null some root was never read whole, so any may.
+- **Not seen at all:** links outside the grant, links that go on through one outside it, network shares, substituted
+  drive letters, disks whose letter was changed since they were granted, hard links, shortcuts, settings and programs
+  that know the path.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;

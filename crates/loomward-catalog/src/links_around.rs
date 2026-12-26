@@ -92,7 +92,7 @@ impl Reader {
         let deadline = self.deadline;
         let result = self.read_observations(|conn| {
             let _guard = WorkGuard::new(conn, WORK, deadline)?;
-            around(conn, roots, dir, limit, by_size, Clock(deadline))
+            around(conn, roots, dir, limit, by_size, Clock(deadline), MAX_LINKS)
         });
         match result {
             Err(e) if is_budget_interrupt(&e) => {
@@ -126,44 +126,33 @@ fn fold(text: &str) -> Folded {
         .collect()
 }
 
-/// How volumes are spelled in links and roots, brought to one spelling.
+/// How volumes are spelled in links and roots, brought to one spelling: the GUID, in angle brackets that no link can
+/// hold, or the drive letter of a granted folder whose volume never told its GUID.
 #[derive(Default)]
 struct Volumes {
-    /// The volumes that granted folders go by under a drive letter, by their GUIDs in 32 hex digits. They are several
-    /// when two disks had one letter in turn, or a volume is mounted in a folder of another.
-    letters: HashMap<char, Vec<String>>,
-    /// A granted folder's volume has no GUID here, so any GUID may be its.
-    unnamed: bool,
+    /// The volumes that granted folders go by under a drive letter. They are several when two disks had one letter in
+    /// turn, or a volume is mounted in a folder of another. Then nobody knows which one a link means by the letter.
+    letters: HashMap<char, Vec<Option<String>>>,
     roots: Vec<Folded>,
 }
 impl Volumes {
     fn add(&mut self, display_path: &str, guid: Option<&str>) {
-        let Some(letter) = letter(display_path.split('\\').next().unwrap_or_default()) else {
-            return;
-        };
-        let held = self.letters.entry(letter).or_default();
-        match guid.map(str::to_ascii_lowercase) {
-            Some(guid) if !held.contains(&guid) => held.push(guid),
-            Some(_) => {}
-            None => self.unnamed = true,
+        if let Some(letter) = letter(display_path.split('\\').next().unwrap_or_default()) {
+            let held = self.letters.entry(letter).or_default();
+            let guid = guid.map(str::to_ascii_uppercase);
+            if !held.contains(&guid) {
+                held.push(guid);
+            }
         }
     }
 
-    /// Whether a letter stands for more than one volume. Then nobody knows which one a link means by it.
-    fn shared(&self, letter: char) -> bool {
-        self.letters.get(&letter).is_some_and(|held| held.len() > 1)
-    }
-
-    /// Where a granted folder is. Under a shared letter its volume goes by a name that no link can spell.
+    /// Where a granted folder is.
     fn root(&mut self, display_path: &str, guid: Option<&str>) -> Folded {
         let (volume, rest) = display_path.split_once('\\').unwrap_or((display_path, ""));
-        let shared = letter(volume).is_some_and(|letter| self.shared(letter));
-        let volume = if shared {
-            format!("{volume}<{}>", guid.unwrap_or_default())
-        } else {
-            volume.to_owned()
+        let path = match guid {
+            Some(guid) => join(&format!("<{guid}>"), rest.split('\\')),
+            None => join(volume, rest.split('\\')),
         };
-        let path = join(&volume, rest.split('\\'));
         self.roots.push(path.clone());
         path
     }
@@ -198,21 +187,22 @@ impl Volumes {
             return (!own && !share.ends_with('$')).then(|| join(volume, rest.split('\\')));
         }
         if let Some(letter) = letter(volume) {
-            return (!self.shared(letter)).then(|| join(volume, rest.split('\\')));
+            return match self.letters.get(&letter).map(Vec::as_slice) {
+                None | Some([None]) => Some(join(volume, rest.split('\\'))),
+                Some([Some(guid)]) => Some(join(&format!("<{guid}>"), rest.split('\\'))),
+                Some(_) => None,
+            };
         }
         let guid = volume.strip_prefix("VOLUME{")?.strip_suffix('}')?;
-        let guid = guid.replace('-', "").to_ascii_lowercase();
-        let mut letters = self.letters.iter().filter(|(_, held)| held.contains(&guid));
-        let place = match (letters.next(), letters.next()) {
-            (None, _) if self.unnamed => return None,
-            (None, _) => return Some(join(volume, rest.split('\\'))),
-            (Some((letter, _)), None) if !self.shared(*letter) => {
-                join(&format!("{letter}:"), rest.split('\\'))
-            }
-            _ => return None,
-        };
-        // A volume may be mounted in a folder, and its granted folders go by that one's letter: what lies apart from
-        // them all may be spelled wrongly.
+        let guid = Some(guid.replace('-', ""));
+        if !self.letters.values().flatten().any(|held| *held == guid) {
+            // Not a granted volume, unless one of them never told its GUID.
+            let unnamed = self.letters.values().flatten().any(Option::is_none);
+            return (!unnamed).then(|| join(volume, rest.split('\\')));
+        }
+        let place = join(&format!("<{}>", guid?), rest.split('\\'));
+        // A volume may be mounted in a folder, and its granted folders are placed by the way there: what lies apart
+        // from them all may be spelled wrongly.
         let near = |root: &Folded| holds(root, &place) || holds(&place, root);
         self.roots.iter().any(near).then_some(place)
     }
@@ -258,20 +248,19 @@ impl Clock {
     }
 }
 
+/// Where the link at each place points, `None` when nobody knows, and the root that told of it first.
+type Targets = HashMap<Folded, (Option<Folded>, i64)>;
+
 /// Where a path leads through the links on it: every place it comes by, `first` at the start and its end last. With
 /// a reason where it stops without an end: a circle, or a link nobody knows the target of.
-fn follow(
-    links: &HashMap<Folded, Option<Folded>>,
-    first: &str,
-    clock: Clock,
-) -> Result<(Vec<Folded>, Option<LinkEnd>)> {
+fn follow(links: &Targets, first: &str, clock: Clock) -> Result<(Vec<Folded>, Option<LinkEnd>)> {
     let mut trail = vec![first.to_owned()];
     'hop: loop {
         clock.check()?;
         let at = trail.last().expect("where it starts");
         let ends = at.match_indices('\\').map(|(end, _)| end).chain([at.len()]);
         for end in ends {
-            let Some(target) = links.get(&at[..end]) else {
+            let Some((target, _)) = links.get(&at[..end]) else {
                 continue;
             };
             let Some(target) = target else {
@@ -352,6 +341,7 @@ fn around(
     limit: usize,
     by_size: bool,
     clock: Clock,
+    most: usize,
 ) -> Result<LinksAround> {
     let mut volumes = Volumes::default();
     let mut tops = Vec::new();
@@ -385,15 +375,13 @@ fn around(
 
     let mut out = LinksAround::default();
     let mut standing: Vec<Standing> = Vec::new();
-    // Where each link points, for those that lead through it.
-    let mut targets: HashMap<Folded, Option<Folded>> = HashMap::new();
-    let mut unread: HashMap<Folded, i64> = HashMap::new();
+    let mut targets = Targets::new();
     for &root in roots {
         let found = links(conn, root)?;
         out.roots_not_whole += usize::from(!found.whole);
         out.cut |= found.more;
         for link in found.rows {
-            if standing.len() == MAX_LINKS {
+            if standing.len() == most {
                 out.cut = true;
                 break;
             }
@@ -402,24 +390,21 @@ fn around(
             let target = link
                 .target
                 .and_then(|target| volumes.place(&target, &parent));
-            // Whether a root inside another one tells the same link again.
-            let again = match &target {
-                Some(target) => targets
-                    .get(&place)
-                    .is_some_and(|known| known.as_ref() == Some(target)),
-                None => *unread.entry(place.clone()).or_insert(root) != root,
-            };
-            if again {
-                continue;
-            }
             match targets.entry(place.clone()) {
                 Entry::Vacant(new) => {
-                    new.insert(target.clone());
+                    new.insert((target.clone(), root));
                 }
-                // Two scans that disagree, or two names that differ in case only: each is told, and what leads
-                // through them leads nobody knows where.
                 Entry::Occupied(mut known) => {
-                    known.insert(None);
+                    let (told, by) = known.get();
+                    // A root inside another one tells the same link again.
+                    if *told == target && *by != root {
+                        continue;
+                    }
+                    // Two scans that disagree, or two names that differ in case only: each is told, and what leads
+                    // through them leads nobody knows where.
+                    if *told != target {
+                        known.get_mut().0 = None;
+                    }
                 }
             }
             standing.push(Standing {
@@ -431,7 +416,7 @@ fn around(
     }
 
     let (mut into, mut out_of) = (Vec::new(), Vec::new());
-    // Folders that hold a link that leads here, and links that go on through a short name in some folder.
+    // Folders with a link that leads here somewhere below, and the folders in which links go on by a short name.
     let mut holding: HashSet<String> = HashSet::new();
     let mut unclear: Vec<Folded> = Vec::new();
     for link in standing {
@@ -467,13 +452,17 @@ fn around(
             })
             .min();
         if let Some(points) = points {
-            if let Some((parent, _)) = place.rsplit_once('\\') {
-                holding.insert(parent.to_owned());
+            let mut above = place.as_str();
+            while let Some((parent, _)) = above.rsplit_once('\\') {
+                if !holding.insert(parent.to_owned()) {
+                    break;
+                }
+                above = parent;
             }
             into.push((points, place, node));
         } else if stop == Some(LinkEnd::Unknown) {
             out.unknown += 1;
-        } else if let Some(known) = trail.iter().find_map(|at| short_name(at)) {
+        } else if let Some(known) = trail.last().and_then(|at| short_name(at)) {
             unclear.push(known.to_owned());
         }
     }
@@ -641,24 +630,30 @@ mod tests {
     #[test]
     fn every_way_to_write_a_place_comes_to_one() {
         let volumes = volumes(&[(r"C:\Users", Some("01")), (r"d:\", Some(D))]);
-        let from = |text: &str| volumes.place(text, r"D:\WORK\APP");
+        let from = |text: &str| volumes.place(text, &format!(r"<{}>\WORK\APP", D.to_uppercase()));
+        let on_d = |rest: &str| format!("<{}>{rest}", D.to_uppercase());
         for (text, want) in [
-            (r"\??\D:\Store\Engine", r"D:\STORE\ENGINE"),
-            (r"\??\d:\store\engine\", r"D:\STORE\ENGINE"),
+            (r"\??\D:\Store\Engine", on_d(r"\STORE\ENGINE")),
+            (r"\??\d:\store\engine\", on_d(r"\STORE\ENGINE")),
             (
                 r"\??\Volume{00000000-0000-0000-0000-00000000000A}\store",
-                r"D:\STORE",
+                on_d(r"\STORE"),
             ),
-            (r"\??\Volume{00000000-0000-0000-0000-00000000000a}\", "D:"),
-            (r"..\lib\.\x", r"D:\WORK\LIB\X"),
-            (r"..\..\..\..\x", r"D:\X"),
-            (r"\Store", r"D:\STORE"),
-            (r"\??\UNC\Server\Share\é", r"UNC\SERVER\SHARE\É"),
-            (r"C:\", "C:"),
+            (
+                r"\??\Volume{00000000-0000-0000-0000-00000000000a}\",
+                on_d(""),
+            ),
+            (r"..\lib\.\x", on_d(r"\WORK\LIB\X")),
+            (r"..\..\..\..\x", on_d(r"\X")),
+            (r"\Store", on_d(r"\STORE")),
+            (r"C:\", "<01>".into()),
             // A letter whose capital is two letters, or another one's, stands for itself, as on the disk.
-            (r"\??\C:\straße\ı\µ", r"C:\STRAßE\ı\µ"),
+            (r"\??\C:\straße\ı\µ", r"<01>\STRAßE\ı\µ".into()),
+            // Not among the granted folders: only told apart from them.
+            (r"\??\Q:\x", r"Q:\X".into()),
+            (r"\??\UNC\Server\Share\é", r"UNC\SERVER\SHARE\É".into()),
         ] {
-            assert_eq!(from(text).as_deref(), Some(want), "{text}");
+            assert_eq!(from(text), Some(want), "{text}");
         }
         let elsewhere = r"\??\Volume{00000000-0000-0000-0000-00000000000b}\x";
         assert!(from(elsewhere).unwrap().starts_with("VOLUME{"));
@@ -681,19 +676,24 @@ mod tests {
     #[test]
     fn a_volume_that_nobody_can_place_is_not_placed() {
         let guid = |guid: &str, rest: &str| format!(r"\??\Volume{{{guid}}}\{rest}");
-        // Two disks that had one letter in turn. With a third the letter still means none of them.
-        let two = [(r"E:\x", Some("0a")), (r"E:\mounted\y", Some("0b"))];
-        let three = [two[0], two[1], (r"E:\z", Some("0c"))];
-        for roots in [&two[..], &three] {
-            let volumes = volumes(roots);
+        // Two disks that had one letter in turn, one of them granted before its GUID was kept.
+        for other in [Some("0b"), None] {
+            let volumes = volumes(&[(r"E:\x", Some("0a")), (r"E:\y", other)]);
             assert_eq!(volumes.place(r"\??\E:\x", ""), None);
-            for (_, at) in roots {
-                assert_eq!(volumes.place(&guid(at.unwrap(), "x"), ""), None);
-            }
-            assert_ne!(volumes.roots[0], volumes.roots[1]);
-            // What stands on one of them can still lead to another place on it.
-            let near = volumes.place(r"..\near", &volumes.roots[0]).unwrap();
-            assert_eq!(near, volumes.roots[0].replace(r"\X", r"\NEAR"));
+            // By its GUID, or from a place on it, each is still itself.
+            let x = Some(volumes.roots[0].clone());
+            assert_eq!(volumes.place(&guid("0a", "x"), ""), x);
+            assert_eq!(volumes.place(r"..\x", &volumes.roots[0]), x);
+            assert_eq!(
+                volumes.place(&guid("0c", "x"), "").is_none(),
+                other.is_none()
+            );
+        }
+        // One disk that has had two letters is one.
+        let moved = volumes(&[(r"D:\store", Some("0a")), (r"E:\work", Some("0a"))]);
+        let store = Some(moved.roots[0].clone());
+        for text in [r"\??\D:\store", r"\??\E:\store", r"..\store"] {
+            assert_eq!(moved.place(text, &moved.roots[1]), store, "{text}");
         }
         // A volume mounted in a folder, of which only a part is granted.
         let mounted = volumes(&[(r"C:\mnt\data\store", Some("0b"))]);
@@ -701,11 +701,78 @@ mod tests {
         // A granted folder whose volume was never noted.
         let unnamed = volumes(&[(r"D:\", None)]);
         assert_eq!(unnamed.place(&guid("0d", "store"), ""), None);
-        let known = volumes(&[(r"D:\", Some("0d"))]);
         assert_eq!(
-            known.place(&guid("0d", "store"), "").as_deref(),
+            unnamed.place(r"\??\D:\store", "").as_deref(),
             Some(r"D:\STORE")
         );
+    }
+
+    /// Links beyond the most that are looked at are not passed over in silence.
+    #[test]
+    fn more_links_than_are_looked_at_are_said_to_be() {
+        use crate::{model::*, Catalog};
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let observed = RootObservation {
+            volume_guid: None,
+            volume_key: "v".into(),
+            display_name: "Root".into(),
+            display_path: r"C:\Synthetic".into(),
+            root_file_id: Some(vec![1; 16]),
+            filesystem: Some("NTFS".into()),
+            origin: "fixture".into(),
+            granted_via: "fixture".into(),
+            observed_at_ns: 1,
+        };
+        let root = w.call(WriteCommand::RegisterRoot(observed)).unwrap();
+        let WriteReply::Root {
+            grant_id,
+            root_id,
+            dir_id,
+        } = root
+        else {
+            panic!()
+        };
+        let begun = w.call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 2,
+        });
+        let WriteReply::Run(run_id) = begun.unwrap() else {
+            panic!()
+        };
+        let link = |n: u8| {
+            let mut link = Observation::file(format!("link {n}"), 0, Some(0));
+            (link.attrs, link.reparse_tag) = (0x400, Some(0xA000_000C));
+            link
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id,
+            files: (0..3).map(link).collect(),
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 3,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id,
+            state: "completed".into(),
+            finished_at_ns: 3,
+        })
+        .unwrap();
+        let mut reader = catalog.reader().unwrap();
+        for (most, cut) in [(2, true), (3, false)] {
+            let found = reader
+                .read_observations(|conn| {
+                    around(conn, &[root_id], dir_id, 9, true, Clock(None), most)
+                })
+                .unwrap();
+            assert_eq!((found.out_of.len(), found.cut), (most, cut));
+        }
     }
 
     #[test]
@@ -719,11 +786,11 @@ mod tests {
             (r"C:\DEEPER", Some(r"C:\DEEPER\X")),
             (r"C:\DARK", None),
         ] {
-            links.insert(from.to_owned(), to.map(str::to_owned));
+            links.insert(from.to_owned(), (to.map(str::to_owned), 0));
         }
         // Windows goes through 63 links, and no further.
         for n in 0..70 {
-            links.insert(format!(r"N:\{n}"), Some(format!(r"N:\{}", n + 1)));
+            links.insert(format!(r"N:\{n}"), (Some(format!(r"N:\{}", n + 1)), 0));
         }
         let follow = |from: &str| follow(&links, from, Clock(None)).unwrap();
         let (trail, stop) = follow(r"C:\A\C\D");
@@ -736,7 +803,7 @@ mod tests {
         assert_eq!(follow(r"N:\8").1, None, "62 links");
         assert_eq!(follow(r"N:\0").1, Some(LinkEnd::Circle));
         let long = format!(r"C:\DEEPER\X{}", r"\XY".repeat(5_000));
-        links.insert(r"C:\DEEPER".to_owned(), Some(long));
+        links.insert(r"C:\DEEPER".to_owned(), (Some(long), 0));
         let clock = Clock(Some(Instant::now()));
         assert!(matches!(
             super::follow(&links, r"C:\DEEPER", clock),

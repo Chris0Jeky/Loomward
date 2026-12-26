@@ -973,7 +973,7 @@ mod live {
         assert!(by["path"]
             .as_str()
             .unwrap()
-            .ends_with("\\work\\one\\engine"));
+            .ends_with("\\\\work\\\\one\\\\engine"));
         assert_eq!(used[0]["links_unknown"], 0);
         assert_eq!(used[0]["roots_not_whole"], 0);
         assert!(used[0]["oldest_whole_scan"].is_string());
@@ -988,7 +988,7 @@ mod live {
         assert!(out[0]["target"]["path"]
             .as_str()
             .unwrap()
-            .ends_with("\\store\\engine"));
+            .ends_with("\\\\store\\\\engine"));
         assert_eq!(
             out[1]["target"],
             json!({"state":"outside"}),
