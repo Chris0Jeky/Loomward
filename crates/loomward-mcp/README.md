@@ -65,7 +65,8 @@ are named; `copies` counts them all. The same folder can stand in several sets, 
   database written on after its backup keeps its name and size. For single files that is `same_date`, null when a date
   is missing.
 - **What a place has alone.** `unmatched_files` are 1 MiB or more and were not matched at the same place in the others.
-  `not_looked_at_files` are smaller, or left out where `partial` says so. Where `complete` is false both are at least so
+  `not_looked_at_files` are smaller, or left out where `partial` says so, as a file is that a scan cut short did not come
+  by again: it may be gone, so it is called no copy. Where `complete` is false both are at least so
   many, and null for none. The innermost folder that holds all of the match is named, unless both sides hold equally
   many files and bytes beside it.
 - **Links.** Names known to be one file are never copies of each other. `maybe_linked_bytes` could not be told apart, which

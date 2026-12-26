@@ -36,8 +36,8 @@ pub struct FolderSide {
     pub also_linked: Tally,
     /// Large files below it that were not matched at their place in the others. At least so many when not `complete`.
     pub alone: Tally,
-    /// Files below it that were not looked at, for they are too small, have a name that cannot be compared or came
-    /// after the most that are looked at. Nobody knows whether the others have them. Unknown as `bytes` is, and at
+    /// Files below it that were not looked at, for they are too small, have a name that cannot be compared, came
+    /// after the most that are looked at or were not come by again when their folder was last read in part. Nobody knows whether the others have them. Unknown as `bytes` is, and at
     /// least so many when not `complete`.
     pub not_looked_at: Option<Tally>,
     /// The latest date known of any file below it, as a FILETIME.
@@ -411,7 +411,8 @@ impl Reader {
 
 /// The largest files first. A folder whose own files do not add up to one large file is passed over, so the
 /// cost follows the folders and the large files and not every file. Links, placeholders and Loomward's own
-/// state are no copies of anything. The walk starts at the roots asked about and sees no other.
+/// state are no copies of anything, and neither is what the last look at its folder did not come by again, for it may be
+/// gone. The walk starts at the roots asked about and sees no other.
 fn large_files(
     conn: &Connection,
     roots: &str,
@@ -438,14 +439,15 @@ fn large_files(
             SELECT d.id FROM dir d JOIN root_grant g ON g.id=d.root_id
             WHERE d.root_id IN (SELECT value FROM json_each(?1)) AND d.parent_id IS NULL AND g.state='active'
                 AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
-            UNION ALL SELECT d.id FROM seen s CROSS JOIN dir d ON d.parent_id=s.id
-            WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0)
+            UNION ALL SELECT d.id FROM seen s CROSS JOIN dir p ON p.id=s.id CROSS JOIN dir d ON d.parent_id=p.id
+            WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
+                AND (p.listing_state='complete' OR d.seen_run=p.seen_run))
         SELECT f.dir_id,CASE WHEN f.name_utf16 IS NULL THEN f.name END,f.logical,d.root_id,
             CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id,CASE WHEN f.modified_ft>0 THEN f.modified_ft END,c.round,c.part
         FROM seen s CROSS JOIN dir d ON d.id=s.id CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
         LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
             AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
-        WHERE d.own_logical>=?2 AND f.flags & ?3 = 0
+        WHERE d.own_logical>=?2 AND f.flags & ?3 = 0 AND (d.listing_state='complete' OR f.seen_run=d.seen_run)
         ORDER BY f.logical DESC, f.id LIMIT ?5",
     )?;
     let mut rows = stmt.query(params![
