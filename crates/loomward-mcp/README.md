@@ -1,6 +1,6 @@
 # loomward-mcp
 
-Native, local stdio MCP host over the live Loomward catalogue. Eight read-only tools are
+Native, local stdio MCP host over the live Loomward catalogue. Twelve read-only tools are
 advertised and accepted. Each read calls the service as the launch-fixed `mcp:NAME` principal; the
 owner must already have issued that client a root/field disclosure grant. A client cannot grant
 itself access. Metadata returned to an MCP host may be forwarded to that host's model.
@@ -29,6 +29,10 @@ Tools take strict objects; unknown fields and tool names are refused:
 | `largest` | required folder `reference`, optional `limit` (1..30) | `tree.children`, logical size descending |
 | `breakdown` | `reference`, `by` (`extension_family`, `extension`, `age_band`), optional `limit` (1..16) | `stats.breakdown` |
 | `clutter` | `root_reference`, optional `limit` (1..50) | `clutter.developer` |
+| `copies` | optional `limit` (1..15) | `Service::client_copies` over every granted root |
+| `growth` | `root_reference`, optional `days` (1..180) and `limit` (1..50) | `Service::client_growth` |
+| `leftovers` | `root_reference`, optional `limit` (1..50) | `Service::client_leftovers` |
+| `links` | folder `reference`, optional `limit` (1..50, for each list) | `Service::client_links` over every granted root |
 | `plan_archive` | distinct `references` (1..64), `destination_volume` (a `volume_key` from `volumes`), optional `folder_name` | composition of the reads above |
 
 The service owns every scope and field check. Space reads require `size`; volumes require
@@ -49,10 +53,86 @@ The catalogue increments its revision even on open; the service discounts only i
 open, with unchanged persisted revision before opening, instance and root generations.
 Freshness comes from the service search observation; scan completion alone never implies live data.
 
+`copies` lists folders, and single files, that look like copies on any of the granted roots and volumes,
+largest first (LW-158). It goes by name and size in the catalogue and opens no file, so `content` is always
+`not compared`: before anything is removed, compare the two (`loomward-native covers`, docs/48). Every place
+says how old that view is (`scan_state`, `scanned_at` for the last whole scan, `last_scan_at` for one that ended and
+may have missed parts, and `online` with `volumes`). At most six places of a set
+are named; `copies` counts them all. The same folder can stand in several sets, so they do not add up.
+
+- **Not the same after all.** Files that the latest comparison of their size found to differ are not called copies. With `modified` an entry says
+  how many matching files have one date on both sides (`same_date_files`) and how many do not (`other_date_files`): a
+  database written on after its backup keeps its name and size. For single files that is `same_date`, null when a date
+  is missing.
+- **What a place has alone.** `unmatched_files` are 1 MiB or more and were not matched at the same place in the others.
+  `not_looked_at_files` are smaller, or left out where `partial` says so, as a file is that a scan cut short did not come
+  by again: it may be gone, so it is called no copy. Where `complete` is false both are at least so
+  many, and null for none. The innermost folder that holds all of the match is named, unless both sides hold equally
+  many files and bytes beside it.
+- **Links.** Names known to be one file are never copies of each other. `maybe_linked_bytes` could not be told apart, which
+  also says that the two are, or may be, on one volume. `also_linked_bytes` have another name inside the grant and may
+  stay when that place goes. Names outside the grant are not mentioned.
+- **What it does not look at.** Files under 1 MiB, files of one size with different names, and copies in roots outside the
+  grant, which are not hinted at. A name and size found under more than 16 names is listed as a file, and its folders are not
+  compared (`files_in_folders_not_compared`). A folder kept inside its own copy is listed by its files.
+- **`partial`.** Some folder was not read or has changed since, a large file has a name that cannot be compared, or
+  there were more than 200,000 large files. `more_folders` and `more_files` count what the limit, or the size of the
+  response, left out. A catalogue too large for ten seconds or for the work and memory of one answer is refused whole.
+
+`growth` answers why a disk fills up (LW-159): the folders of one root that account for its change in size between
+the newest scan of the whole root and an earlier one. That is the newest at least `days` old, or the oldest kept, and without `days` the
+one before the newest. It reads the sizes that such scans left behind and scans nothing. No byte is told twice, and
+`unexplained_bytes` is what no line accounts for, the ones counted in `more` included. A folder too small to be kept at one of the scans has a range
+(`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
+`folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back,
+also for a grant that is younger than that.
+
+`leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
+logs of 256 MiB or more, and folders whose names a program made up, such as thousands of leaked test folders. One line
+stands for all of a kind in one folder, from 64 MiB or a thousand folders up; dumps called `core.<number>` count from
+64 MiB each. It goes by names, sizes and dates and
+opens nothing.
+
+- **No verdict.** A dump may be the only record of a failure, and a log may be in use. With `modified` a line has the
+  oldest and newest date and `changed_recently`, when something was written in the 7 days before the scan that saw it.
+  Reading does not show there.
+- **`pattern`** is what the made-up names share, the clue to the tool. `count` and `bytes` hold only folders below a
+  Temp folder or with a name of a known tool. All others are in `unsure`, since backups by computer, volumes of
+  containers and customers by code have names just like that, so never select by the pattern alone.
+  What stands in an unsure folder may have lines of its own as well, so lines do not add up.
+- **`with_repository`** counts folders that hold a repository or worktree of Git, Mercurial, Subversion, Jujutsu, Bazaar,
+  Fossil, CVS or Darcs at any depth, or stand inside one. It is null when none was seen but not everything was looked at.
+- **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
+  outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
+  Logs named only by a number, or like those of Oracle, Db2 and SQL Server databases, hold data and are left out too.
+  Not told apart from leaks: folders by customer or video id, and numbered orders kept directly in a Temp folder.
+
+`links` says who may use a folder through a junction or symbolic link, and where the links in it lead (LW-157): ask it
+before calling a folder unused. Scans note what is written in each link; the tool follows that on paper, also through
+several links, and opens nothing. Links are noted from the first scan with a build that has this on.
+
+- **`links_in`** stand elsewhere in the grant. `points` is `here`, `inside` (at something in the folder) or `around` (at a
+  folder that holds it, a whole drive for example, so the folder may be used by it).
+- **`links_out`** stand in the folder and lead out of it. A folder that was moved to another drive shows up here. With
+  `size`, the largest target comes first, with its `bytes`: at least that much when `complete` is false, null when not
+  known. Without it they are in the order of their places. Otherwise `target.state` is `outside` (not in this grant,
+  and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
+- **None seen is not none.** `links_unknown` may lead here: they could not be read, were made by Linux tools, or are
+  written with a short name such as `PROGRA~1`, a device name, a drive letter that stands for more than one granted
+  disk, or, where the top folder of an NTFS disk mounted in a folder is granted, a letter that may be that disk's. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
+  with a part that no scan has read, cloud folders included, or whose newest scan was stopped. Links made or moved
+  after `oldest_whole_scan` may be missing; when it is null some root was never read whole, so any may.
+- **Not seen at all:** links outside the grant, links that go on through one outside it, network shares, substituted
+  drive letters, disks whose letter was changed since they were granted, hard links, shortcuts, settings and programs
+  that know the path.
+
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;
 missing size/capacity/free-space observations produce `fits: "unknown"`. Partial directory
 sizes are unknown, not zero. Totals sum selected items; overlapping selections count separately.
+`bytes` counts every name, as a plain copy writes them; `stored_bytes` is what the item takes on its own disk with
+each linked file counted once (`null` when unknown), and `expands_on_copy` warns when the first is much larger
+(LW-164). The fit check takes `bytes`, or `stored_bytes` where that is over 1 MiB more.
 With `modified`/`attributes`, descendant details use at most 32 internal 200-row pages and five
 seconds across the plan; incomplete assessments and modified ranges are marked incomplete.
 These are observed entry timestamps, not usage evidence. Offline sources and same-volume

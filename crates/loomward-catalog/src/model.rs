@@ -208,6 +208,14 @@ pub struct Totals {
     pub newest_ft: Option<i64>,
     pub complete: bool,
 }
+/// One listed junction or symbolic link and where it points, as written in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkSeen {
+    pub dir_id: i64,
+    pub name: String,
+    pub changed_ft: Option<i64>,
+    pub target: String,
+}
 #[derive(Clone, Debug)]
 pub enum WriteCommand {
     RegisterRoot(RootObservation),
@@ -282,6 +290,11 @@ pub enum WriteCommand {
         groups: Vec<Vec<crate::ComparedFile>>,
         round: Option<i64>,
         at_ns: i64,
+    },
+    /// Where links point that this run listed (`links.rs`). Sent apart from their listings, before the run ends.
+    Links {
+        run_id: i64,
+        links: Vec<LinkSeen>,
     },
     Barrier,
 }
