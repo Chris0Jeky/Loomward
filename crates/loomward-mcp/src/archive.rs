@@ -30,7 +30,7 @@ fn space(total: Option<u64>, destination: &Value) -> Value {
         _ => json!("unknown"),
     };
     json!({"reserve_bytes":byte_value(reserve),"available_after_reserve_bytes":byte_value(available),"fits":fits,
-        "fits_basis":"logical bytes of every name plus reserve, so a linked file counts once for each of its names; cluster rounding and folder entries are not counted, so the copy's own preflight may still refuse"})
+        "fits_basis":"for each item its bytes over every name, or stored_bytes when that is known and larger, plus reserve; the destination's own cluster rounding and folder entries are not counted, so the copy's own preflight may still refuse"})
 }
 
 // Copy-time preview (LW-147, docs/54 section 3). One write plus one verification read of every
@@ -60,16 +60,25 @@ fn copy_seconds(bytes: Option<u64>, files: Option<u64>, destination: &Value) -> 
 
 /// What a plain copy writes against what the source stores (LW-164, docs/55 lesson 10). A linked file is stored
 /// once and written once for every name; a compressed or sparse file is stored short and written in full.
-const STORED_BASIS: &str = "stored_bytes is the space an item takes on its own disk now, with each linked file counted once; null when any part of that is unknown. In the total, a file linked from two items counts twice. It is not the space that retiring an item would free: another name may keep a file.";
+const STORED_BASIS: &str = "stored_bytes is the space an item takes on its own disk now, with each linked file counted once; null when any part of that is unknown. A copy can write more: linked files once for each name, compressed, sparse and cloud-only files in full. In the total, a file linked from two items counts twice. It is not the space that retiring an item would free: another name may keep a file.";
 /// Below either, the difference is rounding: small files can live inside the file table and take no space.
 const EXPANDS: (u64, u64) = (1 << 20, 10);
+/// All the counting of stored bytes in one plan. The state lock is held meanwhile, and what is not counted by
+/// then is unknown.
+const STORED_TIME: Duration = Duration::from_secs(5);
 
 fn expands(bytes: Option<u64>, stored: Option<u64>) -> Option<String> {
     let (bytes, stored) = bytes.zip(stored)?;
     let more = bytes.checked_sub(stored)?;
     (more >= EXPANDS.0 && more >= stored / EXPANDS.1).then(|| {
-        format!("A copy writes {bytes} bytes, but this takes {stored} on its own disk. Linked files are stored there once and copied once for each name; compressed and sparse files are copied in full. The fit check counts what the copy writes.")
+        format!("A copy writes {bytes} bytes, but this takes {stored} on its own disk; see stored_basis.")
     })
+}
+
+/// What an item is expected to take at the destination: what the copy writes, or what the source needs for it
+/// when that is known to be more, as with very many small files that each take a whole cluster.
+fn room_for(bytes: Option<u64>, stored: Option<u64>) -> Option<u64> {
+    bytes.map(|bytes| bytes.max(stored.unwrap_or(0)))
 }
 
 fn many_small_files(bytes: Option<u64>, files: Option<u64>) -> bool {
@@ -237,6 +246,8 @@ impl Host {
         let mut total_bytes = Some(0u64);
         let mut total_files = Some(0u64);
         let mut total_stored = Some(0u64);
+        let mut total_room = Some(0u64);
+        let mut stored_time = STORED_TIME;
         let mut total_details = Details {
             complete: true,
             ..Details::default()
@@ -291,17 +302,25 @@ impl Host {
                 .and_then(|(a, b)| a.checked_add(b));
             let item_stored = if row["kind"] == "dir" {
                 match item_bytes {
-                    Some(_) => self
-                        .service()
-                        .client_stored_bytes(&self.args.principal, &node)
-                        .map_err(service_error)?,
-                    None => None,
+                    Some(_) if !stored_time.is_zero() => {
+                        let started = Instant::now();
+                        let stored = self
+                            .service()
+                            .client_stored_bytes(&self.args.principal, &node, started + stored_time)
+                            .map_err(service_error)?;
+                        stored_time = stored_time.saturating_sub(started.elapsed());
+                        stored
+                    }
+                    _ => None,
                 }
             } else {
                 bytes(&row["allocated_bytes"])
             };
             total_stored = total_stored
                 .zip(item_stored)
+                .and_then(|(a, b)| a.checked_add(b));
+            total_room = total_room
+                .zip(room_for(item_bytes, item_stored))
                 .and_then(|(a, b)| a.checked_add(b));
             coverage_complete &= row["coverage"] == "complete" && scan["coverage"] == "complete";
             let mut item = json!({"reference":reference,"name":row["name"],"kind":row["kind"],"bytes":byte_value(item_bytes),"stored_bytes":byte_value(item_stored),"files":item_files,"coverage":row["coverage"],"scan":scan,"freshness":observed,"copy_seconds":copy_seconds(item_bytes,item_files,&destination)});
@@ -419,7 +438,7 @@ impl Host {
                 "Destination volume is offline; its free space is a stored observation.",
             );
         }
-        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_bytes,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 requires C6, G5, G9 and the owner's Q1-Q3 decisions and approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","stored_basis":STORED_BASIS,"custody_basis":CUSTODY_BASIS,"time_basis":if destination["external"] == true {TIME_BASIS_USB} else {TIME_BASIS_UNKNOWN}});
+        let mut out = json!({"items":items,"total":total,"destination":destination,"space":space(total_room,&destination),"warnings":warnings,"shape":"new folder only","execution":"owner_approval_required","reason":"Personal copy gate C8 is closed: docs/47 section 11 requires C6, G5, G9 and the owner's Q1-Q3 decisions and approval. MCP cannot approve or execute a copy.","totals_basis":"sum of selected items; overlapping selections count separately","stored_basis":STORED_BASIS,"custody_basis":CUSTODY_BASIS,"time_basis":if destination["external"] == true {TIME_BASIS_USB} else {TIME_BASIS_UNKNOWN}});
         if let Some(name) = args.get("folder_name") {
             out["folder_name"] = name.clone();
         }
@@ -485,7 +504,7 @@ mod tests {
         // One file under eight names: the copy writes it eight times.
         let message = expands(Some(8 * GB), Some(GB)).unwrap();
         assert!(message.contains("8000000000") && message.contains("takes 1000000000"));
-        assert!(message.contains("The fit check counts what the copy writes"));
+        assert!(message.len() < 120, "one for each of 64 items: {message}");
         for (bytes, stored) in [
             (Some(GB), Some(GB)),
             // Whole clusters: the disk takes more than the names add up to.
@@ -498,10 +517,15 @@ mod tests {
         ] {
             assert_eq!(expands(bytes, stored), None, "{bytes:?} {stored:?}");
         }
-        // Both figures of a linked item, on a disk that would hold only the smaller one.
-        let room = json!({"capacity_bytes":"1000000000000","free_bytes":(12 * GB).to_string()});
-        assert_eq!(space(Some(GB), &room)["fits"], true);
-        assert_eq!(space(Some(8 * GB), &room)["fits"], false);
+        // The fit takes the larger figure, whichever that is: eight names of one file, or 130,000 files of
+        // ten bytes that each take a cluster.
+        assert_eq!(room_for(Some(8 * GB), Some(GB)), Some(8 * GB));
+        assert_eq!(
+            room_for(Some(1_300_000), Some(532_480_000)),
+            Some(532_480_000)
+        );
+        assert_eq!(room_for(Some(GB), None), Some(GB));
+        assert_eq!(room_for(None, Some(GB)), None);
         assert!(STORED_BASIS.contains("null when any part of that is unknown"));
         assert!(STORED_BASIS.contains("not the space that retiring an item would free"));
     }

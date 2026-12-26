@@ -213,9 +213,14 @@ impl Service {
 
     /// The space one granted folder takes on its own disk, with every linked file counted once (LW-164), for a
     /// host that composes a plan. `None` when any part of it is unknown: an unread folder, a file without an
-    /// identity or an allocation, a count that ran over its budget. It is a sum over the folder and nothing
+    /// identity or an allocation, a count that ran over its budget or past `until`. It is a sum over the folder and nothing
     /// else, so it needs no more than `size`, and it says nothing about names outside.
-    pub fn client_stored_bytes(&self, client: &str, node: &str) -> Result<Option<u64>, ErrorBody> {
+    pub fn client_stored_bytes(
+        &self,
+        client: &str,
+        node: &str,
+        until: std::time::Instant,
+    ) -> Result<Option<u64>, ErrorBody> {
         let grant = self.inner.client_grant(client)?;
         if !grant.has("size") {
             return Err(fail(
@@ -229,6 +234,7 @@ impl Service {
         if !root.is_some_and(|root| grant.roots.contains(&root)) {
             return Err(fail(ErrorCode::NotFound, "unknown node"));
         }
+        reader.unique_totals_cut = Some(until);
         let detail = reader.inspect(key).map_err(catalog_error)?;
         let whole = detail.subtree.filter(|totals| totals.complete);
         Ok(whole

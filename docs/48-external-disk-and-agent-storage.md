@@ -149,8 +149,8 @@ and an optional new folder name. Output, computed from the catalogue only:
 - `stored_bytes` beside `bytes` (LW-164, docs/55 lesson 10): `bytes` counts every name, which is what a plain copy
   writes; `stored_bytes` is the space the item takes on its own disk, each linked file once. It is `null` when any
   part is unknown, and it is not the space that retiring the item would free. When a copy would write over 1 MiB and
-  a tenth more than the source stores, an `expands_on_copy` warning says so with both figures. The fit check always
-  uses `bytes`;
+  a tenth more than the source stores, an `expands_on_copy` warning says so with both figures. The fit check takes
+  the larger of the two for each item. Counting stops after five seconds a plan, and the rest is `null`;
 - the destination's free space after the copy manifest's reserve, `max(1 GiB, 1% of the volume)`
   (`loomward_operations::manifest`), and whether the plan fits;
 - warnings the catalogue can already see: offline sources, a destination on the same physical disk as a source

@@ -2174,7 +2174,12 @@ fn stored_bytes_count_a_linked_file_once_and_stay_unknown_or_refused_otherwise()
     };
     svc.grant_client("mcp:plan", std::slice::from_ref(&alpha), &["size"], None)
         .unwrap();
-    let stored = || svc.client_stored_bytes("mcp:plan", root_node(&svc, &alpha).as_str().unwrap());
+    let soon = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    let stored_by = |until| {
+        let node = root_node(&svc, &alpha);
+        svc.client_stored_bytes("mcp:plan", node.as_str().unwrap(), until)
+    };
+    let stored = || stored_by(soon);
 
     scan(&|_| {}, "complete");
     let row = ok(as_client(
@@ -2202,7 +2207,7 @@ fn stored_bytes_count_a_linked_file_once_and_stay_unknown_or_refused_otherwise()
     let beta = root(&svc, "Beta", 2, Some(BETA));
     let node = root_node(&svc, &beta);
     let refused = svc
-        .client_stored_bytes("mcp:plan", node.as_str().unwrap())
+        .client_stored_bytes("mcp:plan", node.as_str().unwrap(), soon)
         .unwrap_err();
     assert_eq!(refused.code, ErrorCode::NotFound);
     svc.grant_client("mcp:plan", std::slice::from_ref(&alpha), &["path"], None)
