@@ -127,6 +127,9 @@ Docs/46 limited MCP to `find` and `describe` until "a separate grant design". Th
 | `largest` | `tree.children` sorted by size | `size` | children of a granted folder, page cap 30 |
 | `breakdown` | `stats.breakdown` | `size` (+ `modified` for age bands) | by extension family, extension or age band, 16 groups |
 | `clutter` | `clutter.developer` | `size` | build outputs and caches under granted roots |
+| `copies` | the catalogue, across granted roots | `size` (+ `path`, `volumes` for those fields) | folders and files that look like copies by name and size; content never compared (LW-158) |
+| `growth` | the sizes kept of earlier whole scans | `size` (+ `path` for that field) | which folders of a root grew or shrank since then (LW-159) |
+| `links` | what scans noted in junctions and symbolic links | none (+ `path`, `size` for those fields) | what links into a folder and where its own links lead; nothing opened (LW-157) |
 | `plan_archive` | composition of the reads above | `size`, `volumes` | pure; see 4.4 |
 
 E4 adapter details: `largest` requires a folder reference (omitting it never lists all roots).

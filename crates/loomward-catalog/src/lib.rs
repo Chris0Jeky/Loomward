@@ -22,6 +22,8 @@ mod developer_clutter;
 mod projects;
 pub use projects::{ProjectCandidate, ProjectPage};
 mod evidence_facts;
+mod links;
+mod links_around;
 #[cfg(feature = "test-hooks")]
 pub use crashpoint::CRASH_EXIT;
 /// Crash points for the stores other crates write (q-39); no-ops without `test-hooks`.
@@ -31,13 +33,17 @@ pub use developer_clutter::{DeveloperClutter, DeveloperClutterCandidate};
 pub use evidence_facts::{
     EvidenceExtension, EvidenceFacts, EvidenceFamily, EvidenceMedia, EvidenceTime,
 };
+pub use links::{Link, Links};
+pub use links_around::{LinkEnd, LinkIn, LinkOut, LinkPoint, LinksAround};
 mod db;
 #[cfg(feature = "test-hooks")]
 pub use db::take_integrity_checks;
 mod duplicates;
 mod family;
+mod folder_copies;
 pub use duplicates::{CandidateSpace, DuplicateCandidate, DuplicateCandidates};
 pub use family::extension_family;
+pub use folder_copies::{CopiedFile, FileCopies, FolderCopies, FolderCopy, FolderSide};
 mod machine_stores;
 mod model;
 mod new_since;
@@ -45,6 +51,7 @@ pub use machine_stores::{MachineStoreCandidate, MachineStores};
 pub use new_since::{NewFile, NewFolder, NewSince, NewSinceTotals, ScanRunInfo};
 mod query;
 mod search;
+mod size_history;
 mod slice;
 #[cfg(test)]
 #[allow(unsafe_code)]
@@ -53,6 +60,7 @@ mod writer;
 pub use model::*;
 pub use query::Reader;
 pub use search::{RankOptions, ALL_TIERS, TIER_CONTEXT, TIER_TOKEN, TIER_TRIGRAM};
+pub use size_history::{Between, SizeChange, SizeChangeKind, SizeChanges, SizeSample};
 pub use writer::{
     BytePermit, Cancellation, Receipt, Writer, WriterTimings, CHUNK_ENTRIES, QUEUE_BYTES,
 };
