@@ -406,7 +406,7 @@ fn files_are_told_by_folder_and_kind() {
     assert_eq!((two.rows.len(), two.more), (2, 2));
 }
 
-/// A folder called Temp in the granted path counts as well, and there a process number is enough.
+/// Directly in a folder called Temp a process number is enough, and not further below, where people sort things.
 #[test]
 fn a_granted_temp_folder_is_one() {
     let mut lab = Lab::new();
@@ -415,14 +415,26 @@ fn a_granted_temp_folder_is_one() {
         .collect();
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [("x.bin", 20 * MB, 30)];
+    let inside = format!("Tmp/{}", dirs[0].0);
     let tree: Tree = &[("", &dirs, &[]), (dirs[0].0, &[], &files)];
     let plain = lab.root("work", tree);
     assert_eq!(lab.told(plain), []);
-    for at in ["TEMP", r"Temp\deeper"] {
+    for at in ["TEMP", "tmp", "posix/Temp"] {
         let root = lab.root(at, tree);
         assert_eq!(lab.told(root), [row(at, "agent-*", 40, 20, false)]);
         assert!(lab.ask(&[root], &ASK).rows[0].temporary);
     }
+    let deeper = lab.root(r"Temp\deeper", tree);
+    assert_eq!(lab.told(deeper), []);
+    let inside: Tree = &[
+        ("", &[("Tmp", 0)], &[]),
+        ("Tmp", &dirs, &[("a.dmp", 30 * MB, 30)]),
+        (&inside, &[], &files),
+    ];
+    let inside = lab.root("work 2", inside);
+    let found = lab.ask(&[inside], &ASK).rows;
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|row| row.temporary));
 }
 
 #[test]
@@ -497,4 +509,128 @@ fn what_is_not_known_is_said() {
 }
 fn row_(dir: &str, mb: u64) -> (String, String, u64, u64, Option<bool>) {
     row(dir, "run-*", 30, mb, false)
+}
+
+/// A folder that could not be read may hold something newer and larger, and so may one with a date that nobody knows.
+#[test]
+fn what_was_not_read_leaves_dates_open() {
+    let mut lab = Lab::new();
+    let names = made_up("run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let path = names[4].as_str();
+    for (days, active) in [(30, None), (2, Some(true))] {
+        let files = [("x", 30 * MB, days)];
+        let at = format!("work {days}");
+        let root = lab.root(&at, &[("", &dirs, &[]), (path, &[("in", 40)], &files)]);
+        let denied = "UPDATE dir SET listing_state='denied',sub_errors=1,sub_complete=0
+            WHERE root_id=?1 AND name IN ('in',?2)";
+        let db = lab.db();
+        assert_eq!(
+            db.execute(denied, rusqlite::params![root, path]).unwrap(),
+            2
+        );
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        assert!(!row.complete);
+        assert_eq!(
+            (row.oldest_ft, row.newest_ft, row.active),
+            (None, None, active)
+        );
+    }
+    // One known to be in use is enough, whichever comes first.
+    for files in [
+        [("a.dmp", 20 * MB, 1), ("b.dmp", 30 * MB, -1)],
+        [("a.dmp", 20 * MB, -1), ("b.dmp", 30 * MB, 1)],
+    ] {
+        let root = lab.root(files[0].0, &[("", &[], &files)]);
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        assert_eq!((row.newest_ft, row.active), (None, Some(true)));
+    }
+    let ages = LeftoverRequest {
+        active_days: u32::MAX,
+        ..ASK
+    };
+    let root = lab.root("old", &[("", &[], &[("a.dmp", 20 * MB, 900)])]);
+    assert_eq!(lab.ask(&[root], &ages).rows[0].active, Some(true));
+}
+
+#[test]
+fn a_file_with_several_names_is_counted_once() {
+    let mut lab = Lab::new();
+    let files = [
+        ("a.dmp", 50 * MB, 30),
+        ("b.dmp", 50 * MB, 30),
+        ("c.dmp", 60 * MB, 30),
+    ];
+    let root = lab.root_with("work", &[("", &[], &files)], |seen| {
+        if seen.name != "c.dmp" {
+            seen.file_id = Some(vec![9; 16]);
+        }
+    });
+    assert_eq!(lab.told(root), [row("work", "CrashDump", 2, 110, false)]);
+}
+
+/// A listing that broke off keeps what stood there before, but nobody knows that it still does.
+#[test]
+fn what_a_broken_listing_did_not_see_again_is_not_told() {
+    let mut lab = Lab::new();
+    let names = made_up("run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let files = [("a.dmp", 20 * MB, 30), ("b.log", 300 * MB, 30)];
+    let tree: Tree = &[("", &dirs, &files), (dirs[0].0, &[], &[("x", 40 * MB, 30)])];
+    let root = lab.root("work", tree);
+    assert_eq!(lab.told(root).len(), 3);
+    let broke = "UPDATE dir SET listing_state='incomplete',seen_run=seen_run+1 WHERE root_id=?1 AND parent_id IS NULL";
+    assert_eq!(lab.db().execute(broke, [root]).unwrap(), 1);
+    assert_eq!(lab.told(root), []);
+}
+
+/// Worktrees often have made-up names, and work that is nowhere else.
+#[test]
+fn worktrees_and_doubtful_names_are_counted_apart() {
+    let mut lab = Lab::new();
+    let mut names = made_up("wt-", 30);
+    names.push(format!("wt-{}", "20260101".repeat(2)));
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let git = [(".git", 0, 30), ("big", 40 * MB, 30)];
+    let own = [("work", 70 * MB, 30)];
+    let tree: Tree = &[
+        ("", &dirs, &[]),
+        (dirs[0].0, &[], &git),
+        (dirs[1].0, &[(".git", 30)], &[]),
+        (dirs[30].0, &[(".git", 30)], &own),
+    ];
+    let root = lab.root("work", tree);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!((row.count, row.bytes / MB, row.repositories), (30, 40, 2));
+    assert_eq!(
+        row.unsure,
+        Tally {
+            files: 1,
+            bytes: 70 * MB
+        }
+    );
+}
+
+/// A thousand folders are worth a line even when they are empty.
+#[test]
+fn a_crowd_is_told_however_little_it_holds() {
+    let mut lab = Lab::new();
+    for (n, rows) in [(999, 0), (1_000, 1)] {
+        let names = made_up("run-", n);
+        let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+        let root = lab.root(&format!("work {n}"), &[("", &dirs, &[])]);
+        assert_eq!(lab.told(root).len(), rows);
+    }
+}
+
+#[test]
+fn a_root_that_was_not_read_whole_is_partial() {
+    let mut lab = Lab::new();
+    let root = lab.root("work", &[("", &[("in", 1)], &[])]);
+    assert!(!lab.ask(&[root], &ASK).partial);
+    for change in ["sub_complete=0", "sub_complete=1,dirty_rev=agg_valid_rev+1"] {
+        let sql = format!("UPDATE dir SET {change} WHERE root_id=?1 AND parent_id IS NULL");
+        lab.db().execute(&sql, [root]).unwrap();
+        assert!(lab.ask(&[root], &ASK).partial, "{change}");
+    }
 }
