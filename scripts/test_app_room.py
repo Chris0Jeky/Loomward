@@ -21,6 +21,9 @@ def run_room(browser: Browser, base: str, check) -> None:
     expect(said).to_have_text(re.compile(r'^\S+ is \d+% full\.'))
     rows = page.locator('.rows > li > label input')
     check(rows.count() >= 2, f'room: folders are listed ({rows.count()})')
+    # The mock has no native identities; its entry totals cannot be a physical capacity split.
+    expect(page.get_by_text('The folder totals cannot be split into measured parts', exact=False)).to_be_visible()
+    expect(page.get_by_role('list', name='What fills the drive')).to_have_count(0)
     # every tick away: nothing goes, and it says so
     for i in range(rows.count()):
         if rows.nth(i).is_checked():
@@ -32,11 +35,11 @@ def run_room(browser: Browser, base: str, check) -> None:
     page.keyboard.press('Space')
     expect(first).to_be_checked()
     expect(plan.get_by_role('status').first).to_contain_text('1 folder,')
-    expect(said).to_contain_text('Move 1 folder and it is')
+    expect(said).to_contain_text('If all that space came free')
     page.get_by_role('button', name='Copy the plan').click()
     expect(plan).to_contain_text('Copied.')
     text = page.evaluate('navigator.clipboard.readText()')
-    check(text.startswith('Make room on ') and 'Recycle Bin is emptied' in text, 'room: the copied plan is whole')
+    check(text.startswith('Make room on ') and 'If all that space came free' in text and 'A file can go by two names' in text and 'Recycle Bin is emptied' in text, 'room: the copied plan is whole')
     # a folder inside a ticked one goes along: it cannot be counted twice
     inside = page.locator('.rows > li').filter(has=page.locator('label input:checked')).locator('details')
     if not inside.count():

@@ -22,10 +22,10 @@ class TargetAncestorTest(unittest.TestCase):
 
             def fake_run(cmd, **kw):
                 if cmd[0] == 'cargo':
-                    return SimpleNamespace(returncode=0, stdout=json.dumps(meta), stderr='')
+                    return SimpleNamespace(returncode=0, stdout=json.dumps(meta).encode(), stderr=b'')
                 if cmd[:2] == ['git', 'diff'] and cmd[-1].endswith('...HEAD'):
-                    return SimpleNamespace(returncode=0, stdout='docs/spec.md\n', stderr='')
-                return SimpleNamespace(returncode=0, stdout='', stderr='')
+                    return SimpleNamespace(returncode=0, stdout=b'docs/spec.md\0', stderr=b'')
+                return SimpleNamespace(returncode=0, stdout=b'', stderr=b'')
 
             scope, why = verify.gather_scope('origin/main', run=fake_run, root=ws)
             self.assertIsNone(why)

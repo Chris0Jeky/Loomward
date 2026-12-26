@@ -16,7 +16,8 @@ class TeacherHTTPTests(unittest.TestCase):
         self.server=ThreadingHTTPServer(('127.0.0.1',0),Handler);self.server.requests=[];self.server.status=200
         self.decision={'item_id':'item-1','label':'Finance','reason':'Invoice name','evidence':['name'],'abstain':False}
         self.set_response(self.decision)
-        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        # Poll for fixture shutdown promptly; keep request timeouts and thread joins unchanged.
+        self.thread=threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05},daemon=True);self.thread.start()
         self.endpoint=f'http://127.0.0.1:{self.server.server_port}/v1/chat/completions'
     def tearDown(self):self.server.shutdown();self.server.server_close();self.thread.join()
     def set_response(self,decision):self.server.response=json.dumps({'choices':[{'message':{'content':json.dumps(decision)}}]}).encode()
