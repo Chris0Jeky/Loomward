@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 import test_app
+import test_app_copy
 import test_app_views
 
 spec = importlib.util.spec_from_file_location('atlas_e2e', ROOT / 'app/tests/e2e/test_atlas.py')
@@ -39,6 +40,27 @@ class AppE2ETimingTests(unittest.TestCase):
         self.assertNotEqual(engine.server.socket.fileno(), -1)
         engine.stop()
         self.assertEqual(engine.server.socket.fileno(), -1)
+
+    def test_a_page_that_stays_open_leaves_the_fake_engine_before_it_stops(self):
+        """Left behind, it sees the stream end, asks again and is refused: a console error that fails the run, now and then."""
+        engine = test_app_views.FakeEngine()
+        engine.start()
+        self.addCleanup(engine.stop)
+        left, page = [], Mock()
+        page.goto.side_effect = lambda url: left.append((url, engine.server.socket.fileno() != -1, engine._stopped.is_set()))
+        engine.stop(page)
+        self.assertEqual(left, [('about:blank', True, False)])
+        self.assertEqual(engine.server.socket.fileno(), -1)
+
+        # The flows that go on with the page whose console errors the whole run is judged by.
+        checks = {name: Mock() for name in vars(test_app_views) if name.startswith('check_')}
+        with patch.multiple(test_app_views, FakeEngine=Mock(), **checks), patch.object(test_app_copy, 'CopyEngine', Mock()):
+            test_app_views.run_views(page, 'http://127.0.0.1:1', None)
+            test_app_views.FakeEngine.return_value.stop.assert_called_once_with(page)
+            page.evaluate.side_effect = RuntimeError('far enough')
+            with patch.object(test_app_copy, 'expect'), self.assertRaisesRegex(RuntimeError, 'far enough'):
+                test_app_copy.run_copy(page, 'http://127.0.0.1:1')
+            test_app_copy.CopyEngine.return_value.stop.assert_called_once_with(page)
 
     def test_fake_engine_broadcasts_changes_to_each_event_stream(self):
         engine = test_app_views.FakeEngine()

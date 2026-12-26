@@ -473,7 +473,11 @@ class FakeEngine:
         # stdlib's half-second teardown on every short-lived browser scenario.
         threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
-    def stop(self) -> None:
+    def stop(self, page: Page | None = None) -> None:
+        """Stop serving. `page`: one that stays open and still shows this engine. It leaves first, or its
+        next request is refused, and the browser logs that as an error the whole run is judged by."""
+        if page:
+            page.goto('about:blank')
         if self.server:
             self._stopped.set()  # stop even streams whose browser page is still connected
             self.server.shutdown()
@@ -2748,7 +2752,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
         check_diagnostics_save(page, engine)
         check_add_folder(page, engine)
     finally:
-        engine.stop()
+        engine.stop(page)
     check_tiers(page, base, shoot)
     check_companion(page, base, shoot)
     check_health(page, base, shoot)
