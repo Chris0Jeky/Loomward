@@ -224,7 +224,7 @@ fn ten_thousand_leaked_folders_are_one_row() {
 #[test]
 fn a_family_says_how_much_it_holds_and_whether_it_is_in_use() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 40);
+    let names = made_up("pip-install-", 40);
     let old: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let deep = names[5].as_str();
     let tree = |days| {
@@ -450,7 +450,7 @@ fn a_granted_temp_folder_is_one() {
 #[test]
 fn what_was_not_followed_or_not_asked_about_is_left_out() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [
         ("a.dmp", 20 * MB, 30),
@@ -497,7 +497,7 @@ fn what_is_not_known_is_said() {
         (None, None, None)
     );
 
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let path = names[4].as_str();
     let root = lab.root(
@@ -518,14 +518,14 @@ fn what_is_not_known_is_said() {
     assert!(never.partial && never.rows.is_empty());
 }
 fn row_(dir: &str, mb: u64) -> (String, String, u64, u64, Option<bool>) {
-    row(dir, "go-build-*", 30, mb, false)
+    row(dir, "pip-install-*", 30, mb, false)
 }
 
 /// A folder that could not be read may hold something newer and larger, and so may one with a date that nobody knows.
 #[test]
 fn what_was_not_read_leaves_dates_open() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let path = names[4].as_str();
     for (days, active) in [(30, None), (2, Some(true))] {
@@ -583,7 +583,7 @@ fn a_file_with_several_names_is_counted_once() {
 #[test]
 fn what_a_broken_listing_did_not_see_again_is_not_told() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [("a.dmp", 20 * MB, 30), ("b.log", 300 * MB, 30)];
     let tree: Tree = &[("", &dirs, &files), (dirs[0].0, &[], &[("x", 40 * MB, 30)])];
@@ -609,8 +609,8 @@ fn what_a_broken_listing_did_not_see_again_is_not_told() {
 #[test]
 fn worktrees_and_doubtful_names_are_counted_apart() {
     let mut lab = Lab::new();
-    let mut names = made_up("go-build-", 30);
-    names.push(format!("go-build-{}", "20260101".repeat(2)));
+    let mut names = made_up("pip-install-", 30);
+    names.push(format!("pip-install-{}", "20260101".repeat(2)));
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let git = [(".git", 0, 30), ("big", 40 * MB, 30)];
     let own = [("work", 70 * MB, 30)];
@@ -640,7 +640,7 @@ fn worktrees_and_doubtful_names_are_counted_apart() {
 fn a_crowd_is_told_however_little_it_holds() {
     let mut lab = Lab::new();
     for (n, rows) in [(999, 0), (1_000, 1)] {
-        let names = made_up("go-build-", n);
+        let names = made_up("pip-install-", n);
         let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
         let root = lab.root(&format!("work {n}"), &[("", &dirs, &[])]);
         assert_eq!(lab.told(root).len(), rows);
@@ -663,12 +663,12 @@ fn a_root_that_was_not_read_whole_is_partial() {
 #[test]
 fn a_family_is_told_for_what_its_doubtful_ones_hold() {
     let mut lab = Lab::new();
-    let mut names = made_up("go-build-", 30);
-    names.push("go-build-2026010120260101".to_owned());
+    let mut names = made_up("pip-install-", 30);
+    names.push("pip-install-2026010120260101".to_owned());
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let tree: Tree = &[("", &dirs, &[]), (dirs[30].0, &[], &[("x", 40 * MB, 30)])];
     let root = lab.root("work", tree);
-    assert_eq!(lab.told(root), [row("work", "go-build-*", 30, 0, false)]);
+    assert_eq!(lab.told(root), [row("work", "pip-install-*", 30, 0, false)]);
     assert_eq!(lab.ask(&[root], &ASK).rows[0].unsure.bytes, 40 * MB);
     // A folder's own date counts as well as those of the files in it.
     let mut dirs = dirs.clone();
@@ -686,7 +686,7 @@ fn a_family_is_told_for_what_its_doubtful_ones_hold() {
 #[test]
 fn a_folder_made_deep_inside_counts_as_a_change() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let (one, two) = (names[4].as_str(), format!("{}/in", names[4]));
     let files = [("x", 30 * MB, 30)];
@@ -717,7 +717,7 @@ fn a_folder_made_deep_inside_counts_as_a_change() {
 #[test]
 fn a_file_with_several_names_in_a_family_is_counted_once() {
     let mut lab = Lab::new();
-    let names = made_up("go-build-", 30);
+    let names = made_up("pip-install-", 30);
     let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
     let files = [
         ("same", 30 * MB, 30),
@@ -762,7 +762,7 @@ fn outside_a_temp_folder_only_known_tools_are_sure() {
         let names = made_up(start, 30);
         let mut dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
         dirs[3].1 = 2;
-        let files = [("x", 40 * MB, 30), ("a.dmp", 20 * MB, 30)];
+        let files = [("x", 40 * MB, 30), ("y", 20 * MB, 30)];
         for (at, sure) in [("work", plain), ("Temp", temp)] {
             let at = format!(r"{start}\{at}");
             let root = lab.root(&at, &[("", &dirs, &[]), (dirs[4].0, &[], &files)]);
@@ -828,5 +828,54 @@ fn a_repository_is_noticed_at_any_depth() {
         assert_eq!(lab.db().execute(unread, args).unwrap(), 1);
         let row = &lab.ask(&[root], &ASK).rows[0];
         assert_eq!((row.repositories, row.complete), (known, false));
+    }
+}
+
+/// What a repository keeps of its worktrees: without it they are lost, and their names look like leaked ones.
+#[test]
+fn the_inside_of_a_repository_is_never_free_of_one() {
+    let mut lab = Lab::new();
+    let names = made_up("agent-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let index = [("index", 40 * MB, 30)];
+    for (store, extra) in [
+        (".git", None),
+        ("bare.git", Some([("objects", 30), ("refs", 30)])),
+    ] {
+        let (at, one) = (
+            format!("Temp/{store}/worktrees"),
+            format!("Temp/{store}/worktrees/{}", names[0]),
+        );
+        let inside = format!("Temp/{store}");
+        let mut held = vec![("worktrees", 30)];
+        held.extend(extra.into_iter().flatten());
+        let tree: Tree = &[
+            ("", &[("Temp", 30)], &[]),
+            ("Temp", &[(store, 30)], &[]),
+            (&inside, &held, &[]),
+            (&at, &dirs, &[]),
+            (&one, &[], &index),
+        ];
+        let root = lab.root(store, tree);
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        assert_eq!((row.count, row.unsure.files), (0, 30), "{store}");
+        assert_eq!(row.repositories, Some(30), "{store}");
+    }
+}
+
+/// Nobody knows what the backup of a computer is good for, and the dump in it is a dump all the same.
+#[test]
+fn what_stands_in_unsure_folders_is_told_as_well() {
+    let mut lab = Lab::new();
+    for (start, rows) in [
+        ("DESKTOP-", 2),
+        ("pip-install-", 1),
+        ("pip-install-guide-", 2),
+    ] {
+        let names = made_up(start, 30);
+        let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+        let dump = [("MEMORY.DMP", 900 * MB, 30)];
+        let root = lab.root(start, &[("", &dirs, &[]), (dirs[0].0, &[], &dump)]);
+        assert_eq!(lab.told(root).len(), rows, "{start}");
     }
 }
