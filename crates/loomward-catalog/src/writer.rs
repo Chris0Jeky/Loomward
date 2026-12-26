@@ -1945,6 +1945,7 @@ fn apply(
                 // A failed run is an abort: its build is discarded and the root shows no rows.
                 if state == "failed" {
                     conn.execute("DELETE FROM bulk_dir WHERE root_id=?1", [root])?;
+                    crate::links::forget(conn, root)?;
                 } else {
                     swap_bulk(conn, root)?;
                 }
@@ -1957,6 +1958,8 @@ fn apply(
                     [root],
                 )?;
                 ctx.parents.clear();
+            }
+            if state == "completed" || partial {
                 crate::links::forget_unseen(conn, root, *run_id)?;
             }
             conn.execute("DELETE FROM stage_entry WHERE run_id=?1", [run_id])?;
@@ -2011,6 +2014,9 @@ fn apply(
             for root in roots {
                 // Revocation mid-build discards the build: its rows were never visible.
                 conn.execute("DELETE FROM bulk_dir WHERE root_id=?1", [root])?;
+                if ctx.bulk.values().any(|building| *building == root) {
+                    crate::links::forget(conn, root)?;
+                }
                 ctx.bulk.retain(|_, building| *building != root);
                 rebuild_multilink(conn, root)?;
             }

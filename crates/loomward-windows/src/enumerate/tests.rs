@@ -330,7 +330,7 @@ fn junction_never_opened_or_followed() {
                 // Where it points is read from the junction, with nothing but its attributes opened.
                 let mut read = None;
                 let accesses = record_open_accesses(|| read = source.link_target(&dir, &e));
-                assert_eq!(accesses, [0x0010_0080], "attributes and waiting, no data");
+                assert_eq!(accesses, [0x80], "attributes and no more");
                 let read = read.unwrap();
                 assert_eq!(read.tag, crate::link_target::JUNCTION);
                 let plain = target.to_string_lossy().replace(r"\\?\", "");
@@ -342,6 +342,55 @@ fn junction_never_opened_or_followed() {
     );
     assert!(seen);
     std::fs::remove_dir(&link).unwrap();
+}
+/// Windows denies everyone the listing of, and the wait on, the junctions it keeps in a profile for older programs.
+/// Where such a one points is read all the same, and reading many costs little.
+#[cfg(windows)]
+#[test]
+fn a_junction_that_denies_its_listing_still_says_where_it_points() {
+    if skip_elevated() {
+        return;
+    }
+    const MANY: usize = 300;
+    let temp = canonical_tempdir();
+    let target = temp.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    let icacls = |link: &Path, args: &[&str]| {
+        let mut run = std::process::Command::new("icacls");
+        run.arg(link).args(args).arg("/L").output().unwrap()
+    };
+    for n in 0..MANY {
+        crate::fixtures::junction(&temp.path().join(format!("link {n}")), &target).unwrap();
+    }
+    let denied = temp.path().join("link 0");
+    let set = icacls(&denied, &["/deny", "*S-1-1-0:(S,RD)"]);
+    assert!(set.status.success(), "{set:?}");
+    let source = NativeSource::default();
+    let (dir, _) = source.open_root(temp.path()).unwrap();
+    let started = std::time::Instant::now();
+    let mut read = 0;
+    let outcome = source.list(&dir, &mut |e| {
+        if e.attributes & 0x400 != 0 {
+            let link = source.link_target(&dir, &e);
+            let name = String::from_utf16_lossy(e.name);
+            let to = link.and_then(|link| link.target);
+            assert!(to.is_some_and(|to| to.ends_with(r"\target")), "{name}");
+            read += 1;
+        }
+        Flow::Continue
+    });
+    eprintln!("read {read} links in {:?}", started.elapsed());
+    let refused = open_metadata_probe(&dir, "link 0");
+    icacls(&denied, &["/remove:d", "*S-1-1-0"]);
+    assert_eq!((outcome, read), (ListOutcome::Complete, MANY));
+    assert!(refused, "the denial was in force");
+}
+/// Whether opening `name` so that it could be waited on is refused.
+#[cfg(windows)]
+fn open_metadata_probe(dir: &NativeDir, name: &str) -> bool {
+    let name: Vec<u16> = name.encode_utf16().collect();
+    let opened = open_relative_mode(dir.file(), &name, 0x0010_0080, 7, false);
+    matches!(opened, Err(SourceError::AccessDenied))
 }
 #[cfg(windows)]
 #[test]

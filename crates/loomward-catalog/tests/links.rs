@@ -137,6 +137,11 @@ impl Fixture {
             .unwrap()
     }
 }
+fn store(changed: Option<i64>, id: u8) -> Observation {
+    let mut link = entry("store", id, 0x410, Some(JUNCTION), 0);
+    link.changed_ft = changed;
+    link
+}
 fn row(name: &str, file: bool, target: Option<&str>) -> (String, bool, Option<String>) {
     (name.into(), file, target.map(Into::into))
 }
@@ -280,4 +285,93 @@ fn forgetting_a_root_forgets_where_its_links_point() {
     })
     .unwrap();
     assert_eq!(f.stored(), 0);
+}
+
+#[test]
+fn without_a_change_time_only_the_last_scan_can_say_where_a_link_points() {
+    for changed in [None, Some(0)] {
+        let f = Fixture::new();
+        let read = |run, target: &str| {
+            let mut link = seen(f.top, "store", 0, target);
+            link.changed_ft = changed;
+            f.links(run, vec![link]).unwrap();
+        };
+        let run = f.begin();
+        f.list(run, f.top, vec![store(changed, 3)]);
+        read(run, r"\??\D:\old");
+        f.end(run, "completed");
+        assert_eq!(f.told(), [row("store", false, Some(r"\??\D:\old"))]);
+        // Listed again, perhaps another link by now, and not read: nobody knows.
+        let run = f.begin();
+        f.list(run, f.top, vec![store(changed, 4)]);
+        assert_eq!(f.told(), [row("store", false, None)]);
+        f.end(run, "cancelled");
+        assert_eq!(f.told(), [row("store", false, None)]);
+        let run = f.begin();
+        f.list(run, f.top, vec![store(changed, 4)]);
+        read(run, r"\??\D:\new");
+        assert_eq!(f.told(), [row("store", false, Some(r"\??\D:\new"))]);
+        f.end(run, "completed");
+    }
+}
+
+#[test]
+fn a_name_that_is_not_whole_text_takes_no_other_links_target() {
+    let f = Fixture::new();
+    let run = f.begin();
+    let mut broken = entry("\u{FFFD}", 3, 0x410, Some(JUNCTION), 5);
+    broken.name_utf16 = Some(vec![0x00, 0xD8]);
+    let whole = entry("\u{FFFD}", 4, 0x410, Some(JUNCTION), 5);
+    f.list(run, f.top, vec![broken, whole]);
+    f.links(run, vec![seen(f.top, "\u{FFFD}", 5, r"\??\D:\x")])
+        .unwrap();
+    f.end(run, "completed");
+    let told: Vec<_> = f.told().into_iter().map(|(_, _, target)| target).collect();
+    assert_eq!(told, [None, Some(r"\??\D:\x".to_owned())]);
+}
+
+/// A folder that nobody may list keeps every scan of its root from being whole, as in any user profile.
+#[test]
+fn a_root_that_is_never_scanned_whole_forgets_its_old_links_too() {
+    let f = Fixture::new();
+    for n in 1..=5 {
+        let run = f.begin();
+        let name = format!("link {n}");
+        f.list(
+            run,
+            f.top,
+            vec![
+                entry("locked", 2, 0x10, None, 1),
+                entry(&name, 10 + n, 0x410, Some(JUNCTION), 5),
+            ],
+        );
+        f.links(run, vec![seen(f.top, &name, 5, r"\??\D:\x")])
+            .unwrap();
+        f.end(run, "partial");
+        assert_eq!(f.told(), [row(&name, false, Some(r"\??\D:\x"))]);
+        assert_eq!(f.stored(), 1);
+        let found = f.catalog.reader().unwrap().links(f.root).unwrap();
+        assert!(!found.whole, "there may be links in the locked folder");
+    }
+}
+
+#[test]
+fn a_root_that_is_not_granted_is_unknown_and_not_empty() {
+    let f = Fixture::new();
+    let links = |root| f.catalog.reader().unwrap().links(root);
+    assert!(!links(f.root).unwrap().whole, "never scanned");
+    let run = f.begin();
+    f.list(run, f.top, vec![store(Some(5), 3)]);
+    assert!(!links(f.root).unwrap().whole, "still running");
+    f.end(run, "completed");
+    assert!(links(f.root).unwrap().whole);
+    assert!(matches!(links(f.root + 1), Err(Error::NotFound)));
+    f.catalog
+        .writer()
+        .call(WriteCommand::RevokeGrant {
+            grant_id: f.grant,
+            revoked_at_ns: 4,
+        })
+        .unwrap();
+    assert!(matches!(links(f.root), Err(Error::NotFound)));
 }

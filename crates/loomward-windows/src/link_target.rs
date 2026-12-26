@@ -57,31 +57,49 @@ fn target(tag: u32, data: &[u8]) -> Option<Box<str>> {
         .chunks_exact(2)
         .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
         .collect();
-    (!units.contains(&0)).then(|| String::from_utf16_lossy(&units).into())
+    // Text that is not whole could name another folder than the one it stands for.
+    let text = String::from_utf16(&units).ok()?;
+    (!text.contains('\0')).then(|| text.into())
 }
 
-/// Reads one child of an opened folder. Only its attributes may be read through the handle, and it is opened as the
-/// link it is, without recalling anything.
+/// Reads one child of an opened folder, opened as the link it is and without recalling anything. Its attributes are
+/// all the handle may read: Windows denies everyone more than that, waiting on the handle included, on the junctions
+/// it keeps for older programs, like `Start Menu`. So the answer is waited for on an event, and not for ever.
 #[cfg(windows)]
 pub(crate) fn read(
     parent: &std::fs::File,
     name: &[u16],
 ) -> Result<LinkTarget, crate::enumerate::SourceError> {
-    use std::os::windows::io::AsRawHandle;
+    use crate::enumerate::SourceError;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
+        Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0},
         Storage::FileSystem::*,
-        System::{Ioctl::FSCTL_GET_REPARSE_POINT, IO::DeviceIoControl},
+        System::{
+            Ioctl::FSCTL_GET_REPARSE_POINT,
+            Threading::{CreateEventW, WaitForSingleObject},
+            IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED},
+        },
     };
+    const WAIT_MS: u32 = 5_000;
     let link = crate::enumerate::open_relative_mode(
         parent,
         name,
-        FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        false,
+        true,
     )?;
+    let last = || SourceError::Io(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Err(last());
+    }
+    let event = unsafe { OwnedHandle::from_raw_handle(event) };
     let mut data = vec![0_u8; READ_CAP];
+    let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
+    overlapped.hEvent = event.as_raw_handle();
     let mut returned = 0;
-    if unsafe {
+    let done = unsafe {
         DeviceIoControl(
             link.as_raw_handle(),
             FSCTL_GET_REPARSE_POINT,
@@ -89,15 +107,24 @@ pub(crate) fn read(
             0,
             data.as_mut_ptr().cast(),
             READ_CAP as u32,
-            &mut returned,
             std::ptr::null_mut(),
+            &mut overlapped,
         )
-    } == 0
-    {
-        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-        return Err(crate::enumerate::SourceError::Io(code));
+    } != 0;
+    if !done {
+        let error = last();
+        if error != SourceError::Io(ERROR_IO_PENDING as i32) {
+            return Err(error);
+        }
+        if unsafe { WaitForSingleObject(event.as_raw_handle(), WAIT_MS) } != WAIT_OBJECT_0 {
+            // The buffer and `overlapped` stay until the call has really ended, whatever it brought.
+            unsafe { CancelIoEx(link.as_raw_handle(), &overlapped) };
+        }
     }
-    parse(&data[..returned as usize]).ok_or(crate::enumerate::SourceError::Refused)
+    if unsafe { GetOverlappedResult(link.as_raw_handle(), &overlapped, &mut returned, 1) } == 0 {
+        return Err(last());
+    }
+    parse(&data[..returned as usize]).ok_or(SourceError::Refused)
 }
 
 #[cfg(test)]
@@ -171,6 +198,7 @@ mod tests {
         assert!(with(10, 0).is_none(), "empty");
         assert!(with(10, 7).is_none(), "half a character");
         assert!(with(10, 20).is_none(), "holds a zero");
+        assert!(with(20, 0xD800).is_none(), "half a surrogate pair");
         // A cloud placeholder, a Linux link and a tag nobody knows are kinds of their own.
         for tag in [0x9000_001A, 0xA000_001D, 7] {
             let read = parse(&data(tag, r"\??\C:\x", "x")).unwrap();

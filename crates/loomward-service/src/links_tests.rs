@@ -89,6 +89,92 @@ fn the_sink_hands_over_every_link_whatever_their_number() {
             .collect();
         assert_eq!(read, want);
         assert_eq!(found.rows.len(), want.len() + 2);
+        assert!(found.whole);
+    }
+}
+
+/// Links that cannot be kept cost the scan nothing: they read as unread. Revoked while its first scan runs, a root
+/// leaves none behind.
+#[test]
+fn links_that_cannot_be_kept_never_stop_a_scan_and_a_revoked_root_leaves_none() {
+    use loomward_engine::scan::source::{IdBasis, ListOutcome, OpenedIdentity};
+    for refuse in [true, false] {
+        let tmp = temp_root();
+        let svc = open(tmp.path(), DatasetClass::Synthetic);
+        let (root, grant) = register(&svc, 7);
+        let dir = crate::db::active_root_dir(&svc.inner.db(), root)
+            .unwrap()
+            .unwrap();
+        let id = RootId::new(svc.inner.root_id(root)).unwrap();
+        if refuse {
+            svc.inner
+                .db()
+                .execute_batch(
+                    "CREATE TRIGGER main.refuse BEFORE INSERT ON link_target BEGIN SELECT RAISE(ABORT,'refused'); END",
+                )
+                .unwrap();
+        }
+        let sink = &svc.inner.scan;
+        sink.bind(&id, grant, dir);
+        let identity = OpenedIdentity {
+            id: None,
+            basis: IdBasis::None,
+            volume_guid: None,
+            volume_serial: None,
+            attributes: 0x10,
+            reparse_tag: None,
+        };
+        sink.begin_run(&id, 41, &RunScope::FullRoot).unwrap();
+        let ticket = sink.prepare_listing(&id, 41, None, &[], identity).unwrap();
+        for part in 0..5 {
+            let entries = (part * 250..(part + 1) * 250).map(|n| {
+                let mut link = entry(&format!("link {n:04}"), 0, true);
+                link.attributes |= 0x400;
+                link.excluded = true;
+                link.reparse_tag = Some(0xA000_0003);
+                link.change = Some(1);
+                link.link = Some(r"\??\D:\Synthetic".into());
+                link
+            });
+            sink.consume(
+                &id,
+                ScanMessage::DirListing {
+                    run: 41,
+                    ticket,
+                    entries: entries.collect(),
+                },
+            )
+            .unwrap();
+        }
+        let stored = || -> i64 {
+            let conn = svc.inner.db();
+            conn.query_row("SELECT count(*) FROM main.link_target", [], |r| r.get(0))
+                .unwrap()
+        };
+        if !refuse {
+            assert_eq!(stored(), 1_000, "sent before the run ends");
+            let revoke = WriteCommand::RevokeGrant {
+                grant_id: grant,
+                revoked_at_ns: 9,
+            };
+            svc.inner.catalog.writer().call(revoke).unwrap();
+            assert_eq!(stored(), 0);
+            continue;
+        }
+        let outcome = ListOutcome::Complete;
+        sink.consume(
+            &id,
+            ScanMessage::ListingDone {
+                run: 41,
+                ticket,
+                outcome,
+            },
+        )
+        .unwrap();
+        sink.finish_run(&id, 41, &RunScope::FullRoot, true).unwrap();
+        let found = svc.inner.catalog.reader().unwrap().links(root).unwrap();
+        assert!(found.whole && found.rows.len() == 1_250);
+        assert!(found.rows.iter().all(|l| l.target.is_none()));
     }
 }
 

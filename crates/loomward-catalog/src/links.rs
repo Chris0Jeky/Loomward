@@ -1,7 +1,7 @@
 //! Where the junctions and symbolic links of a root point (`link-target.sql`, LW-157). A scan reads each link's own
 //! data and never what is behind it, so a target here is what the link says, not that anything is there.
 use crate::{
-    query::{is_budget_interrupt, WorkGuard},
+    query::{is_budget_interrupt, revisions, WorkGuard},
     Error, LinkSeen, NodeKey, Reader, Result,
 };
 use rusqlite::{params, Connection, OptionalExtension};
@@ -18,7 +18,8 @@ pub struct Link {
     /// The folder it stands in.
     pub dir_id: i64,
     pub name: String,
-    /// As written in the link. `None`: not read since it last changed, so nobody knows where it points.
+    /// As written in the link. `None`: nobody knows where it points. It could not be read, it was changed since, or
+    /// the scan that read it is still running or was stopped.
     pub target: Option<String>,
 }
 
@@ -28,6 +29,8 @@ pub struct Links {
     pub rows: Vec<Link>,
     /// There are more than these.
     pub more: bool,
+    /// The last scan listed the whole root and none is running. Otherwise there may be links nobody has seen.
+    pub whole: bool,
 }
 
 pub(crate) fn record(conn: &Connection, root: i64, run: i64, links: &[LinkSeen]) -> Result<()> {
@@ -48,22 +51,31 @@ pub(crate) fn record(conn: &Connection, root: i64, run: i64, links: &[LinkSeen])
     Ok(())
 }
 
-/// After a run that listed the whole root: what it did not see again is gone, or could not be read.
+/// After a run that was not stopped: in every folder it listed whole, and in folders that are gone, a link it did not
+/// read is gone, or could not be read. Other folders keep what is known of theirs.
 pub(crate) fn forget_unseen(conn: &Connection, root: i64, run: i64) -> Result<()> {
     conn.execute(
-        "DELETE FROM link_target WHERE root_id=?1 AND run!=?2",
+        "DELETE FROM link_target WHERE root_id=?1 AND run!=?2 AND NOT EXISTS(
+            SELECT 1 FROM dir d WHERE d.id=dir_id AND NOT (d.seen_run=?2 AND d.listing_state='complete'))",
         [root, run],
     )?;
     Ok(())
 }
 
+/// A first scan came to nothing: what it read of links goes with the rows it built.
+pub(crate) fn forget(conn: &Connection, root: i64) -> Result<()> {
+    conn.execute("DELETE FROM link_target WHERE root_id=?1", [root])?;
+    Ok(())
+}
+
 impl Reader {
-    /// Every link that stands in `root` now, with what was read of it. Placeholders and other kinds of reparse
+    /// Every link that stands in the granted `root` now, with what was read of it. Placeholders and other kinds of reparse
     /// points are no links; one whose kind the listing did not tell is, unread.
     pub fn links(&mut self, root: i64) -> Result<Links> {
         let deadline = self.deadline;
         let result = self.read_observations(|conn| {
             let _guard = WorkGuard::new(conn, WORK, deadline)?;
+            revisions(conn, Some(root))?;
             links(conn, root)
         });
         match result {
@@ -91,14 +103,23 @@ fn links(conn: &Connection, root: i64) -> Result<Links> {
             AND listing_state IN ('complete','incomplete') ORDER BY id",
     )?;
     let mut inside = conn.prepare(&format!(
-        "SELECT 0,id,name,changed_ft FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending' AND {IS_LINK}
-         UNION ALL SELECT 1,id,name,changed_ft FROM file WHERE dir_id=?1 AND {IS_LINK} ORDER BY 1,3,2"
+        "SELECT 0,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending' AND {IS_LINK}
+         UNION ALL SELECT 1,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run FROM file WHERE dir_id=?1 AND {IS_LINK} ORDER BY 1,3,2"
     ))?;
+    // Without a change time only the scan that saw the link last can say that it is still the same.
     let mut read = conn.prepare(
-        "SELECT target FROM link_target WHERE root_id=?1 AND dir_id=?2 AND name=?3 AND changed_ft IS ?4",
+        "SELECT target FROM link_target WHERE root_id=?1 AND dir_id=?2 AND name=?3 AND changed_ft IS ?4
+            AND (coalesce(?4,0)!=0 OR run=?5)",
     )?;
     let mut parents = Standing::default();
-    let mut out = Links::default();
+    let mut out = Links {
+        whole: conn.query_row(
+            "SELECT state='complete' AND active_run IS NULL FROM root WHERE id=?1",
+            [root],
+            |r| r.get(0),
+        )?,
+        ..Links::default()
+    };
     for dir_id in folders.query_map([root], |r| r.get(0))? {
         let dir_id: i64 = dir_id?;
         let mut rows = inside.query([dir_id])?;
@@ -112,9 +133,14 @@ fn links(conn: &Connection, root: i64) -> Result<Links> {
             }
             let (id, name): (i64, String) = (row.get(1)?, row.get(2)?);
             let changed: Option<i64> = row.get(3)?;
-            let target = read
-                .query_row(params![root, dir_id, name, changed], |r| r.get(0))
-                .optional()?;
+            // A name that is not whole text may be spelled like another one's.
+            let (broken, seen): (bool, i64) = (row.get(4)?, row.get(5)?);
+            let target = if broken {
+                None
+            } else {
+                read.query_row(params![root, dir_id, name, changed, seen], |r| r.get(0))
+                    .optional()?
+            };
             out.rows.push(Link {
                 node: if row.get(0)? {
                     NodeKey::File(id)

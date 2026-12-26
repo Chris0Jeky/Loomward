@@ -877,7 +877,8 @@ impl ScanSink for CatalogScanSink {
                     }
                     (catalog_run, seq, unverified)
                 };
-                self.send_links(root, run, false)?;
+                // A link nobody recorded reads as unread; a writer that is gone shows in the next step.
+                let _ = self.send_links(root, run, false);
                 let (mut files, mut dirs) = (Vec::new(), Vec::new());
                 for o in entries.iter().map(|e| observation(e, unverified)) {
                     if o.attrs & 0x10 != 0 {
@@ -986,7 +987,6 @@ impl ScanSink for CatalogScanSink {
         // EndRun queues behind every step sent. An unsettled or obsolete step means the engine
         // never relisted it, so neither completeness nor a settled traversal can be claimed.
         let receipts = self.settle(root);
-        // A link nobody recorded reads as unread, so this never decides how the run ends.
         let _ = self.send_links(root, run, true);
         let receipts_settled = receipts.as_ref().is_ok_and(Vec::is_empty);
         let complete = complete && receipts_settled;
@@ -1098,6 +1098,7 @@ impl ScanSink for CatalogScanSink {
             r.fenced = Some(r.grant);
             r.run = None;
             r.dirs.clear();
+            r.links = Default::default();
         }
         Ok(())
     }
