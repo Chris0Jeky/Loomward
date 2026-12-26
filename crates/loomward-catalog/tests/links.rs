@@ -365,6 +365,10 @@ fn a_root_that_is_not_granted_is_unknown_and_not_empty() {
     assert!(!links(f.root).unwrap().whole, "still running");
     f.end(run, "completed");
     assert!(links(f.root).unwrap().whole);
+    // A run that ends early, or one for a few folders only, takes nothing back that is known.
+    let run = f.begin();
+    f.end(run, "partial");
+    assert!(links(f.root).unwrap().whole);
     assert!(matches!(links(f.root + 1), Err(Error::NotFound)));
     f.catalog
         .writer()

@@ -29,7 +29,8 @@ pub struct Links {
     pub rows: Vec<Link>,
     /// There are more than these.
     pub more: bool,
-    /// The last scan listed the whole root and none is running. Otherwise there may be links nobody has seen.
+    /// Every folder known in the root was listed to its end when it was last looked at, and no scan is running.
+    /// Otherwise there may be links nobody has seen.
     pub whole: bool,
 }
 
@@ -114,7 +115,8 @@ fn links(conn: &Connection, root: i64) -> Result<Links> {
     let mut parents = Standing::default();
     let mut out = Links {
         whole: conn.query_row(
-            "SELECT state='complete' AND active_run IS NULL FROM root WHERE id=?1",
+            "SELECT active_run IS NULL AND NOT EXISTS(SELECT 1 FROM dir WHERE root_id=?1
+                AND listing_state NOT IN ('complete','excluded','absent_pending')) FROM root WHERE id=?1",
             [root],
             |r| r.get(0),
         )?,
