@@ -2169,8 +2169,11 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
     }
     for folder in &pair.places {
         // The seven bytes are in a file that nobody looked at.
-        assert_eq!(folder.smaller.map(|small| small.bytes), Some(7));
-        assert_eq!((folder.unmatched.files, &folder.newest_change), (0, &None));
+        assert_eq!(folder.not_looked_at.map(|other| other.bytes), Some(7));
+        assert_eq!(
+            (folder.unmatched, &folder.newest_change),
+            (Some(Default::default()), &None)
+        );
     }
     assert_eq!(pair.dates, None);
     let day = 116_444_736_000_000_000i64 + 864_000_000_000;
@@ -2202,7 +2205,8 @@ fn client_copies_stay_inside_the_grant_and_its_fields() {
         .db()
         .execute_batch(
             "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
-                SELECT id,'full','fixture','cancelled',2,86400000000000,'{}','{}' FROM root",
+                SELECT id,'full','fixture','completed',2,86400000000000,'{\"complete\":false}','{}' FROM root
+            UNION ALL SELECT id,'full','fixture','cancelled',2,96400000000000,'{}','{}' FROM root",
         )
         .unwrap();
     let again = ask(&[&alpha, &beta], &["size", "path", "volumes"]).unwrap();

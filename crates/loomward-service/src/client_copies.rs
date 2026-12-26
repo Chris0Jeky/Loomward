@@ -29,14 +29,14 @@ pub struct CopyPlace {
     /// The state of the root's scan and the end of its last whole one. Parts may have been read again since.
     pub scan_state: String,
     pub scanned_at: Option<String>,
-    /// The end of the last scan of the root that was not of one part only, whole or not.
+    /// The end of the last scan of the root that ran to its end, though it may have missed parts.
     pub last_scan_at: Option<String>,
     /// Only with `modified`: when the file, or a file below the folder, was last known to be written.
     pub newest_change: Option<String>,
-    /// Large files below the folder that match nothing in the others.
-    pub unmatched: Tally,
-    /// Smaller files below the folder. Nobody looked whether the others have them. Unknown as `bytes` is.
-    pub smaller: Option<Tally>,
+    /// Large files below the folder that were not matched at their place in the others, and files that were not looked
+    /// at. At least so many when not `complete`, and then `None` for none. The second is unknown as `bytes` is.
+    pub unmatched: Option<Tally>,
+    pub not_looked_at: Option<Tally>,
     /// For a folder, all that is below it. Unknown while its sums are to be made up.
     pub bytes: Option<u64>,
     /// False when some folder below was not read or has changed since.
@@ -132,7 +132,7 @@ impl Service {
                     complete: true,
                     also_linked: Tally::default(),
                     alone: Tally::default(),
-                    small: None,
+                    not_looked_at: None,
                     newest_ft: file.modified_ft,
                 };
                 side.also_linked.bytes = if file.also_linked { group.size } else { 0 };
@@ -163,7 +163,7 @@ impl Service {
                 (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND state='completed'
                     AND mode!='targeted' AND (json_extract(counters_json,'$.complete')=1
                         OR r.state='complete' AND id=r.generation)),
-                (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND mode!='targeted')
+                (SELECT max(finished_at_ns) FROM main.scan_run WHERE root_id=r.id AND mode!='targeted' AND state='completed')
             FROM main.root r LEFT JOIN main.volume v ON v.id=r.volume_id WHERE r.id=?1";
         let read = self.inner.db().query_row(sql, [root], |r| {
             Ok(RootFacts {
@@ -194,6 +194,8 @@ impl Service {
         let (_, born) = *born.first().ok_or_else(unknown)?;
         let path = reader.path(key).map_err(catalog_error)?;
         let names: Vec<&str> = path.ancestors.iter().map(|p| p.name.as_str()).collect();
+        // None is no answer for what was not read whole.
+        let told = |found: &Tally| side.complete || found.files > 0;
         Ok(CopyPlace {
             node_id: self.inner.ids.seal(key, born, &self.inner.instance),
             name: names.last().copied().unwrap_or_default().into(),
@@ -204,8 +206,8 @@ impl Service {
             scanned_at: facts.scanned_at.clone(),
             last_scan_at: facts.last_scan_at.clone(),
             newest_change: None,
-            unmatched: side.alone,
-            smaller: side.small,
+            unmatched: Some(side.alone).filter(told),
+            not_looked_at: side.not_looked_at.filter(told),
             bytes: side.bytes,
             complete: side.complete,
             also_linked_bytes: side.also_linked.bytes,
