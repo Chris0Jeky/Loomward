@@ -434,7 +434,7 @@ they reach the cockpit when that PR merges. Answer there or in chat. Still not a
 - [x] **loomward-copy-staging-removal** (Q1): may cancel and abandon delete Loomward's own unpublished staging files,
   matched by recorded identity inside its own staging folder? Recommended: allow. Until answered, cancel and abandon
   leave the staging folder in place and report it (`LOOMWARD_COPY_STAGING_REMOVAL = false`, #522).
-  ANSWERED 2026-10-25 in chat (Other): "this is nuanced; allow but it should assess whether there is something that can be done and help the user understand what happened and index or give more info if needed before deleting". Implementation: docs/49 section 4.
+  ANSWERED 2026-10-25 in chat (Other): "this is nuanced; allow but it should assess whether there is something that can be done and help the user understand what happened and index or give more info if needed before deleting". Implementation: docs/47 section 4: a separate step that explains, asks and then removes; Cancel and Abandon still remove nothing.
 - [x] **loomward-copy-power-cut-method** (Q2): a Hyper-V VM hard-stopped during lab copies (desktop only; KRASPYON is
   Windows 11 Home, without Hyper-V), a power pull on a disposable machine, or neither yet (copy stays lab-only).
   Recommended: Hyper-V. Gate G5 stays shut until one is done.

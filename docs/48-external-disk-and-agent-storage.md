@@ -381,7 +381,8 @@ the owner approves each plan.
 - `loomward-copy-power-cut-method`: (a) Hyper-V VM. Hyper-V was already enabled; the VM and image live on `E:`.
 - `loomward-copy-staging-removal`: allowed, but Loomward first assesses whether something can be done, helps the owner
   understand what happened and indexes or explains before deleting its own staging (docs/49 section 4).
-  `LOOMWARD_COPY_STAGING_REMOVAL` stays false until that explain-first behaviour lands.
+  Built as a separate step (docs/47 section 4): it says what is there, asks, and removes only what the originals
+  still hold. Cancel and Abandon remove nothing.
 - `loomward-first-cleanup-copier`: (b) agent robocopy per approved plan, then `verify-tree` (section 6). Survey all
   disks first; mainly `C:` to `E:` and `H:`, `G:` also a candidate.
 - `loomward-archive-originals`: (b) Recycle Bin after per-plan confirmation, with a human-readable, machine-learning
