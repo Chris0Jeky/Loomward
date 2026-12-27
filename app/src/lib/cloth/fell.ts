@@ -20,9 +20,10 @@ export interface Cloth { used: number | null; threads: Threads }
 type Rgb = [number, number, number];
 const rgb = (hex: string): Rgb => { const v = parseInt(hex.trim().slice(1), 16); return [(v >> 16) & 255, (v >> 8) & 255, v & 255]; };
 /** Lighten (k > 0) or darken (k < 0) one thread within its own colour. */
-function tone(hex: string, k: number, alpha = 1): string {
-  return `rgb(${rgb(hex).map((c) => Math.round(k >= 0 ? c + (255 - c) * k : c * (1 + k))).join(' ')} / ${alpha})`;
+function toneRgb(colour: Rgb, k: number, alpha = 1): string {
+  return `rgb(${colour.map((c) => Math.round(k >= 0 ? c + (255 - c) * k : c * (1 + k))).join(' ')} / ${alpha})`;
 }
+const tone = (hex: string, k: number, alpha = 1): string => toneRgb(rgb(hex), k, alpha);
 /** A repeatable 0..1 for thread n, so the same cloth is drawn the same way every time. */
 const grain = (n: number, salt: number): number => (Math.imul(n + 1, 73856093) ^ Math.imul(salt, 19349663)) >>> 0;
 const jitter = (n: number, salt: number): number => (grain(n, salt) % 101) / 100 - 0.5;
@@ -30,19 +31,22 @@ const jitter = (n: number, salt: number): number => (grain(n, salt) % 101) / 100
 /** Weaves the rectangle (0, 0, w, h) with threads `pitch` px apart. */
 export function weave(g: CanvasRenderingContext2D, w: number, h: number, pitch: number, t: Threads): void {
   const wide = pitch * 0.8;
+  const across = rgb(t.across), down = t.down === null ? null : rgb(t.down);
   g.fillStyle = t.ground;
   g.fillRect(0, 0, w, h);
   for (let j = 0; j * pitch < h; j++) {
-    g.fillStyle = tone(t.across, -0.38 + jitter(j, 1) * 0.16);
+    g.fillStyle = toneRgb(across, -0.38 + jitter(j, 1) * 0.16);
     g.fillRect(0, j * pitch, w, wide);
   }
+  // A column's colour never varies between crossings; unknown dots share one style.
+  if (down === null) g.fillStyle = tone(t.unknown, 0, 0.6);
   for (let i = 0; i * pitch < w; i++) {
     const x = i * pitch;
-    const k = jitter(i, 2) * 0.34 - 0.2;
+    const strand = down === null ? null : toneRgb(down, jitter(i, 2) * 0.34 - 0.2);
     for (let j = i % 2; j * pitch < h; j += 2) {
       const y = j * pitch - pitch * 0.28;
-      if (t.down === null) { g.fillStyle = tone(t.unknown, 0, 0.6); g.fillRect(x + wide * 0.3, j * pitch + wide * 0.3, wide * 0.4, wide * 0.4); continue; }
-      g.fillStyle = tone(t.down, k);
+      if (strand === null) { g.fillRect(x + wide * 0.3, j * pitch + wide * 0.3, wide * 0.4, wide * 0.4); continue; }
+      g.fillStyle = strand;
       g.fillRect(x, y, wide, pitch * 1.36);
       g.fillStyle = 'rgb(255 255 255 / 0.16)';
       g.fillRect(x, y, Math.max(1, wide * 0.3), pitch * 1.36);
