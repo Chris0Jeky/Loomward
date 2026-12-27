@@ -454,6 +454,34 @@ impl Drop for WorkGuard<'_> {
         let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
     }
 }
+/// Flags of a folder or file that no detector looks at or into.
+pub(crate) const SHIELDED: u32 =
+    crate::EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9);
+/// Reading the few rows a detector lists, after its walk: bounded by work, not by the deadline that may have cut the walk.
+pub(crate) const LISTING_STEPS: u64 = 1_000_000;
+/// The rows of a walk that sorts nothing, up to where its guard's work budget or soft deadline cut it. True when cut:
+/// SQLite can be cut while it prepares the statement too.
+pub(crate) fn rows_until_cut<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    guard: &WorkGuard<'_>,
+) -> Result<(Vec<T>, bool)> {
+    let mut found = Vec::new();
+    let walked = (|| {
+        let mut stmt = conn.prepare(sql)?;
+        for row in stmt.query_map(params, read)? {
+            found.push(row?);
+        }
+        Ok(())
+    })();
+    match walked {
+        Ok(()) => Ok((found, false)),
+        Err(e) if is_budget_interrupt(&e) && guard.hit() => Ok((found, true)),
+        Err(e) => Err(e),
+    }
+}
 pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     matches!(
         e,
@@ -1004,6 +1032,28 @@ impl Reader {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    #[test]
+    fn a_cut_walk_keeps_its_rows_and_a_missed_deadline_does_not() {
+        let conn = Connection::open_in_memory().unwrap();
+        let count = |deadline, soft| {
+            let guard = WorkGuard::with_soft_deadline(&conn, u64::MAX, deadline, soft, None)?;
+            let sql = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000) SELECT i FROM n";
+            rows_until_cut(&conn, sql, [], |r| r.get::<_, i64>(0), &guard)
+                .map(|(rows, cut)| (rows.len(), cut))
+        };
+        let past = Some(std::time::Instant::now());
+        assert_eq!(count(None, None).unwrap(), (100_000, false));
+        let (found, cut) = count(None, past).unwrap();
+        assert!(cut && (1..100_000).contains(&found), "{found}");
+        assert!(is_budget_interrupt(&count(past, None).unwrap_err()));
+        // A budget too small to prepare the statement is a cut as well.
+        conn.execute_batch("CREATE TABLE t(a,b); CREATE INDEX i ON t(a); CREATE INDEX j ON t(b)")
+            .unwrap();
+        let guard = WorkGuard::new(&conn, 1, None).unwrap();
+        let sql = "SELECT 1 FROM t x JOIN t y ON x.a=y.b JOIN t z ON z.a=y.a WHERE x.b IN (SELECT b FROM t)";
+        let (rows, cut) = rows_until_cut(&conn, sql, [], |r| r.get::<_, i64>(0), &guard).unwrap();
+        assert!(cut && rows.is_empty());
+    }
     #[test]
     fn generation_precondition_and_query_share_a_snapshot() {
         let tmp = tempfile::tempdir().unwrap();

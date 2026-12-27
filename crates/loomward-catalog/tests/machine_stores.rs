@@ -1473,6 +1473,54 @@ fn root_candidates_survive_an_exhausted_walk_budget() {
 }
 
 #[test]
+fn a_cut_walk_keeps_what_it_had_found_and_opens_the_largest_folders_first() {
+    let lab = Lab::new();
+    let near = lab.store(lab.dir, "npm", 42);
+    let wide = lab.directory(lab.dir, "wide", 0);
+    lab.db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<30000)
+        INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
+        SELECT ?1,?2,'synthetic-'||i,'path_observation','none',2,16,0,'complete',1,1,1 FROM n", params![lab.root, wide]).unwrap();
+    let last: i64 = lab
+        .db
+        .query_row("SELECT max(id) FROM dir WHERE parent_id=?1", [wide], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let far = lab.store(last, "npm", 4200);
+    let large = lab.directory(lab.dir, "large", 900);
+    let inside = lab.store(large, "npm", 900);
+    let bin = lab.directory(lab.dir, "$Recycle.Bin", 100);
+    let mut reader = lab.catalog.reader().unwrap();
+    let found = |r: &MachineStores| r.candidates.iter().map(|c| c.node).collect::<Vec<_>>();
+    let full = reader.machine_stores(lab.root, 200).unwrap();
+    assert!(!full.budget_hit);
+    assert_eq!(found(&full), [far, inside, bin, near].map(NodeKey::Dir));
+    reader.detector_steps = 2_000_000;
+    let cut = reader.machine_stores(lab.root, 200).unwrap();
+    assert!(cut.budget_hit && cut.partial && !cut.truncated);
+    assert_eq!(found(&cut), [inside, bin, near].map(NodeKey::Dir));
+}
+
+#[test]
+fn the_files_of_a_folder_the_walk_stops_at_are_not_read() {
+    let lab = Lab::new();
+    let temp = lab.path(lab.dir, &["AppData", "Local", "Temp"]);
+    lab.db
+        .execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+        INSERT INTO file(dir_id,name,logical,allocated,attrs,flags,born_run,seen_run)
+        SELECT ?1,'synthetic-'||i,1,1,32,0,1,1 FROM n",
+            [temp],
+        )
+        .unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    reader.detector_steps = 100_000;
+    let report = reader.machine_stores(lab.root, 200).unwrap();
+    assert!(!report.budget_hit);
+    assert_eq!(report.candidates.len(), 1);
+}
+
+#[test]
 fn root_query_respects_shields_and_same_run_file_observations() {
     let lab = Lab::new();
     let bin = lab.directory(lab.dir, "$Recycle.Bin", 100);
@@ -2109,13 +2157,16 @@ fn other_roots_in_the_catalogue_do_not_add_work_to_a_walk() {
         .prepare(&format!("EXPLAIN QUERY PLAN {SQL}"))
         .unwrap();
     let plan: Vec<String> = stmt
-        .query_map(params![lab.dir, 763, 201, false], |r| r.get(3))
+        .query_map(params![lab.dir, 763, false], |r| r.get(3))
         .unwrap()
         .collect::<rusqlite::Result<_>>()
         .unwrap();
     for bad in ["SCAN d", "SCAN f", "AUTOMATIC"] {
         assert!(!plan.iter().any(|l| l.contains(bad)), "{bad} in {plan:#?}");
     }
+    // Rows must arrive while the walk goes on: a cut walk keeps only what it has handed over.
+    assert!(plan.iter().any(|l| l == "CO-ROUTINE tree"), "{plan:#?}");
+    assert!(!plan.iter().any(|l| l.contains("TEMP B-TREE")), "{plan:#?}");
     drop(stmt);
     // A second root whose rows alone would cost more than the budget below if they were read.
     lab.db.execute("INSERT INTO root(grant_id,volume_id,state) SELECT grant_id+1000,volume_id,state FROM root WHERE id=?1", [lab.root]).unwrap();

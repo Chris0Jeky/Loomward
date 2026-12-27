@@ -10,7 +10,9 @@
 -- output: Cargo.toml target; package.json node_modules; pyproject.toml|requirements.txt
 -- .venv|venv|__pycache__; *.csproj|*.sln bin|obj; build.gradle[.kts] build|.gradle.
 WITH RECURSIVE
-tree(id, anchor_id, prof) AS (
+-- The queue hands over what matches first and then opens the folder with the most recorded bytes, so a cut walk has
+-- found the large outputs rather than the shallow ones.
+tree(id, anchor_id, prof, bytes) AS (
   SELECT d.id, NULL,
     CASE WHEN EXISTS(SELECT 1 FROM dir c WHERE c.parent_id=d.id
         AND c.name IN ('target','node_modules','.venv','venv','__pycache__','bin','obj','build','.gradle')) THEN
@@ -23,7 +25,7 @@ tree(id, anchor_id, prof) AS (
           AND (f.name IN ('Cargo.toml','package.json','pyproject.toml','requirements.txt','build.gradle','build.gradle.kts')
             OR f.name GLOB '?*.[cs][sl][pn]*')
           AND f.flags & ?2=0 AND f.attrs & 1024=0
-          AND (d.listing_state='complete' OR f.seen_run=d.seen_run)) END
+          AND (d.listing_state='complete' OR f.seen_run=d.seen_run)) END, 0
   FROM dir d WHERE d.id=?1 AND d.flags & ?2=0 AND d.attrs & 1024=0
     AND d.listing_state NOT IN ('excluded','denied','absent_pending')
   UNION ALL
@@ -45,20 +47,22 @@ tree(id, anchor_id, prof) AS (
           AND (f.name IN ('Cargo.toml','package.json','pyproject.toml','requirements.txt','build.gradle','build.gradle.kts')
             OR f.name GLOB '?*.[cs][sl][pn]*')
           AND f.flags & ?2=0 AND f.attrs & 1024=0
-          AND (d.listing_state='complete' OR f.seen_run=d.seen_run)) END
+          AND (d.listing_state='complete' OR f.seen_run=d.seen_run)) END, d.sub_logical
   FROM tree t JOIN dir p ON p.id=t.id JOIN dir d ON d.parent_id=t.id
   WHERE t.anchor_id IS NULL
     AND d.flags & ?2=0 AND d.attrs & 1024=0
     AND d.listing_state NOT IN ('excluded','denied','absent_pending')
     AND p.listing_state IN ('complete','incomplete')
     AND coalesce(p.listing_outcome,'complete') NOT IN ('stale','excluded','denied','unscanned')
+  ORDER BY 2 DESC, 4 DESC
 )
+-- One reference to `tree` and no sort here, so rows arrive as the walk meets them, and a walk
+-- that is cut keeps what it had found. The caller sorts and caps. CROSS JOIN pins that order.
 SELECT d.id, t.anchor_id, f.name,
   CASE d.name WHEN 'target' THEN 'cargo' WHEN 'node_modules' THEN 'npm'
     WHEN 'bin' THEN 'dotnet' WHEN 'obj' THEN 'dotnet'
-    WHEN 'build' THEN 'gradle' WHEN '.gradle' THEN 'gradle' ELSE 'python' END
-FROM tree t JOIN dir d ON d.id=t.id JOIN file f ON f.id=t.anchor_id
-ORDER BY CASE WHEN d.sub_complete=1 AND d.listing_state='complete'
-  AND coalesce(d.listing_outcome,'complete')='complete'
-  AND d.agg_valid_rev>=d.dirty_rev AND NOT ?4 THEN d.sub_logical END DESC, d.id
-LIMIT ?3
+    WHEN 'build' THEN 'gradle' WHEN '.gradle' THEN 'gradle' ELSE 'python' END,
+  CASE WHEN d.sub_complete=1 AND d.listing_state='complete'
+    AND coalesce(d.listing_outcome,'complete')='complete'
+    AND d.agg_valid_rev>=d.dirty_rev AND NOT ?3 THEN d.sub_logical END
+FROM tree t CROSS JOIN dir d ON d.id=t.id CROSS JOIN file f ON f.id=t.anchor_id
