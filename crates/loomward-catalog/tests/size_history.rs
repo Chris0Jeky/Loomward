@@ -656,3 +656,21 @@ fn a_file_left_out_only_once_is_said_of_its_folder() {
     let rows = told(&lab.changes());
     assert!(rows.len() == 1 && rows[0].1, "{rows:?}");
 }
+
+/// One goes to the cloud as another comes back: as many are left out as before, and still nothing was lost.
+#[test]
+fn files_that_change_places_with_the_cloud_are_said_of_their_folder() {
+    let lab = Lab::new();
+    let files = [("Photos/a", 10_000 * MB), ("Photos/b", MB)];
+    lab.scan_with(DAY, "full", &files, &["!Photos/b"]);
+    lab.scan_with(2 * DAY, "full", &files, &["!Photos/a"]);
+    let changes = lab.changes();
+    assert_eq!(told(&changes), ["C/Photos Changed -9999"]);
+    assert!(changes.rows[0].left_out);
+    // The same ones left out again are no difference.
+    let files = [("Photos/a", 10_000 * MB), ("Photos/b", 500 * MB)];
+    lab.scan_with(3 * DAY, "full", &files, &["!Photos/a"]);
+    let changes = lab.changes();
+    assert_eq!(told(&changes), ["C/Photos Changed +499"]);
+    assert!(!changes.rows[0].left_out);
+}

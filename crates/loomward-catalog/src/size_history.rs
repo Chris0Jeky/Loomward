@@ -119,8 +119,8 @@ struct Odd {
     /// Not read whole, or with such a part below. What is left out by rule is no such part.
     gaps: HashSet<i64>,
     left_out: HashSet<i64>,
-    /// How much was left out in each folder and below it, files included: a file that is only in the cloud from now on
-    /// has not gone. Some count twice, which a comparison of two scans does not mind.
+    /// What was left out in each folder and below it, files included, as a sum that differs when something else was: a
+    /// file that is only in the cloud from now on has not gone, whatever else came back from there.
     below: HashMap<i64, i64>,
     parents: HashMap<i64, Option<i64>>,
 }
@@ -131,7 +131,9 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
     let mut outside = HashSet::new();
     let mut above = conn.prepare_cached("SELECT parent_id,listing_state FROM dir WHERE id=?1")?;
     let mut stmt = conn.prepare_cached(
-        "SELECT id,parent_id,listing_state='excluded' OR flags & ?3 != 0,own_skipped,
+        "SELECT id,parent_id,listing_state='excluded' OR flags & ?3 != 0,
+            CASE WHEN own_skipped>0 THEN own_skipped
+                +(SELECT total(f.logical) FROM file f WHERE f.dir_id=dir.id AND f.flags & ?3 != 0) ELSE 0 END,
             seen_run!=?2 OR listing_state!='complete' OR own_errors>0 FROM dir
         WHERE root_id=?1 AND listing_state!='absent_pending'
             AND (seen_run!=?2 OR listing_state!='complete' OR own_errors>0 OR flags & ?3 != 0 OR own_skipped>0)",
@@ -139,8 +141,12 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
     let mut rows = stmt.query(params![root, run, EXCLUDED_FLAGS])?;
     while let Some(r) = rows.next()? {
         let (dir, parent, left_out): (i64, Option<i64>, bool) = (r.get(0)?, r.get(1)?, r.get(2)?);
-        let (skipped, gap): (i64, bool) = (r.get(3)?, r.get(4)?);
-        let missing = if left_out { 1 } else { skipped };
+        let (skipped, gap) = (r.get::<_, f64>(3)? as i64, r.get(4)?);
+        let missing = if left_out {
+            1 + ((dir as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 24) as i64
+        } else {
+            skipped
+        };
         let mut path = Vec::new();
         let mut at = if left_out { parent } else { Some(dir) };
         let mut inside = true;
@@ -181,7 +187,8 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
         }
         if missing > 0 {
             for folder in path {
-                *odd.below.entry(folder).or_default() += missing;
+                let below = odd.below.entry(folder).or_default();
+                *below = below.saturating_add(missing);
             }
         }
     }

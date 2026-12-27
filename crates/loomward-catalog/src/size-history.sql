@@ -18,6 +18,6 @@ CREATE TABLE IF NOT EXISTS size_folder (
   own_logical INTEGER NOT NULL,                          -- the files directly in it
   listed INTEGER NOT NULL CHECK (listed IN (0,1)),       -- its own listing was read whole by this run
   coverage INTEGER NOT NULL CHECK (coverage IN (0,1,2)), -- 1: so was every one below it; 2: left out, never read
-  left_out INTEGER NOT NULL,                             -- how many below it were left out
+  left_out INTEGER NOT NULL,                             -- 0: nothing in it was; else the same as long as the same was
   beside INTEGER NOT NULL CHECK (beside IN (0,1)),       -- kept for that or a gap, and not for its size
   PRIMARY KEY (run_id, dir_id)) STRICT, WITHOUT ROWID;
