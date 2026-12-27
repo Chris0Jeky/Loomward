@@ -86,7 +86,7 @@ What is built, with the caveats that matter.
 | Find (search index over granted roots) | Built. | Owner-local FTS5 name index behind `search.query`. Receipts in [evidence/v3/search-v1.md](evidence/v3/search-v1.md). |
 | Ask (chat over read-only tools) | Built for a local provider; the disk summary needs none. | The owner configures one loopback provider profile on the desktop and grants `ask:local`; every tool call goes through that grant, and the answer is text. A cloud provider waits on q-5. "Summarise disk use" (`ask.summary`) answers what is using space and which build outputs could be reviewed, with citations and unknowns, without any model. [docs/46](docs/46-find-and-ask.md) |
 | Native MCP host | Built, read-only. | Twelve tools for a local agent over stdio, each checked against the grant you gave that client. It never touches your files; opening Loomward's own store can migrate it. [crates/loomward-mcp](crates/loomward-mcp/README.md) |
-| Copy-and-verify | Built for synthetic lab sessions only; copying your files waits on gate C8. | A personal session refuses every copy command. By design it never writes to the source and never replaces an existing destination. Its power-cut floor was passed in a virtual machine, on NTFS, with invented files ([evidence](evidence/v3/copy-power-cut-hyperv.md)). Design and gate: [docs/47](docs/47-copy-and-verify.md). |
+| Copy-and-verify | Built for synthetic lab sessions, and for one trial that you start yourself. Daily use waits on gate C8. | A personal session refuses every copy command, unless you start the desktop with `--copy-trial`; Windows then asks you once for each copy. By design it never writes to the source and never replaces an existing destination. Its power-cut floor was passed in a virtual machine, on NTFS, with invented files ([evidence](evidence/v3/copy-power-cut-hyperv.md)). Design and gate: [docs/47](docs/47-copy-and-verify.md). |
 
 ## Architecture
 
@@ -362,7 +362,7 @@ The four strategies agreed exactly on 23 of 24 final-build sweeps. The exception
 **Next, decided but not built:**
 
 - Find and Ask: a cloud provider (waits on q-5), Everything integration ([LW-114](backlog/issues/LW-114.md)), and a semantic layer ([LW-116](backlog/issues/LW-116.md)). Design: [docs/46](docs/46-find-and-ask.md).
-- Copy-and-verify for your own files, behind gate C8 ([LW-124](backlog/issues/LW-124.md)). Until that gate opens, the invariant stays in force: no move, delete or copy of your files.
+- Copy-and-verify for your own files, behind gate C8 ([LW-124](backlog/issues/LW-124.md)). Until that gate opens, the invariant stays in force: no move, delete or copy of your files. The one exception is a trial copy in a desktop that you start with `--copy-trial`.
 - Package channels: winget, a Scoop bucket and the Microsoft Store ([LW-126](backlog/issues/LW-126.md), [packaging/README.md](packaging/README.md)). Code signing is a later owner decision.
 - An observe-only Linux port, after the Windows bar ([LW-130](backlog/issues/LW-130.md)).
 
@@ -419,7 +419,7 @@ Nothing in Loomward moves, deletes, renames or copies your files, or kills, susp
 
 - **Diagnostic bundle (desktop only).** Saves exactly the previewed, redacted bytes to a file you choose in a native save dialog. If that file exists, it is replaced only after a second question. The path never crosses IPC, and nothing is uploaded.
 - **Forget a revoked root.** Deletes Loomward's own records of that root (names, catalogue rows, labels, references, and its state copies). It never touches the files themselves. An anonymised audit entry remains. Traces may remain in unused disk space until it is overwritten.
-- **Copy-and-verify (synthetic lab sessions only, Windows).** Writes a staging folder, checks it and renames it to one new folder, only inside registered lab roots. A cancelled copy leaves its staging folder behind. A personal session refuses every copy command (`copy_effect_gated`).
+- **Copy-and-verify (synthetic lab sessions, and the owner's trial; Windows).** Writes a staging folder, checks it and renames it to one new folder: in a lab session only inside registered lab roots, in the trial only under a folder you added and chose. A cancelled copy leaves its staging folder behind. Any other personal session refuses every copy command (`copy_effect_gated`).
 - **Update install (desktop only, not configured yet).** Would download and run Loomward's own installer after a native confirmation. No updater key is set, so today's builds answer "not configured" and make no request.
 
 The lab creates and deletes only its own marked, disposable synthetic trees. The Python reference writes its own state database. Backup, relocation, uninstall and process control are future work behind separate safety gates. The Python reference and the native Rust engine are reported separately, so a Python result is never evidence about the native engine, and the reverse.

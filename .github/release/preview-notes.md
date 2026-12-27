@@ -38,8 +38,9 @@ early testers, built from commit `{{SHA}}`.
   no model downloads, and Loomward itself makes no network requests.
 - **Unknown is shown as unknown.** Partial scans, unreadable names, offline items and unverified
   results stay visible as such; missing data is never replaced with zero.
-- **Read-only, simulation-only.** Loomward never moves, deletes, renames or writes your files, and
-  never kills, suspends, reprioritises or trims your processes. While a scan or a duplicate
+- **Read-only, simulation-only.** Loomward never moves, deletes, renames or writes your files (one
+  exception: a desktop you start with `--copy-trial` copies what you choose into one new folder, after
+  a Windows question for each copy), and never kills, suspends, reprioritises or trims your processes. While a scan or a duplicate
   inspection runs, renaming a scanned folder or writing a file being compared may be refused
   briefly ("in use"); this ends when it finishes. The only files it writes are its
   own: its state under `%LOCALAPPDATA%\Loomward Data\v3\` and the WebView2 browser data under
