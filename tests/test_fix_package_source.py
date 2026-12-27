@@ -225,3 +225,39 @@ class PackageSourceTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "Untracked source files"):
                     package_source.source_files(root)
                 self.assertEqual(outside.read_text(), "preserve this fixture\n")
+
+    def test_missing_tracked_file_is_refused_not_dropped(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"
+            root.mkdir()
+            self.init_repo(root)
+            (root / "a.txt").unlink()
+            output = Path(t) / "source.zip"
+            with patch.object(package_source, "ROOT", root), \
+                 patch("sys.argv", ["package_source.py", "--output", str(output)]), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(SystemExit, "missing from the checkout: a.txt"):
+                    package_source.main()
+            self.assertFalse(output.exists())
+
+    def test_archive_matches_its_manifest_when_a_file_changes_during_the_run(self):
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t) / "repo"
+            root.mkdir()
+            self.init_repo(root)
+            output = Path(t) / "source.zip"
+            real_zip = zipfile.ZipFile
+
+            def edit_then_open(file, mode="r", *args, **kwargs):
+                (root / "a.txt").write_bytes(b"edited after the manifest was made")
+                return real_zip(file, mode, *args, **kwargs)
+
+            with patch.object(package_source, "ROOT", root), \
+                 patch("sys.argv", ["package_source.py", "--output", str(output)]), \
+                 patch.object(package_source.zipfile, "ZipFile", edit_then_open), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                package_source.main()
+            with zipfile.ZipFile(output) as archive:
+                self.assertEqual(archive.read("loomward/a.txt"), b"tracked")
+                self.assertEqual(archive.read("loomward/MANIFEST.sha256"),
+                                 (hashlib.sha256(b"tracked").hexdigest() + "  a.txt\n").encode())
