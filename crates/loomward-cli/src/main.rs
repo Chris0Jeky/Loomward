@@ -1,18 +1,20 @@
-//! Native read-only CLI: metadata scans, tier simulation, admitted Windows tree verification and
-//! cross-root content containment.
+//! Native CLI: metadata scans, tier simulation, admitted Windows tree verification and cross-root content
+//! containment. It changes nothing that it reads; beside its scratch state it writes only the record that
+//! `verify-tree --keep-record` is asked to keep.
 #![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
 mod covers;
+mod keep_record;
 mod link;
 mod plan_from_scan;
 mod restore_check;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] [--max-seconds N] | scan-summary ROOT [MAX_ENTRIES] [--max-seconds N] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] [--archive-manifest] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | restore-check ARCHIVE ORIGINAL --manifest FILE --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N] | link [--idle-seconds N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] [--max-seconds N] | scan-summary ROOT [MAX_ENTRIES] [--max-seconds N] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] [--archive-manifest] [--keep-record DIR] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | restore-check ARCHIVE ORIGINAL (--manifest FILE | --kept DIR) --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N] | link [--idle-seconds N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {
@@ -249,7 +251,8 @@ fn main() -> ExitCode {
     .and_then(|(v, status)| {
         serde_json::to_string_pretty(&v)
             .map(|text| {
-                if args.iter().any(|arg| arg == verify_tree::ARCHIVE_MANIFEST) {
+                let kept = [verify_tree::ARCHIVE_MANIFEST, verify_tree::KEEP_RECORD];
+                if args.iter().any(|arg| kept.contains(&arg.as_str())) {
                     (verify_tree::ascii_json(&text), status)
                 } else {
                     (text, status)
