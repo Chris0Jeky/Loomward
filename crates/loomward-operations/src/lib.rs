@@ -16,6 +16,7 @@
 pub mod containment;
 pub mod custody;
 pub mod journal;
+pub mod kept_record;
 pub mod manifest;
 pub mod receipt;
 pub mod recovery;
