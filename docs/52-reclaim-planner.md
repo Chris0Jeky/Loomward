@@ -29,7 +29,7 @@ owner remove or relocate, how much would that really free, how sure are we, and 
 | Stale worktrees | `ClutterTopic::StaleWorktrees` is reported as not assessed (LW-076 lease evidence) | still not assessed |
 | Model stores | `ClutterTopic::ModelHostLifecycle` not assessed (LW-086) | still not assessed |
 
-## 3. Candidate classes (rules version 5)
+## 3. Candidate classes (rules version 6)
 
 Each class is a **recogniser over catalogue rows** (names and structure only, as rules version 1 is), plus a fixed
 statement of which tool owns the data and what its owner-run command is. Recognisers never read file contents.
@@ -42,6 +42,7 @@ statement of which tool owns the data and what its owner-run command is. Recogni
 | Package caches | npm `_cacache`; pnpm `store/v*`; NuGet `packages` under `.nuget`; pip `http-v2`/`wheels` under a `pip` cache; uv cache (`CACHEDIR.TAG` + `archive-v*`); Gradle `caches/` under a Gradle home; Cargo `registry/cache` and `git/db` under a Cargo home | `npm cache verify`; `pnpm store prune`; `dotnet nuget locals all --list` then `--clear`; `pip cache info` / `pip cache purge`; `uv cache prune`; Gradle's own retention; `cargo cache` tools are third-party, so for Cargo the step is "delete `registry/cache` by hand" marked **owner judgement** | `npm_config_cache`, `PNPM_STORE_DIR`, `NUGET_PACKAGES`, `PIP_CACHE_DIR`, `UV_CACHE_DIR`, `GRADLE_USER_HOME`, `CARGO_HOME` |
 | Model stores | Hugging Face `hub/models--*` with `blobs/` and `snapshots/`; LM Studio `models/<publisher>/<model>/*.gguf`; Ollama `models/blobs/sha256-*` | inspect the detected Hugging Face folder with `hf cache ls --cache-dir <dir>` before owner-managed cleanup; the host's model manager for LM Studio and Ollama | `HF_HOME` / `HF_HUB_CACHE` for generic caches; `extra_model_paths.yaml` for ComfyUI caches; LM Studio models directory setting; `OLLAMA_MODELS` |
 | Creative-AI model folders and game libraries (rules v3) | ComfyUI: each child of a `models` directory whose parent holds `comfy` and `custom_nodes` (`checkpoints`, `loras`, ...); A1111 / Forge: `models` holding `Stable-diffusion`, beside `webui.py`; Steam: each directory directly under `steamapps/common` where `steamapps` holds an `appmanifest_*.acf` file (names only, manifests are never read) | review in the tool by hand: custom checkpoints and trained LoRAs may be unique, so a store is never called disposable; Steam: Properties, Installed Files, Move install folder (whether a game is re-downloadable, or mods and saves survive an uninstall, is not established by names) | `extra_model_paths.yaml`; `--ckpt-dir` / `--lora-dir`; another Steam library folder (Steam Settings, Storage). All three plan under Relocate |
+| Unreal Engine caches and Epic's vault (rules v6, LW-156) | `Intermediate` or `DerivedDataCache` beside a `*.uproject` file; `Saved\Cooked` in a folder with a `*.uproject` file; the caches all projects share: `UnrealEngine\Common\DerivedDataCache`, `UnrealEngine\Common\Zen\Data` and `ProgramData\Epic\Zen\Data`; `VaultCache` in `EpicGamesLauncher`, or in `Epic Games\Launcher` | by hand with the editor closed: the editor, its build tool or the next cook makes the folder again, which can take hours; the vault belongs to the Epic Games Launcher | `UE-LocalDataCachePath`; Edit Vault Cache Location in the launcher's settings |
 | Virtual disks | `ext4.vhdx` under a WSL distro folder; `docker_data.vhdx` / `Docker.vhdx` | `docker system df -v` then targeted `docker ... prune`; WSL compaction by its documented offline procedure | Docker Desktop disk-image location; `wsl --manage <distro> --move` |
 | Agent worktrees | a directory with a `.git` **file**: a linked worktree, a submodule or a separate-git-dir checkout; names alone cannot tell which, so the owner step checks with `git worktree list` and `git submodule status` | check branch, HEAD and dirty state in the owning repository before removing anything | none |
 | Windows leftovers (rules v4) | names only. `Windows.old`, `$WINDOWS.~BT`, `$WINDOWS.~WS` directly under the granted root (`windows-old`); `Windows\MEMORY.DMP`, `Windows\Minidump`, `Windows\LiveKernelReports` (`memory-dump`); `ProgramData\Microsoft\Windows\WER\ReportArchive` and `ReportQueue` (`error-reports`); `Windows\Temp` and `AppData\Local\Temp` (`temp`); `AppData\Local\CrashDumps` (`crash-dumps`); `AppData\Local\D3DSCache`, `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\DxCache` under `AppData\Local` (`shader-cache`); `AMD` or `NVIDIA` directly under the root holding an installer payload (`driver-extract`, below); `Windows\SoftwareDistribution\DeliveryOptimization` and a `Cache` directory under `NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization` (`delivery-optimization`). Root-relative paths are matched from the granted root; `AppData` paths by the parent chain wherever `AppData` sits under the grant (a user-profile or volume-root grant), so a `Temp` outside `AppData\Local` or a `Windows.old` below the root is not recognised. All new Windows names compare ASCII case-insensitively (the v3 names keep their exact comparison) | Windows' own tool, named per rule: Settings > System > Storage > Temporary files ("Previous Windows installation(s)", Storage Sense); Disk Cleanup ("System error memory dump files" and "System error minidump files", "Windows Error Reports and Feedback Diagnostics", "DirectX Shader Cache", "Delivery Optimization Files"); by hand after review for `crash-dumps` and `driver-extract`. Class `windows_leftover` plans under Tool-owned cleanup; `crash-dumps` and `driver-extract` have no supported cleanup command, so their class `windows_manual_leftover` plans under Archive candidates; relief is the usual verified-relief rule, so unobserved sizes stay unknown | none |
@@ -65,8 +66,20 @@ becomes stale, or required structure is excluded or shielded: unusable cache str
 the enclosing ComfyUI model-folder advice. Existing precedence for mixed provider signatures is retained. The signature
 rows (`comfy`, `custom_nodes`, `Stable-diffusion`, `webui.py`, `appmanifest_*.acf`) must be unshielded and, where a file,
 observed in the same run as an incomplete listing. A granted root that is itself a `models` folder or `steamapps/common`
-yields no candidates and no "not assessed" signal, because the parent that proves the layout is outside the grant (the
-LM Studio rule behaves the same).
+yields no candidate of its own, because the parent that proves the layout is outside the grant (the LM Studio rule behaves
+the same). Once such a folder is scanned and no rule knew it, the
+plan lists it under Informational as `layout_not_checked`. The step is to revoke it and grant the folder above it instead
+(LW-163), since two grants never overlap; a folder above that no grant may cover leaves the judgement to the owner.
+
+**Unreal Engine edges (rules v6).** The names come from Epic's pages on the
+[directory structure](https://dev.epicgames.com/documentation/en-us/unreal-engine/unreal-engine-directory-structure) and the
+[derived data cache](https://dev.epicgames.com/documentation/en-us/unreal-engine/using-derived-data-cache-in-unreal-engine)
+(checked 2026-12-26) and, for the vault and the per-user cache folders, from users' reports on Epic's forum; they were not
+checked against an installed engine. Epic's page says that `Saved` can be deleted as well. It also holds autosaves, settings,
+saved games and staged builds, so only its `Cooked` folder is listed and the rest is never advised as a whole. Not listed
+either: `Binaries`, and a plugin's own `Intermediate` (a plugin that came without its source, as an installed engine's do,
+cannot make them again and may need them to package a game), the `DerivedDataCache` that an installed engine
+ships, a source build's own `Engine\Intermediate`, and caches or vaults moved to a folder with another name.
 
 **Driver extracts (rules v4).** Names cannot show that a grant is a volume root, so `driver-extract` does not rely on one:
 an `AMD` or `NVIDIA` directory directly under the granted root is recognised only when it holds an installer payload,
@@ -153,6 +166,8 @@ crate is owned by the external-disk lane, so this is proposed there as an issue,
 A volume-root grant reports the Recycle Bin and system-managed space first and still returns them when the walk runs out of budget (`budget_hit`).
 A walk that is cut, by its work budget or by the read's deadline, keeps what it had found (LW-155). It opens the folder with
 the most recorded bytes first, so a cut plan is more likely to miss small stores than large ones.
+Section 5 removes a candidate inside another only when both were found. So a cut plan can list a folder alone, such as a
+`node_modules` inside a game, when it had not reached the larger candidate around it: read the path before acting on it.
 
 A cut plan also starts one walk of that root in the background, on a single thread and with a minute for each search
 in place of the read's deadline. Its rows stay in memory, and the next plan uses them in place of its own walk while nothing below the root has changed.

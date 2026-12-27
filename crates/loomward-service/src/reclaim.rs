@@ -246,6 +246,12 @@ impl Inner {
                     .map(|(row, _)| row);
                 match inspect {
                     Ok(detail) => {
+                        if root.generation.is_some()
+                            && reclaim::JUDGED_BY_PARENT.contains(&detail.name.as_str())
+                        {
+                            let unjudged = (i, NodeKey::Dir(dir), detail.name);
+                            planner.unjudged_roots.push(unjudged);
+                        }
                         coverage = detail.coverage;
                         if coverage == "complete" && root.subtree_complete {
                             allocated = detail.allocated_bytes.and_then(|s| s.parse().ok());
