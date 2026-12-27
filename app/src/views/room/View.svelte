@@ -70,11 +70,28 @@
   });
   /** Drives the page asked for once more because they were not measured. */
   const remeasured = new Set<string>();
-  /** Loads not finished yet: the page's own second look waits for them, or it would throw away an answer on its way. */
-  let loads = 0;
+  /** The last look that ended, and when the newest one was last answered. */
+  let ended = 0, heard = 0;
+  /** One answer that got lost must not hold the page for ever. The engine itself gives up on a sum after 15 seconds. */
+  const LOST_MS = 30_000;
+  /** Answers are on their way. The page's own second look waits for them, or it would throw them away. */
+  function looking(): boolean { return ended !== ticket && Date.now() - heard < LOST_MS; }
   async function load(): Promise<void> {
-    loads++;
-    try { await look(); } finally { loads--; }
+    const mine = ticket + 1;
+    heard = Date.now();
+    try { await look(); } finally { if (mine === ticket) ended = mine; }
+  }
+  /** What a look goes by, apart from the folders. The drives are read every few seconds, and nearly always only their free space is new. */
+  function situation(): string {
+    return JSON.stringify([session.connectionEpoch, scans.settled, volumes.error, volumes.items?.map((v) => [v.volume_id, v.online, v.capacity_bytes === null])]);
+  }
+  let lookedAt = '';
+  /** Looks again, except where a look is still on its way and nothing it goes by has changed: started over at every reading of the drives, one that takes longer than that never ends. */
+  function renew(): void {
+    const next = situation();
+    if (next === lookedAt && looking()) return;
+    lookedAt = next;
+    void load();
   }
   async function look(): Promise<void> {
     const c = session.client, mine = ++ticket;
@@ -82,13 +99,15 @@
     try {
       const list = (await c.call('roots.list', {})).result.roots;
       if (mine !== ticket) return;
+      heard = Date.now();
       // A folder chosen a moment ago can lie on a drive that was not measured when the drives were last read. Asked once
-      // for each drive: every answer starts this over, and some drives cannot be measured.
+      // for each drive: a drive that is measured now starts this over, and some cannot be measured.
       const unmeasured = volumes.items ? list.flatMap((r) => (r.grant_state === 'active' && r.volume_id && !remeasured.has(r.volume_id) && !volumes.items!.some((v) => v.volume_id === r.volume_id && (v.capacity_bytes !== null || !v.online)) ? [r.volume_id] : [])) : [];
       if (unmeasured.length) {
         for (const id of unmeasured) remeasured.add(id);
         await volumes.poll(true);
         if (mine !== ticket) return;
+        heard = Date.now();
       }
       roots = list;
       await tick();
@@ -114,9 +133,11 @@
         if (!root.totals) { without.push(root); continue; }
         const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 8, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
         if (mine !== ticket) return;
+        heard = Date.now();
         read.push({ root, slice: result });
       } catch (e) {
         if (mine !== ticket) return;
+        heard = Date.now();
         if (passing(e)) { again(); if (what || (midway(e) && here.length === 1)) { problem = ''; return; } } else session.handle(e);
         last = e;
         without.push(root);
@@ -154,7 +175,7 @@
   /** Nor is an engine too busy to answer: what is on screen stays, and this looks again. Nothing else may ask for it. */
   const passing = (e: unknown) => midway(e) || (e instanceof LoomwardError && (e.code === 'deadline_exceeded' || e.code === 'busy'));
   let soon: ReturnType<typeof setTimeout> | undefined;
-  const again = () => { clearTimeout(soon); soon = setTimeout(() => (loads ? again() : void load()), 4000); };
+  const again = () => { clearTimeout(soon); soon = setTimeout(() => (looking() ? again() : void load()), 4000); };
   let alive = true, peeking = false;
   /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
   async function peek(): Promise<void> {
@@ -189,7 +210,7 @@
   }
 
   onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); alive = false; ticket++; }; }); // nothing announces a drive that was unplugged
-  $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
+  $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) renew(); }); });
   $effect(() => { if (!first) return; untrack(() => void peek()); const t = setInterval(() => void peek(), 2000); return () => clearInterval(t); });
   let asked = route.search;
   $effect(() => { const s = route.search; untrack(() => { if (s === asked || route.name !== 'room') return; asked = s; const id = new URLSearchParams(s).get('volume'); if (id && id !== scope && disks.some((d) => d.id === id)) show(id); }); }); // a new link while the page is open

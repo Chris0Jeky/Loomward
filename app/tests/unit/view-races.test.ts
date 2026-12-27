@@ -1828,7 +1828,7 @@ describe('Make room while the drives are read again', () => {
     const state = {
       session: { client: { call: vi.fn(async () => ({ result: { roots: [again] } })) }, handle: (e: Error) => e.message }, untrack, tick: async () => {}, volumes,
       route: { search: '' }, scans: { view: () => ({ active: true }) }, LoomwardError, remeasured: new Set<string>(), kept: new Map(), of: ['rt_1'], again: vi.fn(), full: () => 0, passing: () => false, midway: () => false,
-      ticket: 0, loads: 0, roots: [again], scope: 'unknown', what: plan as unknown, early: null, problem: '', touched: false, fresh: [], reading: true,
+      ticket: 0, ended: 0, heard: 0, lookedAt: '', LOST_MS: 30_000, roots: [again], scope: 'unknown', what: plan as unknown, early: null, problem: '', touched: false, fresh: [], reading: true,
       get disks() { return volumes.items || volumes.error ? [{ id: 'unknown', roots: [again] }] : []; }, // as the view does it: a drive that is not known still has its folders
       get disk() { return this.disks.find((d) => d.id === this.scope) ?? null; },
     };
@@ -1842,7 +1842,7 @@ describe('Make room while the drives are read again', () => {
     expect([state.what, state.scope]).toEqual([plan, 'unknown']);
     volumes.error = 'The drives could not be read.';
     code.effect();
-    await vi.waitFor(() => expect(state.loads).toBe(0));
+    await vi.waitFor(() => expect(state.ended).toBe(2));
     expect([state.what, state.scope]).toEqual([plan, 'unknown']);
   });
 
@@ -1898,5 +1898,75 @@ describe('Make room while many folders are read for the first time', () => {
     expect(sent).toHaveLength(2);
     expect(state.early).toBeNull();
     expect(state.peeking).toBe(false);
+  });
+});
+
+describe('Make room over an engine that takes longer than the time between two readings of the drives', () => {
+  const E = { volume_id: 'vo_e', online: true, capacity_bytes: '1000', free_bytes: '100' };
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  /** The page as the app runs it: everything that comes in about the drives runs its effect, whether it says something new or not. */
+  async function room(count: number, slow: number | ((command: string) => number)) {
+    const shell = await desktop(typeof slow === 'number' ? () => slow : slow);
+    const roots = Array.from({ length: count }, (_, n) => ({ root_id: `rt_${n}`, grant_state: 'active', volume_id: 'vo_e', totals: {}, display_path: { text: `E:\\Folder ${n}`, truncated: false }, scan: { state: 'complete', generation: '7', finished_at: '2026-10-01T00:00:00Z' } }));
+    const lost = { calls: 0 }, call = shell.client.call.bind(shell.client) as (...a: unknown[]) => Promise<unknown>;
+    const state = {
+      session: { connectionEpoch: 0, handle: (e: Error) => e.message, client: { call: async (...a: unknown[]) => { if (lost.calls && lost.calls--) return new Promise(() => {}); const r = await call(...a); return a[0] === 'roots.list' ? { result: { roots } } : r; } } },
+      untrack, tick: async () => {}, volumes: { items: [E] as (typeof E)[] | null, error: '', poll: vi.fn() }, route: { search: '' }, scans: { settled: 0 }, LoomwardError,
+      remeasured: new Set<string>(), kept: new Map(), of: [] as string[], full: () => 0, passing: () => false, midway: () => false, within: () => false, kindOf: () => ({ move: 'yours', text: '' }), suggest: () => [],
+      filling: (read: { root: { root_id: string } }[]) => ({ pieces: read.map((r) => ({ id: r.root.root_id, bytes: 1n, kids: [] })) }), space: null, kinds: null as unknown, missed: [] as string[], since: '',
+      ticket: 0, ended: 0, heard: 0, lookedAt: '', LOST_MS: 30_000, roots: null as unknown, scope: '', what: null as { pieces: { id: string }[] } | null, early: null, problem: '', touched: false, chosen: new Set<string>(), fresh: [], reading: false,
+      get disks() { return (this.volumes.items ?? []).map((v) => ({ id: v.volume_id, roots })); }, get disk() { return this.disks.find((d) => d.id === this.scope) ?? null; },
+    };
+    const code = viewScript('room', state, 'scans.settled');
+    const drives = (items: (typeof E)[] | null = [{ ...E }]) => { state.volumes.items = items; code.effect(); };
+    /** Lets time pass while the drives are read again and again. */
+    const pass = async (ms: number, every: number) => { for (let t = 0; t < ms; t += every) { await vi.advanceTimersByTimeAsync(every); drives(); } };
+    code.effect();
+    return { ...shell, state, code, drives, pass, lost };
+  }
+
+  it.each([
+    ['six folders at 2 s each', 6, 2000, 10_000, 20_000],
+    ['twenty-four folders at 0.8 s each', 24, 800, 10_000, 30_000],
+    ['six folders at 2 s each while a scan has the drives read every 3 s', 6, 2000, 3000, 21_000],
+  ])('shows the list of %s', async (_, count, slow, every, within) => {
+    const { state, pass } = await room(count, slow);
+    await pass(within, every);
+    expect(state.what?.pieces).toHaveLength(count);
+  });
+
+  it('takes a drive that only got fuller for no news, and looks again at the next reading once the list is there', async () => {
+    const { state, drives, of } = await room(2, 1000);
+    await vi.advanceTimersByTimeAsync(1500);
+    drives([{ ...E, free_bytes: '90' }]);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect([of('roots.list').length, state.what?.pieces.length]).toEqual([1, 2]);
+    drives();
+    expect(of('roots.list')).toHaveLength(2);
+  });
+
+  it.each([
+    ['the drive was unplugged', (s: Awaited<ReturnType<typeof room>>) => s.drives([{ ...E, online: false }])],
+    ['another drive came', (s) => s.drives([E, { ...E, volume_id: 'vo_f' }])],
+    ['a scan ended', (s) => { s.state.scans.settled++; s.code.effect(); }],
+    ['the connection is a new one', (s) => { s.state.session.connectionEpoch++; s.drives(); }],
+  ] as [string, (s: Awaited<ReturnType<typeof room>>) => void][])('starts over at once when %s', async (_, change) => {
+    const page = await room(3, 1000);
+    await vi.advanceTimersByTimeAsync(1500);
+    change(page);
+    expect(page.of('roots.list')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(900);
+    expect(page.of('tree.slice')).toHaveLength(1); // of the first look nothing more is sent, and its answer counts for nothing
+    expect(page.state.what).toBeNull();
+  });
+
+  it('does not wait for ever for an answer that got lost', async () => {
+    const { state, pass, lost } = await room(2, 10);
+    lost.calls = 1; // the first folder's
+    await pass(30_000, 10_000);
+    expect(state.what).toBeNull();
+    await pass(20_000, 10_000);
+    expect(state.what?.pieces).toHaveLength(2);
   });
 });
