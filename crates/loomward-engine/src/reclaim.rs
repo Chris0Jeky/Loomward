@@ -25,7 +25,7 @@ use std::{
 };
 
 /// The plan's recogniser rules version (docs/52 section 3).
-pub const RULES_VERSION: u32 = 5;
+pub const RULES_VERSION: u32 = 6;
 /// Reason for unknown relief when the link-count pass did not verify every identity.
 pub const RELIEF_UNOBSERVED: &str = "hard links outside the candidate, or not observed";
 const SIZES_UNKNOWN: &str =
@@ -36,6 +36,11 @@ const SYSTEM_MANAGED: &str = "managed by Windows; never counted as reclaimable";
 const BIN_STEP: &str =
     "Emptying the Recycle Bin in Explorer is the owner's step after reviewing its contents.";
 const BIN_UNCERTAINTY: &str = "Recycling on this volume frees nothing here until the bin is emptied, and its contents and recoverability are unverified. This is advice, never a disposability claim.";
+/// Names of folders that a machine-store rule knows only by what stands above them (LW-163).
+pub const JUDGED_BY_PARENT: [&str; 2] = ["models", "common"];
+const LAYOUT_NOT_CHECKED: &str = "layout not checked: the folder above this one is not granted";
+const LAYOUT_STEP: &str = "Layout not checked: revoke this folder in Loomward, add the folder above it instead and scan that, to see which tool these files belong to. A user profile or a tool's own folder is refused there; then judge this one by hand.";
+const LAYOUT_UNCERTAINTY: &str = "Nothing is known about whose files these are, and some may exist nowhere else. This is advice, never a disposability claim.";
 const DEVELOPER_UNCERTAINTY: &str = "Names only: contents may contain unique source or datasets. Prerequisites, offline availability, active builds and rebuild cost are unknown. This is advice, never a disposability claim.";
 
 /// Observed physics of the volume under pressure; unknown stays `None`.
@@ -97,6 +102,8 @@ pub struct ReclaimInput {
     /// Verified relief `reclaim.observe` stored for this catalogue generation (docs/52 section 6.1),
     /// already computed by [`reclaimable`] from the same candidate; unknown results are absent.
     pub observed: HashMap<NodeKey, u64>,
+    /// Scanned roots named as in [`JUDGED_BY_PARENT`]: their place in `covered_roots`, node and name.
+    pub unjudged_roots: Vec<(usize, NodeKey, String)>,
     /// `loomward_windows::recycle_bin::query`, made only for a volume-root grant.
     pub recycle_bin: Option<RecycleBinSize>,
     /// The volume the owner might relocate stores to (docs/07 tiers), when one is known.
@@ -131,7 +138,7 @@ pub struct Relocation {
 /// One candidate rendered as facts, never as a verdict.
 #[derive(Debug, Clone, Serialize)]
 pub struct ReclaimCandidate {
-    /// Catalogue reference, absent for the Windows-reported Recycle Bin.
+    /// Catalogue reference, absent for the Windows-reported Recycle Bin and a layout that was not checked.
     pub node_id: Option<String>,
     /// Display name.
     pub name: Option<String>,
@@ -241,6 +248,7 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 candidate.allocated_bytes.is_none(),
                 Reverse(candidate.allocated_bytes),
                 candidate.node_id.clone(),
+                candidate.name.clone(),
             ),
             candidate,
         );
@@ -340,13 +348,17 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 evidence.extend(input.recycle_bin.map(bin_fact));
             }
             let kind = match (c.class, c.provider) {
-                ("shared_build_output", _) => GroupKind::ToolOwnedCleanup,
+                ("shared_build_output" | "project_build_output" | "engine_cache", _) => {
+                    GroupKind::ToolOwnedCleanup
+                }
                 // Cargo's cache cleanup tools are third-party: no supported command.
                 ("package_cache", "cargo") => GroupKind::Relocate,
                 ("package_cache", _) => GroupKind::ToolOwnedCleanup,
                 ("model_store", _) => GroupKind::Relocate,
                 // Steam's supported step is Move install folder; uninstall stays the owner's call.
                 ("game_library", _) => GroupKind::Relocate,
+                // The launcher's own setting moves its vault; no clean-up command is known.
+                ("launcher_vault", _) => GroupKind::Relocate,
                 // Windows' own leftovers: the owner step names Windows' tool or a manual review.
                 ("windows_leftover", _) => GroupKind::ToolOwnedCleanup,
                 // No supported cleanup command (crash dumps, driver installer payloads): the
@@ -376,6 +388,44 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 },
             );
         }
+    }
+    // Without a node, so that it neither takes in the advice for what is inside nor can be selected.
+    let mut unjudged = BTreeMap::new();
+    for (root, node, name) in &input.unjudged_roots {
+        // Where the root was not read or a walk was cut short, the rule that knows this folder may not have been asked.
+        let walked = !budget_hit
+            && input.machine.get(*root).is_some_and(|m| !m.budget_hit)
+            && input
+                .covered_roots
+                .get(*root)
+                .is_some_and(|r| matches!(r.coverage.as_str(), "complete" | "partial"));
+        if walked && !seen.contains(node) {
+            *unjudged.entry(name).or_insert(0) += 1;
+        }
+    }
+    for (name, roots) in unjudged {
+        push(
+            GroupKind::Informational,
+            ReclaimCandidate {
+                node_id: None,
+                name: Some(name.clone()),
+                class: "layout_not_checked",
+                provider: "unknown",
+                kind: None,
+                logical_bytes: None,
+                allocated_bytes: None,
+                reclaimable_bytes: None,
+                reclaimable_reason: Some(LAYOUT_NOT_CHECKED),
+                coverage: "unknown".into(),
+                owner_step: LAYOUT_STEP,
+                relocation: None,
+                evidence: vec![format!(
+                    "{roots} granted folder{} the name \"{name}\", which model and game tools use. Only the folder above shows which tool it is.",
+                    if roots == 1 { " has" } else { "s have" }
+                )],
+                uncertainty: LAYOUT_UNCERTAINTY,
+            },
+        );
     }
     if let (false, Some(bin)) = (bin_listed, input.recycle_bin) {
         push(

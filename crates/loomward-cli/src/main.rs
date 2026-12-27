@@ -6,16 +6,17 @@ use std::path::Path;
 use std::process::ExitCode;
 
 mod covers;
+mod link;
 mod plan_from_scan;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] | scan-summary ROOT [MAX_ENTRIES] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N] | link [--idle-seconds N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {
         Some("capabilities") if args.len() == 1 => Ok(
-            serde_json::json!({"native_build":"local_build","metadata_scan":true,"tier_simulation":true,"file_mutation":false,"process_mutation":false,"worktree_evidence":true,"native_content_hash":cfg!(windows)}),
+            serde_json::json!({"native_build":"local_build","metadata_scan":true,"tier_simulation":true,"file_mutation":false,"process_mutation":false,"worktree_evidence":true,"link":link::CONTRACT,"native_content_hash":cfg!(windows)}),
         ),
         Some("receipt") if args.len() == 1 => receipt(io::stdin().lock()),
         Some(cmd @ ("scan" | "scan-summary")) if (2..=3).contains(&args.len()) => {
@@ -186,6 +187,15 @@ fn emit_report(out: &mut impl Write, text: &str, status: u8) -> u8 {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "link") {
+        return match link::run(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("loomward-native: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
     if args.first().is_some_and(|arg| arg == "worktrees") {
         return match worktrees::run(&args[1..]) {
             Ok((text, status)) => {

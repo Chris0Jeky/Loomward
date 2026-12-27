@@ -18,7 +18,7 @@
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { drives } from '../gone/model';
   import { percentFull } from '../today/model';
-  import { approx, filling, going, IN_STEP, kindOf, locked, planText, roomy, STEPS, suggest, total, TWO_NAMES, usedAfter, within, type Filling, type Kind, type Piece } from './model';
+  import { approx, driveParts, filling, going, IN_STEP, kindOf, locked, planText, roomy, SIZE_LIMIT, STEPS, suggest, total, TWO_NAMES, usedAfter, within, type Filling, type Kind, type Piece } from './model';
 
   const SHOWN = 10;
   let roots = $state<Root[] | null>(null);
@@ -61,9 +61,9 @@
   const shown = $derived(what ? (every ? what.pieces : what.pieces.slice(0, SHOWN)) : []);
   const largest = $derived(Number(what?.pieces[0]?.bytes ?? 1n) || 1);
   const parts = $derived.by(() => {
-    if (!what || !space || now === null) return null;
-    const all = BigInt(space.capacity_bytes!), free = BigInt(space.free_bytes!), used = all - free, stays = what.read - moved, other = used - what.read;
-    if (stays < 0n || other < 0n) return null; // measured at two moments, or files that share their room
+    const measured = what && space && !away ? driveParts(space, what, list) : null;
+    if (!measured) return null;
+    const { all, free, moved, stays, other } = measured;
     return ([['go', 'Could move', moved], ['stay', 'Stays: the rest of your folders', stays], ['other', 'Not looked at: Windows, programs, other folders', other], ['free', 'Free', free]] as const)
       .map(([key, label, bytes]) => ({ key, label, text: formatBytes(bytes.toString()), share: Number((bytes * 100000n) / all) / 1000 }));
   });
@@ -217,8 +217,8 @@
   <h2 class="say">
     {#if reading}Reading your folder.
     {:else if !disk}{(roots && volumes.items && !disks.length) || problem || volumes.error ? 'No drive can be shown.' : 'Looking at your drives.'}
-    {:else if now === null}{#if list.length}These folders would free {formatBytes(moved.toString())}.{:else}How full {@render drive()} is, is not known.{/if}
-    {:else}<VisibleName name={start(name)} /> is {percentFull(now)} full.{#if list.length && then !== null}{' '}<em>Move {formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'} and it is {percentFull(then)}.</em>{/if}{/if}
+    {:else if now === null}{#if list.length}Selected folders add up to {approx(list)}{formatBytes(moved.toString())}. How full the drive would be afterwards is not known.{:else}How full {@render drive()} is, is not known.{/if}
+    {:else}<VisibleName name={start(name)} /> is {percentFull(now)} full.{#if list.length && then !== null}{' '}<em>If all that space came free, it would be {percentFull(then)} full.</em>{/if}{/if}
   </h2>
   {#if stuck}<p class="bad" role="alert">Reading did not start. {stuck}</p>{/if}
   {#if problem || volumes.error}<p class="bad" role="alert">{problem || volumes.error}</p>{/if}
@@ -230,6 +230,8 @@
   {#if parts}
     <div class="bar" aria-hidden="true">{#each parts as p (p.key)}<i class={p.key} style={`width:${p.share}%`}></i>{/each}</div>
     <ul class="parts" aria-label="What fills the drive">{#each parts as p (p.key)}<li><i class={p.key} aria-hidden="true"></i>{p.label} <strong class="num">{p.text}</strong></li>{/each}</ul>
+  {:else if what && !away}
+    <p class="muted">The folder totals cannot be split into measured parts of the drive's capacity. They may include logical sizes, files with more than one name, or readings taken at different times.</p>
   {/if}
 
   {#if disk}<div class="more"><p>Loomward sees only the folders you choose.</p><AddFolder {roots} reload={load} label="Add another folder…" /></div>{/if}
@@ -239,7 +241,7 @@
     <div class="two">
       <section aria-labelledby="room-what">
         <h3 id="room-what">What fills it, the largest first</h3>
-        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${space && roomy(space, moved) ? ', enough to bring the drive to 80% full or less' : '. They do not bring the drive to 80% full'}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
+        <p class="muted">{touched ? 'Your choice. Tick what you want on another drive.' : list.length ? `A first proposal is ticked: large folders of pictures, video or sound${space && roomy(space, moved) ? '. If all that space came free, the drive would be at most 80% full' : then !== null ? '. Even if all that space came free, the drive would still be over 80% full' : ''}. Change it as you like.` : 'Tick what you want on another drive.'}</p>
         {#if since}<p class="muted">Read {formatTime(since)}. {first ? 'A folder you added is being read now. It joins this list when that has ended.' : reading ? 'It is being read again now. The new sizes come when that has ended.' : 'What changed since is not in it.'}</p>{:else if reading}<p class="warn">Reading now. These sizes may still change.</p>{/if}
         {#if missed.length}<p class="warn">Not in this list, because it was not read: {#each missed as m, i (m)}{i ? ', ' : ''}<VisibleName name={m} />{/each}. <a href="#/health">Read it</a></p>{/if}
         <ul class="rows">
@@ -256,13 +258,14 @@
 
       <section class="plan" aria-labelledby="room-plan">
         <h3 id="room-plan">Your plan</h3>
-        <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. Without {list.length === 1 ? 'it' : 'them'}, {@render drive()} goes from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{/if}.</p>{:else if away}<p>This drive is not connected now. The plan comes back with it.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
+        <div role="status">{#if list.length}<p class="sum">{formatCount(list.length)} {list.length === 1 ? 'folder' : 'folders'}, <strong>{approx(list)}{formatBytes(moved.toString())}</strong>{#if now !== null && then !== null}. If all that space came free, {@render drive()} would go from {percentFull(now)} to <strong>{percentFull(then)} full</strong>{:else}. How full the drive would be afterwards is not known{/if}.</p>{:else if away}<p>This drive is not connected now. The plan comes back with it.</p>{:else}<p>Nothing is ticked, so everything stays where it is.</p>{/if}</div>
         {#if list.length}
           <ul class="list">{#each list as p (p.id)}<li><VisibleName name={p.path} /> <span class="num">{size(p)}</span></li>{/each}</ul>
           <ol>{#each STEPS(escapedName(name)) as s (s)}<li>{s}</li>{/each}</ol>
           <p class="acts"><button class="btn primary" type="button" onclick={copy}>Copy the plan</button> <a href="#/gone">See what has no second copy</a></p>
           <p class="live" class:has={!!copied} role="status">{copied}</p>
           {#if what.linked}<p class="muted">{TWO_NAMES}</p>{/if}
+          {#if list.some((p) => p.about || p.atLeast)}<p class="muted">{SIZE_LIMIT}</p>{/if}
           <p class="muted">You move them, in Windows. Loomward moves and deletes nothing.</p>
         {/if}
       </section>

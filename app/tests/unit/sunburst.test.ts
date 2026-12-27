@@ -5,13 +5,14 @@ import type { Palette, SliceLike } from '../../viz/types.js';
 const RINGS = 4;
 
 function makeCtx() {
-  const arcs: number[] = [], texts: string[] = [];
+  const arcs: number[] = [], texts: string[] = [], measurements: string[] = [];
   const noop = () => {};
   return {
     arcs,
-    texts,
+    texts, measurements, font: '',
     arc: (_x: number, _y: number, r: number) => { arcs.push(r); },
     beginPath: noop,
+    createRadialGradient: () => ({ addColorStop: noop }),
     moveTo: noop,
     lineTo: noop,
     stroke: noop,
@@ -27,7 +28,10 @@ function makeCtx() {
     fillText: (t: string) => { texts.push(t); },
     setTransform: noop,
     setLineDash: noop,
-    measureText: () => ({ width: 10 }),
+    measureText(t: string) {
+      measurements.push(t);
+      return { width: t.length * (this.font.startsWith('20px') ? 10 : 5) };
+    },
   };
 }
 
@@ -56,7 +60,9 @@ const slice: SliceLike = {
   }],
 };
 
-function draw(width: number, height: number, shown: SliceLike = slice): { arcs: number[]; texts: string[] } {
+function draw(width: number, height: number, shown: SliceLike = slice, inspect?: (
+  sb: ReturnType<typeof createSunburst>, main: ReturnType<typeof makeCtx>, bounds: { width: number; height: number }
+) => void) {
   vi.stubGlobal('window', { devicePixelRatio: 1 });
   vi.stubGlobal('requestAnimationFrame', () => 0);
   vi.stubGlobal('cancelAnimationFrame', () => {});
@@ -87,6 +93,7 @@ function draw(width: number, height: number, shown: SliceLike = slice): { arcs: 
     bounds.height = height;
     sb.resize();
     sb.renderFrame();
+    inspect?.(sb, main, bounds);
     return main;
   } finally {
     sb.destroy();
@@ -113,4 +120,40 @@ it('writes "size unknown" at the centre when the anchor has no established total
   const unread = { ...slice.nodes[0]!, coverage: 'partial', size_bytes: null, logical_bytes: null, allocated_bytes: null, files: null, dirs: null, child_count: null };
   expect(draw(200, 200, { ...slice, nodes: [unread] }).texts).toContain('size unknown');
   expect(draw(200, 200).texts).not.toContain('size unknown');
+});
+
+// Rotation only moves labels: it does not give a radial label a different amount of room.
+it('orbits without refitting long names, but refits after a resize, font or slice change', () => {
+  const root = slice.nodes[0]!;
+  const label = 'Example synthetic project '.repeat(5);
+  const fixture = (name: string): SliceLike => ({ ...slice, nodes: [
+    { ...root, size_bytes: '32', child_count: 32 },
+    ...Array.from({ length: 32 }, (_, i) => ({
+      ...root, node_id: 'd' + i, name: i === 0 ? name : 'd' + i, parent: 0,
+      kind: 'dir' as const, depth: 1, size_bytes: '1',
+    })),
+  ] });
+  draw(800, 800, fixture(label), (sb, ctx, bounds) => {
+    const drawn = (prefix: string) => ctx.texts.find(t => t.startsWith(prefix));
+    const first = drawn('Exam');
+    expect(first).toMatch(/^Exam.*…$/);
+    const nextFrame = () => { ctx.measurements.length = 0; ctx.texts.length = 0; sb.renderFrame(); };
+    sb.rotateBy(0.26);
+    nextFrame();
+    expect(drawn('Exam')).toBe(first);
+    expect(ctx.measurements.filter(t => t.startsWith('Exam'))).toEqual([]);
+
+    bounds.width = bounds.height = 1000;
+    sb.resize();
+    nextFrame();
+    const larger = drawn('Exam');
+    expect(larger!.length).toBeGreaterThan(first!.length);
+    sb.setTheme({ ...palette, fontLabel: '20px sans-serif' });
+    nextFrame();
+    expect(drawn('Exam')!.length).toBeLessThan(larger!.length);
+    sb.setSlice(fixture('Other synthetic project '.repeat(5)), { animate: false });
+    nextFrame();
+    expect(drawn('Exam')).toBeUndefined();
+    expect(drawn('Oth')).toMatch(/^Oth.*…$/);
+  });
 });

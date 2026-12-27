@@ -22,6 +22,10 @@ mod ask_summary;
 mod backups;
 mod changes;
 mod client_commands;
+mod client_copies;
+mod client_growth;
+mod client_leftovers;
+mod client_links;
 mod client_refs;
 mod clients;
 mod clutter;
@@ -57,8 +61,16 @@ mod tests;
 mod web_notes;
 mod worktrees;
 
+pub use client_copies::{ClientCopies, CopyPlace, CopySet, FILE_FLOOR as COPIES_FILE_FLOOR};
+pub use client_growth::{ClientGrowth, FolderGrowth, ScanSize, GROWTH_FLOOR};
+pub use client_leftovers::{
+    ClientLeftover, ClientLeftovers, LeftoverDates, LeftoverPlace, LEFTOVER_FLOOR, LOG_FLOOR,
+    RECENT_DAYS,
+};
+pub use client_links::{ClientLinks, IncomingLink, LinkPlace, LinkState, OutgoingLink};
 pub use client_refs::{ClientReference, ClientReferenceIds};
 pub use clients::CLIENT_FIELDS;
+pub use loomward_catalog::{Between, LeftoverKind, LinkPoint, SizeChangeKind};
 use loomward_catalog::{
     Catalog, CatalogOptions, NodeKey, RootObservation, WriteCommand, WriteReply,
 };
@@ -275,26 +287,26 @@ impl Service {
             .map_err(|e| format!("state store: {e}"))?;
         let mut protected = roots.clone();
         for root in &roots {
-            let (volume, file_id) = lab::identity(root).map_err(refusal_name)?;
+            let (volume, file_id) = lab::identity(root).map_err(refusal_text)?;
             if config.dataset == DatasetClass::Synthetic {
                 if file_id.len() != 16 {
-                    return Err(refusal_name(Refusal::IdentityUnavailable));
+                    return Err(refusal_text(Refusal::IdentityUnavailable));
                 }
                 let existing = rusqlite::Connection::open_with_flags(
                     sqlite_destination.join("state.db"),
                     rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
                 )
-                .map_err(|_| refusal_name(Refusal::SyntheticSessionRequiresLabRoot))?;
+                .map_err(|_| refusal_text(Refusal::SyntheticSessionRequiresLabRoot))?;
                 // Preflight is read-only: an unmigrated registration is not provenance.
                 if !existing.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('lab_root') WHERE name='volume_guid')", [], |r| r.get::<_, bool>(0))
-                    .map_err(|_| refusal_name(Refusal::IdentityUnavailable))? {
-                    return Err(refusal_name(Refusal::SyntheticSessionRequiresLabRoot));
+                    .map_err(|_| refusal_text(Refusal::IdentityUnavailable))? {
+                    return Err(refusal_text(Refusal::SyntheticSessionRequiresLabRoot));
                 }
-                let volume_guid = lab::volume_guid(root).map_err(refusal_name)?;
+                let volume_guid = lab::volume_guid(root).map_err(refusal_text)?;
                 let digest: Option<String> = existing.query_row("SELECT manifest_digest FROM lab_root WHERE volume_key=?1 AND root_file_id=?2 AND volume_guid=?3", rusqlite::params![volume, file_id, volume_guid], |r| r.get(0))
-                    .optional().map_err(|_| refusal_name(Refusal::IdentityUnavailable))?;
+                    .optional().map_err(|_| refusal_text(Refusal::IdentityUnavailable))?;
                 if !digest.as_deref().is_some_and(lab::valid_digest) {
-                    return Err(refusal_name(Refusal::SyntheticSessionRequiresLabRoot));
+                    return Err(refusal_text(Refusal::SyntheticSessionRequiresLabRoot));
                 }
             }
         }
@@ -443,7 +455,7 @@ impl Service {
 /// one-shot verification open, have none, so the text must not send their users to it (#903).
 pub(crate) fn grant_refusal(number: usize, refused: &Refused, flag_offered: bool) -> String {
     let rule = match refused {
-        Refused::Rule(r) => refusal_name(*r),
+        Refused::Rule(r) => refusal_text(*r),
         Refused::RootLimit => format!(
             "root_limit_reached ({} folders are granted already, the most there can be; {})",
             db::MAX_ACTIVE_ROOTS,
@@ -470,6 +482,11 @@ pub(crate) fn refusal_name(r: Refusal) -> String {
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
+}
+
+/// A refusal for the command line: its code and what to do about it (LW-163).
+pub(crate) fn refusal_text(r: Refusal) -> String {
+    format!("{} ({})", refusal_name(r), paths::refusal_remedy(r))
 }
 
 /// Why a grant was refused: a contract refusal rule, or the active-root cap (the contract lists
