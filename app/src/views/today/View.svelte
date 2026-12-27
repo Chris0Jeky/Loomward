@@ -48,7 +48,13 @@
   let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  /** Loads not finished yet: a refresh waits for them, or the next one would throw away a slow answer on its way. */
+  let loads = 0;
   async function load(): Promise<void> {
+    loads++;
+    try { await look(); } finally { loads--; }
+  }
+  async function look(): Promise<void> {
     const c = session.client;
     if (!c || !alive) return;
     const epoch = session.connectionEpoch;
@@ -107,7 +113,7 @@
   function refresh(): void {
     if (!started) { started = true; void load(); return; }
     if (timer !== undefined) return;
-    timer = setTimeout(() => { timer = undefined; void load(); }, REFRESH_MS);
+    timer = setTimeout(() => { timer = undefined; if (loads) refresh(); else void load(); }, REFRESH_MS);
   }
   function onEvent(ev: { event: string }): void { if (ev.event === 'job.state') refresh(); }
 

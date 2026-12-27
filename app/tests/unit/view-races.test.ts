@@ -1382,7 +1382,7 @@ function today(call: ReturnType<typeof vi.fn>) {
     roots: null as unknown, alerts: null as unknown, jobs: null as unknown, reclaim: new Map<string, unknown>(), failedReclaim: 0,
     loadProblems: [] as string[], reclaimProblems: [] as string[], loaded: false, refreshed: 0,
     newSince: new Map<string, unknown>(), newSinceRead: false, failedNewSince: 0, newSinceProblems: [] as string[],
-    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null, turns: new Turns(), planning: null,
+    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null, turns: new Turns(), planning: null, loads: 0,
   };
   return { state, code: viewScript('today', state, 'session.epoch') as unknown as TodayCode };
 }
@@ -1632,6 +1632,18 @@ describe('Today over the desktop shell, which refuses a fifth call in flight', (
     const at = of('reclaim.plan').map((s) => s.at);
     expect(at).toHaveLength(4); // at 0, 2, 4 and 6 s
     expect(at.slice(1).every((t, i) => t - at[i]! >= 2000)).toBe(true);
+  });
+
+  it('keeps landing its own loads while two slow plans hold their places', async () => {
+    const { state, code, of } = await page((command) => (command === 'reclaim.plan' ? 4900 : 5));
+    plansAfterEachLoad(state, code, ['vo_a', 'vo_b']);
+    void code.load();
+    await vi.advanceTimersByTimeAsync(1000);
+    const before = state.refreshed;
+    for (let t = 0; t < 3000; t += 100) { code.onEvent({ event: 'job.state' }); await vi.advanceTimersByTimeAsync(100); }
+    expect(of('reclaim.plan')).toHaveLength(2); // the first round still runs
+    expect(state.refreshed - before).toBeGreaterThanOrEqual(3);
+    expect(state.loadProblems).toEqual([]);
   });
 
   it('asks once more after a round that a refresh fell into, then stops, and shows the older answer until then', async () => {
