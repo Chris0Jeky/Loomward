@@ -22,6 +22,7 @@ fn tracked() -> Tracked {
         since: 0,
         caught_up: false,
         full: false,
+        gap: false,
         paths: BTreeSet::new(),
         targets: BTreeSet::new(),
         auto: false,
