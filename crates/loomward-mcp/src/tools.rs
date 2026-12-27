@@ -12,6 +12,18 @@ use std::time::{Duration, Instant};
 
 #[path = "archive.rs"]
 mod archive;
+#[path = "copies.rs"]
+mod copies;
+use copies::COPIES;
+#[path = "growth.rs"]
+mod growth;
+use growth::{DAYS, GROWN};
+#[path = "leftovers.rs"]
+mod leftovers;
+use leftovers::LEFTOVERS;
+#[path = "links.rs"]
+mod links;
+use links::LINKS;
 
 const UNKNOWN: &str = "unknown reference; call find again";
 const BUSY: &str = "busy: Loomward is open on this machine; try again after it closes";
@@ -35,6 +47,10 @@ const TOOLS: &[Tool] = &[
     Tool { name: "largest", command: "tree.children", description: "List at most 30 children of a required folder reference, largest logical size first." },
     Tool { name: "breakdown", command: "stats.breakdown", description: "Group a folder's recorded sizes into at most 16 extension-family, extension or age bands." },
     Tool { name: "clutter", command: "clutter.developer", description: "Inspect at most 50 build-output/cache candidates under a granted root. Never deletion advice." },
+    Tool { name: "copies", command: "", description: "List at most 15 sets of folders and 15 of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
+    Tool { name: "growth", command: "", description: "Say which folders under a granted root account for its change in size since an earlier scan, at most 50, largest change first. With days, the newest scan at least that old, or the oldest kept: read earlier.scanned_at. Without, the scan before the newest. From recorded sizes; no scan or file read. Never deletion advice." },
+    Tool { name: "leftovers", command: "", description: "List what programs left behind under a granted root, at most 50 lines, largest first: crash dumps, downloads never finished, very large logs, and folders with made-up names such as leaked test folders, one line for all of a kind in one folder. By name, size and date; no file is opened. Never deletion advice." },
+    Tool { name: "links", command: "", description: "Say which junctions and symbolic links in the owner's grant lead to a folder, and where the links in it lead, at most 50 each. Ask before calling a folder unused: programs may reach it through a link from another drive. From links that scans noted; none is opened or followed on the disk. None seen does not mean none. Never deletion advice." },
     Tool { name: "plan_archive", command: "", description: "Compose a read-only archive plan for 1 to 64 references and a volume key from volumes. No draft, file write, approval or copy." },
 ];
 
@@ -62,6 +78,22 @@ fn schema(name: &str) -> Value {
         "clutter" => (
             json!({"root_reference":reference,"limit":{"type":"integer","minimum":1,"maximum":50}}),
             json!(["root_reference"]),
+        ),
+        "copies" => (
+            json!({"limit":{"type":"integer","minimum":1,"maximum":COPIES}}),
+            json!([]),
+        ),
+        "growth" => (
+            json!({"root_reference":reference,"days":{"type":"integer","minimum":1,"maximum":DAYS},"limit":{"type":"integer","minimum":1,"maximum":GROWN}}),
+            json!(["root_reference"]),
+        ),
+        "leftovers" => (
+            json!({"root_reference":reference,"limit":{"type":"integer","minimum":1,"maximum":LEFTOVERS}}),
+            json!(["root_reference"]),
+        ),
+        "links" => (
+            json!({"reference":reference,"limit":{"type":"integer","minimum":1,"maximum":LINKS}}),
+            json!(["reference"]),
         ),
         "plan_archive" => (
             json!({"references":{"type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":reference},"destination_volume":{"type":"string","minLength":1,"maxLength":260},"folder_name":{"type":"string","minLength":1,"maxLength":255}}),
@@ -137,6 +169,22 @@ fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
             {
                 return Err("by must be extension_family, extension or age_band".into());
             }
+        }
+        "copies" => {
+            limit(args, COPIES)?;
+        }
+        "growth" => {
+            string(args, "root_reference", 32)?;
+            limit(args, GROWN)?;
+            growth::days(args)?;
+        }
+        "leftovers" => {
+            string(args, "root_reference", 32)?;
+            limit(args, LEFTOVERS)?;
+        }
+        "links" => {
+            string(args, "reference", 32)?;
+            limit(args, LINKS)?;
         }
         "plan_archive" => {
             let refs = args["references"]
@@ -383,8 +431,16 @@ impl Host {
             checked?;
         }
         self.last_call = Instant::now();
-        if name == "plan_archive" {
-            return self.plan_archive(args);
+        match name {
+            "plan_archive" => return self.plan_archive(args),
+            "growth" => return self.growth(args),
+            "leftovers" => return self.leftovers(args),
+            "links" => {
+                let reference = args["reference"].as_str().expect("checked");
+                return self.links(reference, limit(args, LINKS)? as usize);
+            }
+            "copies" => return self.copies(limit(args, COPIES)? as usize),
+            _ => {}
         }
         let payload = match name {
             "find" => {

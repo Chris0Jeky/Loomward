@@ -9033,6 +9033,7 @@ fn entry(name: &str, bytes: u64, dir: bool) -> loomward_engine::scan::Entry {
         identity_eligible: false,
         attributes: if dir { 0x10 } else { 0x20 },
         reparse_tag: None,
+        link: None,
         logical: bytes,
         allocated: Some(bytes),
         creation: None,
@@ -9708,6 +9709,8 @@ mod forget_tests;
 mod gone_tests;
 #[path = "learning_tests.rs"]
 mod learning_tests;
+#[path = "links_tests.rs"]
+mod links_tests;
 #[path = "worktrees_tests.rs"]
 mod worktrees_tests;
 
@@ -10089,6 +10092,7 @@ fn an_unverified_run_flags_every_published_row() {
             identity_eligible: true,
             attributes: 0,
             reparse_tag: None,
+            link: None,
             logical: 1,
             allocated: Some(1),
             creation: None,
@@ -10440,6 +10444,7 @@ fn a_listing_chunk_and_its_publication_share_one_transaction() {
         identity_eligible: true,
         attributes,
         reparse_tag: None,
+        link: None,
         logical: 10,
         allocated: Some(4096),
         creation: Some(1),

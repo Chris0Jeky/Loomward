@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Breakdown, CoverageState, ExtFamily, Root, SliceNode, TreeSlice } from '../../src/lib/contracts.gen';
-import { approx, filling, going, kindOf, planText, programsLiveHere, suggest, total, usedAfter, type Kind, type Piece } from '../../src/views/room/model';
+import { approx, driveParts, filling, going, kindOf, planText, programsLiveHere, roomy, suggest, total, usedAfter, type Kind, type Piece } from '../../src/views/room/model';
 
 const GiB = 2 ** 30;
 type Row = [name: string, parent: number | null, gib: number | null, coverage?: CoverageState];
@@ -62,6 +62,20 @@ describe('what fills the drive', () => {
     expect([approx([film]), film.bytes]).toEqual(['about ', BigInt(5 * GiB)]);
     expect(planText('C:', null, [film])).toMatch(/Film: about 5\.00 GiB\r\nTogether about 5\.00 GiB\./);
     expect(suggest([{ ...film, atLeast: false }], new Map([[film.id, { move: 'easy', text: '' }]]), { capacity_bytes: '10', free_bytes: '0' })).toEqual([]);
+  });
+  it('does not draw a physical-capacity breakdown from logical, unknown-allocation or linked-entry totals', () => {
+    const rows = slice(['My stuff', null, 10], ['Film', 0, 5]);
+    const space = { capacity_bytes: String(20 * GiB), free_bytes: String(5 * GiB) };
+    const measured = filling([{ root: root(), slice: rows }]);
+    expect(driveParts(space, measured, measured.pieces)).toMatchObject({ moved: BigInt(5 * GiB), stays: BigInt(5 * GiB), other: BigInt(5 * GiB) });
+    const linked = filling([{ root: root(0, { totals: { multi_link_entries: null } }), slice: rows }]);
+    expect(driveParts(space, linked, linked.pieces)).toBeNull();
+    const partial = filling([{ root: root(), slice: { ...rows, nodes: [{ ...rows.nodes[0]!, size_unknown_files: 1 }, rows.nodes[1]!] } }]);
+    expect(driveParts(space, partial, partial.pieces)).toBeNull();
+    rows.nodes[0]!.allocated_bytes = null;
+    const logical = filling([{ root: root(), slice: rows }]);
+    expect(logical.read).toBe(BigInt(10 * GiB)); // the listed sizes still have use
+    expect(driveParts(space, logical, logical.pieces)).toBeNull();
   });
   it('a folder that was not read has no size, never zero, and cannot be chosen', () => {
     const { pieces } = filling([{ root: root(1), slice: slice(['My stuff', null, 1, 'partial'], ['Shut', 0, null, 'denied']) }]);
@@ -131,14 +145,35 @@ describe('the plan', () => {
   });
   it('says how full the drive is afterwards, or that it is not known', () => {
     expect(usedAfter(space, BigInt(15 * GiB))).toBe(0.8);
-    expect(usedAfter(space, BigInt(500 * GiB))).toBe(0);
+    expect(usedAfter(space, BigInt(500 * GiB))).toBeNull(); // cannot free more than is used
+    expect(usedAfter(space, BigInt(95 * GiB))).toBe(0); // when all used bytes really could be freed
     expect(usedAfter({ ...space, free_bytes: null }, 1n)).toBeNull();
+  });
+  it('never reads a contradictory capacity/free pair as an empty drive or a met target', () => {
+    const contradictory = { capacity_bytes: '1000', free_bytes: '1001' };
+    expect(usedAfter(contradictory, 0n)).toBeNull();
+    expect(usedAfter(contradictory, 20n)).toBeNull();
+    expect(roomy(contradictory, 0n)).toBe(false);
+    expect(roomy({ capacity_bytes: null, free_bytes: '1000' }, 0n)).toBe(false);
+    expect(planText('C:', contradictory, [all[0]!])).not.toContain('0% full');
+  });
+  it('skips auto-proposals bigger than the entire occupied space, but keeps eligible smaller folders', () => {
+    const crowded = { capacity_bytes: String(20 * GiB), free_bytes: String(GiB) };
+    const huge = piece('Film', 21), small = piece('Trip', 5);
+    expect(suggest([huge, small], kinds, crowded)).toEqual([small.id]);
+    expect(roomy(space, BigInt(500 * GiB))).toBe(false);
+  });
+  it('phrases the prediction in a copied plan as conditional on space becoming free', () => {
+    const text = planText('C:', space, [piece('Film', 12, { about: true })], true);
+    expect(text).toContain('If all that space came free');
+    expect(text).not.toContain('C: goes from');
+    expect(planText('C:', space, [piece('Film', 100)])).toContain('How full the drive would be afterwards is not known.');
   });
   it('as text names every folder by its path and says when the room is free', () => {
     const text = planText('C:', space, [all[0]!, all[2]!]);
     expect(text).toContain('- C:\\My\\Film: 12.0 GiB');
     expect(text).toContain('- C:\\My\\Trip: 9.00 GiB');
-    expect(text).toContain('Together 21.0 GiB. C: goes from 95% to 74% full.');
+    expect(text).toContain('Together 21.0 GiB. If all that space came free, C: would go from 95% to 74% full.');
     // the check, and a word about the last copy, come before anything is deleted; and the bin holds more than these folders
     expect(text).toMatch(/2\. Compare[\s\S]*4\. Keep one more copy[\s\S]*5\. Then delete the folders on C:[\s\S]*look into it first/);
     expect(text.match(/delete/g)).toHaveLength(2);

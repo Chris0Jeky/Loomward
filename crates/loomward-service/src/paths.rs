@@ -116,6 +116,104 @@ pub fn prospective_dir(path: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// A place that holds no folder now, seen from the folders above it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vacant {
+    /// The place itself, with everything above it that exists resolved.
+    pub place: PathBuf,
+    /// The nearest folder above it that exists, resolved. `None` when its whole drive is not there.
+    pub above: Option<PathBuf>,
+    /// A file stands at the place, or where one of the folders above it would have to be.
+    pub file_in_the_way: bool,
+}
+
+const REMOTE: &str = "network_or_removable_unsupported";
+
+/// The absolute form of a path on a local drive, and whether that drive is there. A network path or drive, a
+/// card or a stick is refused by its name and letter, before anything on it is touched, and so is a path that a
+/// link on the way leads to a server: `check_root` looks at a folder before it asks what holds it.
+pub fn on_local_drive(path: &Path) -> Result<(PathBuf, bool), String> {
+    use loomward_windows::volumes::{letter, on_this_pc, Letter};
+    if network_path(path) {
+        return Err(REMOTE.into());
+    }
+    let absolute = std::path::absolute(path).map_err(|_| "cannot resolve directory")?;
+    // Without a trailing separator, which would make Windows reject the name of a file.
+    let absolute: PathBuf = absolute.components().collect();
+    if network_path(&absolute) {
+        return Err(REMOTE.into());
+    }
+    match letter(&absolute).map_err(|_| "identity_unavailable")? {
+        Letter::Fixed if on_this_pc(&absolute) => Ok((absolute, true)),
+        Letter::Absent => Ok((absolute, false)),
+        Letter::Fixed | Letter::Other => Err(REMOTE.into()),
+    }
+}
+
+/// [`check_root`] for a folder that is gone (LW-152): a network, card or stick drive, a whole profile and a
+/// protected store are refused here too. One fence is stricter: a link anywhere on the way is refused, where a
+/// folder that exists is resolved through it. A folder that does exist is refused, because it can be granted.
+pub fn vacant_place(path: &Path) -> Result<Vacant, String> {
+    use loomward_windows::volumes::unsupported_root;
+    let (absolute, there) = on_local_drive(path)?;
+    if !there {
+        return Ok(Vacant {
+            place: absolute,
+            above: None,
+            file_in_the_way: false,
+        });
+    }
+    let (mut above, mut file_in_the_way, mut stopped) = (None, false, false);
+    // From the root down: even symlink_metadata follows links in what comes before the last name.
+    for ancestor in absolute.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) if meta.file_type().is_symlink() || unsafe_attributes(&meta) => {
+                return Err("reparse_or_placeholder".into());
+            }
+            Ok(meta) if meta.is_dir() => above = Some(ancestor),
+            Ok(_) => (file_in_the_way, stopped) = (true, true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => stopped = true,
+            Err(_) => return Err("cannot inspect directory".into()),
+        }
+        if stopped {
+            break;
+        }
+    }
+    if !stopped {
+        return Err("the folder exists".into());
+    }
+    let Some(existing) = above else {
+        return Ok(Vacant {
+            place: absolute,
+            above: None,
+            file_in_the_way,
+        });
+    };
+    let resolved = existing
+        .canonicalize()
+        .map_err(|_| "cannot resolve directory")?;
+    if network_path(&resolved) || unsupported_root(&resolved).map_err(|_| "identity_unavailable")? {
+        return Err(REMOTE.into());
+    }
+    let below = absolute
+        .strip_prefix(existing)
+        .map_err(|_| "cannot resolve directory")?;
+    // What is not there yet must at least be a name that could be.
+    if below.iter().any(|part| {
+        part.to_str()
+            .is_none_or(loomward_operations::manifest::name_unrepresentable)
+    }) {
+        return Err("invalid_name".into());
+    }
+    let place = resolved.join(below);
+    check_profile(&place).map_err(|_| "protected_profile_or_store")?;
+    Ok(Vacant {
+        place,
+        above: Some(resolved),
+        file_in_the_way,
+    })
+}
+
 /// Shared CLI/picker fence. The explicit native volume-root exception remains.
 pub fn validate_profile_root(root: &Path, profile: &Path) -> Result<(), String> {
     let folded = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -494,10 +592,32 @@ fn validate_roots_inner(
                 i + 1,
                 rule(Refusal::NotADirectory)
             )),
-            Err(r) => return Err(format!("grant root #{} refused: {}", i + 1, rule(r))),
+            Err(r) => {
+                return Err(format!(
+                    "grant root #{} refused: {}",
+                    i + 1,
+                    crate::refusal_text(r)
+                ))
+            }
         }
     }
     Ok((out, skipped))
+}
+
+/// What to do about a refused root (LW-163). It names no path. The desktop picker words the same rules itself.
+pub(crate) fn refusal_remedy(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::VolumeRoot => "a whole drive; name a folder on it",
+        Refusal::ReparseOrPlaceholder => "a link, a junction or an online-only cloud folder; name the folder a link leads to, or have the cloud program keep the folder on this PC",
+        Refusal::NotADirectory => "missing, unreadable or not a folder; check the path and that its drive is connected",
+        Refusal::ContainsStateDir => "it holds Loomward's own state folder; name a folder beside that, or move --state-dir",
+        Refusal::InsideStateDir => "it is part of Loomward's own state folder; name another folder",
+        Refusal::AlreadyGranted => "this folder, or one inside or around it, is named or granted already; name each place once",
+        Refusal::NetworkOrRemovableUnsupported => "a network drive, or one that Windows calls removable; name a folder on a fixed drive of this PC",
+        Refusal::ProtectedProfileOrStore => "a whole user profile, a credential or browser store, or a tool folder such as AppData, .cargo or .npm outside its cache; name one folder of the profile, or the cache folder itself, such as AppData\\Local\\npm-cache or .cargo\\registry",
+        Refusal::IdentityUnavailable => "Loomward could not make sure which folder this is; if it runs as administrator, start it without that, and check that the drive is there and is NTFS",
+        Refusal::SyntheticSessionRequiresLabRoot => "a synthetic session takes registered lab folders only; for your own folders start with --dataset personal --allow-personal",
+    }
 }
 
 /// UNC (`\\server\share`, `\\?\UNC\...`), device (`\\.\`, `\??\`) and every other verbatim
@@ -581,6 +701,68 @@ mod tests {
         assert_eq!(lock_state_dir(&state).unwrap_err(), "busy: Loomward's data is in use by another Loomward process, for example an agent's Loomward tools. Stop that agent, or try again in a moment.");
         drop(lock);
         assert!(lock_state_dir(&state).is_ok());
+    }
+
+    #[test]
+    fn a_vacant_place_is_seen_from_above_and_fenced_like_a_root() {
+        let tmp = tempfile::tempdir_in(test_roots_base()).unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        std::fs::write(root.join("file"), b"x").unwrap();
+        for (place, file_in_the_way) in [
+            ("gone", false),
+            ("gone/deeper/still", false),
+            ("gone/", false),
+            ("file", true),
+            ("file/", true),
+            ("file/below", true),
+        ] {
+            let found = vacant_place(&root.join(place)).unwrap();
+            let expected = Vacant {
+                place: root.join(place).components().collect(),
+                above: Some(root.clone()),
+                file_in_the_way,
+            };
+            assert_eq!(found, expected, "{place}");
+        }
+        assert_eq!(vacant_place(&root).unwrap_err(), "the folder exists");
+        for store in [".ssh", "gone/.aws/more", "AppData/Roaming/x"] {
+            assert_eq!(
+                vacant_place(&root.join(store)).unwrap_err(),
+                "protected_profile_or_store",
+                "{store}"
+            );
+        }
+        for impossible in ["gone/a?b", "gone/NUL", "gone/dot.", "CON/below"] {
+            assert_eq!(
+                vacant_place(&root.join(impossible)).unwrap_err(),
+                "invalid_name",
+                "{impossible}"
+            );
+        }
+        for remote in [r"\\server\share\pictures", r"\\?\UNC\server\share\x"] {
+            let refused = vacant_place(Path::new(remote)).unwrap_err();
+            assert_eq!(refused, "network_or_removable_unsupported");
+        }
+        // A link to a server is refused as the server is, without asking it. Not every account may make one.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(r"\\server.invalid\share", root.join("away")).is_ok() {
+            for place in [root.join("away"), root.join("away").join("pictures")] {
+                assert_eq!(on_local_drive(&place).unwrap_err(), REMOTE, "{place:?}");
+            }
+            std::fs::remove_dir(root.join("away")).unwrap();
+        }
+        // A link on the way down is refused whether or not it leads anywhere.
+        #[cfg(unix)]
+        for (name, target) in [
+            ("link", root.as_path()),
+            ("dangling", Path::new("/nowhere")),
+        ] {
+            std::os::unix::fs::symlink(target, root.join(name)).unwrap();
+            for place in [root.join(name), root.join(name).join("photos")] {
+                let refused = vacant_place(&place).unwrap_err();
+                assert_eq!(refused, "reparse_or_placeholder", "{place:?}");
+            }
+        }
     }
 
     #[test]
@@ -1028,6 +1210,43 @@ mod tests {
         );
     }
 
+    /// LW-163: the contract's list of refusals is the table. A new one without a remedy does not compile, and one that
+    /// the contract lacks or that says nothing fails here.
+    #[test]
+    fn every_refusal_says_what_to_do_and_names_no_path() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/v3/view-service.schema.json"
+        ))
+        .unwrap();
+        let codes: Vec<_> = schema["$defs"]["RootGrantResult"]["properties"]["refusal"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|code| !code.is_null())
+            .collect();
+        assert_eq!(codes.len(), 10);
+        let mut remedies = std::collections::BTreeSet::new();
+        for code in codes {
+            let refusal: Refusal = serde_json::from_value(code.clone()).unwrap();
+            let remedy = refusal_remedy(refusal);
+            assert!((30..=260).contains(&remedy.len()), "{code}: {remedy}");
+            assert!(remedies.insert(remedy), "{code} repeats another remedy");
+            let line = crate::grant_refusal(2, &crate::Refused::Rule(refusal), true);
+            assert_eq!(
+                line,
+                format!(
+                    "grant root #2 refused: {} ({remedy})",
+                    code.as_str().unwrap()
+                )
+            );
+        }
+        let refused = validate_roots(&[PathBuf::from("no-such-folder-here")], None).unwrap_err();
+        assert!(
+            refused.contains("check the path") && !refused.contains("no-such"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn refusals_by_rule() {
         let tmp = crate::tests::temp_root();
@@ -1038,7 +1257,7 @@ mod tests {
         }
         if elevated() {
             let refused = validate_roots(std::slice::from_ref(&a), Some(&state)).unwrap_err();
-            assert!(refused.ends_with("identity_unavailable"), "{refused}");
+            assert!(refused.contains("identity_unavailable ("), "{refused}");
             return;
         }
         assert_eq!(
@@ -1049,10 +1268,12 @@ mod tests {
         );
         let rule =
             |roots: &[PathBuf], state: Option<&Path>| validate_roots(roots, state).unwrap_err();
-        assert!(rule(&[a.clone(), b.clone()], None).ends_with("already_granted"));
-        assert!(rule(std::slice::from_ref(&state), Some(&state)).ends_with("inside_state_dir"));
-        assert!(rule(std::slice::from_ref(&base), Some(&state)).ends_with("contains_state_dir"));
-        assert!(rule(&[base.join("missing")], None).ends_with("not_a_directory"));
+        assert!(rule(&[a.clone(), b.clone()], None).contains(" refused: already_granted ("));
+        assert!(rule(std::slice::from_ref(&state), Some(&state))
+            .contains(" refused: inside_state_dir ("));
+        assert!(rule(std::slice::from_ref(&base), Some(&state))
+            .contains(" refused: contains_state_dir ("));
+        assert!(rule(&[base.join("missing")], None).contains(" refused: not_a_directory ("));
         // A server skips a missing root and keeps the rest (#1181); misuse still refuses the list.
         let (kept, skipped) = validate_roots_skipping_missing(
             &[base.join("missing"), a.clone(), base.join("gone")],
@@ -1084,9 +1305,9 @@ mod tests {
         );
         let file = base.join("f.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert!(rule(&[file], None).ends_with("not_a_directory"));
+        assert!(rule(&[file], None).contains(" refused: not_a_directory ("));
         let volume = base.ancestors().last().unwrap().to_path_buf();
-        assert!(rule(std::slice::from_ref(&volume), None).ends_with("volume_root"));
+        assert!(rule(std::slice::from_ref(&volume), None).contains(" refused: volume_root ("));
         // The picker may grant a volume root; the CLI never does.
         assert!(check_root(&volume, None, &[], true).is_ok());
         for unc in [
@@ -1102,7 +1323,7 @@ mod tests {
             );
         }
         assert!(rule(&[PathBuf::from(r"\\server\share")], Some(&state))
-            .ends_with("network_or_removable_unsupported"));
+            .contains(" refused: network_or_removable_unsupported ("));
         // A refusal names the rule and the position, never the path.
         assert!(!rule(&[a.clone(), b.clone()], None).contains(&*base.to_string_lossy()));
     }

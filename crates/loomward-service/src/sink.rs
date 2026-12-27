@@ -34,7 +34,7 @@
 
 use crate::{db, now_ns, Inner};
 use loomward_catalog::{
-    Error as CatalogError, ListingOutcome, Observation, Receipt, WriteCommand, WriteReply,
+    Error as CatalogError, LinkSeen, ListingOutcome, Observation, Receipt, WriteCommand, WriteReply,
 };
 use loomward_engine::scan::source::{
     FileIdObs, IdBasis, IncompleteReason, ListOutcome, OpenedIdentity,
@@ -76,7 +76,13 @@ struct Root {
     sent: Vec<Sent>,
     /// Directories whose settled step was obsolete, for the engine's next relist barrier.
     stale: Vec<u64>,
+    /// Where links point that this run listed, not yet sent, and how many bytes of text that is.
+    links: (Vec<LinkSeen>, usize),
 }
+
+/// Links are sent this many at a time, or earlier when their targets are long.
+const LINKS_SENT: usize = 1_000;
+const LINKS_SENT_BYTES: usize = 256 << 10;
 
 /// One unsettled listing step; a publication also resets its listing once committed.
 struct Sent {
@@ -234,6 +240,17 @@ fn observation(e: &Entry, unverified: bool) -> Observation {
     }
 }
 
+/// A listed link and where it points. A name that is not whole text could stand for two links: it stays unread.
+fn link(dir: u64, e: &Entry) -> Option<LinkSeen> {
+    let target = e.link.as_deref()?;
+    Some(LinkSeen {
+        dir_id: dir as i64,
+        name: String::from_utf16(&e.name).ok()?,
+        changed_ft: e.change,
+        target: target.into(),
+    })
+}
+
 fn outcome(o: ListOutcome) -> ListingOutcome {
     match o {
         ListOutcome::Complete => ListingOutcome::Complete,
@@ -263,6 +280,7 @@ fn identity_unverified_rows_are_flagged_and_never_carry_a_file_id() {
         identity_eligible: true,
         attributes: 0,
         reparse_tag: None,
+        link: None,
         logical: 1,
         allocated: Some(1),
         creation: None,
@@ -333,6 +351,7 @@ impl CatalogScanSink {
             unverified: false,
             sent: Vec::new(),
             stale: Vec::new(),
+            links: Default::default(),
         });
         r.grant = grant;
         r.root_dir = root_dir;
@@ -453,6 +472,22 @@ impl CatalogScanSink {
         let inner = self.inner.upgrade().ok_or(CatalogError::Closed)?;
         let reply = inner.catalog.writer().call(command);
         reply
+    }
+
+    /// Hands over the links read so far once they are many, or `all` of them before the run ends.
+    fn send_links(&self, root: &RootId, run: u64, all: bool) -> EngineResult<()> {
+        let (run_id, links) = {
+            let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let r = Self::active(&mut s, root, run)?;
+            let (held, bytes) = (r.links.0.len(), r.links.1);
+            if held == 0 || !all && held < LINKS_SENT && bytes < LINKS_SENT_BYTES {
+                return Ok(());
+            }
+            (r.run.unwrap().1, std::mem::take(&mut r.links).0)
+        };
+        self.call(WriteCommand::Links { run_id, links })
+            .map(|_| ())
+            .map_err(listing_error)
     }
 
     /// The root's state for an active run `run`, refused once fenced.
@@ -629,6 +664,7 @@ impl ScanSink for CatalogScanSink {
         r.dirs.clear();
         r.sent.clear();
         r.stale.clear();
+        r.links = Default::default();
         drop(s);
         // A refused begin must not alter another run's freshness slot.
         if let Some(inner) = self.inner.upgrade() {
@@ -834,8 +870,15 @@ impl ScanSink for CatalogScanSink {
                         listing.skipped += u64::from(e.excluded);
                         listing.errors += u64::from(e.traversal_error.is_some());
                     }
-                    (catalog_run, listing.seq, unverified)
+                    let seq = listing.seq;
+                    for link in entries.iter().filter_map(|e| link(ticket.dir, e)) {
+                        r.links.1 += link.name.len() + link.target.len();
+                        r.links.0.push(link);
+                    }
+                    (catalog_run, seq, unverified)
                 };
+                // A link nobody recorded reads as unread; a writer that is gone shows in the next step.
+                let _ = self.send_links(root, run, false);
                 let (mut files, mut dirs) = (Vec::new(), Vec::new());
                 for o in entries.iter().map(|e| observation(e, unverified)) {
                     if o.attrs & 0x10 != 0 {
@@ -944,6 +987,7 @@ impl ScanSink for CatalogScanSink {
         // EndRun queues behind every step sent. An unsettled or obsolete step means the engine
         // never relisted it, so neither completeness nor a settled traversal can be claimed.
         let receipts = self.settle(root);
+        let _ = self.send_links(root, run, true);
         let receipts_settled = receipts.as_ref().is_ok_and(Vec::is_empty);
         let complete = complete && receipts_settled;
         let settled = settled && receipts_settled;
@@ -1054,6 +1098,7 @@ impl ScanSink for CatalogScanSink {
             r.fenced = Some(r.grant);
             r.run = None;
             r.dirs.clear();
+            r.links = Default::default();
         }
         Ok(())
     }
