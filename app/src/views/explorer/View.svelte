@@ -64,6 +64,7 @@
   let trail = $state<Crumb[]>(restored?.trail ?? []);
   let rows = $state<EntryRow[]>([]);
   let selected = $state<CopyItem[]>([]);
+  const selectedIds = $derived(new Set(selected.map(i => i.node_id))); // every row asks at every tick
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
@@ -715,7 +716,7 @@
         {#each rows as r (r.node_id)}
           <tr>
             <th scope="row">
-              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selected.some(i => i.node_id === r.node_id)}
+              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selectedIds.has(r.node_id)}
                 onchange={(e) => { selected = e.currentTarget.checked ? [...selected, { node_id: r.node_id, name: r.name }] : selected.filter(i => i.node_id !== r.node_id); }} />
               {#if r.kind === 'dir' && !searching && r.coverage !== 'denied'}
                 <button class="crumb" type="button" onclick={() => go([...trail, { id: r.node_id, name: r.name }])}><VisibleName name={r.name} /></button>
