@@ -97,8 +97,6 @@ struct Tracked {
     since: i64,
     caught_up: bool,
     full: bool,
-    /// Coverage was lost since the latest pass began, so only another whole one repairs it.
-    gap: bool,
     paths: BTreeSet<Vec<Vec<u16>>>,
     targets: BTreeSet<u64>,
     auto: bool,
@@ -244,7 +242,6 @@ impl Tracked {
         self.epoch += 1;
         self.stale_since.get_or_insert(self.at);
         self.full |= full;
-        self.gap |= full;
         self.auto = true;
         self.changed = Instant::now();
     }
@@ -360,7 +357,6 @@ impl Tracker {
                             root.paths.insert(path);
                         } else {
                             root.full = true;
-                            root.gap = true;
                         }
                     }
                 }
@@ -550,7 +546,6 @@ impl Inner {
                     // Missing coverage is not a new filesystem hint or a new scan epoch.
                     root.stale_since.get_or_insert(root.at);
                     root.full = true;
-                    root.gap = true;
                     root.auto = true;
                     if let Some(started) = root.started.as_mut() {
                         started.2 = false;
@@ -603,6 +598,9 @@ impl Inner {
         {
             let row = db::root_for_grant(&self.db(), grant).ok().flatten();
             let Some(row) = row else { return };
+            if matches!(scope, RunScope::FullRoot) {
+                std::thread::sleep(loomward_windows::watch::SCAN_LEAD);
+            }
             let bookmark = if matches!(scope, RunScope::FullRoot) {
                 journal(self, row).and_then(|j| j.head().ok()).map(|h| h.0)
             } else {
@@ -648,7 +646,6 @@ impl Inner {
                 root.stale_since.get_or_insert(root.at);
                 // Consumed hints need full recovery if admission or publication cannot finish.
                 root.full = true;
-                root.gap = false;
                 root.paths.clear();
                 root.targets.clear();
             }
@@ -733,17 +730,8 @@ impl Inner {
                 // Targeted freshness is not a new full-root or journal witness. Retain the
                 // last full scan's persisted bookmark so restart replay cannot skip anything.
                 (!targeted).then_some((root.at, bookmark))
-            } else if targeted || root.gap {
-                None
             } else {
-                // The whole pass covered everything before it began, and each hint since then names its folder
-                // (often one the pass itself listed, #1329): those folders are due, not another whole pass.
-                root.full = false;
-                root.restart.recovered();
-                root.caught_up = false;
-                root.at = root.since;
-                root.stale_since = Some(root.at);
-                Some((root.at, bookmark))
+                None
             }
         };
         if let Some((at, bookmark)) = saved {
@@ -894,7 +882,6 @@ fn ensure_roots_with_clock(inner: &Arc<Inner>, now: impl Fn() -> Instant) {
                     since: row.finished_at_ns.unwrap_or_else(now_ns),
                     caught_up: false,
                     full: true,
-                    gap: true,
                     paths: BTreeSet::new(),
                     targets: BTreeSet::new(),
                     auto: false,
@@ -1145,7 +1132,6 @@ fn replay(
     }
     // Wrapped/recreated/unsupported journals and read budgets are loss of coverage, never empty.
     root.full = true;
-    root.gap = true;
     root.auto = false;
 }
 
@@ -1440,7 +1426,6 @@ mod tests {
                 since: 2,
                 caught_up: false,
                 full: true,
-                gap: true,
                 paths: BTreeSet::new(),
                 targets: BTreeSet::new(),
                 auto: false,
@@ -1609,7 +1594,6 @@ mod tests {
                     since: 1,
                     caught_up: false,
                     full: true,
-                    gap: true,
                     paths: BTreeSet::new(),
                     targets: BTreeSet::new(),
                     auto: false,

@@ -403,43 +403,23 @@ fn next_automatic(svc: &crate::Service) -> (Payload, String) {
     (result, mode)
 }
 
-/// #1329: a whole scan lists folders, and Windows reports some of them as changed just before it. Such named
-/// hints must not start a second whole scan: `growth` would compare the two and show no change. Lost
-/// coverage still needs one.
+/// #1329: Windows reports a folder that a scan lists as changed when it changed just before the scan. That
+/// started a second whole scan, and `growth` then compared the two and showed no change.
 #[test]
-fn f3_issue1329_named_hints_during_a_whole_scan_refresh_only_their_folders() {
-    for (lost, next) in [(false, "targeted"), (true, "full")] {
-        let Some(lab) = ready() else { return };
-        let svc = &lab.svc;
-        let saved = || -> i64 {
-            svc.inner
-                .db()
-                .query_row("SELECT at_ns FROM st.root_freshness", [], |r| r.get(0))
-                .unwrap()
-        };
-        let before = saved();
-        let weak = Arc::downgrade(&svc.inner);
-        *svc.inner.hooks.before_freshness_finish.lock().unwrap() = Some(Box::new(move || {
-            let mut changes = vec![Change::Name {
-                action: 3,
-                name: "a\\2.bin".encode_utf16().collect(),
-            }];
-            if lost {
-                changes.push(Change::RootDirty);
-            }
-            weak.upgrade().unwrap().freshness.record(1, changes);
-        }));
+fn f3_issue1329_a_change_just_before_a_whole_scan_does_not_start_a_second_one() {
+    let Some(lab) = ready() else { return };
+    let svc = &lab.svc;
+    for n in 0..3 {
+        std::fs::write(lab.path.join("a").join(format!("new{n}.bin")), [1u8; 5]).unwrap();
         settle(svc, &start(svc, &lab.root, "full"));
-        assert!(svc.inner.freshness.stale(1), "the hint is still due");
-        assert_eq!(saved() > before, !lost, "the pass before the hint counts");
-        {
-            let roots = svc.inner.freshness.roots.lock().unwrap();
-            assert_eq!(roots[&1].full, lost);
-        }
-        assert_eq!(next_automatic(svc).1, next);
-        assert!(!svc.inner.freshness.stale(1));
+        assert_eq!(svc.inner.hit_freshness(1).state, SearchFreshnessState::Live);
+        assert!(
+            !svc.inner.freshness.stale(1),
+            "{}",
+            svc.inner.freshness.debug(1)
+        );
     }
-    ran("issue1329_named_hints_during_a_whole_scan_refresh_only_their_folders");
+    ran("issue1329_a_change_just_before_a_whole_scan_does_not_start_a_second_one");
 }
 
 #[test]
