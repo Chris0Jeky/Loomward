@@ -198,12 +198,13 @@ pub(super) mod native {
     use std::path::PathBuf;
 
     pub(in crate::tests) struct Pair {
-        _tmp: tempfile::TempDir,
         pub svc: Service,
         pub a: String,
         pub b: String,
         pub a_path: PathBuf,
         pub b_path: PathBuf,
+        /// Last, so the folder goes after what holds files open in it.
+        _tmp: tempfile::TempDir,
     }
 
     /// Two scanned synthetic lab folders, filled by `fill` before the service opens them.

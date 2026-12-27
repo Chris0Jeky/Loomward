@@ -5,11 +5,12 @@ use std::collections::HashMap;
 const LINK: u32 = 0xA000_0003;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
     catalog: Catalog,
     /// Every folder and file by its path, across roots.
     nodes: HashMap<String, NodeKey>,
     roots: Vec<i64>,
+    /// Last, so the folder goes after what holds files open in it.
+    _temp: tempfile::TempDir,
 }
 /// What stands at a path: a folder, a file of so many bytes, a link and what is written in it, or one nobody read.
 #[derive(Clone, Copy)]
