@@ -19,8 +19,10 @@ pub mod journal;
 pub mod manifest;
 pub mod receipt;
 pub mod recovery;
+pub mod restore_check;
 pub mod state;
 pub mod store;
+pub mod stored_manifest;
 pub mod tree;
 
 pub use custody::{
@@ -37,5 +39,9 @@ pub use manifest::{
 };
 pub use receipt::{CopyReceipt, ReceiptLabel, ReceiptState};
 pub use recovery::{recover, Attention, Cleanup, Decision, Disk, Observed, Recovery, Resume};
+pub use restore_check::{
+    dry_run, ArchiveEntry, ArchiveManifest, ArchiveManifestError, DryRun, Original, OriginalSpace,
+    Space, Verdict, Volume,
+};
 pub use state::{IllegalTransition, ItemState, OpState};
 pub use store::{AppendError, Store, SCHEMA_SQL};

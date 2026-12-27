@@ -127,7 +127,7 @@ fn detect(
     let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
     found.sort_by_key(|f| (std::cmp::Reverse(f.logical), f.id, f.file));
     let mut report = MachineStores {
-        rules_version: 5,
+        rules_version: 6,
         // Rows beyond the cap count in the unknown-size assessment.
         partial: budget_hit
             || found
@@ -202,6 +202,18 @@ fn candidate(row: query::Raw, rule: &str, sizes_uncertain: bool) -> Result<Machi
         "steam" => ("game_library", "steam", "In Steam, use Properties, Installed Files, Move install folder; uninstalling is the owner's call after checking mods and local saves.", Some("another Steam library folder (Steam Settings, Storage)"),
             "Recorded directory directly under steamapps/common, where steamapps holds an appmanifest_*.acf file.",
             "Names cannot show that a game is re-downloadable or that mods and local saves survive an uninstall. Contents and active play are unverified. This is advice, never a disposability claim."),
+        "unreal-project" => ("engine_cache", "unreal", "Close the Unreal Editor, then remove this folder by hand after review; the editor and its build tool make it again.", None,
+            "Recorded Intermediate or DerivedDataCache directory beside a .uproject file.",
+            "Names only: shaders, derived data and C++ are built again at the next start, which can take hours on a large project. An open editor, a running build and whether the project's source is complete are unverified. This is advice, never a disposability claim."),
+        "unreal-cooked" => ("project_build_output", "unreal", "Close the Unreal Editor, then remove this folder by hand after review; the next cook makes it again.", None,
+            "Recorded Cooked directory in the Saved directory beside a .uproject file.",
+            "Names only: cooking the whole project again can take hours, and a running cook or a device that loads this content is unverified. The rest of Saved is not part of this. This is advice, never a disposability claim."),
+        "unreal-shared" => ("engine_cache", "unreal", "Unreal Engine cleans its derived data cache by age; review the cache settings in the Unreal Editor before removing anything by hand with every editor closed.", Some("UE-LocalDataCachePath"),
+            "Recorded DerivedDataCache or Zen/Data directory where Unreal Engine keeps its cache for all projects.",
+            "Names only: every project that uses this cache builds its shaders and derived data again. A Zen store can hold cooked output too, and a running Zen server is unverified. This is advice, never a disposability claim."),
+        "epic-vault" => ("launcher_vault", "epic", "Review the downloaded packs and samples in the Epic Games Launcher, which owns this folder.", Some("Edit Vault Cache Location (Epic Games Launcher, Settings)"),
+            "Recorded VaultCache directory of the Epic Games Launcher.",
+            "Names only: whether a pack can still be downloaded, and whether a project was made from it, is unverified. This is advice, never a disposability claim."),
         "wsl" => ("virtual_disk", "wsl", "Review WSL compaction using its documented offline procedure in the owning tool.", Some("wsl --manage <distro> --move"),
             "Recorded file named ext4.vhdx.",
             "The host observes container size only; guest free space is unknown, so reclaimable bytes are unknown. This is advice, never a disposability claim."),
