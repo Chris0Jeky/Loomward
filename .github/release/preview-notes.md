@@ -22,7 +22,8 @@ early testers, built from commit `{{SHA}}`.
   administrator, it refuses every folder and the applications and known-folder reads.
 - **FAT and exFAT drives** can be added after an extra confirmation. They are listed read-only and
   marked identity-unverified, because those filesystems cannot vouch for a file's identity.
-- **Content is read only when you ask for a comparison.** *If it were gone* compares files of the same
+- **Content is read only when you ask for a comparison or a trial copy.** A trial copy reads what it copies, and
+  once more at the next trial start if it stopped at the very end. *If it were gone* compares files of the same
   size byte by byte in every folder you added, only after you press *Compare them*; it can be paused.
   *Duplicates* compares file contents on this
   machine, locally and read-only, only for a folder you added and only when you press *Start
@@ -42,7 +43,8 @@ early testers, built from commit `{{SHA}}`.
   exception: a desktop you start with `--copy-trial` copies what you choose into one new folder, after
   a Windows question for each copy), and never kills, suspends, reprioritises or trims your processes. While a scan or a duplicate
   inspection runs, renaming a scanned folder or writing a file being compared may be refused
-  briefly ("in use"); this ends when it finishes. The only files it writes are its
+  briefly ("in use"); this ends when it finishes. Apart from such a trial copy and its
+  temporary folder (`~lw-staging-`), the only files it writes are its
   own: its state under `%LOCALAPPDATA%\Loomward Data\v3\` and the WebView2 browser data under
   `%LOCALAPPDATA%\dev.loomward.desktop\`. *Revoke* stops it reading a folder; *Forget* on a revoked
   folder then removes its name and catalogue from Loomward's own database and, where it can, from its

@@ -10,7 +10,7 @@ Loomward is a local-first Windows workspace memory that keeps what your files me
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![Rust 1.89+](https://img.shields.io/badge/rust-1.89%2B-DEA584?logo=rust&logoColor=white)](Cargo.toml)
 
-**Your files, understood. Nothing touched without you.** It is a research prototype. On your own files it reads and simulates. It does not move, delete, rename or copy them, and it does not kill or reprioritise any process. The few file effects it has are listed under [No file or process effects](#no-file-or-process-effects).
+**Your files, understood. Nothing touched without you.** It is a research prototype. On your own files it reads and simulates. It does not move, delete or rename them, it copies them only in a trial that you start yourself, and it does not kill or reprioritise any process. The few file effects it has are listed under [No file or process effects](#no-file-or-process-effects).
 
 **Pick a starting point:** try the [Python demo on synthetic data](#python-reference-no-dependencies),
 run the [Rust workspace checks](#rust-workspace), or install an unsigned Windows build from the [Releases page](https://github.com/Chris0Jeky/Loomward/releases).
@@ -147,7 +147,7 @@ flowchart LR
 | `crates/loomward-service` | The typed service both adapters call. It owns ingress, deadlines, idempotency, node IDs, cursors, provenance, grants and revocation. |
 | `crates/loomward-http` | `loomward-serve`, the loopback HTTP and SSE adapter and the browser's security boundary. `--fixtures` serves the contract examples with no state and no scanning. |
 | `crates/loomward-engine` | Scan jobs and their cancellation, events, the scan pipeline with identity dedupe and honest partials, placement simulation, and the learning and teacher runners. The service keeps granted roots fresh with its watchers. |
-| `crates/loomward-windows` | Windows identity and volume observation, non-elevated enumeration, and `ReadDirectoryChangesW` watchers, all read-only. It also holds two write paths: the diagnostic save and the lab-only copy (`effects`). An opt-in `fixtures` feature builds a disposable lab. |
+| `crates/loomward-windows` | Windows identity and volume observation, non-elevated enumeration, and `ReadDirectoryChangesW` watchers, all read-only. It also holds two write paths: the diagnostic save and the copy (`effects`), for lab sessions and the owner's trial. An opt-in `fixtures` feature builds a disposable lab. |
 | `crates/loomward-catalog` | The durable SQLite catalogue, with crash-safe reference retirement. Its crash sweeps are in `tests/`. |
 | `crates/loomward-core` | Pure domain code: the capability policy, the simulated transaction state machine, planner v1 and a Rust port of planner v2. |
 | `crates/loomward-learn` | Rust port of the weighted Naive Bayes student. Python is the oracle; 288 parity cases live in [`fixtures/learning-v3/`](fixtures/learning-v3/). |
@@ -415,10 +415,10 @@ No theatre and no false claims. No release, package or "done" status is declared
 
 ## No file or process effects
 
-Nothing in Loomward moves, deletes, renames or copies your files, or kills, suspends, reprioritises or trims your processes. While a folder is scanned or files are compared, Windows may briefly refuse a rename or a write there. The desktop app writes its own state under `%LOCALAPPDATA%\Loomward Data` and its browser data under `%LOCALAPPDATA%\dev.loomward.desktop`. Beyond that, these narrow effects exist:
+Nothing in Loomward moves, deletes or renames your files, or copies them outside a trial that you start yourself, or kills, suspends, reprioritises or trims your processes. While a folder is scanned or files are compared, Windows may briefly refuse a rename or a write there. The desktop app writes its own state under `%LOCALAPPDATA%\Loomward Data` and its browser data under `%LOCALAPPDATA%\dev.loomward.desktop`. Beyond that, these narrow effects exist:
 
 - **Diagnostic bundle (desktop only).** Saves exactly the previewed, redacted bytes to a file you choose in a native save dialog. If that file exists, it is replaced only after a second question. The path never crosses IPC, and nothing is uploaded.
-- **Forget a revoked root.** Deletes Loomward's own records of that root (names, catalogue rows, labels, references, and its state copies). It never touches the files themselves. An anonymised audit entry remains. Traces may remain in unused disk space until it is overwritten.
+- **Forget a revoked root.** Deletes Loomward's own records of that root (names, catalogue rows, labels, references, and its state copies). It never touches the files themselves. An anonymised audit entry remains. The record of a trial copy is not forgotten: it keeps the paths and names of what was copied. Traces may remain in unused disk space until it is overwritten.
 - **Copy-and-verify (synthetic lab sessions, and the owner's trial; Windows).** Writes a staging folder, checks it and renames it to one new folder: in a lab session only inside registered lab roots, in the trial only under a folder you added and chose. A cancelled copy leaves its staging folder behind. Any other personal session refuses every copy command (`copy_effect_gated`).
 - **Update install (desktop only, not configured yet).** Would download and run Loomward's own installer after a native confirmation. No updater key is set, so today's builds answer "not configured" and make no request.
 

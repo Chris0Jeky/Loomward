@@ -11,7 +11,7 @@ use loomward_catalog::NodeKey;
 use loomward_protocol::*;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64},
@@ -911,6 +911,22 @@ fn pending_status(id: &str, state: &str, p: &Pending) -> Out {
     }
 }
 
+/// Only a copy that stopped while `publishing` is confirmed at the next open, by reading its source again.
+/// Left alone it stays unconfirmed, and its new folder stays where it is.
+#[cfg(windows)]
+fn would_read_an_ended_grant(
+    store: &loomward_operations::Store,
+    op: u64,
+    active: &HashSet<i64>,
+) -> bool {
+    let publishing = matches!(store.replay(op), Ok(Ok(r)) if r.state == loomward_operations::OpState::Publishing);
+    let plan = || store.plan(op).ok().flatten();
+    publishing
+        && plan()
+            .and_then(|p| serde_json::from_str::<loomward_windows::effects::exec::Plan>(&p).ok())
+            .is_some_and(|p| !p.grants.iter().all(|grant| active.contains(grant)))
+}
+
 /// A canonical path as the owner knows it: `C:\\x`, `\\\\server\\share`, without the `\\\\?\\` prefix.
 #[cfg(windows)]
 fn plain_path(path: &Path) -> PathBuf {
@@ -935,7 +951,9 @@ impl Copies {
     /// Open the journal where copying is `served` (a synthetic session, or the owner's trial) and run
     /// recovery (docs/47 section 5): C3's reader decides, and only its decisions run, through the C2
     /// primitives. Client-only hosts pass false: even recovery can write the journal or touch staging.
-    pub(crate) fn open(state_dir: &Path, served: bool) -> Copies {
+    /// `active` is every grant that still stands: a copy is not confirmed against a source whose grant
+    /// ended, also when it ended in a session that had no journal to fence.
+    pub(crate) fn open(state_dir: &Path, served: bool, active: &HashSet<i64>) -> Copies {
         let removal = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
         let shutdown_wait_ms = AtomicU64::new(30_000);
         #[cfg(windows)]
@@ -953,6 +971,9 @@ impl Copies {
                 use loomward_windows::effects::exec;
                 let listed = store.lock().unwrap().operations().unwrap_or_default();
                 for op in listed {
+                    if would_read_an_ended_grant(&store.lock().unwrap(), op, active) {
+                        continue;
+                    }
                     let control =
                         exec::Control::new(removal.load(std::sync::atomic::Ordering::SeqCst));
                     let _ = exec::recover(store, op, &control);
@@ -976,7 +997,7 @@ impl Copies {
         }
         #[cfg(not(windows))]
         {
-            let _ = (state_dir, served);
+            let _ = (state_dir, served, active);
             Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),

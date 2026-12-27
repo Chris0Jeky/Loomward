@@ -778,7 +778,9 @@ folder's identity and not the path the owner read, and when it waited in the que
 (`copy_start_too_late`). The question names every selected item in full: with more
 than 5 items, or paths over 1,000 characters together (as the question writes them, a backslash as two), the approval is refused before anything is asked
 (`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
-when it opens. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
+when it opens, except that it does not read a source again whose grant has ended meanwhile: that copy stays unconfirmed
+(an ordinary session has no journal to fence when a folder is revoked in it). *Forget* does not reach the journal:
+it keeps the paths and names of a trial copy. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
 Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
 while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
 with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing` (`needs_attention`

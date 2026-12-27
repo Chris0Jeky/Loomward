@@ -2279,6 +2279,74 @@ mod owner_trial {
         }
     }
 
+    /// Review of the merge with main: an ordinary session has no copy journal to fence, so the next trial
+    /// must itself see that the source's grant ended before it reads the source again.
+    #[test]
+    fn a_stopped_copy_is_not_confirmed_from_a_source_revoked_in_an_ordinary_session() {
+        use crate::copy::{Flow, Point};
+        for revoked in [false, true] {
+            let tmp = temp_root();
+            let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
+                return;
+            };
+            let (_, yes) = owner(true);
+            let Some(consent) = draft(&svc, &holiday, &target, &yes) else {
+                return;
+            };
+            ok(
+                "copy.approve",
+                svc.call(request("copy.approve", consent.clone()), &yes),
+            );
+            *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(|p, _| {
+                if p == Point::AfterPublish {
+                    Flow::Crash
+                } else {
+                    Flow::Continue
+                }
+            }));
+            ok(
+                "copy.start",
+                svc.call(request("copy.start", consent.clone()), &yes),
+            );
+            let status = json!({"operation_id": consent["operation_id"]});
+            let state = |svc: &Service| {
+                let (s, _) = ok(
+                    "copy.status",
+                    svc.call(request("copy.status", status.clone()), &yes),
+                );
+                s["state"].as_str().unwrap().to_owned()
+            };
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while state(&svc) != "needs_attention" {
+                assert!(Instant::now() < deadline, "{}", state(&svc));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            drop(svc);
+            if revoked {
+                let svc = Service::open(config(tmp.path(), vec![])).unwrap();
+                let grant: i64 = svc
+                    .inner
+                    .db()
+                    .query_row(
+                        "SELECT id FROM st.root_grant WHERE display_path LIKE '%from'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                svc.inner.revoke(grant).unwrap();
+            }
+            let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+            let after = if revoked {
+                "needs_attention"
+            } else {
+                "committed"
+            };
+            assert_eq!(state(&svc), after, "revoked: {revoked}");
+            // Both folders stay whatever was decided.
+            assert!(from.join("holiday/a.txt").exists() && to.join("holiday/a.txt").exists());
+        }
+    }
+
     /// A draft preview of `source` into `target`, or `None` where the temporary folder is cloud-synced.
     fn draft(svc: &Service, source: &str, target: &str, ctx: &CallContext) -> Option<Value> {
         let payload = json!({"sources": [source], "destination_node_id": target});

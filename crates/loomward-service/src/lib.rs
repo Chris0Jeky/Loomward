@@ -422,6 +422,7 @@ impl Service {
             .then(|| client_refs::OpenWitness::read(&sqlite_destination))
             .flatten();
         let client_open = client_before.zip(client_after);
+        let active = db::active_grant_ids(&conn).map_err(|e| format!("state store: {e}"))?;
         let inner = Arc::new_cyclic(|weak| Inner {
             weak: weak.clone(),
             freshness: Default::default(),
@@ -448,6 +449,7 @@ impl Service {
             copies: copy::Copies::open(
                 &config.state_dir,
                 !client_only && (config.dataset == DatasetClass::Synthetic || owner_trial),
+                &active,
             ),
             reads: Mutex::new(0),
             metadata: metadata
