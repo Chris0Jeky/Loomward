@@ -119,7 +119,8 @@ struct Odd {
     /// Not read whole, or with such a part below. What is left out by rule is no such part.
     gaps: HashSet<i64>,
     left_out: HashSet<i64>,
-    /// How many of those each folder has below it.
+    /// How much was left out in each folder and below it, files included: a file that is only in the cloud from now on
+    /// has not gone. Some count twice, which a comparison of two scans does not mind.
     below: HashMap<i64, i64>,
     parents: HashMap<i64, Option<i64>>,
 }
@@ -130,13 +131,16 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
     let mut outside = HashSet::new();
     let mut above = conn.prepare_cached("SELECT parent_id,listing_state FROM dir WHERE id=?1")?;
     let mut stmt = conn.prepare_cached(
-        "SELECT id,parent_id,listing_state='excluded' OR flags & ?3 != 0 FROM dir
+        "SELECT id,parent_id,listing_state='excluded' OR flags & ?3 != 0,own_skipped,
+            seen_run!=?2 OR listing_state!='complete' OR own_errors>0 FROM dir
         WHERE root_id=?1 AND listing_state!='absent_pending'
-            AND (seen_run!=?2 OR listing_state!='complete' OR own_errors>0 OR flags & ?3 != 0)",
+            AND (seen_run!=?2 OR listing_state!='complete' OR own_errors>0 OR flags & ?3 != 0 OR own_skipped>0)",
     )?;
     let mut rows = stmt.query(params![root, run, EXCLUDED_FLAGS])?;
     while let Some(r) = rows.next()? {
         let (dir, parent, left_out): (i64, Option<i64>, bool) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let (skipped, gap): (i64, bool) = (r.get(3)?, r.get(4)?);
+        let missing = if left_out { 1 } else { skipped };
         let mut path = Vec::new();
         let mut at = if left_out { parent } else { Some(dir) };
         let mut inside = true;
@@ -145,7 +149,7 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
                 inside = false;
                 break;
             }
-            if !left_out && odd.gaps.contains(&folder) {
+            if missing == 0 && odd.gaps.contains(&folder) {
                 break; // and so is everything above it
             }
             path.push(folder);
@@ -172,11 +176,13 @@ fn odd_folders(conn: &Connection, root: i64, run: i64) -> Result<Odd> {
         if left_out {
             odd.left_out.insert(dir);
             odd.parents.insert(dir, parent);
+        } else if gap {
+            odd.gaps.extend(&path);
+        }
+        if missing > 0 {
             for folder in path {
-                *odd.below.entry(folder).or_default() += 1;
+                *odd.below.entry(folder).or_default() += missing;
             }
-        } else {
-            odd.gaps.extend(path);
         }
     }
     Ok(odd)

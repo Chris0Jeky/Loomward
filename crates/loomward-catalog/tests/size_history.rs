@@ -78,12 +78,14 @@ impl Lab {
         else {
             panic!()
         };
+        let left_out = |path: &str| unread.contains(&format!("!{path}").as_str());
         let mut below: BTreeMap<String, Vec<Observation>> =
             BTreeMap::from([(String::new(), vec![])]);
         let mut folders: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for (path, size) in files {
             let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
             let mut file = Observation::file(name, *size, Some(*size));
+            file.flags = if left_out(path) { 1 << 3 } else { 0 };
             file.file_id = Some(id(2, path));
             file.created_ft = Some(1);
             below.entry(dir.into()).or_default().push(file);
@@ -98,7 +100,6 @@ impl Lab {
                 child = parent;
             }
         }
-        let left_out = |path: &str| unread.contains(&format!("!{path}").as_str());
         let db = self.db();
         let mut ids = BTreeMap::from([(String::new(), self.top)]);
         for (path, files) in below {
@@ -115,7 +116,9 @@ impl Lab {
             if left_out(&path) {
                 continue;
             }
-            let skipped = children.iter().filter(|child| left_out(child)).count() as u64;
+            let skipped = children.iter().filter(|child| left_out(child)).count()
+                + files.iter().filter(|file| file.flags != 0).count();
+            let skipped = skipped as u64;
             let read = !unread.contains(&path.as_str());
             w.call(WriteCommand::DirListing(DirListing {
                 run_id,
@@ -625,4 +628,31 @@ fn a_history_that_cannot_be_written_does_not_keep_a_scan_from_ending() {
     lab.scan(3 * DAY, &[("a/x", 80 * MB)]);
     assert_eq!(lab.samples().len(), 2);
     assert_eq!(lab.changes().total, Some(30 * MB as i64));
+}
+
+/// A file that is only in the cloud from now on takes no room, and is not gone. Its folder says that something was left out.
+#[test]
+fn a_file_left_out_only_once_is_said_of_its_folder() {
+    let lab = Lab::new();
+    let names: Vec<String> = (0..450).map(|n| format!("d{n}/x")).collect();
+    let mut files: Vec<File> = names.iter().map(|p| (p.as_str(), 100 * MB)).collect();
+    files.extend([("Photos/a", 10_000 * MB), ("Games/x", 10_000 * MB)]);
+    lab.scan(DAY, &files);
+    files.last_mut().unwrap().1 = 0;
+    // Afterwards both are among the many too small to be kept.
+    lab.scan_with(2 * DAY, "full", &files, &["!Photos/a"]);
+    let told = |changes: &SizeChanges| -> Vec<_> {
+        let rows = changes
+            .rows
+            .iter()
+            .map(|row| (row.path.clone(), row.left_out));
+        rows.filter(|(path, _)| path.len() > 1).collect()
+    };
+    let mut rows = told(&lab.changes());
+    rows.sort();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(!rows[0].1 && rows[1].1, "Games, then Photos: {rows:?}");
+    lab.scan(3 * DAY, &files);
+    let rows = told(&lab.changes());
+    assert!(rows.len() == 1 && rows[0].1, "{rows:?}");
 }
