@@ -114,7 +114,7 @@ impl RecordFolder {
 }
 
 /// What [`keep`] did.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Kept {
     pub(super) file: PathBuf,
     pub(super) already_kept: bool,
@@ -122,6 +122,8 @@ pub(super) struct Kept {
     pub(super) other_records: usize,
     /// Files named for this archive that cannot be read as its records.
     pub(super) unusable: usize,
+    /// This run's own temporary file, when Windows did not let it be removed. It holds the same record.
+    pub(super) temporary: Option<PathBuf>,
 }
 
 /// Keeps the record in the folder that was checked before the trees were read. `archive` is the identity of the
@@ -157,15 +159,24 @@ fn keep(
     let found = search(folder, archive, FOLDER_ENTRIES)?;
     let same = |there: &&Record| there.content == record.content;
     let other_records = found.records.len() - found.records.iter().filter(same).count();
+    let mut temporary = None;
     let (file, already_kept) = match found.records.iter().find(same) {
         Some(there) => (there.file.clone(), true),
-        None => publish(folder, &bytes, &record)?,
+        None => {
+            let (named, left) = publish(folder, &bytes, &record);
+            if let (Err(why), Some(left)) = (&named, &left) {
+                return Err(format!("{why}; {} is left there", shown(left)));
+            }
+            temporary = left;
+            named?
+        }
     };
     Ok(Kept {
         file,
         already_kept,
         other_records,
         unusable: found.unusable.len(),
+        temporary,
     })
 }
 
@@ -182,9 +193,11 @@ fn read_record(file: &Path, key: &str) -> Result<KeptRecord, String> {
     kept_record::read(value, Some(key)).map_err(|e| e.to_string())
 }
 
+type Named = Result<(PathBuf, bool), String>;
+
 /// Writes the record under a temporary name of its own, reads it back and only then names it. Says which file
-/// holds it and whether that one was already there.
-fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> Result<(PathBuf, bool), String> {
+/// holds it and whether that one was already there, and the temporary file when it could not be removed.
+fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> (Named, Option<PathBuf>) {
     let failed = |e: std::io::Error| format!("the record could not be written: {e}");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -193,7 +206,10 @@ fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> Result<(PathBuf,
         "loomward-record-{}-{stamp}.tmp",
         std::process::id()
     ));
-    let mut file = std::fs::File::create_new(&temporary).map_err(failed)?;
+    let mut file = match std::fs::File::create_new(&temporary) {
+        Ok(file) => file,
+        Err(e) => return (Err(failed(e)), None),
+    };
     let named = (|| {
         file.write_all(bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
@@ -204,8 +220,10 @@ fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> Result<(PathBuf,
         give_name(&temporary, folder, record)
     })();
     // Only the file made above, whose name was free when this run took it.
-    let _ = std::fs::remove_file(&temporary);
-    named
+    let left = std::fs::remove_file(&temporary)
+        .is_err()
+        .then_some(temporary);
+    (named, left)
 }
 
 /// Gives the finished file its name without ever replacing one: a second name for it is made, which fails where
@@ -464,18 +482,18 @@ mod tests {
         };
         std::fs::write(name(0), b"someone's own file").unwrap();
         let bytes = serde_json::to_vec(&value).unwrap();
-        let (file, already) = publish(temp.path(), &bytes, &record).unwrap();
-        assert_eq!((file, already), (name(1), false));
+        let (named, left) = publish(temp.path(), &bytes, &record);
+        assert_eq!((named, left), (Ok((name(1), false)), None));
         assert_eq!(std::fs::read(name(0)).unwrap(), b"someone's own file");
         // A whole record with the same content under the name that would be taken is used as it is.
-        let (file, already) = publish(temp.path(), &bytes, &record).unwrap();
-        assert_eq!((file, already), (name(1), true));
+        let (named, _) = publish(temp.path(), &bytes, &record);
+        assert_eq!(named, Ok((name(1), true)));
         assert_eq!(names(temp.path()).len(), 2);
         for attempt in 2..8 {
             std::fs::write(name(attempt), b"taken").unwrap();
         }
         std::fs::write(name(1), b"taken").unwrap();
-        let why = publish(temp.path(), &bytes, &record).unwrap_err();
+        let why = publish(temp.path(), &bytes, &record).0.unwrap_err();
         assert!(why.contains("every name"), "{why}");
         assert_eq!(names(temp.path()).len(), 8, "no temporary file is left");
     }
@@ -491,7 +509,7 @@ mod tests {
         .unwrap();
         let other = kept_record::write(ARCHIVE, WHEN, &manifest(2)).unwrap();
         for bytes in [serde_json::to_vec(&other).unwrap(), b"{\"format\"".to_vec()] {
-            assert!(publish(temp.path(), &bytes, &record).is_err());
+            assert!(publish(temp.path(), &bytes, &record).0.is_err());
             assert_eq!(names(temp.path()), ["left.tmp"]);
         }
     }
@@ -521,7 +539,8 @@ mod tests {
         // The same content once more under a later name, as a copied record folder might hold it.
         let value = kept_record::write(ARCHIVE, LATER, &manifest(1)).unwrap();
         let record = kept_record::read(value.clone(), None).unwrap();
-        publish(temp.path(), &serde_json::to_vec(&value).unwrap(), &record).unwrap();
+        let bytes = serde_json::to_vec(&value).unwrap();
+        publish(temp.path(), &bytes, &record).0.unwrap();
         let chosen = choose(temp.path(), ARCHIVE).unwrap();
         assert_eq!(chosen.file.file_name(), first.file.file_name());
         assert_eq!((chosen.kept_at.as_str(), chosen.same_content), (WHEN, 2));

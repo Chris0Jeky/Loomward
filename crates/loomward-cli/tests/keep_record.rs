@@ -332,6 +332,13 @@ mod keeping {
         let name = damaged.file_name().unwrap().to_str().unwrap();
         assert!(why.contains(name), "{why}");
         refused(lab.check("--manifest", &damaged), "--manifest: not JSON");
+        // A keep into that folder says so, in the report as well.
+        let (output, third) = keep(&lab);
+        assert_eq!(third["kept"]["unusable"], 1, "{output:?}");
+        assert!(
+            said(&output).contains("restore-check --kept refuses while they are there"),
+            "{output:?}"
+        );
     }
 
     #[test]

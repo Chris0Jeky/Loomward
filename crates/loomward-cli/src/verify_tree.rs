@@ -427,10 +427,17 @@ fn kept_report(kept: &Result<keep_record::Kept, String>) -> (serde_json::Value, 
             kept.unusable
         );
     }
+    if let Some(left) = &kept.temporary {
+        said += &format!(
+            "\n  Windows did not let this run remove its temporary file, which holds the same record: {}",
+            super::restore_check::shown(left)
+        );
+    }
     let json = serde_json::json!({
         "file": file,
         "already_kept": kept.already_kept,
         "other_records": kept.other_records,
+        "unusable": kept.unusable,
     });
     (json, said)
 }
@@ -658,6 +665,20 @@ mod tests {
             "--manifest-roots",
         ]);
         assert!(parse(&twice).unwrap_err().starts_with("Usage:"));
+    }
+
+    #[test]
+    fn a_temporary_record_that_stayed_is_named() {
+        let mut kept = keep_record::Kept {
+            file: "kept.json".into(),
+            already_kept: false,
+            other_records: 0,
+            unusable: 0,
+            temporary: None,
+        };
+        assert!(!kept_report(&Ok(kept.clone())).1.contains("temporary"));
+        kept.temporary = Some("left.tmp".into());
+        assert!(kept_report(&Ok(kept)).1.contains("left.tmp"));
     }
 
     #[test]

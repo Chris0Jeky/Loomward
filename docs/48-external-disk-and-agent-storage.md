@@ -227,9 +227,9 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   neither be inside SOURCE or ARCHIVE nor hold them, nor be inside the state folder; links are resolved first, and all of this is checked before any
   file or listing inside the trees is read. A good place is `%LOCALAPPDATA%\Loomward Data\v3\archive-records`,
   which you make yourself; if that drive is lost, the record is lost with it.
-  - The report gets `kept`: `{"file", "already_kept", "other_records"}`, or `{"file": null, "reason"}`. A record with
+  - The report gets `kept`: `{"file", "already_kept", "other_records", "unusable"}`, or `{"file": null, "reason"}`. A record with
     the same content is not written twice. `other_records` counts whole records of this archive that say something
-    else. When both sides are equal and the record could not be kept, the comparison stays in the report, stderr says
+    else, and `unusable` files named for it that cannot be read; with either, `restore-check --kept` refuses. When both sides are equal and the record could not be kept, the comparison stays in the report, stderr says
     why and the exit code is not 0. A folder of more than 10,000 entries takes no record.
   - The file is `<key>-<UTC time>-<8 hex>.json`, with no path or name in it: the key stands for the archive's volume
     and top folder. Inside are those two identities, the time, the manifest and a checksum over them
