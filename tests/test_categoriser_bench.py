@@ -54,7 +54,8 @@ def fake_server(answers, host='127.0.0.1'):
             pass
 
     server = ThreadingHTTPServer((host, 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # Poll for fixture shutdown promptly; keep request timeouts and thread joins unchanged.
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
     thread.start()
     try:
         yield f'http://{host}:{server.server_port}/v1', requests

@@ -151,6 +151,46 @@ pub fn letter(_: &std::path::Path) -> io::Result<Letter> {
     Ok(Letter::Fixed)
 }
 
+/// Whether a full path lies on a drive of this PC. A server's share does not, whichever way its slashes lean, nor does a
+/// drive letter that stands for one, nor a folder reached through a link to either. Links are read from the drive down and
+/// never followed, so nothing on a share is touched to find that out.
+#[cfg(windows)]
+pub fn on_this_pc(path: &std::path::Path) -> bool {
+    fn stays(path: &std::path::Path, links: u8) -> bool {
+        let from_the_drive: Vec<_> = path.ancestors().collect();
+        on_a_drive(path)
+            && from_the_drive
+                .into_iter()
+                .rev()
+                .all(|p| match p.read_link() {
+                    Err(_) => true, // not a link
+                    Ok(to) => links > 0 && stays(&p.parent().unwrap_or(p).join(to), links - 1),
+                })
+    }
+    stays(path, 16)
+}
+#[cfg(windows)]
+fn on_a_drive(path: &std::path::Path) -> bool {
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let letter = match prefix.kind() {
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => letter,
+        // A volume of this PC that is mounted in a folder instead of under a letter.
+        Prefix::Verbatim(name) => return name.to_string_lossy().starts_with("Volume{"),
+        _ => return false,
+    };
+    let root = [u16::from(letter), u16::from(b':'), u16::from(b'\\'), 0];
+    // Removable, fixed, optical and memory drives. Not remote (4), unknown (0) or absent (1).
+    path.is_absolute() && matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
+}
+#[cfg(not(windows))]
+pub fn on_this_pc(path: &std::path::Path) -> bool {
+    path.is_absolute()
+}
+
 /// Detachability is a device fact, not the scan/grant root fence.
 #[cfg(windows)]
 pub fn is_removable(path: &std::path::Path) -> io::Result<bool> {
@@ -737,6 +777,46 @@ mod native {
             availability,
         };
         Ok(settle(result))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod on_this_pc_tests {
+    #[test]
+    fn a_share_is_not_on_this_pc_however_it_is_written() {
+        let on = |p: &str| super::on_this_pc(std::path::Path::new(p));
+        assert!(super::on_this_pc(&std::env::temp_dir()));
+        for share in [
+            r"\\server\share\a",
+            "//server/share/a",
+            r"\/server/share/a",
+            r"/\server\share\a",
+            r"\\?\UNC\server\share\a",
+        ] {
+            assert!(!on(share), "{share}");
+        }
+        for not_full in ["a", r"C:a", r"\a", ""] {
+            assert!(!on(not_full), "{not_full}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_a_share_is_not_on_this_pc_and_one_to_a_folder_here_is() {
+        let here = std::env::temp_dir().join(format!("loomward-links-{}", std::process::id()));
+        std::fs::create_dir_all(here.join("folder")).unwrap();
+        let link = |name: &str, to: &std::path::Path| {
+            std::os::windows::fs::symlink_dir(to, here.join(name)).is_ok()
+        };
+        // Making a link needs a right that not every account has. Nothing is asked of the server: it does not exist.
+        if link("away", r"\\server.invalid\share".as_ref()) {
+            assert!(!super::on_this_pc(&here.join("away")));
+            assert!(!super::on_this_pc(&here.join("away").join("project")));
+            assert!(link("near", &here.join("folder")));
+            assert!(super::on_this_pc(&here.join("near").join("project")));
+            assert!(link("round", &here.join("round")));
+            assert!(!super::on_this_pc(&here.join("round")));
+        }
+        std::fs::remove_dir_all(&here).unwrap();
     }
 }
 

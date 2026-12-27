@@ -396,6 +396,8 @@ class FakeEngine:
 
     def start(self) -> None:
         engine = self
+        # Give each server its own stop signal, including when this fixture is reused.
+        stopped = self._stopped = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.0'
@@ -432,7 +434,7 @@ class FakeEngine:
                                  'data': {'session_started_at': '2026-10-01T00:00:00Z', 'epoch': EPOCH, 'last_seq': seq, 'oldest_replayable_seq': 1, 'dataset_class': 'synthetic'}}
                         self.wfile.write(f'id: {EPOCH}.{seq}\nevent: stream.hello\ndata: '.encode() + json.dumps(hello).encode() + b'\n\n')
                         self.wfile.flush()
-                        while True:
+                        while not stopped.is_set():
                             try:
                                 ev = events.get(timeout=0.1)
                                 self.wfile.write(f"id: {ev['epoch']}.{ev['seq']}\nevent: {ev['event']}\ndata: {json.dumps(ev)}\n\n".encode())
@@ -467,11 +469,19 @@ class FakeEngine:
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # The accept loop polls for shutdown, not for HTTP/SSE events. Don't pay the
+        # stdlib's half-second teardown on every short-lived browser scenario.
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
-    def stop(self) -> None:
+    def stop(self, page: Page | None = None) -> None:
+        """Stop serving. `page`: one that stays open and still shows this engine. It leaves first, or its
+        next request is refused, and the browser logs that as an error the whole run is judged by."""
+        if page:
+            page.goto('about:blank')
         if self.server:
+            self._stopped.set()  # stop even streams whose browser page is still connected
             self.server.shutdown()
+            self.server.server_close()
 
 
 # --- Explorer ---------------------------------------------------------------------------------------
@@ -2742,7 +2752,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
         check_diagnostics_save(page, engine)
         check_add_folder(page, engine)
     finally:
-        engine.stop()
+        engine.stop(page)
     check_tiers(page, base, shoot)
     check_companion(page, base, shoot)
     check_health(page, base, shoot)

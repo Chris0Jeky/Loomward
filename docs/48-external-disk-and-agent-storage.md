@@ -127,6 +127,10 @@ Docs/46 limited MCP to `find` and `describe` until "a separate grant design". Th
 | `largest` | `tree.children` sorted by size | `size` | children of a granted folder, page cap 30 |
 | `breakdown` | `stats.breakdown` | `size` (+ `modified` for age bands) | by extension family, extension or age band, 16 groups |
 | `clutter` | `clutter.developer` | `size` | build outputs and caches under granted roots |
+| `copies` | the catalogue, across granted roots | `size` (+ `path`, `volumes` for those fields) | folders and files that look like copies by name and size; content never compared (LW-158) |
+| `growth` | the sizes kept of earlier whole scans | `size` (+ `path` for that field) | which folders of a root grew or shrank since then (LW-159) |
+| `leftovers` | names, sizes and dates in the catalogue | `size` (+ `path`, `modified` for those fields) | crash dumps, unfinished downloads, large logs and folders with made-up names under a root, one line per kind and folder (LW-161) |
+| `links` | what scans noted in junctions and symbolic links | none (+ `path`, `size` for those fields) | what links into a folder and where its own links lead; nothing opened (LW-157) |
 | `plan_archive` | composition of the reads above | `size`, `volumes` | pure; see 4.4 |
 
 E4 adapter details: `largest` requires a folder reference (omitting it never lists all roots).
@@ -146,6 +150,11 @@ and an optional new folder name. Output, computed from the catalogue only:
 
 - per item and in total: bytes, files, coverage and freshness (stale, partial or offline is said so); with
   `modified`, the last-modified range;
+- `stored_bytes` beside `bytes` (LW-164, docs/55 lesson 10): `bytes` counts every name, which is what a plain copy
+  writes; `stored_bytes` is the space the item takes on its own disk, each linked file once. It is `null` when any
+  part is unknown, and it is not the space that retiring the item would free. When a copy would write over 1 MiB and
+  a tenth more than the source stores, an `expands_on_copy` warning says so with both figures. The fit check takes
+  `bytes`, or `stored_bytes` for an item where that is over 1 MiB more. Counting stops after five seconds a plan, and the rest is `null`;
 - the destination's free space after the copy manifest's reserve, `max(1 GiB, 1% of the volume)`
   (`loomward_operations::manifest`), and whether the plan fits;
 - warnings the catalogue can already see: offline sources, a destination on the same physical disk as a source

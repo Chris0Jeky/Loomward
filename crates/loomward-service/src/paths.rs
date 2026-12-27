@@ -592,10 +592,32 @@ fn validate_roots_inner(
                 i + 1,
                 rule(Refusal::NotADirectory)
             )),
-            Err(r) => return Err(format!("grant root #{} refused: {}", i + 1, rule(r))),
+            Err(r) => {
+                return Err(format!(
+                    "grant root #{} refused: {}",
+                    i + 1,
+                    crate::refusal_text(r)
+                ))
+            }
         }
     }
     Ok((out, skipped))
+}
+
+/// What to do about a refused root (LW-163). It names no path. The desktop picker words the same rules itself.
+pub(crate) fn refusal_remedy(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::VolumeRoot => "a whole drive; name a folder on it",
+        Refusal::ReparseOrPlaceholder => "a link, a junction or an online-only cloud folder; name the folder a link leads to, or have the cloud program keep the folder on this PC",
+        Refusal::NotADirectory => "missing, unreadable or not a folder; check the path and that its drive is connected",
+        Refusal::ContainsStateDir => "it holds Loomward's own state folder; name a folder beside that, or move --state-dir",
+        Refusal::InsideStateDir => "it is part of Loomward's own state folder; name another folder",
+        Refusal::AlreadyGranted => "this folder, or one inside or around it, is named or granted already; name each place once",
+        Refusal::NetworkOrRemovableUnsupported => "a network drive, or one that Windows calls removable; name a folder on a fixed drive of this PC",
+        Refusal::ProtectedProfileOrStore => "a whole user profile, a credential or browser store, or a tool folder such as AppData, .cargo or .npm outside its cache; name one folder of the profile, or the cache folder itself, such as AppData\\Local\\npm-cache or .cargo\\registry",
+        Refusal::IdentityUnavailable => "Loomward could not make sure which folder this is; if it runs as administrator, start it without that, and check that the drive is there and is NTFS",
+        Refusal::SyntheticSessionRequiresLabRoot => "a synthetic session takes registered lab folders only; for your own folders start with --dataset personal --allow-personal",
+    }
 }
 
 /// UNC (`\\server\share`, `\\?\UNC\...`), device (`\\.\`, `\??\`) and every other verbatim
@@ -1180,6 +1202,43 @@ mod tests {
         );
     }
 
+    /// LW-163: the contract's list of refusals is the table. A new one without a remedy does not compile, and one that
+    /// the contract lacks or that says nothing fails here.
+    #[test]
+    fn every_refusal_says_what_to_do_and_names_no_path() {
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../contracts/v3/view-service.schema.json"
+        ))
+        .unwrap();
+        let codes: Vec<_> = schema["$defs"]["RootGrantResult"]["properties"]["refusal"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|code| !code.is_null())
+            .collect();
+        assert_eq!(codes.len(), 10);
+        let mut remedies = std::collections::BTreeSet::new();
+        for code in codes {
+            let refusal: Refusal = serde_json::from_value(code.clone()).unwrap();
+            let remedy = refusal_remedy(refusal);
+            assert!((30..=260).contains(&remedy.len()), "{code}: {remedy}");
+            assert!(remedies.insert(remedy), "{code} repeats another remedy");
+            let line = crate::grant_refusal(2, &crate::Refused::Rule(refusal), true);
+            assert_eq!(
+                line,
+                format!(
+                    "grant root #2 refused: {} ({remedy})",
+                    code.as_str().unwrap()
+                )
+            );
+        }
+        let refused = validate_roots(&[PathBuf::from("no-such-folder-here")], None).unwrap_err();
+        assert!(
+            refused.contains("check the path") && !refused.contains("no-such"),
+            "{refused}"
+        );
+    }
+
     #[test]
     fn refusals_by_rule() {
         let tmp = crate::tests::temp_root();
@@ -1190,7 +1249,7 @@ mod tests {
         }
         if elevated() {
             let refused = validate_roots(std::slice::from_ref(&a), Some(&state)).unwrap_err();
-            assert!(refused.ends_with("identity_unavailable"), "{refused}");
+            assert!(refused.contains("identity_unavailable ("), "{refused}");
             return;
         }
         assert_eq!(
@@ -1201,10 +1260,12 @@ mod tests {
         );
         let rule =
             |roots: &[PathBuf], state: Option<&Path>| validate_roots(roots, state).unwrap_err();
-        assert!(rule(&[a.clone(), b.clone()], None).ends_with("already_granted"));
-        assert!(rule(std::slice::from_ref(&state), Some(&state)).ends_with("inside_state_dir"));
-        assert!(rule(std::slice::from_ref(&base), Some(&state)).ends_with("contains_state_dir"));
-        assert!(rule(&[base.join("missing")], None).ends_with("not_a_directory"));
+        assert!(rule(&[a.clone(), b.clone()], None).contains(" refused: already_granted ("));
+        assert!(rule(std::slice::from_ref(&state), Some(&state))
+            .contains(" refused: inside_state_dir ("));
+        assert!(rule(std::slice::from_ref(&base), Some(&state))
+            .contains(" refused: contains_state_dir ("));
+        assert!(rule(&[base.join("missing")], None).contains(" refused: not_a_directory ("));
         // A server skips a missing root and keeps the rest (#1181); misuse still refuses the list.
         let (kept, skipped) = validate_roots_skipping_missing(
             &[base.join("missing"), a.clone(), base.join("gone")],
@@ -1236,9 +1297,9 @@ mod tests {
         );
         let file = base.join("f.txt");
         std::fs::write(&file, b"x").unwrap();
-        assert!(rule(&[file], None).ends_with("not_a_directory"));
+        assert!(rule(&[file], None).contains(" refused: not_a_directory ("));
         let volume = base.ancestors().last().unwrap().to_path_buf();
-        assert!(rule(std::slice::from_ref(&volume), None).ends_with("volume_root"));
+        assert!(rule(std::slice::from_ref(&volume), None).contains(" refused: volume_root ("));
         // The picker may grant a volume root; the CLI never does.
         assert!(check_root(&volume, None, &[], true).is_ok());
         for unc in [
@@ -1254,7 +1315,7 @@ mod tests {
             );
         }
         assert!(rule(&[PathBuf::from(r"\\server\share")], Some(&state))
-            .ends_with("network_or_removable_unsupported"));
+            .contains(" refused: network_or_removable_unsupported ("));
         // A refusal names the rule and the position, never the path.
         assert!(!rule(&[a.clone(), b.clone()], None).contains(&*base.to_string_lossy()));
     }

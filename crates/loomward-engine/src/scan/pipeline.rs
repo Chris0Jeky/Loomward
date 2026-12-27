@@ -26,6 +26,8 @@ use std::{
 };
 const CHUNK_BYTES: usize = 128 * 1024;
 const CHUNK_ENTRIES: usize = 256;
+/// The most links one run asks where they point. The rest stay unread, and are told as such.
+const MAX_LINKS_READ: u64 = if cfg!(test) { 4 } else { 200_000 };
 const CHUNK_ENTRY_BYTES: usize = CHUNK_ENTRIES * std::mem::size_of::<Entry>();
 const TASK_CAPACITY: usize = 1024;
 /// How much a directory arena grows at a time from the shared reserve.
@@ -181,6 +183,7 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
         cancel: Default::default(),
         writer_failed: Default::default(),
         attempted: Default::default(),
+        links: Default::default(),
         duplicate_identity: Default::default(),
         enumeration_ns: Default::default(),
         strategy: Mutex::new(Strategy::Portable),
@@ -333,6 +336,7 @@ fn directory_limit_releases_pending_identity_before_parent_relist() {
         cancel: Default::default(),
         writer_failed: Default::default(),
         attempted: Default::default(),
+        links: Default::default(),
         duplicate_identity: Default::default(),
         enumeration_ns: Default::default(),
         strategy: Mutex::new(Strategy::Portable),
@@ -467,6 +471,8 @@ struct Shared<'a, S: DirSource> {
     cancel: Arc<AtomicBool>,
     writer_failed: Arc<AtomicBool>,
     attempted: AtomicU64,
+    /// Links asked where they point, so far.
+    links: AtomicU64,
     duplicate_identity: AtomicU64,
     enumeration_ns: AtomicU64,
     strategy: Mutex<Strategy>,
@@ -906,6 +912,13 @@ impl<S: DirSource> Shared<'_, S> {
             if excluded {
                 counts[1] += 1;
             }
+            let link = if may_be_link(raw.attributes, raw.reparse_tag)
+                && self.links.fetch_add(1, Ordering::Relaxed) < MAX_LINKS_READ
+            {
+                self.source.link_target(&task.dir, &raw)
+            } else {
+                None
+            };
             let entry = Entry {
                 name: raw.name.to_vec(),
                 // Name-only listings can still obtain a verified identity from the child open.
@@ -920,7 +933,8 @@ impl<S: DirSource> Shared<'_, S> {
                     |(_, id)| matches!(id.basis, IdBasis::Listed | IdBasis::PostOpen),
                 ),
                 attributes: raw.attributes,
-                reparse_tag: raw.reparse_tag,
+                reparse_tag: raw.reparse_tag.or(link.as_ref().map(|link| link.tag)),
+                link: link.and_then(|link| link.target),
                 logical: raw.end_of_file,
                 allocated: raw.allocation_size,
                 creation: raw.creation,
@@ -930,7 +944,7 @@ impl<S: DirSource> Shared<'_, S> {
                 excluded,
                 traversal_error,
             };
-            let size = entry.name.capacity() * 2;
+            let size = entry.name.capacity() * 2 + entry.link.as_ref().map_or(0, |link| link.len());
             if chunk_bytes + size > CHUNK_BYTES || entries.len() == CHUNK_ENTRIES {
                 if !self.flush(ticket, &mut entries, &mut permit) {
                     return Flow::Stop;
@@ -1629,6 +1643,7 @@ fn run_scan_inner<S: DirSource>(
         cancel: cancel.clone(),
         writer_failed: failed.clone(),
         attempted: AtomicU64::new(0),
+        links: AtomicU64::new(0),
         duplicate_identity: AtomicU64::new(0),
         enumeration_ns: AtomicU64::new(0),
         strategy: Mutex::new(source.strategy()),
