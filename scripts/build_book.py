@@ -47,11 +47,15 @@ Chapters 00-22 preserve the first-pass design and evidence. Historical launch pr
 
 '''
     toc='\n'.join(f'- [{title}](#{ident})' for ident,title,_,_ in chapters)
-    markdown=intro+'## Contents\n\n'+toc+'\n\n'
-    for ident,title,text,path in chapters:
-        markdown+=f'\n---\n\n<a id="{ident}"></a>\n\nSource: `{path}`\n\n{text}\n'
     args.markdown.parent.mkdir(parents=True,exist_ok=True)
-    args.markdown.write_text(markdown,encoding='utf-8')
+    # Inputs are all read and validated above, preserving the complete source snapshot for HTML too.
+    # Write sections directly rather than allocating a second whole-book string and UTF-8 buffer.
+    with args.markdown.open('w',encoding='utf-8') as output:
+        output.write(intro+'## Contents\n\n'+toc+'\n\n')
+        for ident,title,text,path in chapters:
+            output.write(f'\n---\n\n<a id="{ident}"></a>\n\nSource: `{path}`\n\n')
+            output.write(text)
+            output.write('\n')
     if args.html:
         try:import mistune
         except ImportError:raise SystemExit('Markdown built; optional mistune is required for HTML. No dependency was installed.')
