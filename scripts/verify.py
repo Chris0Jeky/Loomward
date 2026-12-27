@@ -57,8 +57,11 @@ def scan_sources(texts):
     lits=set();scans=();py=False
     for text in texts:
         for raw in STRING.findall(text):
-            ref=norm_ref(raw)
-            if len(ref)>2 and ' ' not in ref and ('/' in ref or '.' in ref):lits.add(ref)
+            # Normalisation only replaces backslashes and strips leading path prefixes. It cannot
+            # remove spaces, increase length or make a path separator from an ordinary identifier.
+            if len(raw)<=2 or ' ' in raw or ('/' not in raw and '.' not in raw and '\\' not in raw):continue
+            ref=norm_ref(raw) if raw.startswith(('.','/')) or '\\' in raw else raw
+            if len(ref)>2 and ('/' in ref or '.' in ref):lits.add(ref)
         if 'read_dir' in text and TREE_SCAN.search(text):scans=merge_scans(scans,scanning_tests(text))
         py=py or bool(PY_CALL.search(text))
     return lits,scans,py

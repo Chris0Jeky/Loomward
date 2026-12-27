@@ -216,6 +216,30 @@ class ScanSourcesTests(unittest.TestCase):
         self.assertIn("contracts/v3/examples", lits)
         self.assertNotIn("not a path here.", lits)
 
+    def test_literal_scan_only_normalizes_strings_that_can_change(self):
+        text = '\n'.join([
+            'let emoji = "words with spaces.json";', 'let a = "name";', 'let b = "x";',
+            'let c = "plain.rs";', 'let d = "docs/guide.md";',
+            'let e = "../schemas/a-v1.json";', 'let f = "/contracts/v3/a";',
+            r'let g = "fixtures\\subdir\\sample.json";',
+        ] * 100)
+        with mock.patch.object(verify, "norm_ref", wraps=verify.norm_ref) as normalize:
+            lits, scans, py = verify.scan_sources([text])
+        self.assertEqual(lits, {"plain.rs", "docs/guide.md", "schemas/a-v1.json", "contracts/v3/a",
+                                "fixtures//subdir//sample.json"})
+        self.assertEqual((scans, py), ((), False))
+        self.assertEqual(normalize.call_count, 300)
+
+    def test_literal_fast_path_matches_the_original_filter(self):
+        rng = random.Random(6318)
+        # All these are invented Rust-like string literals, not paths to be opened.
+        for _ in range(300):
+            raws = [''.join(rng.choice('ab ./\\_x1') for _ in range(rng.randrange(0, 40))) for _ in range(50)]
+            text = '\n'.join(f'let x = "{raw}";' for raw in raws)
+            expected = {ref for raw in verify.STRING.findall(text)
+                        if len(ref := verify.norm_ref(raw)) > 2 and ' ' not in ref and ('/' in ref or '.' in ref)}
+            self.assertEqual(verify.scan_sources([text])[0], expected)
+
     def test_tree_scan_and_python_shell_out_are_detected(self):
         scan = 'let w = Path::new(env!("CARGO_MANIFEST_DIR")).parent()\n.unwrap()\n.parent()\n.unwrap();\nfor e in std::fs::read_dir(w) {}'
         self.assertTrue(verify.scan_sources([scan])[1])
