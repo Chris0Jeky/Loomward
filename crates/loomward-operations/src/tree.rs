@@ -548,9 +548,11 @@ mod tests {
             .as_mut()
             .unwrap()
             .children = Err("partial_listing");
-        let report = compare(&left, &right);
-        assert!(!report.equal());
-        assert!(report.differences.is_empty());
+        // Each way round: what the partly listed side does not show is neither missing nor extra.
+        for report in [compare(&left, &right), compare(&right, &left)] {
+            assert!(!report.equal());
+            assert!(report.differences.is_empty(), "{report:?}");
+        }
     }
     #[test]
     fn equal_control_passes() {
