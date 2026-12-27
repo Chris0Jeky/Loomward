@@ -288,4 +288,17 @@ fn staging_left_ends_a_cancel_without_removal_and_ends_cleanup_authority() {
         recover(OP, &j.1, &Disk::default()).decision,
         Decision::Settled
     );
+    // The separate step: explained first, then removed as a whole, each once and for this folder only.
+    let facts = j.0.staging_disposition().unwrap();
+    let removed = |n| Record::StagingRemoved { id: id(9, n) };
+    assert!(j.try_push(1, removed(10)).is_err(), "not explained yet");
+    j.push(Record::StagingDisposition {
+        facts: facts.clone(),
+    });
+    assert!(j.try_push(1, Record::StagingDisposition { facts }).is_err());
+    assert!(j.try_push(1, removed(11)).is_err(), "another folder");
+    j.push(removed(10));
+    assert!(j.0.staging_removed && !j.0.staging_left);
+    assert_eq!(j.0.state, OpState::Cancelled);
+    assert!(j.try_push(1, removed(10)).is_err(), "twice");
 }

@@ -86,8 +86,22 @@ fn crash_child() {
                 cancel(&store, op, &plan, &control).unwrap();
             }
         }
+        "tidy" => {
+            let plan = tidy_plan(&store, op);
+            let shown = tidy::look(&store, op, &plan, &|_| true).unwrap().digest;
+            let result = tidy::remove(&store, op, &plan, &control, &|_| true, shown);
+            assert_eq!(result.unwrap(), tidy::Tidied::Removed);
+        }
         other => panic!("unknown child action {other}"),
     }
+}
+
+/// The lab journals no grants; the step that removes leftovers wants some.
+fn tidy_plan(store: &Mutex<Store>, op: u64) -> Plan {
+    let mut plan: Plan =
+        serde_json::from_str(&store.lock().unwrap().plan(op).unwrap().unwrap()).unwrap();
+    plan.grants = vec![1];
+    plan
 }
 
 /// The rename has returned with a fence still pending, the state covered by Journal::commit (#751).
@@ -630,6 +644,67 @@ fn disposition_is_durable_before_every_cleanup_crash_boundary() {
             assert!(recorded, "{label}");
         }
         p.recover_then_abandon(label, &snapshot);
+    }
+}
+
+/// The step that removes what a stopped copy left, killed at each of its boundaries: the next look finds
+/// the rest still provable or the folder gone, and one more answer ends it. Nothing outside it changes.
+#[test]
+fn a_tidy_killed_at_every_boundary_is_finished_by_the_next_one() {
+    let case = Case {
+        scenario: Scenario::AbandonVerified,
+        removal: false,
+        tree: None,
+    };
+    let left = || {
+        let mut p = Prepared::new(case)?;
+        let snapshot = dest_snapshot(&p.lab.dest());
+        let (_, state) = p.recover_then_abandon("stopped", &snapshot);
+        assert_eq!(state, OpState::Cancelled);
+        Some(p)
+    };
+    let Some(clean) = left() else { return };
+    let (code, labels) = clean.child_action("tidy", None);
+    assert_eq!(code, 0);
+    assert_eq!(clean.lab.dest_names(), [EXISTING]);
+    assert_eq!(
+        labels[..3],
+        [
+            "before staging_disposition",
+            "after staging_disposition",
+            "before cleanup removal"
+        ]
+    );
+    // Ten entries and the folder, each before and after; then the closing record.
+    assert_eq!(labels.len(), 2 + 11 * 2 + 2);
+    for (n, label) in labels.iter().enumerate() {
+        let mut p = left().unwrap();
+        let before = dest_snapshot(&p.lab.dest());
+        let (code, _) = p.child_action("tidy", Some(n as u64 + 1));
+        assert_eq!(code, crash::EXIT as i32);
+        p.lab.reopen();
+        let control = Control::new(false);
+        let outcome = recover(&p.lab.store, p.op, &control).unwrap();
+        assert_eq!(outcome.state, OpState::Cancelled, "{label}");
+        // Recovery removes nothing: only what the killed step removed is gone.
+        let now = dest_snapshot(&p.lab.dest());
+        assert!(now.iter().all(|(path, id)| before.get(path) == Some(id)));
+        assert_eq!(before.len() - now.len(), (n.saturating_sub(1) / 2).min(11));
+        let plan = tidy_plan(&p.lab.store, p.op);
+        let look = tidy::look(&p.lab.store, p.op, &plan, &|_| true).unwrap();
+        if now.len() == 1 {
+            assert_eq!(look.blocked, Some(tidy::Blocked::Gone), "{label}");
+        } else {
+            assert!(look.may_go(), "{label}: {look:?}");
+            let done = tidy::remove(&p.lab.store, p.op, &plan, &control, &|_| true, look.digest);
+            assert_eq!(done.unwrap(), tidy::Tidied::Removed, "{label}");
+        }
+        assert_eq!(p.lab.dest_names(), [EXISTING], "{label}");
+        let r = replay(&p.lab.store, p.op).unwrap();
+        assert!(r.staging_removed && !r.staging_left, "{label}");
+        assert_eq!(source_snapshot(&p.lab.src()), p.before, "{label}");
+        let outside = p.lab.tmp.path().join("neighbour");
+        assert_eq!(source_snapshot(&outside), p.neighbour, "{label}");
     }
 }
 

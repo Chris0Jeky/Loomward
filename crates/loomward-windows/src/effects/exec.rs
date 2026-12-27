@@ -2444,6 +2444,9 @@ pub fn recover(store: &Mutex<Store>, op: u64, control: &Control) -> Result<Outco
         return Err(Fault::Journal("journal does not replay".into()));
     };
     if r.state.is_terminal() {
+        if let Some(plan) = &plan {
+            tidy::record_removed(store, op, plan, &r, control);
+        }
         return status(store, op);
     }
     let journal = Journal {
@@ -2705,9 +2708,16 @@ impl Write for DigestWriter<'_> {
     }
 }
 
+#[path = "exec_tidy.rs"]
+pub mod tidy;
+
 #[cfg(test)]
 #[path = "exec_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "exec_tidy_tests.rs"]
+mod tidy_tests;
 
 #[cfg(test)]
 #[path = "exec_crash_tests.rs"]
