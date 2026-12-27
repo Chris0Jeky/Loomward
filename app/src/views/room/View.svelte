@@ -13,6 +13,7 @@
   import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
+  import { turns } from '../../lib/turns';
   import { LoomwardError } from '../../lib/transport/client';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -154,17 +155,22 @@
   const passing = (e: unknown) => midway(e) || (e instanceof LoomwardError && (e.code === 'deadline_exceeded' || e.code === 'busy'));
   let soon: ReturnType<typeof setTimeout> | undefined;
   const again = () => { clearTimeout(soon); soon = setTimeout(() => (loads ? again() : void load()), 4000); };
-  let peeking = false;
+  let alive = true, peeking = false;
   /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
   async function peek(): Promise<void> {
-    const c = session.client, here = scope, roots = fresh;
+    const c = session.client, epoch = session.connectionEpoch, here = scope, roots = fresh;
     if (!c || peeking || what || !roots.length || document.hidden) return;
     peeking = true;
     try {
-      const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 })));
-      const read = roots.flatMap((root, i) => { const t = told[i]!; return t.status === 'fulfilled' && t.value.result.nodes[0]?.files ? [{ root, slice: t.value.result }] : []; });
-      if (!read.length || here !== scope || what || problem || c !== session.client || !roots.every((r) => fresh.some((f) => f.root_id === r.root_id))) return; // a reading that ended meanwhile has no sums so far
-      early = { of: roots.map((r) => r.root_id), files: read.filter((r) => !within(r.root, read.map((x) => x.root))).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
+      const read: { root: Root; slice: TreeSlice }[] = [], empty = !found;
+      const show = (got = read.filter(Boolean)) => { early = { of: roots.map((r) => r.root_id), files: got.filter((r) => !within(r.root, got.map((x) => x.root))).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(got).pieces }; };
+      const wanted = () => alive && !document.hidden && here === scope && !what && !problem && c === session.client && epoch === session.connectionEpoch && roots.every((r) => fresh.some((f) => f.root_id === r.root_id)); // a reading that ended meanwhile has no sums so far
+      const told = await turns.read(roots, async (root, i) => {
+        const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 });
+        if (result.nodes[0]?.files) read[i] = { root, slice: result };
+        if (empty && read.filter(Boolean).length > 1 && wanted()) show(); // the first look does not wait for the last of many folders. One alone would be cut into what is inside it
+      }, wanted);
+      if (told && read.length) show();
     } finally { peeking = false; }
   }
   const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
@@ -182,7 +188,7 @@
     try { await navigator.clipboard.writeText(planText(name, space, list, what?.linked)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
-  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); ticket++; }; }); // nothing announces a drive that was unplugged
+  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); alive = false; ticket++; }; }); // nothing announces a drive that was unplugged
   $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
   $effect(() => { if (!first) return; untrack(() => void peek()); const t = setInterval(() => void peek(), 2000); return () => clearInterval(t); });
   let asked = route.search;
