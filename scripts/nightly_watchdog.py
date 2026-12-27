@@ -53,7 +53,48 @@ def _parse_time(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str], now: dt.datetime) -> dict:
+class CommitFileDecisions:
+    """Per-watchdog invocation cache of complete, SHA-bound shipping decisions.
+
+    Only immutable commit detail can be reused across the alarm recheck. Main,
+    refs, release assets, workflow state and comparisons are fresh observations.
+    Do not keep an absent, capped, ambiguous or otherwise unproven file list.
+    """
+
+    def __init__(self, limit: int = 250):
+        if limit < 0:
+            raise ValueError("negative arrival decision cache limit")
+        self.limit = limit
+        self._known: dict[tuple[str, str], bool] = {}
+
+    def shipping(self, repo: str, sha: str, api: Callable[[str], Any]) -> bool:
+        key = (repo, sha)
+        if key in self._known:
+            decision = self._known.pop(key)
+            self._known[key] = decision  # bounded LRU; keep decisions, not file bodies
+            return decision
+        response = api(f"repos/{repo}/commits/{sha}")
+        changed = response.get("files") if isinstance(response, dict) else None
+        # Partial/misbound responses cannot disprove a shipping change, even
+        # on the first measurement (there may never be an alarm recheck).
+        if (not isinstance(response, dict) or response.get("sha") != sha
+                or response.get("truncated") or response.get("incomplete_results")
+                or not isinstance(changed, list) or len(changed) >= 300
+                or not all(isinstance(f, dict) and isinstance(f.get("filename"), str) and f["filename"]
+                           and (f.get("previous_filename") is None or
+                                isinstance(f["previous_filename"], str) and f["previous_filename"])
+                           for f in changed)):
+            return True
+        decision = changed != [] and _ships(changed)
+        if self.limit and re.fullmatch(r"[0-9a-f]{40}", sha):
+            self._known[key] = decision
+            if len(self._known) > self.limit:
+                self._known.pop(next(iter(self._known)))
+        return decision
+
+
+def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str], now: dt.datetime,
+           *, commit_files: CommitFileDecisions | None = None) -> dict:
     """Collects the facts `check` reads. `api` returns parsed JSON or None for 404; `download` an asset's text."""
     main = api(f"repos/{repo}/commits/main")
     if not main:
@@ -93,9 +134,10 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         due = _ships(cmp.get("files"))
         oldest = None
         if due and cmp["status"] == "ahead":
-            chain = _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))
+            chain = _arrivals(cmp.get("commits") or [], main["sha"], nightly["sha"], cmp.get("ahead_by"))
             if chain:
-                oldest = _oldest_shipping(chain, lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))
+                decisions = commit_files if commit_files is not None else CommitFileDecisions(limit=0)
+                oldest = _oldest_shipping(chain, lambda sha: decisions.shipping(repo, sha, api))
                 due = oldest is not None
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0), "ships": due,
                             "oldest_missing": oldest}
@@ -113,28 +155,49 @@ def _ships(files: list[dict] | None) -> bool:
     return ships([f[k] for f in files for k in ("filename", "previous_filename") if f.get(k)])
 
 
-def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> list[dict] | None:
-    """The commits the nightly lacks on main's first-parent chain (merges and direct pushes), oldest first:
-    a PR-branch commit may be days older than its arrival. None when the chain cannot be followed (the
-    compare list is capped at 250 commits)."""
-    if not isinstance(ahead_by, int) or ahead_by > len(commits):
-        return None  # a truncated list may omit the oldest arrival: unknown, so an alarm
-    by_sha = {c["sha"]: c for c in commits}
-    sha, chain = head, []
-    while sha in by_sha:
-        chain.append(by_sha[sha])
-        parents = by_sha[sha].get("parents") or []
-        sha = parents[0]["sha"] if parents else None
+def _arrivals(commits: list[dict], head: str, base: str, ahead_by: int | None = None) -> list[dict] | None:
+    """Complete first-parent arrivals, oldest first, ending exactly at the published commit.
+
+    Compare lists can include PR-side commits (ahead_by counts those too). A list truncated at 250,
+    a broken first-parent edge, or a malformed record is unknown, not a documents-only channel.
+    """
+    if not isinstance(commits, list) or type(ahead_by) is not int or not 0 < ahead_by == len(commits) <= 250:
+        return None
+    by_sha = {}
+    for commit in commits:
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not sha or sha == base or sha in by_sha:
+            return None
+        by_sha[sha] = commit
+    sha, chain, visited = head, [], set()
+    while sha != base:
+        if sha not in by_sha or sha in visited:
+            return None
+        visited.add(sha)
+        record = by_sha[sha]
+        parents = record.get("parents")
+        if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
+            return None
+        parent = parents[0].get("sha")
+        if not isinstance(parent, str) or not parent:
+            return None
+        try:
+            date = _parse_time(record["commit"]["committer"]["date"])
+            if date.utcoffset() is None:
+                return None
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return None
+        chain.append(record)
+        sha = parent
     return chain[::-1] or None
 
 
-def _oldest_shipping(chain: list[dict], files) -> str | None:
+def _oldest_shipping(chain: list[dict], shipping) -> str | None:
     """When the oldest arrival that ships reached main; None when none does (the compare's file list was only
     full). A merge of documents alone was rightly not published, so the wait must not start there. An arrival
     whose files cannot be read counts as shipping; one that changes no file does not."""
     for commit in chain:
-        changed = files(commit["sha"])
-        if changed != [] and _ships(changed):
+        if shipping(commit["sha"]):
             return commit["commit"]["committer"]["date"]
     return None
 
@@ -361,9 +424,12 @@ def main(argv: list[str]) -> int:
     run_url = None
     if os.environ.get("GITHUB_RUN_ID"):
         run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{args.repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    commit_files = CommitFileDecisions()  # local to this invocation, including a single alarm recheck
+
     def measure() -> tuple[list[tuple[str, str]], list[str], int]:
         try:
-            facts = gather(args.repo, _gh_api, _download(args.repo), dt.datetime.now(dt.timezone.utc))
+            facts = gather(args.repo, _gh_api, _download(args.repo), dt.datetime.now(dt.timezone.utc),
+                           commit_files=commit_files)
             findings, summary = check(facts, expect_signed, args.grace_hours, half, args.repo)
             return findings, summary, 1 if findings else 0
         except Exception as e:  # fail open with an alarm: never a silent crash, never a false healthy

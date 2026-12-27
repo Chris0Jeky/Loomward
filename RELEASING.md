@@ -142,7 +142,12 @@ after building `app/dist` (see [native/README.md](native/README.md)).
   releases and tags exist, the nightly is on `main` and no merge that ships has waited more than
   24 hours for it, one installer matching `SHA256SUMS.txt` and the uploaded digest, and an updater manifest
   whenever both halves of the key are configured (any manifest that exists must match its release, a
-  consistency check, not a cryptographic one). An alarm is measured once more three minutes later. It
+  consistency check, not a cryptographic one). An alarm is measured once more three minutes later.
+  A recheck reads main, comparisons, tags, releases and their assets again; only complete file decisions
+  for the same repository and commit SHA are reused. When the aggregate file list cannot rule out
+  a shipping change, the watchdog must trace the first-parent chain to the published nightly. A
+  broken chain is an unknown arrival time, not evidence that the release is current. Incomplete or
+  misbound commit details cannot establish a documents-only arrival. The watchdog
   gates nothing: an alarm fails that run and keeps one issue, "Nightly watchdog: the nightly channel
   needs attention", open until a later run finds the channel healthy and closes it. Dry run locally:
   `py -3 scripts/nightly_watchdog.py` (read-only without `--issue`).
