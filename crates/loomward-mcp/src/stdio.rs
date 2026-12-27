@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::sync::mpsc::{self, SyncSender};
 
 const MAX_FRAME: u64 = 65_536;
-const MAX_OUTPUT: usize = 262_144;
+pub const MAX_OUTPUT: usize = 262_144;
 const MAX_DRAIN: usize = 1_048_576;
 
 enum Frame {

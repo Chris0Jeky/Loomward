@@ -1274,6 +1274,103 @@ fn skipped_subtree_keeps_listing_eof_but_makes_run_partial() {
     assert!(sink.sink.sweep_allowed(root.root_id()));
 }
 
+/// A link is asked where it points and nothing more: it is not opened, and what is left out stays left out.
+#[test]
+fn links_say_where_they_point_and_are_never_followed() {
+    const LINK: u32 = 0xA000_000C;
+    const JUNCTION: u32 = 0xA000_0003;
+    struct Linked;
+    impl DirSource for Linked {
+        type Dir = u64;
+        fn strategy(&self) -> Strategy {
+            Strategy::Portable
+        }
+        fn open_root(&self, path: &std::path::Path) -> Result<(u64, OpenedIdentity), SourceError> {
+            Tree.open_root(path)
+        }
+        fn open_child(
+            &self,
+            _: &u64,
+            _: &RawEntry<'_>,
+        ) -> Result<(u64, OpenedIdentity), SourceError> {
+            panic!("a link must never be opened")
+        }
+        fn link_target(&self, dir: &u64, entry: &RawEntry<'_>) -> Option<LinkTarget> {
+            assert_eq!(*dir, 1);
+            let name = String::from_utf16(entry.name).unwrap();
+            // The listing did not tell what `untold` is; the link itself does. `unread` cannot be read.
+            (name != "unread").then(|| LinkTarget {
+                tag: entry.reparse_tag.unwrap_or(JUNCTION),
+                target: Some(format!("to {name}").into()),
+            })
+        }
+        fn list(&self, _: &u64, sink: &mut dyn FnMut(RawEntry<'_>) -> Flow) -> ListOutcome {
+            for (name, attributes, reparse_tag) in [
+                ("plain", 0, None),
+                ("cloud", 0x400 | 0x400000, None),
+                ("other", 0x410, Some(0x9000_001A)),
+                ("folder", 0x410, Some(JUNCTION)),
+                ("file", 0x400, Some(LINK)),
+                ("unread", 0x410, Some(JUNCTION)),
+                ("untold", 0x410, None),
+                ("beyond the cap", 0x410, Some(JUNCTION)),
+            ] {
+                let name: Vec<u16> = name.encode_utf16().collect();
+                let entry = RawEntry {
+                    name: &name,
+                    file_id: None,
+                    attributes,
+                    reparse_tag,
+                    end_of_file: 0,
+                    allocation_size: Some(0),
+                    creation: None,
+                    last_write: None,
+                    change: None,
+                    last_access: None,
+                };
+                if sink(entry) == Flow::Stop {
+                    return ListOutcome::Incomplete(IncompleteReason::Cancelled);
+                }
+            }
+            ListOutcome::Complete
+        }
+    }
+    let sink = Arc::new(OrderProbe::default());
+    let report = run_scan(
+        &Linked,
+        &root(),
+        1,
+        sink.clone(),
+        Arc::new(crate::budgets::ByteBudget::new(crate::budgets::SCAN_BYTES)),
+        Default::default(),
+        ScanOptions::default(),
+    )
+    .unwrap();
+    assert_eq!((report.skipped, report.failed), (7, 0));
+    let entries = sink.entries.lock().unwrap();
+    let read: Vec<_> = entries
+        .iter()
+        .map(|e| {
+            let name = String::from_utf16(&e.name).unwrap();
+            (name, e.link.as_deref(), e.reparse_tag)
+        })
+        .collect();
+    let row = |name: &str, link, tag| (name.to_owned(), link, tag);
+    assert_eq!(
+        read,
+        [
+            row("plain", None, None),
+            row("cloud", None, None),
+            row("other", None, Some(0x9000_001A)),
+            row("folder", Some("to folder"), Some(JUNCTION)),
+            row("file", Some("to file"), Some(LINK)),
+            row("unread", None, Some(JUNCTION)),
+            row("untold", Some("to untold"), Some(JUNCTION)),
+            row("beyond the cap", None, Some(JUNCTION)),
+        ]
+    );
+}
+
 #[test]
 fn staged_pipeline_has_exact_totals_and_releases_bytes() {
     let sink = Arc::new(MemorySink::default());
@@ -1316,6 +1413,7 @@ struct OrderProbe {
     published: std::sync::Mutex<Vec<u64>>,
     early: std::sync::Mutex<Vec<u64>>,
     finishes: std::sync::Mutex<Vec<(bool, bool, bool)>>,
+    entries: std::sync::Mutex<Vec<Entry>>,
 }
 impl ScanSink for OrderProbe {
     fn recover_interrupted(&self) -> crate::EngineResult<()> {
@@ -1354,6 +1452,9 @@ impl ScanSink for OrderProbe {
         {
             self.outcomes.lock().unwrap().push(*outcome);
             self.published.lock().unwrap().push(ticket.dir);
+        }
+        if let ScanMessage::DirListing { entries, .. } = &message {
+            self.entries.lock().unwrap().extend_from_slice(entries);
         }
         self.sink.consume(root, message)
     }
