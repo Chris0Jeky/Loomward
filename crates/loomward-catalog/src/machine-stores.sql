@@ -1,4 +1,4 @@
--- Rules v5 (v4 plus ComfyUI children that skip known-empty folders and defer to Hugging Face caches; v4 is v3 plus Windows leftovers; v3 is v2 plus ComfyUI, A1111 and Steam): safe rows are inlined into indexed lookups, never materialised across the catalogue.
+-- Rules v6 (v5 plus Unreal Engine caches, cooked output and Epic's vault; v5 is v4 plus ComfyUI children that skip known-empty folders and defer to Hugging Face caches; v4 is v3 plus Windows leftovers; v3 is v2 plus ComfyUI, A1111 and Steam): safe rows are inlined into indexed lookups, never materialised across the catalogue.
 -- The top-down walk stops at stores, dependency/git directories and v1 project outputs.
 WITH RECURSIVE
 safe AS NOT MATERIALIZED (
@@ -61,6 +61,19 @@ rules AS NOT MATERIALIZED (
       -- Steam: each game folder under steamapps/common, where steamapps records an app manifest.
       WHEN p.name='common' AND g.name='steamapps'
         AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=g.id AND f.name GLOB 'appmanifest_*.acf') THEN 'steam'
+      -- Unreal Engine (rules v6): generated folders beside a project file. A plugin's own are left out:
+      -- one that came without its source, as an engine's do, cannot make them again. The rest of `Saved` holds
+      -- autosaves, settings and staged builds, so it is walked and never advised as a whole.
+      WHEN d.name IN ('Intermediate','DerivedDataCache')
+        AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=d.parent_id
+          AND f.name GLOB '?*.uproject') THEN 'unreal-project'
+      WHEN d.name='Cooked' AND p.name='Saved'
+        AND EXISTS(SELECT 1 FROM files f WHERE f.dir_id=p.parent_id AND f.name GLOB '?*.uproject') THEN 'unreal-cooked'
+      WHEN (d.name='DerivedDataCache' AND p.name='Common' AND g.name='UnrealEngine')
+        OR (d.name='Data' AND p.name='Zen' AND EXISTS(SELECT 1 FROM dir h WHERE h.id=g.parent_id
+          AND ((g.name='Common' AND h.name='UnrealEngine') OR (g.name='Epic' AND h.name='ProgramData')))) THEN 'unreal-shared'
+      WHEN d.name='VaultCache' AND (p.name='EpicGamesLauncher'
+        OR (p.name='Launcher' AND g.name='Epic Games')) THEN 'epic-vault'
       -- Windows leftovers (rules v4): parent-chain names only, wherever AppData sits under the grant.
       WHEN d.name COLLATE NOCASE IN ('Temp','CrashDumps','D3DSCache')
         AND p.name COLLATE NOCASE='Local' AND g.name COLLATE NOCASE='AppData' THEN

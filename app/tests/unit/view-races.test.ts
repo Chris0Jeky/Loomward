@@ -1621,3 +1621,36 @@ it('Explorer keeps granted-root search usable when the optional collection list 
   expect(state.rows).toEqual(searchExample.hits.map(h => h.row));
   expect(state.submittedCollection).toBeNull();
 });
+
+describe('Make room while the drives are read again', () => {
+  const again = { root_id: 'rt_1', grant_state: 'active', volume_id: null, totals: null, display_path: { text: 'E:\\Picked Folder', truncated: false }, scan: { state: 'scanning', generation: '7', finished_at: null } };
+  const room = (volumes: { items: unknown[] | null; error: string }) => {
+    const plan = { pieces: [] };
+    const state = {
+      session: { client: { call: vi.fn(async () => ({ result: { roots: [again] } })) }, handle: (e: Error) => e.message }, untrack, tick: async () => {}, volumes,
+      route: { search: '' }, scans: { view: () => ({ active: true }) }, LoomwardError, remeasured: new Set<string>(), kept: new Map(), of: ['rt_1'], again: vi.fn(), full: () => 0, passing: () => false, midway: () => false,
+      ticket: 0, loads: 0, roots: [again], scope: 'unknown', what: plan as unknown, early: null, problem: '', touched: false, fresh: [], reading: true,
+      get disks() { return volumes.items || volumes.error ? [{ id: 'unknown', roots: [again] }] : []; }, // as the view does it: a drive that is not known still has its folders
+      get disk() { return this.disks.find((d) => d.id === this.scope) ?? null; },
+    };
+    return { plan, state, code: viewScript('room', state, 'scans.settled') };
+  };
+
+  it('keeps the plan while no drive is listed yet, and after they could not be read again', async () => {
+    const volumes = { items: null, error: '' };
+    const { plan, state, code } = room(volumes);
+    await code.load();
+    expect([state.what, state.scope]).toEqual([plan, 'unknown']);
+    volumes.error = 'The drives could not be read.';
+    code.effect();
+    await vi.waitFor(() => expect(state.loads).toBe(0));
+    expect([state.what, state.scope]).toEqual([plan, 'unknown']);
+  });
+
+  it('drops the plan when the drives are known and its own is not one of them', async () => {
+    const { state, code } = room({ items: [], error: '' });
+    state.scope = 'vo_gone';
+    await code.load();
+    expect([state.what, state.scope]).toEqual([null, 'unknown']);
+  });
+});

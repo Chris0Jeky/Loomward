@@ -12,6 +12,9 @@ fn git(dir: &Path, args: &[&str]) {
         .arg(dir)
         .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
         .args(args)
+        // The fixture is this repository alone: whoever runs the tests may sign commits or run hooks everywhere.
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", dir.join("no-such-global-config"))
         .env("GIT_AUTHOR_NAME", "fixture")
         .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
         .env("GIT_COMMITTER_NAME", "fixture")

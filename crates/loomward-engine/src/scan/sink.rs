@@ -50,6 +50,8 @@ pub struct Entry {
     pub attributes: u32,
     /// Reparse tag, if reported.
     pub reparse_tag: Option<u32>,
+    /// Where a junction or symbolic link points, as written in it; `None` for anything else and when not read.
+    pub link: Option<Box<str>>,
     /// Logical default stream bytes.
     pub logical: u64,
     /// Default stream allocation, unknown preserved.
@@ -749,6 +751,7 @@ mod watch_tests {
                     identity_eligible: true,
                     attributes: 0x10,
                     reparse_tag: None,
+                    link: None,
                     logical: 0,
                     allocated: Some(0),
                     creation: None,
@@ -816,6 +819,7 @@ mod watch_tests {
                     identity_eligible: true,
                     attributes: 0,
                     reparse_tag: None,
+                    link: None,
                     logical: 7,
                     allocated: Some(4096),
                     creation: None,

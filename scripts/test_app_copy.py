@@ -166,7 +166,7 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
         expect(operation).to_contain_text('Personal approval is unavailable over HTTP')
         ok(True, 'copy: personal HTTP sessions cannot invoke synthetic consent')
     finally:
-        engine.stop()
+        engine.stop(page)
         page.set_viewport_size({'width': 1360, 'height': 900})
 
 

@@ -50,8 +50,9 @@ fn run() -> Result<(), String> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     for index in 0..count {
-        let started = Instant::now();
         let snapshot = sampler.sample(200);
+        // The sample's own start, not a clock read before it: two samples are never closer than the interval asked for.
+        let started = sampler.sampled_at().unwrap_or_else(Instant::now);
         serde_json::to_writer(&mut output, &snapshot).map_err(|e| e.to_string())?;
         writeln!(output).map_err(|e| e.to_string())?;
         output.flush().map_err(|e| e.to_string())?;
