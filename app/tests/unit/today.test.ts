@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import type { AlertItem, AlertReport, ChangesNewSince, Job, ReclaimPlan, Root, Volume } from '../../src/lib/contracts.gen';
-import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, nameDrives, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
+import { ageText, driveName, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, nameDrives, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
 
 const NOW = Date.parse('2026-10-30T12:00:00Z');
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -548,5 +548,104 @@ describe('the disk on show', () => {
     expect(texts('vo_a', null, new Map(), [])).toEqual(['Open Tiers']); // folders not read: it does not claim there are none
     expect(texts('vo_a', [root({ scan: { ...root().scan, generation: null } })], new Map(), [])).toEqual(['Open Tiers']); // nothing read yet: there is no inside to show
     expect(texts('vo_b', [root({ volume_id: 'vo_b' })], new Map([['vo_a', plan]]), [line('#/x')])).toEqual(['Look inside']);
+  });
+});
+
+
+// Synthetic Today projections; no filesystem inventory or machine metadata.
+function joinFixture(volumeCount: number, rootCount: number, jobCount: number) {
+  const volumes = Array.from({ length: volumeCount }, (_, i) => volume({
+    volume_id: 'vo_synthetic_' + i, display_name: 'hall-' + (i % 9), mount_points: [],
+    free_bytes: String(2n * GiB), online: i % 11 !== 0,
+  }));
+  const roots = Array.from({ length: rootCount }, (_, i) => {
+    const vi = i % volumeCount;
+    return root({ root_id: 'rt_synthetic_' + i,
+      display_path: { text: 'X:\\synthetic-' + vi + '\\hall-' + (vi % 9), truncated: i % 29 === 0 },
+      dataset_class: 'synthetic', volume_id: i % 31 === 0 ? null : volumes[vi]!.volume_id,
+      grant_state: i % 17 === 0 ? 'revoked' : 'active',
+      scan: { state: i % 13 === 0 ? 'partial' : 'complete', coverage: i % 13 === 0 ? 'partial' : 'complete',
+        finished_at: i % 23 === 0 ? null : iso(i % 180) } });
+  });
+  const jobs = Array.from({ length: jobCount }, (_, i) => job({
+    job_id: 'jb_synthetic_' + i, root_id: roots[(i * 101 + rootCount - 1) % rootCount]!.root_id,
+    state: i % 7 === 0 ? 'completed' : 'running',
+  }));
+  const alerts = {
+    settings: { low_space_free_percent: 10, low_space_free_bytes: '0' },
+    items: volumes.map((v) => ({ kind: 'low_space', status: 'alert', label: v.display_name, volume_id: v.volume_id,
+      root_id: null, measured_bytes: '1', threshold_bytes: '2', capacity_bytes: '3', coverage: 'complete' })),
+  } as unknown as AlertReport;
+  const reads: NewSinceReads = new Map(roots.map((r, i) => [r.root_id, i % 3 === 0 ? null : {
+    root_id: r.root_id, generation: '7', outcome: 'ok', baseline: { run: '4', mode: 'full', finished_at: iso(90), complete: true },
+    latest: null, new_files: 4, new_dirs: 1, logical_bytes: String(200 + i), allocated_bytes: null, allocation_unknown_files: 4,
+    largest_files: [], largest_folders: [], partial: false, partial_reasons: [], caveats: [],
+  }]));
+  return { volumes, roots, jobs, alerts, reads };
+}
+
+function observedProperty<T extends object>(rows: T[], key: keyof T) {
+  let reads = 0;
+  return { rows: rows.map((r) => new Proxy(r, { get(target, prop, receiver) {
+    if (prop === key) reads++;
+    return Reflect.get(target, prop, receiver);
+  } })), reads: () => reads };
+}
+
+describe('Today bounded snapshot joins', () => {
+  it('joins active roots once rather than scanning every root for each volume', () => {
+    const f = joinFixture(24, 480, 1);
+    let watched = observedProperty(f.roots, 'grant_state');
+    volumeRows(f.volumes, watched.rows, NOW);
+    expect(watched.reads()).toBeLessThanOrEqual(f.roots.length * 2);
+    watched = observedProperty(f.roots, 'grant_state');
+    newSinceLines(f.volumes, watched.rows, f.reads);
+    expect(watched.reads()).toBeLessThanOrEqual(f.roots.length * 2);
+    watched = observedProperty(f.roots, 'grant_state');
+    reclaimTargets(f.volumes, watched.rows, f.alerts);
+    expect(watched.reads()).toBeLessThanOrEqual(f.roots.length * 2);
+    const vs = observedProperty(f.volumes, 'volume_id');
+    unplacedRoots(vs.rows, f.roots);
+    expect(vs.reads()).toBeLessThanOrEqual(f.volumes.length * 2);
+  });
+
+  it('does not search all roots again for each name and open job', () => {
+    const f = joinFixture(24, 480, 800);
+    const named = observedProperty(f.roots, 'volume_id');
+    expect(nameDrives(f.volumes, named.rows)).toEqual(f.volumes.map((v) => ({
+      ...v, display_name: driveName(v.display_name, v.volume_id, f.roots, f.volumes),
+    })));
+    expect(named.reads()).toBeLessThanOrEqual(f.roots.length * 5);
+    const matched = observedProperty(f.roots, 'root_id');
+    const result = needsYou({ ...f, roots: matched.rows, reclaim: new Map() }, NOW);
+    expect(result.find((r) => r.section === 'jobs')?.items).toEqual(f.jobs.flatMap((j) => jobNeed(j, f.roots, NOW) ?? []));
+    expect(matched.reads()).toBeLessThanOrEqual(f.roots.length * 4 + f.jobs.length);
+  });
+
+  it('keeps first-match semantics for duplicate IDs, online aliases and truncated paths', () => {
+    const full = root({ root_id: 'rt_1', display_path: { text: 'X:\\one\\hall', truncated: false }, grant_state: 'revoked' });
+    const other = root({ root_id: 'rt_1', volume_id: 'vo_other', display_path: { text: 'Y:\\different\\hall', truncated: true } });
+    const detached = root({ root_id: 'rt_detached', volume_id: null, display_path: { text: 'Z:\\hall', truncated: false } });
+    const prefix = '✨'.repeat(64);
+    const long = root({ root_id: 'rt_long', volume_id: 'vo_long', display_path: { text: 'X:\\' + prefix + '-full', truncated: false } });
+    const roots = [full, other, detached, long];
+    const volumes = [volume({ display_name: 'hall', online: false, mount_points: ['A:\\'] }),
+      volume({ display_name: 'hall', online: true, mount_points: ['B:\\'] }),
+      volume({ volume_id: 'vo_other', display_name: 'hall', mount_points: [] }),
+      volume({ volume_id: 'vo_long', display_name: prefix, mount_points: [] })];
+    expect(nameDrives(volumes, roots).map((v) => v.display_name)).toEqual(['B:', 'B:', 'hall', 'The drive with ' + prefix + '-full']);
+    const jobs = [job({ root_id: 'rt_1' }), job({ job_id: 'jb_2', root_id: 'rt_missing' })];
+    const src: Sources = { volumes, roots, alerts: null, jobs, reclaim: new Map() };
+    expect(needsYou(src, NOW).find((r) => r.section === 'jobs')?.items).toEqual(jobs.map((j) => jobNeed(j, roots, NOW)));
+    expect(volumeRows(volumes, roots, NOW)[0]!.scan).toBe('No granted folder');
+  });
+
+  it('keeps per-volume row order, partial scans and missing new-since answers', () => {
+    const f = joinFixture(12, 180, 1);
+    expect(volumeRows(f.volumes, f.roots, NOW)).toEqual(f.volumes.flatMap((v) =>
+      volumeRows([v], f.roots.filter((r) => r.volume_id === v.volume_id), NOW)));
+    expect(newSinceLines(f.volumes, f.roots, f.reads)).toEqual(f.volumes.flatMap((v) =>
+      newSinceLines([v], f.roots.filter((r) => r.volume_id === v.volume_id), f.reads)));
+    expect(volumeRows(f.volumes, null, NOW).every((r) => r.scan === 'unknown')).toBe(true);
   });
 });

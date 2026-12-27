@@ -91,7 +91,29 @@ export function healthReading(v: Volume): { text: string; unknown: boolean; warn
 
 const activeRoots = (roots: Root[]) => roots.filter((r) => r.grant_state === 'active');
 
+/** A projection-local join: preserve source order and exclude inactive grants without repeating a full scan. */
+function activeRootLookup(roots: Root[], queries: number): (id: string) => Root[] {
+  if (queries <= 1) return (id) => activeRoots(roots).filter((r) => r.volume_id === id);
+  const byVolume = new Map<string, Root[]>();
+  for (const r of roots) {
+    if (r.grant_state !== 'active' || r.volume_id === null) continue;
+    const existing = byVolume.get(r.volume_id);
+    if (existing) existing.push(r);
+    else byVolume.set(r.volume_id, [r]);
+  }
+  return (id) => byVolume.get(id) ?? [];
+}
+
+/** A keyed join must keep the FIRST match, as Array.find did, even on duplicate wire IDs. */
+function firstLookup<T>(rows: T[], key: (r: T) => string, queries: number): (id: string) => T | undefined {
+  if (queries <= 1) return (id) => rows.find((r) => key(r) === id);
+  const byId = new Map<string, T>();
+  for (const r of rows) { const id = key(r); if (!byId.has(id)) byId.set(id, r); }
+  return (id) => byId.get(id);
+}
+
 export function volumeRows(volumes: Volume[], roots: Root[] | null, now: number): VolumeRow[] {
+  const rootsOn = activeRootLookup(roots ?? [], volumes.length);
   return volumes.map((v) => {
     const unknowns: string[] = [];
     const free = parseBytes(v.free_bytes);
@@ -108,7 +130,7 @@ export function volumeRows(volumes: Volume[], roots: Root[] | null, now: number)
       scan = 'unknown';
       unknowns.push('Granted folders could not be read, so scan age is unknown.');
     } else {
-      const mine = activeRoots(roots).filter((r) => r.volume_id === v.volume_id);
+      const mine = rootsOn(v.volume_id);
       const done = mine.flatMap((r) => (r.scan.finished_at ? [r.scan.finished_at] : []));
       const newest = done.reduce<string | null>((a, b) => (a === null || Date.parse(b) > Date.parse(a) ? b : a), null);
       if (!mine.length) scan = 'No granted folder';
@@ -139,7 +161,8 @@ const leaf = (path: string): string => path.split(/[\\/]/).filter(Boolean).at(-1
  */
 export function driveName(name: string, volumeId: string | null, roots: Root[] | null, volumes: Volume[] | null = null): string {
   if (volumeId === null || !roots) return name;
-  const named = (text: string) => text === name || ([...name].length === ENGINE_NAME_MAX && text.startsWith(name));
+  const canBeCut = [...name].length === ENGINE_NAME_MAX;
+  const named = (text: string) => text === name || (canBeCut && text.startsWith(name));
   const path = roots.filter((r) => r.volume_id === volumeId && !r.display_path.truncated).map((r) => r.display_path.text).find((p) => named(p) || named(leaf(p)));
   if (path === undefined) return name;
   const letter = volumes?.find((v) => v.volume_id === volumeId && v.online)?.mount_points.find((m) => /^[A-Z]:\\$/.test(m));
@@ -147,12 +170,48 @@ export function driveName(name: string, volumeId: string | null, roots: Root[] |
   const shared = roots.some((r) => r.volume_id !== volumeId && leaf(r.display_path.text) === leaf(path));
   return `The drive with ${shared ? path : leaf(path)}`;
 }
-export const nameDrives = (volumes: Volume[], roots: Root[] | null): Volume[] =>
-  volumes.map((v) => ({ ...v, display_name: driveName(v.display_name, v.volume_id, roots, volumes) }));
+/** Batch naming joins current roots only. Unlike scan coverage, naming uses all listed roots (even inactive ones),
+ * and truncated paths may still demonstrate another volume with the same leaf. No index survives a projection. */
+function driveNamer(roots: Root[] | null, volumes: Volume[] | null, queries: number): (name: string, id: string | null) => string {
+  if (queries <= 1 || !roots) return (name, id) => driveName(name, id, roots, volumes);
+  const paths = new Map<string, { text: string; leaf: string }[]>();
+  const leaves = new Map<string, { first: string | null; shared: boolean }>();
+  for (const r of roots) {
+    const id = r.volume_id;
+    const path = r.display_path;
+    const tail = leaf(path.text);
+    const existing = leaves.get(tail);
+    if (!existing) leaves.set(tail, { first: id, shared: false });
+    else if (existing.first !== id) existing.shared = true;
+    if (id !== null && !path.truncated) {
+      const mine = paths.get(id);
+      const entry = { text: path.text, leaf: tail };
+      if (mine) mine.push(entry);
+      else paths.set(id, [entry]);
+    }
+  }
+  // The old find selected the first ONLINE alias, not necessarily the first volume with this ID.
+  const onlineVolume = firstLookup((volumes ?? []).filter((v) => v.online), (v) => v.volume_id, queries);
+  return (name, id) => {
+    if (id === null) return name;
+    const canBeCut = [...name].length === ENGINE_NAME_MAX;
+    const named = (value: string) => value === name || (canBeCut && value.startsWith(name));
+    const match = paths.get(id)?.find((p) => named(p.text) || named(p.leaf));
+    if (!match) return name;
+    const letter = onlineVolume(id)?.mount_points.find((m) => /^[A-Z]:\\$/.test(m));
+    if (letter) return letter.slice(0, 2);
+    return 'The drive with ' + (leaves.get(match.leaf)?.shared ? match.text : match.leaf);
+  };
+}
+export function nameDrives(volumes: Volume[], roots: Root[] | null): Volume[] {
+  const name = driveNamer(roots, volumes, volumes.length);
+  return volumes.map((v) => ({ ...v, display_name: name(v.display_name, v.volume_id) }));
+}
 
 /** Granted folders that sit on no listed volume: their space cannot be placed, and that is said. */
 export function unplacedRoots(volumes: Volume[], roots: Root[]): number {
-  return activeRoots(roots).filter((r) => r.volume_id === null || !volumes.some((v) => v.volume_id === r.volume_id)).length;
+  const listed = new Set(volumes.map((v) => v.volume_id));
+  return activeRoots(roots).filter((r) => r.volume_id === null || !listed.has(r.volume_id)).length;
 }
 
 /** Below the larger of the percentage and the size, exactly as the alert is defined. Unknown is never "nearly full". */
@@ -167,7 +226,10 @@ export function nearlyFull(v: Volume, s: AlertSettings): boolean {
 
 /** The volumes Today asks reclaim.plan about: nearly full, with an active granted folder (without one the plan is refused). */
 export function reclaimTargets(volumes: Volume[], roots: Root[], alerts: AlertReport): string[] {
-  return volumes.filter((v) => nearlyFull(v, alerts.settings) && activeRoots(roots).some((r) => r.volume_id === v.volume_id)).map((v) => v.volume_id);
+  const near = volumes.filter((v) => nearlyFull(v, alerts.settings));
+  if (!near.length) return [];
+  const placed = new Set(activeRoots(roots).map((r) => r.volume_id));
+  return near.filter((v) => placed.has(v.volume_id)).map((v) => v.volume_id);
 }
 
 /** The volume Today opens on: one below its low-space limit first, then the fullest whose fill level is known, then the first listed. */
@@ -260,8 +322,10 @@ const STATE_WORDS: Partial<Record<Job['state'], string>> = { queued: 'is queued'
 
 export function jobNeed(j: Job, roots: Root[] | null, now: number): Need | null {
   if (!OPEN.includes(j.state)) return null;
+  return jobNeedForRoot(j, j.root_id ? roots?.find((r) => r.root_id === j.root_id) : undefined, now);
+}
+function jobNeedForRoot(j: Job, root: Root | undefined, now: number): Need {
   const w = JOB_WORDS[j.kind];
-  const root = j.root_id ? roots?.find((r) => r.root_id === j.root_id) : undefined;
   const since = j.started_at ? `, started ${ageText(j.started_at, now)}` : '';
   const what = root ? w.what.toLowerCase() : w.what; // a named folder comes first: "<folder> scan is running"
   return { key: `job-${j.job_id}`, section: 'jobs', name: root ? root.display_path.text : null, volume: root?.volume_id ?? null, text: `${what} ${STATE_WORDS[j.state]}${since}.`, view: w.view, linkText: w.link };
@@ -305,22 +369,29 @@ export function largestGroup(plan: ReclaimPlan): { name: string; text: string } 
 export function needsYou(src: Sources, now: number): { section: Section; items: Need[] }[] {
   const items: Need[] = [];
   const seen = new Map<string, number>();
-  for (const i of src.alerts?.items ?? []) {
+  const alerts = src.alerts?.items ?? [];
+  const jobs = src.jobs ?? [];
+  const name = driveNamer(src.roots, src.volumes, alerts.filter((i) => i.status === 'alert' && !i.root_id).length);
+  const rootQueries = alerts.filter((i) => i.status === 'alert' && i.volume_id === null && i.root_id !== null).length
+    + jobs.filter((j) => OPEN.includes(j.state) && j.root_id).length;
+  const rootById = firstLookup(src.roots ?? [], (r) => r.root_id, rootQueries);
+  const volumeById = firstLookup(src.volumes ?? [], (v) => v.volume_id, src.reclaim.size);
+  for (const i of alerts) {
     if (i.status === 'alert') {
       // The key names what the alert is about, not its place in the list: a refresh that adds one must not turn this one into another.
       const about = `alert-${i.kind}-${i.volume_id ?? ''}-${i.root_id ?? ''}`;
       const n = (seen.get(about) ?? 0) + 1;
       seen.set(about, n);
-      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.root_id ? i.label : driveName(i.label, i.volume_id, src.roots, src.volumes), volume: i.volume_id ?? src.roots?.find((r) => r.root_id === i.root_id)?.volume_id ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
+      items.push({ key: n > 1 ? `${about}-${n}` : about, section: 'alerts', name: i.root_id ? i.label : name(i.label, i.volume_id), volume: i.volume_id ?? (i.root_id === null ? undefined : rootById(i.root_id)?.volume_id) ?? null, text: i.kind === 'fast_growth' ? `grew ${measured(i)} between complete scans, flagged at ${threshold(i)}.` : `has ${measured(i)}, ${threshold(i)}.`, view: 'alerts', linkText: 'Open Alerts' });
     }
   }
   const rootItems = (src.roots ?? []).flatMap((r) => rootNeed(r) ?? []);
   rootItems.sort((a, b) => Number(b.text.startsWith('now looks')) - Number(a.text.startsWith('now looks')));
   items.push(...rootItems);
-  for (const j of src.jobs ?? []) { const n = jobNeed(j, src.roots, now); if (n) items.push(n); }
+  for (const j of jobs) if (OPEN.includes(j.state)) items.push(jobNeedForRoot(j, j.root_id ? rootById(j.root_id) : undefined, now));
   for (const [id, plan] of src.reclaim) {
     const g = plan ? largestGroup(plan) : null;
-    const vol = src.volumes?.find((v) => v.volume_id === id);
+    const vol = volumeById(id);
     if (g) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: `largest group is ${g.name.toLowerCase()}, ${g.text}`, view: 'reclaim', linkText: 'Open Reclaim' });
     // An incomplete plan with no candidates is not a clean volume: keep its uncertainty visible.
     else if (plan && (plan.partial || plan.budget_hit || plan.truncated)) items.push({ key: `reclaim-${id}`, section: 'reclaim', name: vol?.display_name ?? id, volume: id, text: 'reclaim plan is incomplete and found no candidates yet; that is not a clean result.', view: 'reclaim', linkText: 'Open Reclaim' });
@@ -389,8 +460,9 @@ const dateOf = (at: string | null | undefined): string | null => {
  * named, never counted as zero; a partial answer says why (invariant 4). Moved and recreated files count as new.
  */
 export function newSinceLines(volumes: Volume[], roots: Root[], reads: NewSinceReads): NewSinceLine[] {
+  const rootsOn = activeRootLookup(roots, volumes.length);
   return volumes.flatMap((v): NewSinceLine[] => {
-    const mine = activeRoots(roots).filter((r) => r.volume_id === v.volume_id);
+    const mine = rootsOn(v.volume_id);
     if (!mine.length) return [];
     const answers = mine.map((r) => reads.get(r.root_id) ?? null);
     const counted = answers.flatMap((a) => (a && a.outcome === 'ok' && a.new_files !== null && parseBytes(a.logical_bytes) !== null ? [a] : []));
