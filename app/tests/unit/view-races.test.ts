@@ -1504,7 +1504,7 @@ describe('Today loads', () => {
       const call = vi.fn(todayReply('rt_a'));
       const { code } = today(call);
       code.effect();
-      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenCalledTimes(1);
       for (let t = 0; t < 2000; t += 100) {
         code.onEvent({ event: 'job.state' });
         await vi.advanceTimersByTimeAsync(100);
@@ -1604,13 +1604,13 @@ describe('Today loads', () => {
       const call = vi.fn(todayReply('rt_a'));
       const { state, code } = today(call);
       code.effect();
-      expect(call).toHaveBeenCalledTimes(2); // roots and alerts, then jobs: the first read does not wait
+      expect(call).toHaveBeenCalledTimes(1); // roots, then alerts, then jobs: the first read does not wait
       state.scans.settled++;
       code.effect(); // scans.settled
       code.onEvent({ event: 'job.state' }); // the same scan ending
       code.onEvent({ event: 'scan.progress' }); // not a trigger
       code.onEvent({ event: 'job.state' });
-      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(249);
       expect(call).toHaveBeenCalledTimes(3);
       await vi.advanceTimersByTimeAsync(1);
@@ -1705,13 +1705,13 @@ describe('Today over the desktop shell, which refuses a fifth call in flight', (
     expect(state.loadProblems).toEqual([]);
   });
 
-  it('is told no gap that is not there: six folders, a plan and its own lists at 800 ms each, during a scan', async () => {
-    const { state, code, refused } = await page(() => 800);
+  it.each([800, 1500])('is told no gap that is not there: six folders, a plan, its own lists and the drives at %d ms each, during a scan', async (ms) => {
+    const { state, code, client, refused } = await page(() => ms);
     plansAfterEachLoad(state, code, ['vo_a']);
     state.started = true;
     void code.load();
     void code.loadNewSince(folders);
-    for (let t = 0; t < 15_000; t += 100) { code.onEvent({ event: 'job.state' }); await vi.advanceTimersByTimeAsync(100); }
+    for (let t = 0; t < 30_000; t += 100) { if (t % 3000 === 0) void client.call('volumes.list', {}); code.onEvent({ event: 'job.state' }); await vi.advanceTimersByTimeAsync(100); }
     expect(refused).toEqual([]);
     expect([state.loadProblems, state.failedNewSince, state.failedReclaim, state.newSince.size]).toEqual([[], 0, 0, 6]);
     expect(state.refreshed).toBeGreaterThan(5);
@@ -1727,10 +1727,10 @@ describe('Today over the desktop shell, which refuses a fifth call in flight', (
     void code.load();
     code.onEvent({ event: 'job.state' });
     await vi.advanceTimersByTimeAsync(1000);
-    expect(call).toHaveBeenCalledTimes(2); // the refresh waits for the first load
+    expect(call).toHaveBeenCalledTimes(1); // the refresh waits for the first load
     change(state);
     await vi.advanceTimersByTimeAsync(ms);
-    expect(call).toHaveBeenCalledTimes(4);
+    expect(call).toHaveBeenCalledTimes(2);
   });
 
   it('asks once more after a round that a refresh fell into, then stops, and shows the older answer until then', async () => {

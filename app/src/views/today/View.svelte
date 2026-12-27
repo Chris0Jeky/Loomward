@@ -60,8 +60,10 @@
     const epoch = session.connectionEpoch;
     const mine = ++ticket;
     const stale = () => !alive || mine !== ticket || c !== session.client || epoch !== session.connectionEpoch;
-    // Not all three at once: with the two reads that take turns, the desktop shell would refuse the fifth call.
-    const [r, a] = await Promise.allSettled([c.call('roots.list', {}), c.call('alerts.list', {})]);
+    // One after the other: with the two reads that take turns and the app's own look at the drives, that is all the desktop shell takes at once.
+    const [r] = await Promise.allSettled([c.call('roots.list', {})]);
+    if (stale()) return;
+    const [a] = await Promise.allSettled([c.call('alerts.list', {})]);
     if (stale()) return;
     const [j] = await Promise.allSettled([c.call('jobs.list', { limit: JOBS_LIMIT })]);
     if (stale()) return;
