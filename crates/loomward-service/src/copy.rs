@@ -19,10 +19,8 @@ use std::{
     },
 };
 
-/// docs/47 Q1, OPEN (agent-hq#461): may cancel and abandon delete Loomward's own unpublished staging?
-/// `false` (default, option b): they stop and LEAVE the staging folder, reported in `staging_folder`.
-/// `true`: identity-bound removal of Loomward's own journaled staging only. The owner's answer is this
-/// one-line flip.
+/// docs/47 Q1, answered (`loomward-copy-staging-removal`): may the separate step `copy.tidy` remove the
+/// folder a stopped copy left, after a look and the owner's yes? Cancel, abandon and a start never do.
 pub(crate) const LOOMWARD_COPY_STAGING_REMOVAL: bool = false;
 
 pub(crate) struct Pending {
@@ -75,8 +73,13 @@ pub(crate) struct Copies {
     /// One Control per operation; unresolved entries stop new admission instead of being evicted.
     #[cfg(windows)]
     pending_fences: Mutex<HashMap<u64, Arc<loomward_windows::effects::exec::Control>>>,
-    /// The Q1 setting for this service (tests flip it; production reads the constant).
+    /// Removal on cancel, abandon and recovery itself: off. Tests of the native path flip it.
     pub(crate) removal: AtomicBool,
+    /// [`LOOMWARD_COPY_STAGING_REMOVAL`]; tests flip it.
+    pub(crate) tidying: AtomicBool,
+    /// The last `copy.leftover` report that may go: `copy.tidy` takes it, whatever the answer.
+    #[cfg(windows)]
+    shown: Mutex<Option<(u64, loomward_windows::effects::exec::tidy::Look)>>,
     /// How long `Drop` waits, in total, for cancelled workers (#569). A worker stuck in a blocking OS
     /// call is detached after that; its journal is left to recovery.
     pub(crate) shutdown_wait_ms: AtomicU64,
@@ -938,7 +941,8 @@ impl Copies {
     /// `active` is every grant that still stands: a copy is not confirmed against a source whose grant
     /// ended, also when it ended in a session that had no journal to fence.
     pub(crate) fn open(state_dir: &Path, served: bool, active: &HashSet<i64>) -> Copies {
-        let removal = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
+        let removal = AtomicBool::new(false);
+        let tidying = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
         let shutdown_wait_ms = AtomicU64::new(30_000);
         #[cfg(windows)]
         {
@@ -968,6 +972,8 @@ impl Copies {
                 running: Mutex::default(),
                 pending_fences: Mutex::default(),
                 removal,
+                tidying,
+                shown: Mutex::default(),
                 shutdown_wait_ms,
                 #[cfg(test)]
                 gate: Mutex::default(),
@@ -984,6 +990,7 @@ impl Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),
                 removal,
+                tidying,
                 shutdown_wait_ms,
             }
         }
@@ -2001,6 +2008,257 @@ impl Inner {
         // Asked again: the copy may have been journaled between the two looks.
         let op = self.copy_op(&id)?.ok_or_else(unknown)?;
         self.copy_status_of(&id, op)
+    }
+
+    #[cfg(windows)]
+    fn copy_plan(&self, op: u64) -> Option<loomward_windows::effects::exec::Plan> {
+        let plan = self.copies_store().ok()?.lock().unwrap().plan(op).ok()??;
+        serde_json::from_str(&plan).ok()
+    }
+
+    /// Whether every one of these grants is active, read on its own connection: the removal asks while it
+    /// holds the journal, when waiting for `db` could wait for a revocation that waits for the journal.
+    /// What cannot be read is not active.
+    #[cfg(windows)]
+    fn grants_stand(&self) -> impl Fn(&[i64]) -> bool {
+        use rusqlite::{Connection, OpenFlags};
+        let path = loomward_catalog::sqlite_dir(&self.state_dir).join("state.db");
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok();
+        move |grants| {
+            let active = |id: &i64| {
+                conn.as_ref()?
+                    .query_row(
+                        "SELECT 1 FROM root_grant WHERE id=?1 AND state='active'",
+                        [id],
+                        |_| Ok(()),
+                    )
+                    .ok()
+            };
+            grants.iter().all(|id| active(id).is_some())
+        }
+    }
+
+    /// What a stopped copy left, compared with the originals. Reads only.
+    pub(crate) fn copy_leftover(
+        &self,
+        req: &RequestEnvelope,
+        ctx: &CallContext,
+        work: Option<&crate::ReadWork>,
+    ) -> Result<Out, ErrorBody> {
+        let request: CopyLeftoverRequest = req.decode_payload()?;
+        let store = self.copies_store()?.clone();
+        if !self.copies_personal(ctx) {
+            return Err(not_open());
+        }
+        #[cfg(windows)]
+        {
+            use loomward_windows::effects::exec::tidy::{self, Blocked};
+            // A new look takes the place of the last report, whatever it finds.
+            *self.copies.shown.lock().unwrap() = None;
+            self.copies.reap();
+            let active = self.grants_stand();
+            let stands =
+                |grants: &[i64]| !work.is_some_and(|w| self.past(w.deadline)) && active(grants);
+            let look = |op, plan: &_| {
+                tidy::look(&store, op, plan, &stands)
+                    .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))
+            };
+            let mut found = None;
+            if let Some(id) = &request.operation_id {
+                let op = self.copy_op(id.as_str())?.ok_or_else(unknown)?;
+                let plan = self.copy_plan(op).ok_or_else(unknown)?;
+                found = Some((op, look(op, &plan)?, plan));
+            } else {
+                let mut ops = store
+                    .lock()
+                    .unwrap()
+                    .operations()
+                    .map_err(crate::sql_error)?;
+                ops.sort_unstable();
+                for op in ops.into_iter().rev() {
+                    let replay = store.lock().unwrap().replay(op);
+                    let made = matches!(&replay, Ok(Ok(r)) if r.staging.is_some()
+                        && r.publish.is_none() && !r.staging_removed);
+                    if !made || self.copies.running.lock().unwrap().contains_key(&op) {
+                        continue;
+                    }
+                    let Some(plan) = self.copy_plan(op) else {
+                        continue;
+                    };
+                    let seen = look(op, &plan)?;
+                    // One whose access ended is worth naming only when no other folder can be looked at.
+                    match seen.blocked {
+                        Some(Blocked::Gone) => {}
+                        Some(Blocked::AccessEnded) if found.is_some() => {}
+                        Some(Blocked::AccessEnded) => found = Some((op, seen, plan)),
+                        _ => {
+                            found = Some((op, seen, plan));
+                            break;
+                        }
+                    }
+                }
+            }
+            let (op, look, plan) = found.ok_or_else(|| {
+                with_reason(
+                    fail(ErrorCode::NotFound, "no stopped copy left a folder"),
+                    "copy_no_leftover",
+                )
+            })?;
+            let may_go = look.may_go()
+                && self
+                    .copies
+                    .tidying
+                    .load(std::sync::atomic::Ordering::SeqCst);
+            let kept = look.kept.iter().take(20).map(|k| {
+                json!({
+                    "name": if k.name.is_empty() { "." } else { &k.name },
+                    "bytes": k.bytes.map(|b| b.to_string()),
+                    "why": code_name(k.why),
+                })
+            });
+            let result = json!({
+                "operation_id": plan.operation_id,
+                "folder_name": look.folder.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy()),
+                "blocked": look.blocked.map(code_name),
+                "files": look.files,
+                "folders": look.folders,
+                "bytes": look.bytes.to_string(),
+                "kept": kept.collect::<Vec<_>>(),
+                "kept_count": look.kept.len(),
+                "may_go": may_go,
+                "digest": digest_text(look.digest),
+            });
+            if may_go {
+                *self.copies.shown.lock().unwrap() = Some((op, look));
+            }
+            Ok(Out {
+                result,
+                catalog_rev: None,
+                state_rev: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (request, store, work);
+            Err(not_open())
+        }
+    }
+
+    /// Ask about the last report, then remove that one folder. One report allows one question, and one yes
+    /// one removal; the native step looks again and acts only when nothing differs from what was shown.
+    pub(crate) fn copy_tidy(
+        &self,
+        req: &RequestEnvelope,
+        ctx: &CallContext,
+        work: Option<&crate::ReadWork>,
+    ) -> Result<Out, ErrorBody> {
+        let request: CopyConsentRequest = req.decode_payload()?;
+        let store = self.copies_store()?.clone();
+        if !self.copies_personal(ctx) {
+            return Err(not_open());
+        }
+        if !self
+            .copies
+            .tidying
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(with_reason(
+                fail(ErrorCode::CapabilityUnavailable, "removal is switched off"),
+                "copy_tidy_off",
+            ));
+        }
+        #[cfg(windows)]
+        {
+            use loomward_windows::effects::exec::{self, tidy};
+            let refused = |message: &str, reason: &str| {
+                Err(with_reason(
+                    fail(ErrorCode::PermissionDenied, message),
+                    reason,
+                ))
+            };
+            let digest = parse_digest(request.digest.as_str())?;
+            let op = self
+                .copy_op(request.operation_id.as_str())?
+                .ok_or_else(unknown)?;
+            let plan = self.copy_plan(op).ok_or_else(unknown)?;
+            let dialogs = ctx.dialogs.as_ref().ok_or_else(|| {
+                fail(
+                    ErrorCode::CapabilityUnavailable,
+                    "no native dialogs on this adapter",
+                )
+            })?;
+            let _dialog = self.dialog_turn()?;
+            let shown = self.copies.shown.lock().unwrap().take();
+            let Some((_, look)) = shown.filter(|(of, look)| *of == op && look.digest == digest)
+            else {
+                return refused(
+                    "look at the folder again first; nothing was removed",
+                    "copy_tidy_not_shown",
+                );
+            };
+            let run = exec::status_idle(&store, op)
+                .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))?;
+            let question = CopyTidyConfirmation {
+                folder: plain_path(look.folder.as_deref().unwrap_or(Path::new(""))),
+                files: look.files,
+                folders: look.folders,
+                bytes: look.bytes,
+                items_verified: run.items_verified as u64,
+                items_total: run.items_total as u64,
+            };
+            if !question.fits() {
+                return refused(
+                    "the folder's path is too long for a Windows question; nothing was removed",
+                    "copy_question_too_long",
+                );
+            }
+            if !dialogs.confirm_tidy(&question) {
+                return refused(
+                    "you did not confirm this; nothing was removed",
+                    "copy_not_confirmed",
+                );
+            }
+            // A request lives for a minute at most, so a yes does too.
+            if work.is_none_or(|w| std::time::Instant::now() + ANSWER_MARGIN >= w.deadline) {
+                return refused(
+                    "the answer came too late; nothing was removed",
+                    "copy_answer_too_late",
+                );
+            }
+            let control = exec::Control::new(false);
+            #[cfg(test)]
+            let control = match self.copies.hook.lock().unwrap().clone() {
+                Some(hook) => control.with_hook(move |p, c| hook(p, c)),
+                None => control,
+            };
+            let done = tidy::remove(&store, op, &plan, &control, &self.grants_stand(), digest)
+                .map_err(|_| {
+                    with_reason(
+                        fail(
+                            ErrorCode::InternalError,
+                            "the removal stopped; look at the folder again",
+                        ),
+                        "copy_tidy_stopped",
+                    )
+                })?;
+            Ok(Out {
+                result: json!({
+                    "operation_id": request.operation_id,
+                    "outcome": match done {
+                        tidy::Tidied::Removed => "removed",
+                        tidy::Tidied::Nothing => "nothing",
+                        tidy::Tidied::Part { .. } => "part",
+                    },
+                }),
+                catalog_rev: None,
+                state_rev: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (request, store, work);
+            Err(not_open())
+        }
     }
 
     fn copy_status_of(&self, id: &str, op: u64) -> Result<Out, ErrorBody> {

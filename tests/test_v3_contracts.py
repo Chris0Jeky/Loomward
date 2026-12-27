@@ -258,7 +258,8 @@ class V3ContractTests(unittest.TestCase):
         # owner picks in a Rust-side save dialog. The copy effects (docs/47) are declared but answer
         # capability_unavailable until lane C8. Every other command has no effect.
         gated = {'diagnostics.save': 'owner_picked_export', 'copy.start': 'copy_and_verify',
-                 'copy.cancel': 'copy_and_verify', 'copy.abandon': 'copy_and_verify'}
+                 'copy.cancel': 'copy_and_verify', 'copy.abandon': 'copy_and_verify',
+                 'copy.tidy': 'copy_and_verify'}
         for name, spec in self.commands['commands'].items():
             self.assertEqual(spec.get('effects', 'none'), gated.get(name, 'none'), name)
             self.assertNotRegex(name, r'(delete|move|kill|suspend|trim|apply|execute|uninstall)')

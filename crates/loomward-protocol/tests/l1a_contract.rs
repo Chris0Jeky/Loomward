@@ -17,7 +17,7 @@ fn commands_json() -> Value {
 fn command_table_equals_commands_json() {
     let doc = commands_json();
     let commands = doc["commands"].as_object().unwrap();
-    assert_eq!(commands.len(), 92);
+    assert_eq!(commands.len(), 94);
     assert_eq!(Command::ALL.len(), commands.len());
     for c in Command::ALL {
         let row = &commands[c.as_str()];
@@ -35,7 +35,9 @@ fn command_table_equals_commands_json() {
         // but gated: the service answers them capability_unavailable until lane C8.
         let effect = match c {
             Command::DiagnosticsSave => "owner_picked_export",
-            Command::CopyStart | Command::CopyCancel | Command::CopyAbandon => "copy_and_verify",
+            Command::CopyStart | Command::CopyCancel | Command::CopyAbandon | Command::CopyTidy => {
+                "copy_and_verify"
+            }
             _ => "none",
         };
         assert_eq!(row["effects"], effect, "{}", c.as_str());
