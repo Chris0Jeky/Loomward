@@ -879,3 +879,45 @@ fn what_stands_in_unsure_folders_is_told_as_well() {
         assert_eq!(lab.told(root).len(), rows, "{start}");
     }
 }
+
+/// A Temp folder in a checkout: what programs left there is told, and that a repository stands around it as well.
+#[test]
+fn the_working_tree_around_a_folder_is_noticed() {
+    let mut lab = Lab::new();
+    let names = made_up("run-", 30);
+    let dirs: Vec<_> = names.iter().map(|name| (name.as_str(), 30)).collect();
+    let one = format!("project/Temp/{}", names[0]);
+    let held = [("result", 40 * MB, 30)];
+    let link = [(".git", 0, 30)];
+    for (at, beside, files, repositories) in [
+        ("clone", Some((".git", 30)), &[][..], 30),
+        ("worktree", None, &link[..], 30),
+        ("neither", Some((".github", 30)), &[][..], 0),
+    ] {
+        let mut inside = vec![("Temp", 30)];
+        inside.extend(beside);
+        let tree: Tree = &[
+            ("", &[("project", 30)], &[]),
+            ("project", &inside, files),
+            ("project/Temp", &dirs, &[]),
+            (&one, &[], &held),
+        ];
+        let root = lab.root(at, tree);
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        assert_eq!((row.count, row.complete), (30, true), "{at}");
+        assert_eq!(row.repositories, Some(repositories), "{at}");
+    }
+}
+
+/// A listing that broke off may have missed a newer and larger one than those it came by.
+#[test]
+fn files_of_a_broken_listing_are_not_told_as_all() {
+    let mut lab = Lab::new();
+    let root = lab.root("work", &[("", &[], &[("a.dmp", 100 * MB, 30)])]);
+    assert!(lab.ask(&[root], &ASK).rows[0].complete);
+    let broke = "UPDATE dir SET listing_state='incomplete' WHERE root_id=?1 AND parent_id IS NULL";
+    assert_eq!(lab.db().execute(broke, [root]).unwrap(), 1);
+    let row = &lab.ask(&[root], &ASK).rows[0];
+    assert_eq!((row.count, row.complete), (1, false));
+    assert_eq!((row.changed_recently, row.newest_ft), (None, None));
+}

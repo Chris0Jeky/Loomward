@@ -64,8 +64,9 @@ pub struct Leftover {
     /// with numbers that do not follow each other are generated ones.
     pub temporary: bool,
     /// Generated folders with a repository of Git, Mercurial, Subversion, Jujutsu, Bazaar, Fossil, CVS or Darcs at any
-    /// depth, or that stand inside one, so they may be clones or worktrees with work that is nowhere else. At least so many when not `complete`, and `None` when
-    /// none was seen and not everything was looked at.
+    /// depth, or that stand inside one as far as the root goes, its working tree included, so they may be clones or
+    /// worktrees, or hold work that is nowhere else. At least so many when not `complete`, and `None` when none was seen
+    /// and not everything was looked at.
     pub repositories: Option<u64>,
     /// Folders that somebody or some system may have named, so they are not in `count`, `bytes` and `allocated`. The
     /// other fields speak of them too. These are the ones whose names fit the pattern with a word or a plain number in
@@ -460,6 +461,8 @@ impl Reader {
 const REPOSITORY: &str = "lower(d.name) IN ('.git','.hg','.svn','_svn','.jj','.bzr','cvs','_darcs')
     OR lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=d.parent_id AND lower(r.name)='refs')";
 const BARE: &str = "lower(d.name)='objects' AND EXISTS(SELECT 1 FROM dir r WHERE r.parent_id=d.parent_id AND lower(r.name)='refs')";
+/// Whether the file `f` tells that the folder it stands in is a working tree whose repository is elsewhere.
+const CHECKOUT: &str = "lower(f.name) IN ('.git','.fslckout','_fossil_')";
 
 /// Families of folders, the outermost first: what stands in one is told with it.
 fn generated(
@@ -498,17 +501,20 @@ fn generated(
             UNION ALL SELECT d.id,d.modified_ft FROM t CROSS JOIN dir d ON d.parent_id=t.id
                 WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?2 = 0)
         SELECT ft,NULL,0,0,0 FROM t
-        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated,lower(f.name) IN ('.git','.fslckout','_fossil_')
+        UNION ALL SELECT f.modified_ft,CASE WHEN f.flags & ?3 != 0 THEN f.file_id END,f.logical,f.allocated,{CHECKOUT}
             FROM t CROSS JOIN file f ON f.dir_id=t.id
-            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0 OR lower(f.name) IN ('.git','.fslckout','_fossil_'))
+            WHERE f.flags & ?2 = 0 AND (f.flags & ?3 != 0 OR coalesce(f.modified_ft,0)<=0 OR {CHECKOUT})
         UNION ALL SELECT NULL,NULL,0,0,2 FROM t CROSS JOIN dir d ON d.parent_id=t.id
             WHERE d.listing_state!='absent_pending' AND ({REPOSITORY})",
     ))?;
+    // Whether a folder stands in what a repository keeps, and whether it stands in the working tree of one.
     let mut above = conn.prepare(&format!(
         "WITH RECURSIVE a(id) AS (
             SELECT ?1 UNION ALL SELECT d.parent_id FROM a CROSS JOIN dir d ON d.id=a.id WHERE d.parent_id IS NOT NULL)
         SELECT EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.id=a.id WHERE {REPOSITORY})
-            OR EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE {BARE})"
+                OR EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE {BARE}),
+            EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE d.listing_state!='absent_pending' AND ({REPOSITORY}))
+                OR EXISTS(SELECT 1 FROM a CROSS JOIN file f ON f.dir_id=a.id WHERE {CHECKOUT})"
     ))?;
     let mut deep = DEEP;
     for (dir, siblings) in crowded {
@@ -547,13 +553,18 @@ fn generated(
         let families = families(&names, fewest, place.for_temporary);
         places.steps.take(0)?;
         out.partial |= families.cut;
+        // Once for all the families in this folder: it reads every name in the folders above.
+        let (inside, in_tree): (bool, bool) = if families.found.is_empty() {
+            (false, false)
+        } else {
+            above.query_row([dir], |r| Ok((r.get(0)?, r.get(1)?)))?
+        };
         for family in families.found {
             let little = |row: &Leftover| {
                 let (bytes, count) = row.holds();
                 bytes < ask.floor && count < CROWD as u64
             };
             // What a repository keeps of its worktrees has names like those of the worktrees.
-            let inside: bool = above.query_row([dir], |r| r.get(0))?;
             let sure = !inside && is_sure(&family.pattern, place);
             // With the names of one file counted as often as they stand: never less than the row will hold.
             let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
@@ -578,7 +589,7 @@ fn generated(
                     }
                     None => found.complete = false,
                 }
-                found.repository |= inside;
+                found.repository |= inside || in_tree;
                 let seen = places.seen_at(found.seen)?;
                 row.add(found, sure, &mut most, seen, ask.recent_days);
             }
@@ -641,12 +652,12 @@ fn files(
         .map_err(|_| Error::Invalid("log size floor"))?;
     let mut named = conn.prepare(&format!(
         "SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,0,
-                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
+                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END,d.listing_state='complete'
             FROM ext e CROSS JOIN file f ON f.ext_id=e.id CROSS JOIN dir d ON d.id=f.dir_id
             WHERE e.ext IN ({TELLING}) AND d.root_id IN (SELECT value FROM json_each(?1))
                 AND (d.listing_state='complete' OR f.seen_run=d.seen_run) AND f.flags & ?3 = 0 AND f.name_utf16 IS NULL
         UNION ALL SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,1,
-                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END
+                CASE WHEN f.flags & ?4 != 0 THEN f.file_id END,d.listing_state='complete'
             FROM dir d CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2
             WHERE (d.listing_state='complete' OR f.seen_run=d.seen_run) AND d.root_id IN (SELECT value FROM json_each(?1)) AND d.own_logical>=?2 AND f.flags & ?3 = 0
                 AND f.name_utf16 IS NULL"
@@ -675,7 +686,8 @@ fn files(
             id: r.get(0)?,
             bytes: r.get::<_, i64>(3)? as u64,
             allocated: r.get::<_, Option<i64>>(4)?.map(|n| n as u64),
-            complete: true,
+            // A listing that broke off may have missed more of them, and newer ones.
+            complete: r.get(9)?,
             changed: r.get::<_, Option<i64>>(5)?.filter(|at| *at > 0),
             dated: true,
             repository: false,

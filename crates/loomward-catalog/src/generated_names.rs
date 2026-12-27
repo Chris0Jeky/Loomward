@@ -107,8 +107,13 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
         let pattern = pattern(&pieces);
         let family = by.entry(pattern.clone()).or_default();
         family.pattern = pattern;
+        // Where numbers are all that tells the program, a day among them does not: somebody's backups may stand there.
+        let numbers = !pieces
+            .iter()
+            .any(|piece| matches!(piece, Piece::Random(_) | Piece::Guid));
         for name in held {
-            if fits(&pieces, names[name]) == Some(true) {
+            let dated = numbers && parts(names[name], temporary).iter().any(is_date);
+            if !dated && fits(&pieces, names[name]) == Some(true) {
                 family.names.push(name);
             } else {
                 family.unsure.push(name);
@@ -681,6 +686,14 @@ mod tests {
         ] {
             assert_eq!(told(&names, false), [], "{}", names[0]);
         }
+    }
+
+    /// Process numbers do not make somebody's backups by day leaked ones.
+    #[test]
+    fn days_among_numbers_are_unsure() {
+        let mut names = many(20, |_, at| format!("{}", 3000 + at * 10));
+        names.extend(many(20, |_, at| format!("202612{:02}", at + 1)));
+        assert_eq!(told(&names, true), [row("*", 20, 20)]);
     }
 
     #[test]
