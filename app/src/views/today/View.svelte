@@ -48,11 +48,11 @@
   let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  /** Loads not finished yet: a refresh waits for them, or the next one would throw away a slow answer on its way. */
-  let loads = 0;
+  /** The connection a load is under way on: a refresh waits for it, or the next one would throw away a slow answer on its way. */
+  let loadingOn = -1;
   async function load(): Promise<void> {
-    loads++;
-    try { await look(); } finally { loads--; }
+    const epoch = loadingOn = session.connectionEpoch;
+    try { await look(); } finally { if (loadingOn === epoch) loadingOn = -1; }
   }
   async function look(): Promise<void> {
     const c = session.client;
@@ -113,7 +113,7 @@
   function refresh(): void {
     if (!started) { started = true; void load(); return; }
     if (timer !== undefined) return;
-    timer = setTimeout(() => { timer = undefined; if (loads) refresh(); else void load(); }, REFRESH_MS);
+    timer = setTimeout(() => { timer = undefined; if (loadingOn === session.connectionEpoch) refresh(); else void load(); }, REFRESH_MS);
   }
   function onEvent(ev: { event: string }): void { if (ev.event === 'job.state') refresh(); }
 

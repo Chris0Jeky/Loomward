@@ -1382,7 +1382,7 @@ function today(call: ReturnType<typeof vi.fn>) {
     roots: null as unknown, alerts: null as unknown, jobs: null as unknown, reclaim: new Map<string, unknown>(), failedReclaim: 0,
     loadProblems: [] as string[], reclaimProblems: [] as string[], loaded: false, refreshed: 0,
     newSince: new Map<string, unknown>(), newSinceRead: false, failedNewSince: 0, newSinceProblems: [] as string[],
-    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null, turns: new Turns(), planning: null, loads: 0,
+    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null, turns: new Turns(), planning: null, loadingOn: -1,
   };
   return { state, code: viewScript('today', state, 'session.epoch') as unknown as TodayCode };
 }
@@ -1646,6 +1646,19 @@ describe('Today over the desktop shell, which refuses a fifth call in flight', (
     expect(state.loadProblems).toEqual([]);
   });
 
+  it('loads again on a new connection, though the last load on the old one never came back', async () => {
+    const call = vi.fn((): Promise<unknown> => new Promise(() => {}));
+    const { state, code } = today(call);
+    state.started = true;
+    void code.load();
+    code.onEvent({ event: 'job.state' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(call).toHaveBeenCalledTimes(3); // the refresh waits for the first load
+    state.session.connectionEpoch++;
+    await vi.advanceTimersByTimeAsync(300);
+    expect(call).toHaveBeenCalledTimes(6);
+  });
+
   it('asks once more after a round that a refresh fell into, then stops, and shows the older answer until then', async () => {
     const { state, code, of } = await page(() => 1000);
     void code.loadReclaim(['vo_a']);
@@ -1764,6 +1777,39 @@ describe('Make room while the drives are read again', () => {
     state.scope = 'vo_gone';
     await code.load();
     expect([state.what, state.scope]).toEqual([null, 'unknown']);
+  });
+});
+
+describe('Make room and what is in the largest folders', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  async function plan(ms: number) {
+    const root = { root_id: 'rt_1', totals: {}, display_path: { text: 'E:\\All', truncated: false }, scan: { state: 'complete', generation: '1', finished_at: '2026-12-27T00:00:00Z' } };
+    const shell = await desktop((command) => (command === 'stats.breakdown' ? ms : 1));
+    const pieces = Array.from({ length: 24 }, (_, i) => ({ id: `n_${i}`, bytes: 1n, kids: [] }));
+    const state = {
+      session: { client: shell.client, connectionEpoch: 0, handle: (e: Error) => e.message }, turns: new Turns(), untrack, tick: async () => {}, volumes: { items: [{ volume_id: 'vo_e' }], error: '' },
+      route: { search: '' }, scans: { view: () => null }, remeasured: new Set<string>(), kept: new Map(), of: ['rt_1'], again: vi.fn(), full: () => 0, passing: () => false, midway: () => false, within: () => false,
+      filling: () => ({ pieces }), kindOf: (_: unknown, b?: unknown) => (b ? 'known' : 'unknown'), suggest: () => [], kinds: new Map<string, string>(), space: 0n,
+      ticket: 0, loads: 0, roots: [root], scope: 'vo_e', what: null as unknown, early: null, problem: '', touched: false, fresh: [], reading: false,
+      get disks() { return [{ id: 'vo_e', roots: [root] }]; }, get disk() { return this.disks[0]; },
+    };
+    void viewScript('room', state, 'scans.settled').load();
+    return { ...shell, state, known: () => [...state.kinds.values()].filter((k) => k === 'known').length };
+  }
+
+  it('learns the kind of every one of 24 folders from an engine that needs 700 ms for each', async () => {
+    const { state, known, refused } = await plan(700);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(refused).toEqual([]);
+    expect([known(), state.kinds.size]).toEqual([24, 24]);
+  });
+
+  it('does not hold the list back for an engine that needs 5 s for each', async () => {
+    const { state, known } = await plan(5000);
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect(state.what).not.toBeNull();
+    expect(known()).toBeGreaterThanOrEqual(6);
   });
 });
 
