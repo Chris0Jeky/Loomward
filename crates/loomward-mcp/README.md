@@ -60,7 +60,8 @@ says how old that view is (`scan_state`, `scanned_at` for the last whole scan, `
 may have missed parts, and `online` with `volumes`). At most six places of a set
 are named; `copies` counts them all. The same folder can stand in several sets, so they do not add up.
 
-- **Not the same after all.** Files that the latest comparison of their size found to differ are not called copies. With `modified` an entry says
+- **Not the same after all.** Files that the latest comparison of their size found to differ are not called copies.
+  `some_known_to_differ` says that an older comparison found some files of the entry to differ. With `modified` an entry says
   how many matching files have one date on both sides (`same_date_files`) and how many do not (`other_date_files`): a
   database written on after its backup keeps its name and size. For single files that is `same_date`, null when a date
   is missing.
@@ -84,7 +85,8 @@ the newest scan of the whole root and an earlier one. That is the newest at leas
 one before the newest. It reads the sizes that such scans left behind and scans nothing. No byte is told twice, and
 `unexplained_bytes` is what no line accounts for, the ones counted in `more` included. A folder too small to be kept at one of the scans has a range
 (`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
-`folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back,
+`folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back or
+as far as the newest eight scans go,
 also for a grant that is younger than that.
 
 `leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
@@ -101,7 +103,7 @@ opens nothing.
   containers and customers by code have names just like that, so never select by the pattern alone.
   What stands in an unsure folder may have lines of its own as well, so lines do not add up.
 - **`with_repository`** counts folders that hold a repository or worktree of Git, Mercurial, Subversion, Jujutsu, Bazaar,
-  Fossil, CVS or Darcs at any depth, or stand inside one. It is null when none was seen but not everything was looked at.
+  Fossil, CVS or Darcs at any depth, or stand inside one, in its working tree too. One around the whole root is not seen. It is null when none was seen but not everything was looked at.
 - **Missed on purpose,** because people name folders so too: made-up parts of fewer than six characters, process numbers
   outside a folder called Temp or Tmp, names that share no word of two letters, and kinds with fewer than 20 folders.
   Logs named only by a number, or like those of Oracle, Db2 and SQL Server databases, hold data and are left out too.

@@ -56,6 +56,8 @@ pub struct CopySet {
     pub dates: Option<(u64, u64)>,
     /// Of those bytes, what may be one file under two names.
     pub maybe_linked_bytes: u64,
+    /// For files: some two of them are known to differ, so they are not all copies of one.
+    pub some_differ: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientCopies {
@@ -118,6 +120,7 @@ impl Service {
                 matching_bytes: copy.matched.bytes,
                 dates: dated.then_some((copy.same_date.files, copy.other_date.files)),
                 maybe_linked_bytes: copy.maybe_linked.bytes,
+                some_differ: false,
             });
         }
         let mut files = Vec::new();
@@ -144,6 +147,7 @@ impl Service {
                 matching_bytes: group.size,
                 dates: dated.then(|| file_dates(&group.rows)),
                 maybe_linked_bytes: if group.maybe_linked { group.size } else { 0 },
+                some_differ: group.some_differ,
             });
         }
         Ok(ClientCopies {

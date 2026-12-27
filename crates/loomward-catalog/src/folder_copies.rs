@@ -68,6 +68,9 @@ pub struct FileCopies {
     pub rows: Vec<CopiedFile>,
     /// Some of them may be one file under two names, because an identity is not known.
     pub maybe_linked: bool,
+    /// Some two of them were read against each other and differ, in an older comparison than the last that found any to
+    /// differ. The others may still be copies of either.
+    pub some_differ: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CopiedFile {
@@ -680,6 +683,9 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
         if names.len() > CROWD {
             continue;
         }
+        if pairs.len() > PAIRS {
+            return Err(Error::ResourceBudget);
+        }
         let mut matches = Vec::new();
         let mut twice = false;
         for (n, &a) in names.iter().enumerate() {
@@ -813,6 +819,7 @@ fn single_files(
                     })
                     .collect(),
                 maybe_linked: group.maybe_linked,
+                some_differ: some_differ(large, set),
             });
         }
     }
@@ -821,6 +828,16 @@ fn single_files(
         (std::cmp::Reverse(further), group.rows[0].row)
     });
     Ok(out)
+}
+
+/// Whether one comparison put some two of the files in different parts.
+fn some_differ(large: &[Large], files: &[usize]) -> bool {
+    let mut parts: HashMap<i64, i64> = HashMap::new();
+    files.iter().any(|&file| {
+        large[file]
+            .settled
+            .is_some_and(|(round, part)| *parts.entry(round).or_insert(part) != part)
+    })
 }
 
 /// The bytes that all but one of the copies hold.
