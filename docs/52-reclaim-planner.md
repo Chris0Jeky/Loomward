@@ -166,14 +166,15 @@ crate is owned by the external-disk lane, so this is proposed there as an issue,
 A volume-root grant reports the Recycle Bin and system-managed space first and still returns them when the walk runs out of budget (`budget_hit`).
 A walk that is cut, by its work budget or by the read's deadline, keeps what it had found (LW-155). It opens the folder with
 the most recorded bytes first, so a cut plan is more likely to miss small stores than large ones.
-Section 5 removes a candidate inside another only when both were found. So a cut plan can list a folder alone, such as a
-`node_modules` inside a game, when it had not reached the larger candidate around it: read the path before acting on it.
+Section 5 removes a candidate inside another only when both were found, so a plan that was cut also asks which of the
+folders above a build folder are candidates. If that is cut too, it can list a folder alone, such as a `node_modules` inside a
+game: read the path before acting on it.
 
 A cut plan also starts one walk of that root in the background, on a single thread and with a minute for each search
 in place of the read's deadline. Its rows stay in memory, and the next plan uses them in place of its own walk while nothing below the root has changed.
-After a change the plan walks again; the rows it does not reach before it is cut are listed from the last background
-walk if their folder is still there, marked `stale` and with unknown sizes. A finished scan of such a root starts a new
-walk. Nothing is written: a restart, or revoking, forgetting or losing any grant, drops the rows.
+After a change the plan walks again. When that walk is cut, the plan looks again at the places the last background walk
+had found, by the same rules and in the catalogue as it is now, so a folder that was moved, excluded or lost its project file
+is not listed. A finished scan of such a root asks for a new walk, unless the last one ended a short time ago. Nothing is written: a restart, or revoking, forgetting or losing any grant, drops the rows.
 
 The planner reads the catalogue, so it sees only owner-granted, scanned roots (invariant 2). Two reads touch the live
 volume, both metadata only and both limited to granted roots: placement's link-count pass, and the Recycle Bin size,
