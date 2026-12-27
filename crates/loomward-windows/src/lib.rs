@@ -8,6 +8,7 @@ pub mod effects;
 pub mod enumerate;
 pub mod identity;
 pub mod jobs;
+pub mod link_target;
 pub mod linkcount;
 #[cfg(any(feature = "content-read", test))]
 pub mod look;

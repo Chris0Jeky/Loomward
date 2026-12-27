@@ -214,6 +214,10 @@ class FakeEngine:
             return {'grants': []}
         if cmd == 'jobs.list':
             return {'jobs': self.jobs}
+        if cmd == 'jobs.get':
+            # The app asks for a job it knows when a listing raced its start and left it out.
+            job = next((j for j in self.jobs if j['job_id'] == p.get('job_id')), None)
+            return {'job': job} if job else ('not_found', 'fake engine: no such job')
         if cmd == 'scan.start':
             self.scan_calls.append(p)
             job = json.loads((ROOT / 'contracts/v3/examples/commands/scan.start.result.json').read_text())['job']
@@ -392,6 +396,8 @@ class FakeEngine:
 
     def start(self) -> None:
         engine = self
+        # Give each server its own stop signal, including when this fixture is reused.
+        stopped = self._stopped = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = 'HTTP/1.0'
@@ -428,7 +434,7 @@ class FakeEngine:
                                  'data': {'session_started_at': '2026-10-01T00:00:00Z', 'epoch': EPOCH, 'last_seq': seq, 'oldest_replayable_seq': 1, 'dataset_class': 'synthetic'}}
                         self.wfile.write(f'id: {EPOCH}.{seq}\nevent: stream.hello\ndata: '.encode() + json.dumps(hello).encode() + b'\n\n')
                         self.wfile.flush()
-                        while True:
+                        while not stopped.is_set():
                             try:
                                 ev = events.get(timeout=0.1)
                                 self.wfile.write(f"id: {ev['epoch']}.{ev['seq']}\nevent: {ev['event']}\ndata: {json.dumps(ev)}\n\n".encode())
@@ -463,11 +469,19 @@ class FakeEngine:
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         self.server.daemon_threads = True
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        # The accept loop polls for shutdown, not for HTTP/SSE events. Don't pay the
+        # stdlib's half-second teardown on every short-lived browser scenario.
+        threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
 
-    def stop(self) -> None:
+    def stop(self, page: Page | None = None) -> None:
+        """Stop serving. `page`: one that stays open and still shows this engine. It leaves first, or its
+        next request is refused, and the browser logs that as an error the whole run is judged by."""
+        if page:
+            page.goto('about:blank')
         if self.server:
+            self._stopped.set()  # stop even streams whose browser page is still connected
             self.server.shutdown()
+            self.server.server_close()
 
 
 # --- Explorer ---------------------------------------------------------------------------------------
@@ -2467,12 +2481,14 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     alerts = page.locator('main [role=alert]').all_inner_texts()  # this engine knows no drives, and the page says so
     engine.roots[0].update(totals=None, scan={**engine.roots[0]['scan'], 'state': 'scanning', 'generation': '7'})
     engine.jobs.append({**engine.jobs[-1], 'job_id': 'jb_again', 'seq': engine.jobs[-1]['seq'] + 1, 'state': 'running', 'rev': 1, 'finished_at': None, 'coverage': None})
+    engine.slow = {'volumes.list': 0.3}  # the drives answer after the folders: until then no drive is listed, and that takes no plan away
     engine.seq += 1
     said()
     told()
     expect(page.locator('main')).to_contain_text('It is being read again now.')
     page.wait_for_timeout(600)
     expect(page.get_by_role('region', name='Your plan')).to_be_visible()
+    engine.slow = {}
     ok(page.locator('main [role=alert]').all_inner_texts() == alerts, 'a second reading shows no error and takes nothing away')
     engine.found = {'Small': 200000, 'Large': 90000, 'New': 900000}
     engine.roots[0].update(totals=again)
@@ -2736,7 +2752,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
         check_diagnostics_save(page, engine)
         check_add_folder(page, engine)
     finally:
-        engine.stop()
+        engine.stop(page)
     check_tiers(page, base, shoot)
     check_companion(page, base, shoot)
     check_health(page, base, shoot)

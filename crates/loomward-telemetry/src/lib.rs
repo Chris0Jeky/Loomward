@@ -375,6 +375,11 @@ impl Sampler {
         self.own.as_ref().map(|(_, own)| own)
     }
 
+    /// When the last sample started, by the clock its interval is measured with.
+    pub fn sampled_at(&self) -> Option<Instant> {
+        self.previous.as_ref().map(|(at, _)| *at)
+    }
+
     pub fn sample(&mut self, max_processes: usize) -> Snapshot {
         self.sample_channels(max_processes, SampleChannels::ALL)
     }

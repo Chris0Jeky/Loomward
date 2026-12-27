@@ -24,7 +24,25 @@ Rules for this file:
 | 6 | Fuzzing every parser and contract | PARTIAL |
 | 7 | 72-hour soak | PARTIAL |
 | 8 | Power-cut simulation, per effect | PARTIAL |
-| 9 | Proven restore, per effect | UNVERIFIED |
+| 9 | Proven restore, per effect | PARTIAL |
+
+## What is still missing before Loomward can copy your own files safely
+
+Checked against the code and the documents on 27 December 2026. The most important gap comes first.
+
+| | What is missing | What would close it |
+|---|---|---|
+| 1 | **Loomward does not copy your files at all.** It refuses every copy in a personal session (`copy_effect_gated`). It has only ever copied invented files in test folders. | One small copy of your own, started by you in the app (G7); a build that allows it waits in [#1291](https://github.com/Chris0Jeky/Loomward/pull/1291). A second strict review of the copy code (G8). The rest of the fault tests ([#47](https://github.com/Chris0Jeky/Loomward/issues/47)) and the open points of [#526](https://github.com/Chris0Jeky/Loomward/issues/526). The checklist items above that are still PARTIAL. Then your yes to gate C8 ([47](47-copy-and-verify.md), section 11). |
+| 2 | **There is no restore.** No command and no button puts a file back. The tests lose the originals and get a whole copy back, but only with invented files. | A restore that starts in the app, has its own gate, and compares what came back with the record of the archive (LW-036, [#41](https://github.com/Chris0Jeky/Loomward/issues/41)). |
+| 3 | **The record of an archive is only safe if you save it.** `verify-tree --archive-manifest` prints it and Loomward keeps nothing. A copy never reads it: an archive that was damaged later copies back and still ends as `committed`. Only `restore-check` with your saved record, run before that, finds the damage. | Loomward keeps the record itself, away from the archive's disk, and a restore checks the archive against it first. |
+| 4 | **A USB disk is refused as the place to copy your own files to.** Only test sessions may copy to one ([48](48-external-disk-and-agent-storage.md), section 2). | Gate C8 opened for fixed USB disks as well. Row 9 is about the same disks. |
+| 5 | **A copy always makes one new folder.** It cannot put only the missing files back into a folder that you still have. | A decision to allow it, then a way that adds missing names and never replaces anything (question Q3 in 47, section 12). |
+| 6 | **A copy that stopped cannot go on.** You give it up and start again. The unfinished folder, `~lw-staging-` and a code, stays until you delete it. | Resume, as sketched in 47, section 5, with its own crash tests. |
+| 7 | **One file of the wrong kind stops the whole copy**: compressed, encrypted, sparse, system or temporary files, links, files that are only in the cloud, and files with extended attributes. Of the others, access rights and the owner are not carried over: the copy gets those of its new folder. Hard links become separate files. | A decision for each kind (copy it, leave it out by name, or keep refusing), with a test. Access rights at least listed, so that they can be set again. |
+| 8 | **`restore-check` can say `clear` and the way back can still fail.** It looks at content, disk, names and space. It does not look at the right to write there, limits such as 4 GiB a file on FAT32, protected or synced folders, short names, long paths, or dates and attributes. It cannot tell whether a folder found there is the original one, and a mistyped path on the same disk can be `clear`. | A check for each of these, or a trial restore into a new folder. |
+| 9 | **Power loss was tested only in a virtual machine**, on NTFS with eight small files. That says nothing about a real disk or a USB disk that loses its own power. | The same test on a disposable real disk ([LW-134](../backlog/issues/LW-134.md)). |
+| 10 | **The restore drills with restic passed on Linux only.** One of the ten was changed on 27 December and has not run since. | Run all ten again on Linux, and the nine that exist for Windows on Windows. |
+| 11 | **The archived lab data is on one USB disk.** If that disk fails, it is lost. | A second disk (`HUMAN_TODO.md`, q-51). |
 
 ## 1. Crash injection at every write: PARTIAL
 
@@ -337,8 +355,12 @@ fail: a disk whose flush does nothing (`lie`) fails 27 of the 48 cuts of a full 
 (`a_disk_that_ignores_flushes_fails_the_power_cut_sweep`), and a torn listing or an out-of-order survivor
 planted in a store is caught, one case per check (`the_power_cut_contract_catches_planted_damage`).
 
-**Gap.** File effects do not exist yet (invariant 1); each effect's gate ships its own power-cut case, and
-copying's G5 needs a real power cut. This is a model, not hardware: deletes are durable at once, file creation is
+**The copy (2026-12-24).** 24 hard power-offs of a virtual machine landed inside a running copy or cancel, on NTFS with
+eight invented files, and broke no promise
+([evidence](../evidence/v3/copy-power-cut-hyperv.md)). That is the floor of G5 in 47. It says nothing about a real disk.
+
+**Gap.** No real disk has lost its power (LW-134). What follows is about the catalogue's test, which is a
+model, not hardware: deletes are durable at once, file creation is
 durable (its content is not), renames are not modelled (the corrupt-catalogue and v1 archive paths), torn
 writes keep a prefix per file rather than reordering sectors, and cuts fall only at sync entries (tearing stands
 in for cuts between them). The service's own connections (collections, labels, learning, job state, backup
@@ -353,10 +375,22 @@ $env:LOOMWARD_CRASH_SWEEP='full'; cargo test -p loomward-catalog --features test
 cargo test -p loomward-catalog --features test-hooks --test crash_sweep -- --nocapture power_cut_at reader+tear:20:1   # one cut; the plan must be the last argument
 ```
 
-## 9. Proven restore, per effect: UNVERIFIED
+## 9. Proven restore, per effect: PARTIAL
 
-No effect exists to restore from. Backups are evidence import only (`evidence/v3/backup-evidence-lw084.md`);
-no restore has run (invariant 9). The store-level analogue, a start-up `VACUUM INTO` copy that opens, is covered
+**Exists.** The effect with something to restore is the lab-only copy, and copies have been copied back. (The diagnostic
+save can replace a file that you pick, after a second question; nothing brings that file back.)
+
+- After a power-off in the virtual machine, six committed copies were copied back and equalled the original
+  ([evidence](../evidence/v3/copy-power-cut-hyperv.md), 2026-12-24).
+- A test on Windows, run on `main` and on every pull request that can affect the Rust code, loses the originals, copies
+  the copy back to a new folder, and compares it with what was seen before the loss
+  (`a_committed_copy_comes_back_equal_after_the_originals_are_lost`).
+- Ten drills with a real restic passed on Linux ([evidence](../evidence/v3/restore-drill-lw036.md), 2026-12-25). They
+  test restic and Loomward's reader of its reports, not a restore by Loomward.
+
+**Gap.** Loomward has no restore command, and nothing but invented files was ever copied back. The restic drills have not
+run on Windows, and one of them changed on 27 December and has not run since. Backups are evidence import only
+(`evidence/v3/backup-evidence-lw084.md`). The store-level analogue, a start-up `VACUUM INTO` copy that opens, is covered
 by `tests/open.rs`, not by a recovery drill.
 
 ## Findings from the crash sweep
@@ -466,3 +500,4 @@ The depth-483 commands use `--manifest-path C:/lw/wt/depth-483/Cargo.toml`,
 | 2026-10-19 | same | same | `LOOMWARD_CRASH_SWEEP=full cargo test -p loomward-catalog --features test-hooks --test crash_sweep -- every_power_cut ignores_flushes` | 2 passed in 70 s: plain 240 cuts (48 drop, 4 seeds x 48 tear), 230 with unsynced writes, 123 torn, none losing an acknowledged publication (each run end's checkpoint syncs first); reader 200 cuts, 190 unsynced, 103 torn, 17 losing an acknowledged run end, all within the contract; `lie` caught 27 of 48. No durability defect |
 | 2026-10-19 | same | same | `cargo fmt --all --check`; `cargo test -p loomward-catalog --all-features`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo test --workspace --no-fail-fast`; `git diff --check` | fmt clean; catalogue 321 passed, 1 ignored, 0 failed (3 min 53 s); clippy clean; workspace 1,714 passed, 4 ignored, 0 failed (10 min 38 s); diff check clean |
 | 2026-10-19 | review fix round on #792 (stricter `normal_suffix`, `register-b` checked, stale VFS handles dropped on open) | same | sample and `LOOMWARD_CRASH_SWEEP=full` power-cut commands above; `cargo test -p loomward-catalog --all-features`; workspace clippy `--all-features -D warnings`; fmt; `git diff --check` | sample 5 passed in 10 s; full 2 passed in 88 s with the same counts (plain 240 cuts, reader 200 with 17 acknowledged run ends lost within the contract, `lie` 27 of 48, now required to report "acknowledged but not durable"); 6 planted cases caught; catalogue 321 passed, 1 ignored, 0 failed; clippy, fmt and diff check clean |
+| 2026-12-27 | ca88f961 (the same files as main 82de2682) | KRASPYON, Windows 11 Home, not elevated | `py -3 scripts/verify.py`, which includes the two copy-back tests in `crates/loomward-windows/src/effects/exec_tests.rs` | passed: 3,132 Rust tests, 23 ignored; 578 Python tests, 3 skipped; fmt and clippy clean. The nine restic drills that exist for Windows are among the ignored |

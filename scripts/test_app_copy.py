@@ -197,7 +197,7 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
             if shots:
                 page.screenshot(path=str(shots / f'copy-trial-{width}.png'), full_page=True)
     finally:
-        engine.stop()
+        engine.stop(page)
         page.set_viewport_size({'width': 1360, 'height': 900})
 
 

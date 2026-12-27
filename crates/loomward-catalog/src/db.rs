@@ -385,7 +385,9 @@ pub(crate) fn open_pair_validated(
         "PRAGMA st.synchronous=FULL;PRAGMA st.foreign_keys=ON;PRAGMA st.secure_delete=ON",
     )?;
     conn.execute("DELETE FROM st.meta WHERE key='node_id_key'", [])?;
+    conn.execute_batch(include_str!("link-target.sql"))?;
     conn.execute_batch(include_str!("compared.sql"))?;
+    conn.execute_batch(include_str!("size-history.sql"))?;
     if cv >= 2 {
         // Also retries an interrupted migration's backfill; NULL stays unknown without an observation.
         let tx = conn.transaction()?;
@@ -856,6 +858,20 @@ mod tests {
                 .unwrap(),
             -2000
         );
+    }
+
+    /// `.cargo/config.toml` builds SQLite without its process-wide allocation counts, whose lock made threads wait.
+    #[test]
+    fn sqlite_does_not_count_its_allocations_under_a_shared_lock() {
+        let db = Connection::open_in_memory().unwrap();
+        let off: bool = db
+            .query_row(
+                "SELECT sqlite_compileoption_used('DEFAULT_MEMSTATUS=0')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(off, "built without the repository's .cargo/config.toml");
     }
 
     /// #495: SQLite 3.51.0-3.51.1's unix VFS takes the process-global `unixBigLock` inside

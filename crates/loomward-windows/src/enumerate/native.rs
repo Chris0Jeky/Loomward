@@ -1130,6 +1130,15 @@ impl DirSource for NativeSource {
             .and_then(|file| opened(self, Arc::new(file), entry.file_id, Some(parent))),
         )
     }
+    fn link_target(&self, parent: &NativeDir, entry: &RawEntry<'_>) -> Option<LinkTarget> {
+        if !crate::link_target::may_be_link(entry.attributes, entry.reparse_tag) {
+            return None;
+        }
+        let thread = self.cancel.register().ok()?;
+        thread
+            .result(crate::link_target::read(&parent.file, entry.name))
+            .ok()
+    }
     fn can_reopen(&self, dir: &NativeDir, identity: OpenedIdentity) -> bool {
         dir.reopen_safe
             && matches!(identity.basis, IdBasis::Listed | IdBasis::PostOpen)

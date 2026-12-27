@@ -103,6 +103,8 @@ pub(crate) struct Hooks {
     pub reclaim_elevated: std::sync::atomic::AtomicBool,
     /// #954: refuse the next reclaim root inspection without consuming detector budgets.
     pub reclaim_inspect_budget: std::sync::atomic::AtomicBool,
+    /// LW-155: a cut plan starts the background walk, as outside tests.
+    pub background_advice: std::sync::atomic::AtomicBool,
     /// Non-zero replaces the advice detectors' step budget.
     pub detector_steps: std::sync::atomic::AtomicU64,
     /// #939: the observation's wall-clock budget instead of ten minutes.
@@ -9033,6 +9035,7 @@ fn entry(name: &str, bytes: u64, dir: bool) -> loomward_engine::scan::Entry {
         identity_eligible: false,
         attributes: if dir { 0x10 } else { 0x20 },
         reparse_tag: None,
+        link: None,
         logical: bytes,
         allocated: Some(bytes),
         creation: None,
@@ -9708,6 +9711,8 @@ mod forget_tests;
 mod gone_tests;
 #[path = "learning_tests.rs"]
 mod learning_tests;
+#[path = "links_tests.rs"]
+mod links_tests;
 #[path = "worktrees_tests.rs"]
 mod worktrees_tests;
 
@@ -10089,6 +10094,7 @@ fn an_unverified_run_flags_every_published_row() {
             identity_eligible: true,
             attributes: 0,
             reparse_tag: None,
+            link: None,
             logical: 1,
             allocated: Some(1),
             creation: None,
@@ -10440,6 +10446,7 @@ fn a_listing_chunk_and_its_publication_share_one_transaction() {
         identity_eligible: true,
         attributes,
         reparse_tag: None,
+        link: None,
         logical: 10,
         allocated: Some(4096),
         creation: Some(1),
