@@ -11,7 +11,7 @@ use loomward_operations::{
 use serde::{Deserialize, Serialize};
 use std::os::windows::ffi::OsStrExt;
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -456,6 +456,9 @@ pub struct Control {
     /// abandon stop and leave the staging folder for the owner (option b). On: Loomward removes its own
     /// journaled staging by identity, and a first verification mismatch is redone.
     pub removal: bool,
+    /// The grants that still stand, where no resident run is being finished. A copy with an ended grant is
+    /// then not confirmed: that reads its source. `None`: a run that was admitted while its grants stood.
+    active: Option<HashSet<i64>>,
     hook: Option<Hook>,
     /// Exercise the production listing bounds with small real trees (#612).
     #[cfg(test)]
@@ -508,6 +511,7 @@ impl Control {
         Control {
             cancel: AtomicBool::new(false),
             removal,
+            active: None,
             hook: None,
             #[cfg(test)]
             staging_entry_limit: std::sync::atomic::AtomicUsize::new(
@@ -519,6 +523,10 @@ impl Control {
             unjournaled: Mutex::new(Vec::new()),
             pending_fence: AtomicBool::new(false),
         }
+    }
+    pub fn with_active(mut self, grants: HashSet<i64>) -> Self {
+        self.active = Some(grants);
+        self
     }
     pub fn with_hook(
         mut self,
@@ -2126,7 +2134,7 @@ pub fn cancel(
             // Published but not yet committed: abandon settles it by confirming now (a read). It is
             // committed, or recorded needs_attention with its cause; the copy is never touched.
             return if r.state == OpState::Publishing {
-                confirm(store, op, plan, &r, s, final_name, true)
+                confirm(store, op, plan, control, &r, s, final_name, true)
             } else {
                 status(store, op)
             };
@@ -2483,7 +2491,7 @@ pub fn recover(store: &Mutex<Store>, op: u64, control: &Control) -> Result<Outco
         Decision::Confirm {
             staging,
             final_name,
-        } => confirm(store, op, &plan, &r, staging, &final_name, false),
+        } => confirm(store, op, &plan, control, &r, staging, &final_name, false),
         Decision::NeedsAttention(attention) => {
             // Disk's Option cannot distinguish absence from a failed observation. Persist only
             // observed damage; an unavailable destination or entry must be retried on a later open.
@@ -2544,15 +2552,23 @@ fn source_unverifiable(reason: duplicate_reader::Reason) -> Unconfirmed {
 /// stream lists and EAs, then `committed`. A real difference is `needs_attention`
 /// (`changed_after_verification`, outcome published_unverified). An unverifiable read journals nothing
 /// unless `settle` (owner abandon): then `needs_attention` with that cause. Never cleanup.
+/// Where one of the plan's grants has ended (`Control::active`), nothing is read and nothing journaled: the
+/// copy stays unconfirmed, reported `needs_attention`.
+#[allow(clippy::too_many_arguments)]
 fn confirm(
     store: &Mutex<Store>,
     op: u64,
     plan: &Plan,
+    control: &Control,
     r: &Replay,
     staging_id: ObjectId,
     final_name: &str,
     settle: bool,
 ) -> Result<Outcome, Fault> {
+    let stands = |active: &HashSet<i64>| plan.grants.iter().all(|grant| active.contains(grant));
+    if !control.active.as_ref().is_none_or(stands) {
+        return status_idle(store, op);
+    }
     let journal = Journal {
         store,
         op,

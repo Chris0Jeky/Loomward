@@ -23,7 +23,7 @@ early testers, built from commit `{{SHA}}`.
 - **FAT and exFAT drives** can be added after an extra confirmation. They are listed read-only and
   marked identity-unverified, because those filesystems cannot vouch for a file's identity.
 - **Content is read only when you ask for a comparison or a trial copy.** A trial copy reads what it copies, and
-  once more at the next trial start if it stopped at the very end. *If it were gone* compares files of the same
+  once more if it stopped at the very end, unless you revoked a folder it used. *If it were gone* compares files of the same
   size byte by byte in every folder you added, only after you press *Compare them*; it can be paused.
   *Duplicates* compares file contents on this
   machine, locally and read-only, only for a folder you added and only when you press *Start

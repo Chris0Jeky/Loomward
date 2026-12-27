@@ -453,7 +453,10 @@ How revocation meets publish:
 - **Requested while the rename step holds the lock:** the acknowledgement waits for the rename to return, then
   reports `published`. The run goes on to confirmation and `committed`, annotated.
 - **After a crash between the rename and `committed`:** recovery finds the final name carrying the staging identity
-  and confirms (section 5 table). It never cancels, even if a revocation landed meanwhile.
+  and confirms (section 5 table). It never cancels. If one of its grants ended meanwhile, nothing confirms it
+  (not recovery, abandon or a later revocation), because that reads the source: it stays `needs_attention`.
+  A status, Abandon or a later revocation still looks, by name and file identity only, whether Loomward's own folder
+  stands in the destination.
 
 The rename is atomic. Cleanup refuses whenever the staging name no longer resolves to the staging identity, or a
 publish intent is not withdrawn (section 4, HIGH fix (c)). So no path can remove a published copy, and no publish

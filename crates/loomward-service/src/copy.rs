@@ -911,22 +911,6 @@ fn pending_status(id: &str, state: &str, p: &Pending) -> Out {
     }
 }
 
-/// Only a copy that stopped while `publishing` is confirmed at the next open, by reading its source again.
-/// Left alone it stays unconfirmed, and its new folder stays where it is.
-#[cfg(windows)]
-fn would_read_an_ended_grant(
-    store: &loomward_operations::Store,
-    op: u64,
-    active: &HashSet<i64>,
-) -> bool {
-    let publishing = matches!(store.replay(op), Ok(Ok(r)) if r.state == loomward_operations::OpState::Publishing);
-    let plan = || store.plan(op).ok().flatten();
-    publishing
-        && plan()
-            .and_then(|p| serde_json::from_str::<loomward_windows::effects::exec::Plan>(&p).ok())
-            .is_some_and(|p| !p.grants.iter().all(|grant| active.contains(grant)))
-}
-
 /// A canonical path as the owner knows it: `C:\\x`, `\\\\server\\share`, without the `\\\\?\\` prefix.
 #[cfg(windows)]
 fn plain_path(path: &Path) -> PathBuf {
@@ -971,11 +955,9 @@ impl Copies {
                 use loomward_windows::effects::exec;
                 let listed = store.lock().unwrap().operations().unwrap_or_default();
                 for op in listed {
-                    if would_read_an_ended_grant(&store.lock().unwrap(), op, active) {
-                        continue;
-                    }
                     let control =
-                        exec::Control::new(removal.load(std::sync::atomic::Ordering::SeqCst));
+                        exec::Control::new(removal.load(std::sync::atomic::Ordering::SeqCst))
+                            .with_active(active.clone());
                     let _ = exec::recover(store, op, &control);
                 }
             }
@@ -1333,7 +1315,8 @@ impl Inner {
     /// run journals the fence once it returns, #672) and joined:
     /// before the rename it cancels itself, after it commits annotated
     /// `grant_revoked`. A run left waiting (blocked, interrupted, publishing) is
-    /// then cancelled through the abandon path; `needs_attention` stays for the owner. Q1 applies.
+    /// then cancelled through the abandon path; `needs_attention` stays for the owner. Q1 applies. One that
+    /// was already published stays unconfirmed: confirming it would read a source whose grant ended.
     /// `PublishUnobserved` (a publish intent, and the destination could not settle which side of
     /// the rename the run is on) is answered like a pending fence: retryable `copy_fence_pending`.
     /// An operation whose journal tail every store refuses is skipped, not pending (#636 item 3): it
@@ -1402,8 +1385,8 @@ impl Inner {
                         | loomward_operations::OpState::Committed,
                     ) => {}
                     Ok(_) => {
-                        pending |=
-                            exec::cancel(store, op, &plan, &exec::Control::new(removal)).is_err();
+                        let control = exec::Control::new(removal).with_active(self.active_grants());
+                        pending |= exec::cancel(store, op, &plan, &control).is_err();
                     }
                     Err(_) => pending = true,
                 }
@@ -1419,6 +1402,12 @@ impl Inner {
         #[cfg(not(windows))]
         let _ = grant;
         Ok(())
+    }
+
+    /// None when they cannot be read, so that nothing is confirmed on a guess.
+    #[cfg(windows)]
+    fn active_grants(&self) -> HashSet<i64> {
+        db::active_grant_ids(&self.db()).unwrap_or_default()
     }
 
     fn copies_store(&self) -> Result<&Arc<Mutex<loomward_operations::Store>>, ErrorBody> {
@@ -1980,7 +1969,7 @@ impl Inner {
                 .flatten()
                 .and_then(|p| serde_json::from_str(&p).ok())
                 .ok_or_else(unknown)?;
-            let control = exec::Control::new(removal);
+            let control = exec::Control::new(removal).with_active(self.active_grants());
             exec::cancel(&store, op, &plan, &control)
                 .map_err(|_| fail(ErrorCode::InternalError, "the journal refused the cancel"))?;
         }

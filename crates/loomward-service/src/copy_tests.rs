@@ -2279,12 +2279,21 @@ mod owner_trial {
         }
     }
 
-    /// Review of the merge with main: an ordinary session has no copy journal to fence, so the next trial
-    /// must itself see that the source's grant ended before it reads the source again.
+    /// Reviews of the merge with main: a copy that stopped after its rename is confirmed by reading the source
+    /// again. Once the source's grant has ended nothing may do that: not the next start, Abandon or the
+    /// revocation of the destination, in the same session or in a later one. An ordinary session has no copy
+    /// journal to fence.
     #[test]
     fn a_stopped_copy_is_not_confirmed_from_a_source_revoked_in_an_ordinary_session() {
         use crate::copy::{Flow, Point};
-        for revoked in [false, true] {
+        for (revoked_in, then) in [
+            ("", ""),
+            ("an ordinary session", "abandon"),
+            ("an ordinary session", "revoke the destination"),
+            ("the same session", "abandon"),
+            ("the same session", "revoke the destination"),
+        ] {
+            let revoked = !revoked_in.is_empty();
             let tmp = temp_root();
             let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
                 return;
@@ -2321,27 +2330,49 @@ mod owner_trial {
                 assert!(Instant::now() < deadline, "{}", state(&svc));
                 std::thread::sleep(Duration::from_millis(20));
             }
-            drop(svc);
-            if revoked {
-                let svc = Service::open(config(tmp.path(), vec![])).unwrap();
+            let revoke = |svc: &Service, folder: &str| {
                 let grant: i64 = svc
                     .inner
                     .db()
                     .query_row(
-                        "SELECT id FROM st.root_grant WHERE display_path LIKE '%from'",
-                        [],
+                        "SELECT id FROM st.root_grant WHERE display_path LIKE '%' || ?1",
+                        [folder],
                         |r| r.get(0),
                     )
                     .unwrap();
                 svc.inner.revoke(grant).unwrap();
-            }
-            let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+            };
+            let svc = if revoked_in == "the same session" {
+                revoke(&svc, "from");
+                svc
+            } else {
+                drop(svc);
+                if revoked {
+                    revoke(&Service::open(config(tmp.path(), vec![])).unwrap(), "from");
+                }
+                Service::open_owner_trial(config(tmp.path(), vec![])).unwrap()
+            };
             let after = if revoked {
                 "needs_attention"
             } else {
                 "committed"
             };
-            assert_eq!(state(&svc), after, "revoked: {revoked}");
+            assert_eq!(state(&svc), after, "revoked in {revoked_in}");
+            // Neither the abandon path nor a later fence reads it either.
+            match then {
+                "abandon" => {
+                    ok(
+                        "copy.abandon",
+                        svc.call(request("copy.abandon", status.clone()), &yes),
+                    );
+                }
+                "revoke the destination" => revoke(&svc, "to"),
+                _ => {}
+            }
+            assert_eq!(state(&svc), after, "revoked in {revoked_in}, then {then}");
+            drop(svc);
+            let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+            assert_eq!(state(&svc), after, "{revoked_in}, {then}, then a restart");
             // Both folders stay whatever was decided.
             assert!(from.join("holiday/a.txt").exists() && to.join("holiday/a.txt").exists());
         }
