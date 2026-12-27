@@ -759,7 +759,8 @@ fn lab_tree_is_copied_verified_published_and_c1_agrees() {
 
 /// The restore of docs/47 section 10 without the power cut: with the originals gone, the same
 /// operation copies a committed copy back into a new folder, and what comes back equals what C1 saw of
-/// the originals before they were lost, in content and in every class section 6 preserves.
+/// the originals before they were lost, in content and in the preserved metadata the fixture sets. Folders with
+/// attributes of their own and the not-content-indexed attribute are not in it.
 #[test]
 fn a_committed_copy_comes_back_equal_after_the_originals_are_lost() {
     for crash in [false, true] {
@@ -798,6 +799,11 @@ fn a_committed_copy_comes_back_equal_after_the_originals_are_lost() {
 
         let report = tree::compare(&original, &c1(&back.join("top")));
         assert!(report.equal(), "crash {crash}: {report:#?}");
+        let beside: Vec<_> = fs::read_dir(&back)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(beside, ["top"], "nothing else may be left there");
         assert_eq!(
             fs::read(back.join("top/streamed.txt:Zone.Identifier")).unwrap(),
             b"[ZoneTransfer]\r\nZoneId=3\r\n"
