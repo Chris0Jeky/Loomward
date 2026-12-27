@@ -70,20 +70,20 @@
   });
   /** Drives the page asked for once more because they were not measured. */
   const remeasured = new Set<string>();
-  /** The last look that ended, and when the newest one was last answered. */
+  /** The last look that ended, and when the newest one began or was last answered. */
   let ended = 0, heard = 0;
-  /** One answer that got lost must not hold the page for ever. The engine itself gives up on a sum after 15 seconds. */
+  /** One answer that got lost must not hold the page for ever. A sum is given 15 seconds, so an engine at work answers sooner, if only to say that time ran out. */
   const LOST_MS = 30_000;
   /** Answers are on their way. The page's own second look waits for them, or it would throw them away. */
-  function looking(): boolean { return ended !== ticket && Date.now() - heard < LOST_MS; }
+  function looking(): boolean { return ended !== ticket && performance.now() - heard < LOST_MS; }
   async function load(): Promise<void> {
     const mine = ticket + 1;
-    heard = Date.now();
+    heard = performance.now();
     try { await look(); } finally { if (mine === ticket) ended = mine; }
   }
   /** What a look goes by, apart from the folders. The drives are read every few seconds, and nearly always only their free space is new. */
   function situation(): string {
-    return JSON.stringify([session.connectionEpoch, scans.settled, volumes.error, volumes.items?.map((v) => [v.volume_id, v.online, v.capacity_bytes === null])]);
+    return JSON.stringify([session.connectionEpoch, scans.settled, volumes.items?.map((v) => [v.volume_id, v.online, v.capacity_bytes === null])]);
   }
   let lookedAt = '';
   /** Looks again, except where a look is still on its way and nothing it goes by has changed: started over at every reading of the drives, one that takes longer than that never ends. */
@@ -99,7 +99,7 @@
     try {
       const list = (await c.call('roots.list', {})).result.roots;
       if (mine !== ticket) return;
-      heard = Date.now();
+      heard = performance.now();
       // A folder chosen a moment ago can lie on a drive that was not measured when the drives were last read. Asked once
       // for each drive: a drive that is measured now starts this over, and some cannot be measured.
       const unmeasured = volumes.items ? list.flatMap((r) => (r.grant_state === 'active' && r.volume_id && !remeasured.has(r.volume_id) && !volumes.items!.some((v) => v.volume_id === r.volume_id && (v.capacity_bytes !== null || !v.online)) ? [r.volume_id] : [])) : [];
@@ -107,7 +107,7 @@
         for (const id of unmeasured) remeasured.add(id);
         await volumes.poll(true);
         if (mine !== ticket) return;
-        heard = Date.now();
+        heard = performance.now();
       }
       roots = list;
       await tick();
@@ -133,11 +133,11 @@
         if (!root.totals) { without.push(root); continue; }
         const { result } = await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 8, max_nodes: Math.max(100, Math.floor(6000 / here.length)), min_share: 0, basis: 'allocated', include_files: false }, { deadlineMs: 15_000 });
         if (mine !== ticket) return;
-        heard = Date.now();
+        heard = performance.now();
         read.push({ root, slice: result });
       } catch (e) {
         if (mine !== ticket) return;
-        heard = Date.now();
+        heard = performance.now();
         if (passing(e)) { again(); if (what || (midway(e) && here.length === 1)) { problem = ''; return; } } else session.handle(e);
         last = e;
         without.push(root);
@@ -149,7 +149,7 @@
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
-      const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 })));
+      const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 }).finally(() => { if (mine === ticket) heard = performance.now(); })));
       if (mine !== ticket) return;
       if (told.some((t) => t.status === 'rejected' && midway(t.reason))) { again(); if (what) return; }
       largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p, t.status === 'fulfilled' ? t.value.result : undefined)); });

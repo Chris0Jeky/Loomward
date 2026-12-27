@@ -1929,6 +1929,7 @@ describe('Make room over an engine that takes longer than the time between two r
   it.each([
     ['six folders at 2 s each', 6, 2000, 10_000, 20_000],
     ['twenty-four folders at 0.8 s each', 24, 800, 10_000, 30_000],
+    ['twenty-four folders at 2 s each', 24, 2000, 10_000, 60_000],
     ['six folders at 2 s each while a scan has the drives read every 3 s', 6, 2000, 3000, 21_000],
   ])('shows the list of %s', async (_, count, slow, every, within) => {
     const { state, pass } = await room(count, slow);
@@ -1959,6 +1960,15 @@ describe('Make room over an engine that takes longer than the time between two r
     await vi.advanceTimersByTimeAsync(900);
     expect(page.of('tree.slice')).toHaveLength(1); // of the first look nothing more is sent, and its answer counts for nothing
     expect(page.state.what).toBeNull();
+  });
+
+  it('does not give up on the kinds of files while they are still coming in', async () => {
+    let n = 0; // as over HTTP, which sends six at a time and refuses none
+    const { state, pass } = await room(1, 10), call = state.session.client.call;
+    state.filling = () => ({ pieces: Array.from({ length: 24 }, (_, i) => ({ id: `nd_${i}`, bytes: 1n, kids: [] })) });
+    state.session.client.call = async (...a) => { if (a[0] !== 'stats.breakdown') return call(...a); await new Promise((done) => setTimeout(done, 9000 * (1 + Math.floor((n++ % 24) / 6)))); return { result: {} }; };
+    await pass(42_000, 3000);
+    expect(state.what?.pieces).toHaveLength(24);
   });
 
   it('does not wait for ever for an answer that got lost', async () => {
