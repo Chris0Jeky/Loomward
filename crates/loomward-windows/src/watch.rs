@@ -59,8 +59,9 @@ pub fn decode(bytes: &[u8]) -> Result<Vec<Change>, SourceError> {
 #[cfg(windows)]
 const SINCE_SLACK: i64 = 1_000_000;
 
-/// A scan that waits this long before it takes its start time is not told again of what changed before it
-/// was asked for: its own listing would else report those folders as changed since (#1329).
+/// A scan that waits this long before it takes its start time does not count its own listing of a folder that
+/// changed just before it was asked for as a new change (#1329). Other reports, and more than 64 names in one
+/// batch, still count.
 #[cfg(windows)]
 pub const SCAN_LEAD: std::time::Duration =
     std::time::Duration::from_nanos(SINCE_SLACK as u64 * 100);

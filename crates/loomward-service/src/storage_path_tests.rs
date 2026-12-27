@@ -215,8 +215,9 @@ fn hidden_or_empty_health_is_unsupported_or_hidden_never_healthy() {
     assert!(wire_storage_path(&odd)["bus_type"].is_null());
 }
 
-/// #1065 review: a stalled counter read waits only what the request deadline leaves, so the
-/// listing still answers (health unknown) instead of failing with deadline_exceeded.
+/// #1065 review: a stalled counter read is given only what the request deadline leaves, less the reserve,
+/// and the listing answers with health unknown. Whether the reserve is long enough on a busy computer is
+/// not shown here (#1330).
 #[cfg(windows)]
 #[test]
 fn a_stalled_health_read_degrades_only_health_and_the_listing_still_answers() {
