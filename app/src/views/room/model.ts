@@ -34,6 +34,8 @@ export interface Filling {
   unlisted: boolean;
   /** All that was read. */
   read: bigint;
+  /** Every included root has a known allocated-byte subtotal, not just logical bytes. */
+  readAllocated: boolean;
   /** Some files have, or may have, a second name, so a folder can take less room than its files add up to. */
   linked: boolean;
 }
@@ -57,9 +59,9 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
   };
   const read = answers.filter((a) => !within(a.root, answers.filter((x) => x === a || !left(x, a.root)).map((x) => x.root)));
   const tops: Piece[] = [], one = read.length === 1;
-  let all = 0n, linked = false, unlisted = false;
+  let all = 0n, linked = false, unlisted = false, readAllocated = true;
   for (const { root, slice: { nodes, live } } of read) {
-    if (!nodes.length) continue;
+    if (!nodes.length) { readAllocated = false; continue; }
     const kids = nodes.map(() => [] as number[]), holed = new Set<number>();
     nodes.forEach((n, i) => { if (n.parent !== null && n.kind === 'dir') kids[n.parent]!.push(i); });
     linked ||= root.totals?.multi_link_entries !== 0;
@@ -91,13 +93,15 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
         kids: deep ? kids[i]!.map((k) => piece(k, deep - 1)).sort(large) : [],
       };
     };
-    all += size(nodes[0]!) ?? 0n;
+    const anchor = nodes[0]!;
+    readAllocated &&= !live && unread(anchor) === null && parseBytes(anchor.allocated_bytes) !== null && anchor.size_unknown_files === 0;
+    all += size(anchor) ?? 0n;
     if (one) tops.push(...kids[0]!.map((k) => piece(k, 1)));
     else tops.push(piece(0, 1));
   }
   tops.sort(large);
   const loose = one ? all - tops.reduce((n, p) => n + (p.bytes ?? 0n), 0n) : 0n;
-  return { pieces: tops, loose: loose > 0n ? loose : 0n, unlisted, read: all, linked };
+  return { pieces: tops, loose: loose > 0n ? loose : 0n, unlisted, read: all, linked, readAllocated };
 }
 const large = (a: Piece, b: Piece): number => {
   const x = a.bytes ?? -1n, y = b.bytes ?? -1n;
@@ -138,7 +142,8 @@ export const programsLiveHere = (path: string): boolean => /^[a-z]:\\(windows|wi
 export interface Space { capacity_bytes: string | null; free_bytes: string | null }
 
 /** At most 80% full once `moved` is gone, to the byte. */
-export const roomy = (space: Space, moved: bigint): boolean => ((parseBytes(space.free_bytes) ?? 0n) + moved) * 5n >= (parseBytes(space.capacity_bytes) ?? 0n);
+export const roomy = (space: Space, moved: bigint): boolean =>
+  usedAfter(space, moved) !== null && (parseBytes(space.free_bytes)! + moved) * 5n >= parseBytes(space.capacity_bytes)!;
 /** Not to be moved by hand as a whole. */
 export const locked = (p: Piece): boolean => p.bytes === null || p.stays || p.synced;
 
@@ -148,7 +153,7 @@ export function suggest(pieces: Piece[], kinds: ReadonlyMap<NodeId, Kind>, space
   let moved = 0n;
   for (const p of pieces) {
     if (!space || usedAfter(space, moved) === null || roomy(space, moved)) break;
-    if (!p.bytes || p.atLeast || p.about || locked(p) || kinds.get(p.id)?.move !== 'easy') continue;
+    if (!p.bytes || p.atLeast || p.about || locked(p) || kinds.get(p.id)?.move !== 'easy' || usedAfter(space, moved + p.bytes) === null) continue;
     out.push(p.id);
     moved += p.bytes;
   }
@@ -164,9 +169,21 @@ export const total = (of: Piece[]): bigint => of.reduce((n, p) => n + (p.bytes ?
 /** How full the drive is once `moved` is gone from it, or null when its space is not known. */
 export function usedAfter(space: Space, moved: bigint): number | null {
   const free = parseBytes(space.free_bytes), all = parseBytes(space.capacity_bytes);
-  if (free === null || all === null) return null;
-  const then = free + moved;
-  return usedFraction({ capacity_bytes: space.capacity_bytes, free_bytes: (then > all ? all : then).toString() });
+  // Distinguish an impossible capacity observation or projection from an empty disk.
+  // In particular, an overcount (e.g. linked names or a stale size) is not 100% free.
+  if (free === null || all === null || all === 0n || free > all || moved < 0n || moved > all - free) return null;
+  return usedFraction({ capacity_bytes: space.capacity_bytes, free_bytes: (free + moved).toString() });
+}
+
+/** Parts of measured disk capacity only, never sums of logical or potentially linked entries. */
+export function driveParts(space: Space, filling: Filling, selected: Piece[]): { all: bigint; free: bigint; moved: bigint; stays: bigint; other: bigint } | null {
+  if (!filling.readAllocated || filling.linked || selected.some((p) => p.about || p.atLeast)) return null;
+  const moved = total(selected);
+  if (usedAfter(space, moved) === null) return null;
+  const all = parseBytes(space.capacity_bytes)!, free = parseBytes(space.free_bytes)!;
+  const stays = filling.read - moved, other = all - free - filling.read;
+  if (stays < 0n || other < 0n) return null;
+  return { all, free, moved, stays, other };
 }
 
 /** What to say before a size that is not exact. */
@@ -178,11 +195,13 @@ export function planText(drive: string, space: Space | null, list: Piece[], link
   return [
     `Make room on ${escapedName(drive)}`,
     ...list.map((p) => `- ${escapedName(p.path)}: ${approx([p])}${formatBytes(p.bytes!.toString())}`),
-    `Together ${approx(list)}${formatBytes(moved.toString())}.${now === null || then === null ? '' : ` ${escapedName(drive)} goes from ${percentFull(now)} to ${percentFull(then)} full.`}`,
+    `Together ${approx(list)}${formatBytes(moved.toString())}.${now === null || then === null ? ' How full the drive would be afterwards is not known.' : ` If all that space came free, ${escapedName(drive)} would go from ${percentFull(now)} to ${percentFull(then)} full.`}`,
     ...(linked ? [TWO_NAMES] : []),
+    ...(list.some((p) => p.about || p.atLeast) ? [SIZE_LIMIT] : []),
     ...STEPS(escapedName(drive)).map((s, i) => `${i + 1}. ${s}`),
   ].join('\r\n');
 }
+export const SIZE_LIMIT = 'These sizes are not all measured on disk or read to the end. The selected total is not a measure of the room that will come free.';
 export const TWO_NAMES = 'A file can go by two names and take its room only once, so less may come free.';
 export const STEPS = (drive: string): string[] => [
   'In Windows, copy these folders to another drive with enough room. Copy, do not move.',
