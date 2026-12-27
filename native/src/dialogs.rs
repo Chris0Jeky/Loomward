@@ -4,7 +4,8 @@
 //! call that passes the [`CallContext`]. The chosen path never crosses IPC.
 
 use loomward_protocol::{
-    DatasetClass, DisclosureSummary, ErrorBody, ErrorCode, NativeDialogs, SaveDialog,
+    CopyConfirmation, DatasetClass, DisclosureSummary, ErrorBody, ErrorCode, NativeDialogs,
+    SaveDialog,
 };
 use serde::Serialize;
 use std::fmt::Write;
@@ -198,6 +199,42 @@ pub fn replace_text(name: &str) -> String {
         visible(name)
     )
 }
+pub const COPY_TITLE: &str = "Loomward: copy these files?";
+/// The whole question must fit a small screen: a Windows message box cannot scroll.
+const MAX_COPY_LINES: usize = 32;
+
+/// docs/47 section 9: what is copied, where to, and what Cancel (the default) does.
+pub fn copy_text(c: &CopyConfirmation) -> String {
+    let from = c
+        .from
+        .iter()
+        .map(|p| format!("  {}", readable(&p.to_string_lossy())))
+        .collect::<Vec<_>>();
+    let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "From:\n{}\n\nTo this new folder:\n  {}\n\n{}, {}, {}.\n{}\n\n\
+         Loomward changes and deletes nothing you have. While it works, the copy is in a \
+         temporary folder beside the new one, with a name that starts with ~lw-staging-; if the copy \
+         stops early, that folder stays. Look inside, with hidden items shown, and delete it only if it holds nothing but copies.\nCheck code: {}\n\nOK allows this one copy. Cancel (the default) writes nothing.",
+        from.join("\n"),
+        readable(&c.to.to_string_lossy()),
+        count(c.files, "file", "files"),
+        count(c.folders, "folder", "folders"),
+        count(c.bytes, "byte", "bytes"),
+        if c.same_volume {
+            "The copy is on the same drive: it does not protect you if that drive fails."
+        } else {
+            "The copy goes to another volume. Two volumes can still be one physical disk."
+        },
+        c.digest_suffix,
+    )
+}
+/// Lines a message box needs, counting conservative wrapping at 80 characters.
+fn wrapped_lines(text: &str) -> usize {
+    text.lines()
+        .map(|line| line.chars().count().div_ceil(80).max(1))
+        .sum()
+}
 /// Conservative temporary MessageBox budget; personal use needs LW-111's scrolling dialog.
 pub const MAX_DISCLOSURE_CHARS: usize = 2048;
 pub const MAX_DISCLOSURE_ITEMS: usize = 4;
@@ -259,6 +296,19 @@ impl NativeDialogs for DesktopDialogs {
         )
     }
 
+    /// Personal sessions only: a synthetic one approves over its transport. Cancel is the default.
+    fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
+        if self.dataset != DatasetClass::Personal {
+            return false;
+        }
+        let Ok(_active) = self.active.try_lock() else {
+            return false;
+        };
+        let text = copy_text(copy);
+        // The service refuses these first, with a reason. Never ask about what cannot be shown.
+        copy.fits() && wrapped_lines(&text) <= MAX_COPY_LINES && (self.ask)(COPY_TITLE, &text)
+    }
+
     /// Refuses a summary of another dataset class without asking.
     fn confirm_disclosure(&self, summary: &DisclosureSummary) -> Result<bool, ErrorBody> {
         if summary.dataset_class != self.dataset || self.dataset == DatasetClass::Personal {
@@ -279,11 +329,7 @@ impl NativeDialogs for DesktopDialogs {
             .collect::<Vec<_>>();
         if pages.iter().any(|text| {
             text.chars().count() > MAX_DISCLOSURE_CHARS
-                || text
-                    .lines()
-                    .map(|line| line.chars().count().div_ceil(80).max(1))
-                    .sum::<usize>()
-                    > MAX_DISCLOSURE_LINES
+                || wrapped_lines(text) > MAX_DISCLOSURE_LINES
         }) {
             return Err(ErrorBody::new(ErrorCode::ResourceBudget,
                 "The disclosure exceeds the native display budget; no items were sent. Use shorter fields or a smaller preview.", true));
@@ -489,6 +535,94 @@ mod tests {
                 assert!(asked.is_empty());
             }
         }
+    }
+
+    /// docs/47 G7: full paths, counts and the check code; only an explicit accept copies.
+    #[test]
+    fn copy_question_names_everything_and_is_personal_only() {
+        let copy = CopyConfirmation {
+            from: (1..=5)
+                .map(|n| PathBuf::from(format!("C:/synthetic/photo {n}\u{202E}.jpg")))
+                .collect(),
+            to: PathBuf::from("D:/synthetic/photos"),
+            files: 5,
+            folders: 1,
+            bytes: 1234,
+            same_volume: false,
+            digest_suffix: "0a1b2c3d".into(),
+        };
+        for (class, accept, expected) in [
+            (DatasetClass::Personal, true, true),
+            (DatasetClass::Personal, false, false),
+            (DatasetClass::Synthetic, true, false),
+        ] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let dialogs = DesktopDialogs::with_prompt(class, move |title, text| {
+                seen.lock()
+                    .unwrap()
+                    .push((title.to_owned(), text.to_owned()));
+                accept
+            });
+            assert_eq!(dialogs.confirm_copy(&copy), expected, "{class:?}");
+            let asked = asked.lock().unwrap();
+            if class == DatasetClass::Synthetic {
+                assert!(asked.is_empty());
+                continue;
+            }
+            assert_eq!(asked[0].0, COPY_TITLE);
+            for part in [
+                "C:/synthetic/photo 1\\u{202E}.jpg",
+                "C:/synthetic/photo 5\\u{202E}.jpg",
+                "~lw-staging-",
+                "D:/synthetic/photos",
+                "5 files, 1 folder, 1234 bytes",
+                "another volume",
+                "0a1b2c3d",
+                "Cancel (the default) writes nothing",
+            ] {
+                assert!(asked[0].1.contains(part), "{part}: {}", asked[0].1);
+            }
+        }
+    }
+
+    /// Review of the owner's trial (G8): OK never allows an item the question did not name.
+    #[test]
+    fn a_copy_the_question_cannot_show_in_full_is_never_asked_about() {
+        let copy = |from: Vec<String>, to: &str| CopyConfirmation {
+            from: from.into_iter().map(PathBuf::from).collect(),
+            to: PathBuf::from(to),
+            files: 6,
+            folders: 0,
+            bytes: 6,
+            same_volume: true,
+            digest_suffix: "0a1b2c3d".into(),
+        };
+        let six = (1..=6).map(|n| format!("C:/s/{n}")).collect::<Vec<_>>();
+        let long = vec![format!("C:/{}", "a".repeat(1200))];
+        // Each hidden mark is written as eight characters, so a short path can still be too tall.
+        let marks = vec![format!("C:/{}", "\u{202E}".repeat(400))];
+        for from in [six, long, marks] {
+            let asked = Arc::new(Mutex::new(0));
+            let seen = asked.clone();
+            let dialogs = DesktopDialogs::with_prompt(DatasetClass::Personal, move |_, _| {
+                *seen.lock().unwrap() += 1;
+                true
+            });
+            assert!(!dialogs.confirm_copy(&copy(from, "D:/s")));
+            assert_eq!(*asked.lock().unwrap(), 0);
+        }
+        // Whatever the service lets through can be shown: these lengths waste the most of each line.
+        let widest = copy(vec!["b".repeat(159); 5], &"c".repeat(205));
+        assert!(widest.fits());
+        assert_eq!(wrapped_lines(&copy_text(&widest)), MAX_COPY_LINES);
+        assert!(!copy(vec!["b".repeat(159); 5], &"c".repeat(206)).fits());
+        // A folder named `u{..` has its backslash doubled: such names count as long as they are shown.
+        let codes = format!("C:{}{}", "\\u{a".repeat(10), "b".repeat(108));
+        assert!(!copy(vec![codes; 5], &"c".repeat(240)).fits());
+        // Signs the question writes as codes count as long as they are shown.
+        assert!(!copy(vec!["\u{1F600}".repeat(50); 5], "s").fits());
+        assert!(!copy(vec!["\u{3164}".repeat(100); 5], "s").fits());
     }
 
     #[test]
