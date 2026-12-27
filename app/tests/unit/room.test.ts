@@ -52,6 +52,38 @@ describe('what fills the drive', () => {
     expect(filling([outer, { ...inner, root: at('D:\\Media 2') }]).read).toBe(BigInt(14 * GiB));
     expect(filling([outer, { ...outer, root: at('D:\\Media\\') }]).read).toBe(BigInt(10 * GiB));
   });
+
+  it('retains grants inside an unread branch, not similarly named or truncated grants', () => {
+    const at = (text: string, truncated = false) => root(0, {display_path: {text, truncated}});
+    const outer = {root: at('D:\\Work'), slice: slice(['Work', null, 20, 'partial'], ['Omitted', 0, null, 'denied'], ['Seen', 0, 10])};
+    const hole = {root: at('d:\\WORK\\Omitted\\Deep'), slice: slice(['Deep', null, 5])};
+    const seen = {root: at('d:\\Work\\Seen'), slice: slice(['Seen', null, 10])};
+    const unrelated = {root: at('D:\\Work2'), slice: slice(['Work2', null, 2])};
+    const truncated = {root: at('D:\\W', true), slice: slice(['W', null, 1])};
+    for (const grants of [[outer, hole, seen, unrelated, truncated], [seen, truncated, hole, outer, unrelated]]) {
+      const f = filling(grants);
+      expect(names(f.pieces)).toEqual(['Work', 'Deep', 'Work2', 'W']);
+      expect(f.read).toBe(28n * BigInt(GiB));
+    }
+  });
+
+  it('does not walk the slice of unrelated grants to decide whether a folder was omitted', () => {
+    let nameReads = 0;
+    const grants = Array.from({length: 24}, (_, i) => {
+      const observed = slice([`R${i}`, null, 100], ['Child', 0, 20], ['Leaf', 1, 5], ['Unread', 0, null, 'denied']);
+      for (const node of observed.nodes) {
+        const name = node.name;
+        Object.defineProperty(node, 'name', {get: () => { nameReads++; return name; }, enumerable: true});
+      }
+      return {root: root(1, {display_path: {text: `D:\\R${i}`, truncated: false}}), slice: observed};
+    });
+    const f = filling(grants);
+    expect(f.read).toBe(24n * 100n * BigInt(GiB));
+    expect(f.pieces).toHaveLength(24);
+    // Rendering each retained slice can read names, but unrelated grant pairs must not visit its rows.
+    expect(nameReads).toBeLessThanOrEqual(grants.length * 10);
+  });
+
   it('says why a folder has no size, and never calls a size exact that is not', () => {
     const rows = slice(['My stuff', null, 9, 'partial'], ['Rule', 0, 0, 'excluded'], ['Later', 0, null, 'unscanned'], ['Shut', 0, null, 'denied'], ['Film', 0, 5]);
     const by = (s: TreeSlice) => Object.fromEntries(filling([{ root: root(1), slice: s }]).pieces.map((p) => [p.name, p]));

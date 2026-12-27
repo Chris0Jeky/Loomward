@@ -54,8 +54,11 @@ export const within = (r: Root, others: Root[]): boolean => others.some((o) => o
 export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
   // Left out of the outer one, a folder granted inside it stands for itself.
   const left = ({ root: o, slice: { nodes } }: typeof answers[number], r: Root) => {
-    const at: string[] = [], to = `${bare(r)}\\`.toLowerCase();
-    return nodes.some((n, i) => { at[i] = n.parent === null ? bare(o) : `${at[n.parent]}\\${n.name}`; return n.kind === 'dir' && unread(n) !== null && to.startsWith(`${at[i]}\\`.toLowerCase()); });
+    const at: string[] = [], to = `${bare(r)}\\`.toLowerCase(), from = bare(o);
+    // Every descendant path is rooted at this prefix. An unrelated grant cannot hide the target,
+    // so do not rebuild all of its observed paths merely to discard the relationship afterwards.
+    if (!to.startsWith(`${from}\\`.toLowerCase())) return false;
+    return nodes.some((n, i) => { at[i] = n.parent === null ? from : `${at[n.parent]}\\${n.name}`; return n.kind === 'dir' && unread(n) !== null && to.startsWith(`${at[i]}\\`.toLowerCase()); });
   };
   const read = answers.filter((a) => !within(a.root, answers.filter((x) => x === a || !left(x, a.root)).map((x) => x.root)));
   const tops: Piece[] = [], one = read.length === 1;
