@@ -220,6 +220,27 @@ mod keeping {
     }
 
     #[test]
+    fn a_record_is_not_kept_in_the_state_folder() {
+        let Some(lab) = Lab::new() else { return };
+        for records in [lab.records(), lab.records().join("inner")] {
+            std::fs::create_dir_all(&records).unwrap();
+            let output = lab
+                .verify(&records)
+                .env(HOOK, "1")
+                .arg("--state-dir")
+                .arg(lab.records())
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            assert!(
+                said(&output).contains("must not be inside the state folder"),
+                "{output:?}"
+            );
+            assert_eq!(std::fs::read_dir(&records).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
     fn a_kept_record_is_found_again_from_the_archive_and_finds_one_changed_byte() {
         let Some(lab) = Lab::new() else { return };
         let (output, json) = keep(&lab);

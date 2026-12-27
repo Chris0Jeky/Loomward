@@ -75,6 +75,13 @@ pub(super) struct RecordFolder {
 }
 
 impl RecordFolder {
+    /// Whether it is in `state`, which is scratch that a user throws away. A folder that is not there holds nothing.
+    pub(super) fn is_in(&self, state: &Path) -> bool {
+        state
+            .canonicalize()
+            .is_ok_and(|state| within(&self.path, &state))
+    }
+
     /// `source` and `archive` are resolved folders. Nothing is listed and no file is read: `dir` and
     /// `archive` are each opened once, for their identity.
     pub(super) fn check(dir: &Path, source: &Path, archive: &Path) -> Result<RecordFolder, String> {

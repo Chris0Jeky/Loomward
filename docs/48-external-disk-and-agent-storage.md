@@ -214,7 +214,8 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   `checksum` covers the root and the volume. A reader computes both again (`loomward_operations::stored_manifest`,
   version 1). They guard against damage and are no signature. With this option alone Loomward keeps no record:
   redirect the output and keep it, off the archive's own disk, or add `--keep-record`. The output is plain ASCII, so a
-  console that re-encodes a redirect cannot change a name. With `--only` there is a manifest too, because the destination is always compared in full. It
+  console that re-encodes a redirect cannot change a name. With `--only` there is a manifest too, because the
+  destination is always compared in full. It
   then carries `selected_paths`, their number, under the checksum too: this record says nothing of what was not chosen.
   When an entry differs in more than metadata, is a link, or was not read, there is none: `format` is `null`, and
   `path` and `reason` name the folder that holds the cause; stderr says so, and the exit code is not 0 even when both
@@ -223,7 +224,7 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   as private as the folder.
 - `--keep-record DIR` (once; it implies `--archive-manifest`) also keeps the manifest in DIR, when the run makes one.
   DIR must exist, be on a local drive, be on another volume than the archive (two volumes can still be one disk) and
-  neither be inside SOURCE or ARCHIVE nor hold them; links are resolved first, and all of this is checked before any
+  neither be inside SOURCE or ARCHIVE nor hold them, nor be inside the state folder; links are resolved first, and all of this is checked before any
   file or listing inside the trees is read. A good place is `%LOCALAPPDATA%\Loomward Data\v3\archive-records`,
   which you make yourself; if that drive is lost, the record is lost with it.
   - The report gets `kept`: `{"file", "already_kept", "other_records"}`, or `{"file": null, "reason"}`. A record with
@@ -280,7 +281,8 @@ across its reads.
 #### Checking an archive whose originals are gone
 
 `loomward-native restore-check ARCHIVE ORIGINAL (--manifest FILE | --kept DIR) --state-dir DIR [--max-entries N]
-[--budget-bytes N] [--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything: does the archive still
+[--budget-bytes N] [--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything:
+does the archive still
 hold what it held, and could it go back to where it came from?
 
 - FILE is a saved report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that

@@ -364,6 +364,11 @@ fn record_folder(
     .map_err(plain_refusal)?;
     let roots: [PathBuf; 2] = roots.try_into().map_err(|_| "two roots were expected")?;
     let folder = RecordFolder::check(dir, &roots[0], &roots[1])?;
+    if folder.is_in(&args.state_dir) {
+        return Err(
+            "--keep-record: it must not be inside the state folder, which is scratch".into(),
+        );
+    }
     Ok((folder, roots))
 }
 

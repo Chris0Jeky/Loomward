@@ -44,12 +44,14 @@ blocked by execution policy).
 
 1. **No file or process effects** (move, delete, uninstall, kill, suspend, priority, trim) until the specific
    `LW-*` issue and its Windows safety gate authorise that capability. Never add a general execute, shell, delete or
-   kill endpoint, through HTTP, IPC or MCP. Two bounded exceptions: the q-15 diagnostic bundle (LW-055, ADR-V3-24)
+   kill endpoint, through HTTP, IPC or MCP. Three bounded exceptions: the q-15 diagnostic bundle (LW-055, ADR-V3-24)
    writes only the previewed, redacted bytes, to a new file or an owner-confirmed overwrite chosen in the Rust-side
    save dialog; the path never crosses IPC; it is not a general write capability. Copy-and-verify (LW-124, detail in
    `docs/47`) writes, renames and (only when enabled) removes its own staging, only for synthetic sessions on
    registered lab roots (#522). Personal sessions are refused in code (`copy_effect_gated`); agents never open
-   personal copying: gate C8 needs C6, G5, G9, the owner's Q1-Q3 answers and the owner's own decision.
+   personal copying: gate C8 needs C6, G5, G9, the owner's Q1-Q3 answers and the owner's own decision. The record of
+   an archive (LW-136, #875, `docs/48` section 4.5) is one new file that only the command line's `verify-tree
+   --keep-record DIR` writes, in a folder the caller names, never over or instead of a file that is there.
 2. **No silent reach.** No automatic cloud requests, model downloads, installers, global config changes, elevation
    or whole-disk scans. Real-disk scans take an explicit root, non-elevated, metadata only, state outside it; a path
    seen in a doc is not a grant. Owner grant (q-4): an agent may pick a big real folder for a read-only stress test
