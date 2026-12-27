@@ -75,8 +75,8 @@ pub(super) struct RecordFolder {
 }
 
 impl RecordFolder {
-    /// `source` and `archive` are resolved folders. Nothing in any of the three is read but the one folder
-    /// that is opened for its identity.
+    /// `source` and `archive` are resolved folders. Nothing is listed and no file is read: `dir` and
+    /// `archive` are each opened once, for their identity.
     pub(super) fn check(dir: &Path, source: &Path, archive: &Path) -> Result<RecordFolder, String> {
         let refused = |why: String| format!("--keep-record: {why}");
         let (absolute, there) = paths::on_local_drive(dir).map_err(refused)?;
