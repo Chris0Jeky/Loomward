@@ -227,7 +227,8 @@ pub fn tree_manifest_roots(
     // all its parents blocked too, so each is entered once.
     let mut blocked: HashMap<&Path, &'static str> = HashMap::new();
     for (path, reason) in findings {
-        for dir in path.ancestors() {
+        // The root last and by name, because the parents of a rooted path do not end in the empty one.
+        for dir in path.ancestors().chain([Path::new("")]) {
             match blocked.entry(dir) {
                 Entry::Occupied(_) => break,
                 Entry::Vacant(slot) => slot.insert(reason),
@@ -518,6 +519,24 @@ mod tests {
             let roots = tree_manifest_roots(&tree(), &report);
             assert_eq!(root_of(&roots, "sub"), Err("differing_entry"));
             assert_eq!(root_of(&roots, ""), Err("differing_entry"));
+
+            // A folder that is itself the finding is blocked too, and a finding anywhere blocks the top folder.
+            for (path, sub) in [
+                ("sub", Err("unknown_entry")),
+                ("", Ok(())),
+                ("/elsewhere/x", Ok(())),
+            ] {
+                let mut report = Report::default();
+                report.unknowns.push(Unknown {
+                    path: path.into(),
+                    side: Side::Destination,
+                    field: Field::Listing,
+                    reason: "access_denied",
+                });
+                let roots = tree_manifest_roots(&tree(), &report);
+                assert_eq!(root_of(&roots, "sub").map(|_| ()), sub, "{path:?}");
+                assert_eq!(root_of(&roots, ""), Err("unknown_entry"), "{path:?}");
+            }
 
             // The root does not cover metadata, so a metadata-only difference leaves it whole.
             let mut report = Report::default();
