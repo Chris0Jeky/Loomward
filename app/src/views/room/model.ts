@@ -55,6 +55,7 @@ export function filling(answers: { root: Root; slice: TreeSlice }[]): Filling {
   // Left out of the outer one, a folder granted inside it stands for itself.
   const left = ({ root: o, slice: { nodes } }: typeof answers[number], r: Root) => {
     const at: string[] = [], to = `${bare(r)}\\`.toLowerCase();
+    if (!to.startsWith(`${bare(o)}\\`.toLowerCase())) return false; // it lies elsewhere: no need to walk these folders
     return nodes.some((n, i) => { at[i] = n.parent === null ? bare(o) : `${at[n.parent]}\\${n.name}`; return n.kind === 'dir' && unread(n) !== null && to.startsWith(`${at[i]}\\`.toLowerCase()); });
   };
   const read = answers.filter((a) => !within(a.root, answers.filter((x) => x === a || !left(x, a.root)).map((x) => x.root)));
