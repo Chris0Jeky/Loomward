@@ -473,6 +473,10 @@ fn assess_worktree(
         _ => {}
     }
 
+    // A folder that was moved, replaced or linked holds another checkout than the one Git lists here.
+    if entry.head.is_some() && head_in(&path) != entry.head {
+        unknown.push("its folder is not on the commit Git lists for it: moved or replaced?".into());
+    }
     // Pushed and merged, from refs as of the last fetch (never fetched here).
     match entry.head.as_deref() {
         Some(head) if is_hex_id(head) => {
@@ -628,6 +632,11 @@ fn assess_worktree(
         ));
     }
     wt
+}
+
+fn head_in(folder: &Path) -> Option<String> {
+    let id = git(folder, &["rev-parse", "HEAD"]).ok()?;
+    Some(id.trim().to_string())
 }
 
 /// Commit history and state only this worktree's git dir holds: reasons to keep it, or an error.

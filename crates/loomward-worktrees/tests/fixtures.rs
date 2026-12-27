@@ -1,8 +1,8 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
 use loomward_worktrees::{
-    assess_repo, assess_repo_in, discover, inside, recheck, relative_to, Options, RepoReport,
-    Verdict, Worktree,
+    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
+    Worktree,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -441,6 +441,21 @@ fn recheck_refuses_two_entries_at_one_folder() {
     assert!(refused.contains("more than one worktree"), "{refused}");
 }
 
+#[test]
+fn a_worktree_moved_onto_anothers_folder_is_no_candidate() {
+    // Git still lists the old folder with the old, pushed HEAD, but the unpushed commit is what is in it.
+    let lab = Lab::new();
+    let old = lab.add("a-old");
+    let work = lab.add("work");
+    sh(&work, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    std::fs::remove_dir_all(&old).unwrap();
+    std::fs::rename(&work, &old).unwrap();
+    let again = recheck(&old, now_ok()).unwrap();
+    assert_eq!(again.verdict, Verdict::Unknown, "{:?}", again.reasons);
+    let listed = lab.find(&lab.report(now_ok()), &old);
+    assert_eq!(listed.verdict, Verdict::Unknown, "{:?}", listed.reasons);
+}
+
 /// Windows allows no backslash in a name.
 #[cfg(unix)]
 #[test]
@@ -455,8 +470,8 @@ fn a_backslash_in_a_name_is_not_a_separator() {
     );
     std::fs::write(odd.join("notes.md"), "unsaved\n").unwrap();
     assert_eq!(recheck(&odd, now_ok()).unwrap().verdict, Verdict::Keep);
-    assert!(inside(&nested, &lab.root.join("a")));
-    assert!(!inside(&odd, &lab.root.join("a")));
+    assert!(loomward_worktrees::inside(&nested, &lab.root.join("a")));
+    assert!(!loomward_worktrees::inside(&odd, &lab.root.join("a")));
 }
 
 #[test]
