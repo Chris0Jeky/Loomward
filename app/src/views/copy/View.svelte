@@ -4,7 +4,7 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import { copy, refusalReason, receiptText, type CopyItem } from '../../lib/stores/copy.svelte';
+  import { blockedReason, copy, keptReason, leftover, refusalReason, receiptText, whatHappened, type CopyItem } from '../../lib/stores/copy.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { TransportError } from '../../lib/transport/client';
   import { formatBytes } from '../../lib/format/bytes';
@@ -15,6 +15,7 @@
   let heading = $state<HTMLHeadingElement>();
   let selectionHeading = $state<HTMLHeadingElement>();
   let destinationHeading = $state<HTMLHeadingElement>();
+  let leftoverHeading = $state<HTMLHeadingElement>();
   let roots = $state<CopyItem[]>([]);
   let trail = $state<CopyItem[]>([]);
   let folders = $state<CopyItem[]>([]);
@@ -44,6 +45,14 @@
     if (!focus) polling = false;
     if (copy.error instanceof TransportError) session.handle(copy.error);
     if (focus) { await tick(); heading?.focus(); }
+  }
+  async function sort(action: 'look' | 'end' | 'tidy'): Promise<void> {
+    if (!session.client || leftover.busy) return;
+    const of = leftover.seen?.operation_id;
+    await leftover[action](session.client);
+    if (leftover.error instanceof TransportError) session.handle(leftover.error);
+    if (action !== 'look' && of && of === copy.status?.operation_id) void act('refresh', false);
+    await tick(); leftoverHeading?.focus();
   }
   async function browse(nextTrail: CopyItem[], append = false): Promise<void> {
     const current = nextTrail.at(-1);
@@ -169,7 +178,7 @@
       {:else if copy.status.state === 'cancelled'}<p>The source was not changed. No space was freed on the source.</p>
       {:else if ['blocked', 'needs_attention'].includes(copy.status.state)}<p>Not completed and verified. Sources stay untouched; staged or published entries may remain. A stopped copy does not continue: abandon it, then build a new preview.</p>{/if}
       {#if copy.status.staging_folder}
-        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />. Loomward does not delete it. Look inside in Explorer first, with hidden items shown: another program may have changed it or taken its name. Delete it only if it holds nothing but copies.</p>
+        <p class="unknown">The staging folder <VisibleName name={copy.status.staging_folder} /> was left in place in <VisibleName name={copy.parent?.name ?? 'the destination parent'} />. {#if trial}Under “A folder a stopped copy left”, Loomward tells you what is in it and can remove it if you agree.{:else}Loomward does not delete it. Look inside in Explorer first, with hidden items shown: another program may have changed it or taken its name. Delete it only if it holds nothing but copies.{/if}</p>
       {/if}
       {#if copy.status.leftover_staging_folders?.length}
         <p class="unknown">Loomward intended to create these staging folders but never recorded them, so what has such a name now may be an empty leftover or belong to another program. Loomward does not adopt or remove them. Look inside in Explorer under the destination parent, with hidden items shown, and delete only what is empty or holds nothing but copies.</p>
@@ -183,8 +192,41 @@
       {#if copy.canAbandon}<button class="btn" type="button" onclick={() => void act('abandon')}>Abandon operation</button>{/if}
     </div>
   {/if}
-  <p class="muted">This tab retains its current operation while navigating views. After a reload, interrupted-operation discovery is unavailable: the current contract has no operation-list command.</p>
+  <p class="muted">This tab retains its current operation while navigating views. {#if trial}After a reload it is no longer shown here; a folder it left can still be found below.{:else}After a reload, interrupted-operation discovery is unavailable: the current contract has no operation-list command.{/if}</p>
 </section>
+
+{#if trial}
+  <section class="panel" aria-label="Leftover folder" aria-busy={leftover.busy}>
+    <h2 tabindex="-1" bind:this={leftoverHeading}>A folder a stopped copy left</h2>
+    <p>A copy that stops leaves its temporary folder where it was. Loomward can look inside, tell you what is there, and remove it if you agree. Looking changes nothing.</p>
+    <p role="status" aria-live="polite">{leftover.busy ? 'Comparing every file with your originals…' : leftover.notice}</p>
+    {#if leftover.problem}<p class="bad" role="alert">{leftover.problem}</p>{/if}
+    {#if leftover.seen && leftover.status}
+      {@const s = leftover.seen}
+      <h3>What happened</h3>
+      <p>{whatHappened(leftover.status)}</p>
+      {#if s.blocked}
+        <p class="unknown">{blockedReason(s.blocked)}</p>
+        {#if s.blocked === 'not_stopped'}<button class="btn" type="button" disabled={leftover.busy} onclick={() => void sort('end')}>End this copy</button>{/if}
+      {:else}
+        <h3>What is there</h3>
+        <p>{#if s.folder_name}<VisibleName name={s.folder_name} />:{' '}{/if}{formatCount(s.files)} {s.files === 1 ? 'file' : 'files'}, {formatCount(s.folders)} {s.folders === 1 ? 'folder' : 'folders'}, {formatBytes(s.bytes)}.</p>
+        <h3>What could still be saved</h3>
+        {#if s.kept_count}
+          <p>{s.kept_count === 1 ? 'One entry' : `${formatCount(s.kept_count)} entries`} may hold something you have nowhere else. Look at them in Explorer, with hidden items shown, and copy out what you want to keep.</p>
+          <ul class="folders" aria-label="Entries that could still be saved">{#each s.kept as k (k.name)}<li>{#if k.name === '.'}The folder itself{:else}<VisibleName name={k.name} />{/if}: {keptReason(k.why)}.</li>{/each}</ul>
+          {#if s.kept_count > s.kept.length}<p class="muted">{formatCount(s.kept_count - s.kept.length)} more are not listed.</p>{/if}
+        {:else}<p>Nothing. Everything in it is also in your originals.</p>{/if}
+        <h3>What would go</h3>
+        {#if s.may_go}
+          <p>The whole folder, for good: it does not go to the Recycle Bin. Windows asks you first, with the full path. Cancel is the default. Answer within a minute.</p>
+          <button class="btn" type="button" disabled={leftover.busy} onclick={() => void sort('tidy')}>Remove this folder…</button>
+        {:else}<p>Nothing. One entry in doubt keeps the whole folder.</p>{/if}
+      {/if}
+    {/if}
+    <div class="actions"><button class="btn" type="button" disabled={leftover.busy} onclick={() => void sort('look')}>{leftover.seen ? 'Look again' : 'Look for a leftover folder'}</button></div>
+  </section>
+{/if}
 
 <style>
   .selection { padding-left: 20px; }

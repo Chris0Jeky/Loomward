@@ -21,7 +21,7 @@ use std::{
 
 /// docs/47 Q1, answered (`loomward-copy-staging-removal`): may the separate step `copy.tidy` remove the
 /// folder a stopped copy left, after a look and the owner's yes? Cancel, abandon and a start never do.
-pub(crate) const LOOMWARD_COPY_STAGING_REMOVAL: bool = false;
+pub(crate) const LOOMWARD_COPY_STAGING_REMOVAL: bool = true;
 
 pub(crate) struct Pending {
     sources: Vec<String>,
@@ -75,8 +75,6 @@ pub(crate) struct Copies {
     pending_fences: Mutex<HashMap<u64, Arc<loomward_windows::effects::exec::Control>>>,
     /// Removal on cancel, abandon and recovery itself: off. Tests of the native path flip it.
     pub(crate) removal: AtomicBool,
-    /// [`LOOMWARD_COPY_STAGING_REMOVAL`]; tests flip it.
-    pub(crate) tidying: AtomicBool,
     /// The last `copy.leftover` report that may go: `copy.tidy` takes it, whatever the answer.
     #[cfg(windows)]
     shown: Mutex<Option<(u64, loomward_windows::effects::exec::tidy::Look)>>,
@@ -942,7 +940,6 @@ impl Copies {
     /// ended, also when it ended in a session that had no journal to fence.
     pub(crate) fn open(state_dir: &Path, served: bool, active: &HashSet<i64>) -> Copies {
         let removal = AtomicBool::new(false);
-        let tidying = AtomicBool::new(LOOMWARD_COPY_STAGING_REMOVAL);
         let shutdown_wait_ms = AtomicU64::new(30_000);
         #[cfg(windows)]
         {
@@ -972,7 +969,6 @@ impl Copies {
                 running: Mutex::default(),
                 pending_fences: Mutex::default(),
                 removal,
-                tidying,
                 shown: Mutex::default(),
                 shutdown_wait_ms,
                 #[cfg(test)]
@@ -990,7 +986,6 @@ impl Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),
                 removal,
-                tidying,
                 shutdown_wait_ms,
             }
         }
@@ -2104,11 +2099,7 @@ impl Inner {
                     "copy_no_leftover",
                 )
             })?;
-            let may_go = look.may_go()
-                && self
-                    .copies
-                    .tidying
-                    .load(std::sync::atomic::Ordering::SeqCst);
+            let may_go = look.may_go() && LOOMWARD_COPY_STAGING_REMOVAL;
             let kept = look.kept.iter().take(20).map(|k| {
                 json!({
                     "name": if k.name.is_empty() { "." } else { &k.name },
@@ -2157,11 +2148,7 @@ impl Inner {
         if !self.copies_personal(ctx) {
             return Err(not_open());
         }
-        if !self
-            .copies
-            .tidying
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if !LOOMWARD_COPY_STAGING_REMOVAL {
             return Err(with_reason(
                 fail(ErrorCode::CapabilityUnavailable, "removal is switched off"),
                 "copy_tidy_off",

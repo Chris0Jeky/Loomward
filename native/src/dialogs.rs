@@ -4,8 +4,8 @@
 //! call that passes the [`CallContext`]. The chosen path never crosses IPC.
 
 use loomward_protocol::{
-    CopyConfirmation, DatasetClass, DisclosureSummary, ErrorBody, ErrorCode, NativeDialogs,
-    SaveDialog,
+    CopyConfirmation, CopyTidyConfirmation, DatasetClass, DisclosureSummary, ErrorBody, ErrorCode,
+    NativeDialogs, SaveDialog,
 };
 use serde::Serialize;
 use std::fmt::Write;
@@ -229,6 +229,26 @@ pub fn copy_text(c: &CopyConfirmation) -> String {
         c.digest_suffix,
     )
 }
+pub const TIDY_TITLE: &str = "Loomward: remove this temporary folder?";
+
+/// docs/47 section 4: what happened, what is there, what could be saved, what would go.
+pub fn tidy_text(t: &CopyTidyConfirmation) -> String {
+    let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    format!(
+        "A copy stopped before it was finished: {} of {} checked. Its temporary folder still stands:\n  {}\n\n\
+         In it: {}, {}, {}.\n\
+         Could still be saved: nothing. Loomward compared every file in it with your originals, and everything is there too.\n\
+         Would go: this whole folder, for good. It does not go to the Recycle Bin. Your originals stay.\n\n\
+         Loomward compares each file once more just before it removes it, and stops if anything differs.\n\n\
+         OK removes this one folder. Cancel (the default) removes nothing. Answer within a minute.",
+        t.items_verified,
+        count(t.items_total, "item", "items"),
+        readable(&t.folder.to_string_lossy()),
+        count(t.files, "file", "files"),
+        count(t.folders, "folder", "folders"),
+        count(t.bytes, "byte", "bytes"),
+    )
+}
 /// Lines a message box needs, counting conservative wrapping at 80 characters.
 fn wrapped_lines(text: &str) -> usize {
     text.lines()
@@ -307,6 +327,18 @@ impl NativeDialogs for DesktopDialogs {
         let text = copy_text(copy);
         // The service refuses these first, with a reason. Never ask about what cannot be shown.
         copy.fits() && wrapped_lines(&text) <= MAX_COPY_LINES && (self.ask)(COPY_TITLE, &text)
+    }
+
+    /// As `confirm_copy`: personal sessions only, one dialog at a time, Cancel is the default.
+    fn confirm_tidy(&self, tidy: &CopyTidyConfirmation) -> bool {
+        if self.dataset != DatasetClass::Personal {
+            return false;
+        }
+        let Ok(_active) = self.active.try_lock() else {
+            return false;
+        };
+        let text = tidy_text(tidy);
+        tidy.fits() && wrapped_lines(&text) <= MAX_COPY_LINES && (self.ask)(TIDY_TITLE, &text)
     }
 
     /// Refuses a summary of another dataset class without asking.
@@ -623,6 +655,55 @@ mod tests {
         // Signs the question writes as codes count as long as they are shown.
         assert!(!copy(vec!["\u{1F600}".repeat(50); 5], "s").fits());
         assert!(!copy(vec!["\u{3164}".repeat(100); 5], "s").fits());
+    }
+
+    /// Only an explicit yes removes; the question names the folder in full and says what would go.
+    #[test]
+    fn tidy_question_names_the_folder_and_is_personal_only() {
+        let tidy = |folder: &str| CopyTidyConfirmation {
+            folder: PathBuf::from(folder),
+            files: 2,
+            folders: 1,
+            bytes: 1234,
+            items_verified: 1,
+            items_total: 4,
+        };
+        for (class, accept, expected) in [
+            (DatasetClass::Personal, true, true),
+            (DatasetClass::Personal, false, false),
+            (DatasetClass::Synthetic, true, false),
+        ] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let seen = asked.clone();
+            let dialogs = DesktopDialogs::with_prompt(class, move |title, text| {
+                seen.lock()
+                    .unwrap()
+                    .push((title.to_owned(), text.to_owned()));
+                accept
+            });
+            let folder = "D:/synthetic/~lw-staging-0a1b\u{202E}";
+            assert_eq!(dialogs.confirm_tidy(&tidy(folder)), expected, "{class:?}");
+            // A path the question cannot show in full is never asked about.
+            assert!(!dialogs.confirm_tidy(&tidy(&"d".repeat(1001))));
+            let asked = asked.lock().unwrap();
+            if class == DatasetClass::Synthetic {
+                assert!(asked.is_empty());
+                continue;
+            }
+            assert_eq!(asked.len(), 1);
+            assert_eq!(asked[0].0, TIDY_TITLE);
+            for part in [
+                "1 of 4 items checked",
+                "D:/synthetic/~lw-staging-0a1b\\u{202E}",
+                "2 files, 1 folder, 1234 bytes",
+                "Could still be saved: nothing",
+                "this whole folder, for good",
+                "Cancel (the default) removes nothing",
+            ] {
+                assert!(asked[0].1.contains(part), "{part}: {}", asked[0].1);
+            }
+        }
+        assert!(wrapped_lines(&tidy_text(&tidy(&"d".repeat(1000)))) <= MAX_COPY_LINES);
     }
 
     #[test]

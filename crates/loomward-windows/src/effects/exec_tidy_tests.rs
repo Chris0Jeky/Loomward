@@ -519,3 +519,30 @@ fn a_second_loomward_acts_on_nothing_the_first_one_changed() {
         .filter(|r| r.body.contains("staging_removed"));
     assert_eq!(removed.count(), 1);
 }
+
+#[test]
+fn the_last_check_runs_before_and_after_the_deletion_mark() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("entry");
+    fs::write(&path, b"only here").unwrap();
+    for changed_at in [1, 2] {
+        let file = fs::OpenOptions::new()
+            .access_mode(GENERIC_READ | DELETE | FILE_WRITE_ATTRIBUTES)
+            .open(&path)
+            .unwrap();
+        let asked = AtomicU32::new(0);
+        let result = remove_if(file, |file| {
+            let now = asked.fetch_add(1, Ordering::SeqCst) + 1;
+            let marked = info::<FILE_STANDARD_INFO>(file, FileStandardInfo)?.DeletePending;
+            assert_eq!(marked, now == 2);
+            if now == changed_at {
+                Err(refused("changed"))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(asked.into_inner(), changed_at);
+        assert_eq!(fs::read(&path).unwrap(), b"only here");
+    }
+}

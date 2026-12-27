@@ -452,7 +452,7 @@ struct PendingFence {
 /// its admission lock (docs/47 section 5).
 pub struct Control {
     cancel: AtomicBool,
-    /// docs/47 Q1 (`loomward-copy-staging-removal`, OPEN, agent-hq#461). Off by default: cancel and
+    /// Removal on the cancel itself. Always off in production (docs/47 section 4, `tidy`): cancel and
     /// abandon stop and leave the staging folder for the owner (option b). On: Loomward removes its own
     /// journaled staging by identity, and a first verification mismatch is redone.
     pub removal: bool,

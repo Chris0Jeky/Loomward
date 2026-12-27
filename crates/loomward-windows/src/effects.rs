@@ -975,7 +975,7 @@ impl Staging<'_> {
     pub fn cleanup(self) -> io::Result<()> {
         self.cleanup_if(|_| Ok(()))
     }
-    fn cleanup_if(self, still: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+    fn cleanup_if(self, still: impl Fn(&File) -> io::Result<()>) -> io::Result<()> {
         if self.published {
             return Err(refused("published staging is never cleaned"));
         }
@@ -1053,9 +1053,11 @@ fn remove(file: &File) -> io::Result<()> {
         Err(error) => Err(error),
     }
 }
-/// Remove an entry through the handle that holds it, unless `still` finds it changed. Marking comes first:
-/// from then on the name cannot be opened, so what `still` reads is what goes. A difference takes the mark back.
-fn remove_if(file: File, still: impl FnOnce(&File) -> io::Result<()>) -> io::Result<()> {
+/// Remove an entry through the handle that holds it, unless `still` finds it changed. Once it is marked the
+/// name cannot be opened any more, so what `still` reads then is what goes; a difference takes the mark back.
+/// Asked before as well: a process killed while the mark stands must not take a change with it.
+fn remove_if(file: File, still: impl Fn(&File) -> io::Result<()>) -> io::Result<()> {
+    still(&file)?;
     remove(&file)?;
     if let Err(changed) = still(&file) {
         disposition(&file, FILE_DISPOSITION_FLAG_DO_NOT_DELETE)?;

@@ -2421,10 +2421,6 @@ mod owner_trial {
         at: fn(crate::copy::Point) -> bool,
     ) -> Option<Value> {
         use crate::copy::Flow;
-        svc.inner
-            .copies
-            .tidying
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         let (_, yes) = owner(true);
         let consent = draft(svc, holiday, target, &yes)?;
         ok(
@@ -2506,10 +2502,6 @@ mod owner_trial {
         // Found again after a restart, without its operation's name. It must be abandoned first.
         drop(svc);
         let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
-        svc.inner
-            .copies
-            .tidying
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         let seen = left(&svc, any.clone(), &yes);
         assert_eq!(seen["operation_id"], op["operation_id"]);
         assert_eq!(
