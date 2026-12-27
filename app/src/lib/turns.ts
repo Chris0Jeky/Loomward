@@ -1,4 +1,4 @@
-/** Two of the four calls the desktop shell takes at once: the others stay free for what the person does. */
+/** Two of the four calls the desktop shell takes at once: the others stay free for the page's own lists and for what the person does. */
 const AT_ONCE = 2;
 /** The engine answers these reads within seconds, if only to say that time ran out. An answer that got lost must not hold a place for ever. */
 const LOST_MS = 30_000;

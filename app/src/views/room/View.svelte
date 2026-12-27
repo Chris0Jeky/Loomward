@@ -128,12 +128,8 @@
       const next = filling(read), known = new Map<NodeId, Kind>();
       // The largest folders only: each answer is a pass over the files of one.
       const largeOnes = next.pieces.filter((p) => p.bytes).slice(0, 24);
-      const until = Date.now() + 15_000; // on a slow engine the last ones stay without a kind, rather than hold the list back
-      const told = await turns.read(largeOnes, async (p) => {
-        if (Date.now() > until) throw new Error('not asked any more');
-        return c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 });
-      }, () => mine === ticket);
-      if (!told) return;
+      const told = await Promise.allSettled(largeOnes.map((p) => c.call('stats.breakdown', { node_id: p.id, by: 'ext_family', basis: 'logical', limit: 16 }, { deadlineMs: 15_000 })));
+      if (mine !== ticket) return;
       if (told.some((t) => t.status === 'rejected' && midway(t.reason))) { again(); if (what) return; }
       largeOnes.forEach((p, i) => { const t = told[i]!; known.set(p.id, kindOf(p, t.status === 'fulfilled' ? t.value.result : undefined)); });
       const ids = new Set(next.pieces.flatMap((p) => [p.id, ...p.kids.map((k) => k.id)]));

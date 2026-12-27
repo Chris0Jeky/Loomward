@@ -48,19 +48,23 @@
   let started = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  /** The connection a load is under way on: a refresh waits for it, or the next one would throw away a slow answer on its way. */
-  let loadingOn = -1;
+  /** The load on its way. A refresh waits for it, or the next one would throw away a slow answer; but not for one that got lost. */
+  let loading: { epoch: number; until: number } | null = null;
   async function load(): Promise<void> {
-    const epoch = loadingOn = session.connectionEpoch;
-    try { await look(); } finally { if (loadingOn === epoch) loadingOn = -1; }
+    const mine = (loading = { epoch: session.connectionEpoch, until: Date.now() + 30_000 });
+    try { await look(); } finally { if (loading === mine) loading = null; }
   }
   async function look(): Promise<void> {
     const c = session.client;
     if (!c || !alive) return;
     const epoch = session.connectionEpoch;
     const mine = ++ticket;
-    const [r, a, j] = await Promise.allSettled([c.call('roots.list', {}), c.call('alerts.list', {}), c.call('jobs.list', { limit: JOBS_LIMIT })]);
-    if (!alive || mine !== ticket || c !== session.client || epoch !== session.connectionEpoch) return;
+    const stale = () => !alive || mine !== ticket || c !== session.client || epoch !== session.connectionEpoch;
+    // Not all three at once: with the two reads that take turns, the desktop shell would refuse the fifth call.
+    const [r, a] = await Promise.allSettled([c.call('roots.list', {}), c.call('alerts.list', {})]);
+    if (stale()) return;
+    const [j] = await Promise.allSettled([c.call('jobs.list', { limit: JOBS_LIMIT })]);
+    if (stale()) return;
     roots = r.status === 'fulfilled' ? r.value.result.roots : null;
     alerts = a.status === 'fulfilled' ? a.value.result : null;
     jobs = j.status === 'fulfilled' ? j.value.result.jobs : null;
@@ -113,7 +117,7 @@
   function refresh(): void {
     if (!started) { started = true; void load(); return; }
     if (timer !== undefined) return;
-    timer = setTimeout(() => { timer = undefined; if (loadingOn === session.connectionEpoch) refresh(); else void load(); }, REFRESH_MS);
+    timer = setTimeout(() => { timer = undefined; if (loading?.epoch === session.connectionEpoch && Date.now() < loading.until) refresh(); else void load(); }, REFRESH_MS);
   }
   function onEvent(ev: { event: string }): void { if (ev.event === 'job.state') refresh(); }
 
