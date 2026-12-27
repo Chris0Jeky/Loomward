@@ -24,9 +24,10 @@ def source_files(root: Path) -> list[Path]:
     for name in sorted(n.decode('utf-8','surrogateescape') for n in proc.stdout.split(b'\0') if n):
         rel=Path(name)
         f=root/rel
-        if any(x in EXCLUDED for x in rel.parts) or not f.is_file():continue
+        if any(x in EXCLUDED for x in rel.parts):continue
         if f.is_symlink():raise SystemExit('Source package cannot contain symlinks')
         if f.name=='MANIFEST.sha256':continue
+        if not f.is_file():raise SystemExit('Tracked file is missing from the checkout: '+str(rel))
         if f.name=='.env' or f.suffix.lower() in {'.db','.sqlite','.sqlite3','.pem','.pfx','.key','.pyc','.zip','.bundle'}:raise SystemExit('Unexpected state/private/archive file in source tree: '+str(rel))
         files.append(f)
     return files
@@ -37,16 +38,15 @@ def main():
     if output.exists():raise SystemExit('Refusing to overwrite an existing artifact')
     files=source_files(ROOT)
     # Never create or overwrite a checkout file, including an existing tracked manifest.
-    manifest=''.join(hashlib.sha256(f.read_bytes()).hexdigest()+'  '+f.relative_to(ROOT).as_posix()+'\n' for f in files).encode('utf-8')
-    entries={f.relative_to(ROOT).as_posix():f for f in files}
-    entries['MANIFEST.sha256']=None
+    # Each file is read once, so an edit during the run cannot make the ZIP differ from its manifest.
+    entries={f.relative_to(ROOT).as_posix():f.read_bytes() for f in files}
+    entries['MANIFEST.sha256']=''.join(hashlib.sha256(data).hexdigest()+'  '+name+'\n' for name,data in entries.items()).encode('utf-8')
     with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
         # POSIX names have the same order on every host; Windows Path ordering case-folds.
         for name in sorted(entries):
             info=zipfile.ZipInfo('loomward/'+name,date_time=(2026,10,9,0,0,0))
             info.compress_type=zipfile.ZIP_DEFLATED;info.external_attr=0o100644<<16
-            f=entries[name]
-            z.writestr(info,manifest if f is None else f.read_bytes())
+            z.writestr(info,entries[name])
     with zipfile.ZipFile(output) as z:
         if z.testzip() is not None:raise SystemExit('ZIP integrity verification failed')
     print(f'Created {output.name}: {len(entries)} source entries, SHA-256 '+hashlib.sha256(output.read_bytes()).hexdigest())

@@ -52,6 +52,27 @@ describe('what fills the drive', () => {
     expect(filling([outer, { ...inner, root: at('D:\\Media 2') }]).read).toBe(BigInt(14 * GiB));
     expect(filling([outer, { ...outer, root: at('D:\\Media\\') }]).read).toBe(BigInt(10 * GiB));
   });
+  it('does not walk the folders of one granted folder to find another that lies elsewhere', () => {
+    let looked = 0;
+    const grants = Array.from({ length: 24 }, (_, i) => {
+      const rows = slice([`R${i}`, null, 100], ['Child', 0, 20], ['Leaf', 1, 5], ['Unread', 0, null, 'denied']);
+      for (const n of rows.nodes) { const { name } = n; Object.defineProperty(n, 'name', { get: () => { looked++; return name; } }); }
+      return { root: root(1, { display_path: { text: `D:\\R${i}`, truncated: false } }), slice: rows };
+    });
+    const f = filling(grants);
+    expect([f.pieces.length, f.read]).toEqual([24, BigInt(24 * 100 * GiB)]);
+    expect(looked).toBeLessThanOrEqual(24 * 10); // each list by itself, not once more for every other folder
+  });
+  it('keeps a folder granted inside one that was not read, whatever its letters, beside one with a similar name', () => {
+    const at = (text: string) => root(0, { display_path: { text, truncated: false } });
+    const f = filling([
+      { root: at('D:\\Work'), slice: slice(['Work', null, 20, 'partial'], ['Omitted', 0, null, 'denied'], ['Seen', 0, 10]) },
+      { root: at('d:\\WORK\\Omitted\\Deep'), slice: slice(['Deep', null, 5]) },
+      { root: at('d:\\Work\\Seen'), slice: slice(['Seen', null, 10]) },
+      { root: at('D:\\Work2'), slice: slice(['Work2', null, 2]) },
+    ]);
+    expect(names(f.pieces)).toEqual(['Work', 'Deep', 'Work2']);
+  });
   it('says why a folder has no size, and never calls a size exact that is not', () => {
     const rows = slice(['My stuff', null, 9, 'partial'], ['Rule', 0, 0, 'excluded'], ['Later', 0, null, 'unscanned'], ['Shut', 0, null, 'denied'], ['Film', 0, 5]);
     const by = (s: TreeSlice) => Object.fromEntries(filling([{ root: root(1), slice: s }]).pieces.map((p) => [p.name, p]));
