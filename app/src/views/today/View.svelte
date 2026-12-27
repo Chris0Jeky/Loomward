@@ -7,6 +7,7 @@
   import { scans } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
+  import { turns } from '../../lib/turns';
   import Cloth from '../../lib/cloth/Cloth.svelte';
   import { threadPath } from '../../lib/cloth/thread';
   import { singleKeys } from '../../lib/stores/keys.svelte';
@@ -38,7 +39,8 @@
   let refreshed = $state(0); // bumped when a load ends, so the reclaim plans are read again with it
   let now = $state(Date.now());
   let ticket = 0;
-  let reclaimTicket = 0;
+  /** The round of plans being read now, and whether a refresh asked for them meanwhile. */
+  let planning: { key: string; again: boolean; wanted(): boolean } | null = null;
   let newSinceTicket = 0;
   let askedKey: string | null = null; // the folder-scan key and connection the last new-since read was made for
   let askedConnection = -1;
@@ -62,17 +64,23 @@
     refreshed++;
   }
 
+  // A plan can take longer than the time between two refreshes, so a refresh neither starts these plans a second time nor
+  // throws them away: one more round follows. What is on show stays until its answer is there.
   async function loadReclaim(ids: string[]): Promise<void> {
     const c = session.client;
     const epoch = session.connectionEpoch; // the client object is constant across reconnects, the epoch is not
-    const mine = ++reclaimTicket;
-    reclaimProblems = []; // each round replaces the last round's errors, they do not pile up
-    if (!c || !ids.length) { reclaim = new Map(); failedReclaim = 0; return; }
-    const settled = await Promise.allSettled(ids.map((id) => c.call('reclaim.plan', { volume_id: id, limit: 20 })));
-    if (!alive || mine !== reclaimTicket || c !== session.client || epoch !== session.connectionEpoch) return;
+    const key = ids.join('\n');
+    if (planning?.key === key && planning.wanted()) { planning.again = true; return; }
+    if (!c || !ids.length) { planning = null; reclaim = new Map(); failedReclaim = 0; reclaimProblems = []; return; }
+    const mine = (planning = { key, again: false, wanted: (): boolean => alive && mine === planning && c === session.client && epoch === session.connectionEpoch });
+    const settled = await turns.read(ids, (id) => c.call('reclaim.plan', { volume_id: id, limit: 20 }), mine.wanted);
+    if (!settled) return;
     reclaim = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
     failedReclaim = settled.filter((s) => s.status === 'rejected').length;
-    reclaimProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
+    reclaimProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : [])); // each round replaces the last round's errors, they do not pile up
+    const more = mine.again && mine.wanted();
+    planning = null;
+    if (more) void loadReclaim(ids);
   }
 
   // One bounded read per active granted folder: what first appeared since its previous scan. Asked again only when a folder's
@@ -84,8 +92,9 @@
     newSinceProblems = [];
     if (!c || !ids.length) { newSince = new Map(); newSinceRead = true; failedNewSince = 0; return; }
     newSinceRead = false;
-    const settled = await Promise.allSettled(ids.map((id) => c.call('changes.new_since', { root_id: id, baseline_run: null, limit: 1 })));
-    if (!alive || mine !== newSinceTicket || c !== session.client || epoch !== session.connectionEpoch) return;
+    const settled = await turns.read(ids, (id) => c.call('changes.new_since', { root_id: id, baseline_run: null, limit: 1 }),
+      () => alive && mine === newSinceTicket && c === session.client && epoch === session.connectionEpoch);
+    if (!settled) return;
     newSince = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
     failedNewSince = settled.filter((s) => s.status === 'rejected').length;
     newSinceProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
@@ -102,7 +111,7 @@
   }
   function onEvent(ev: { event: string }): void { if (ev.event === 'job.state') refresh(); }
 
-  onMount(() => () => { alive = false; ticket++; reclaimTicket++; newSinceTicket++; clearTimeout(timer); });
+  onMount(() => () => { alive = false; ticket++; newSinceTicket++; clearTimeout(timer); });
   $effect(() => {
     void session.epoch;
     void scans.settled;
@@ -149,6 +158,7 @@
   const unevaluated = $derived(unevaluatedAlerts(alerts));
   const unevaluatedNote = $derived(unevaluatedLine(unevaluated));
   const missing = $derived(settled ? missingSources(src, failedReclaim, failedNewSince) : []);
+  const unplanned = $derived(targetKey ? targetKey.split('\n').filter((id) => !reclaim.has(id)).length : 0); // plans on their way: not a clean result yet
   const newSinceRows = $derived(drives && roots && newSinceRead ? newSinceLines(drives, roots, newSince) : []);
   const nothingRead = $derived(settled && !volumes.items && !roots && !alerts && !jobs);
   const noGrant = $derived(roots !== null && !roots.some((r) => r.grant_state === 'active'));
@@ -274,7 +284,7 @@
       <h2 id="today-needs">{count === 0 ? 'Needs you' : count === 1 ? 'One thing needs you' : `${count} things need you`}</h2>
       {#if count > 1 && singleKeys.on}<p class="keys muted small"><kbd>J</kbd> <kbd>K</kbd> move through them</p>{/if}
       {#if needs.length === 0}
-        <p>{needsEmptyText(missing.length, unevaluated)}</p>
+        <p>{needsEmptyText(missing.length + unplanned, unevaluated)}</p>
       {:else}
         {#each needs as s (s.section)}
           <h3>{SECTION_TITLES[s.section]}</h3>

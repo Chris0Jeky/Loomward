@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
-import { LoomwardError } from '../../src/lib/transport/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Client, LoomwardError } from '../../src/lib/transport/client';
+import { createTauriTransport } from '../../src/lib/transport/tauri';
+import { Turns } from '../../src/lib/turns';
 import { ReviewQueue } from '../../src/views/review/queue.svelte';
 import { fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf } from '../../src/views/explorer/refetch';
 import searchExample from '../../../contracts/v3/examples/commands/search.query.result.json';
@@ -1380,7 +1382,7 @@ function today(call: ReturnType<typeof vi.fn>) {
     roots: null as unknown, alerts: null as unknown, jobs: null as unknown, reclaim: new Map<string, unknown>(), failedReclaim: 0,
     loadProblems: [] as string[], reclaimProblems: [] as string[], loaded: false, refreshed: 0,
     newSince: new Map<string, unknown>(), newSinceRead: false, failedNewSince: 0, newSinceProblems: [] as string[],
-    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null,
+    askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null, turns: new Turns(), planning: null,
   };
   return { state, code: viewScript('today', state, 'session.epoch') as unknown as TodayCode };
 }
@@ -1415,16 +1417,16 @@ describe('Today loads', () => {
     expect(state.roots).toBeNull();
   });
 
-  it('lets a stale reclaim read never overwrite a newer one', async () => {
+  it('lets the plans of drives that are no longer the ones never overwrite newer ones', async () => {
     const old = deferred<unknown>();
     const call = vi.fn(async () => ({ result: 'new_plan' }));
     call.mockImplementationOnce(() => old.promise as never);
     const { state, code } = today(call);
     const older = code.loadReclaim(['vo_a']);
-    await code.loadReclaim(['vo_a']);
+    await code.loadReclaim(['vo_b']);
     old.resolve({ result: 'old_plan' });
     await older;
-    expect([...state.reclaim]).toEqual([['vo_a', 'new_plan']]);
+    expect([...state.reclaim]).toEqual([['vo_b', 'new_plan']]);
   });
 
   it('drops a reclaim read that finishes after the connection changed, though the client object is the same', async () => {
@@ -1437,7 +1439,7 @@ describe('Today loads', () => {
     expect(state.reclaim.size).toBe(0);
   });
 
-  it('keeps reading during a long burst: job.state every 100 ms for 2 s still reads once per window', () => {
+  it('keeps reading during a long burst: job.state every 100 ms for 2 s still reads once per window', async () => {
     vi.useFakeTimers();
     try {
       const call = vi.fn(todayReply('rt_a'));
@@ -1446,7 +1448,7 @@ describe('Today loads', () => {
       expect(call).toHaveBeenCalledTimes(3);
       for (let t = 0; t < 2000; t += 100) {
         code.onEvent({ event: 'job.state' });
-        vi.advanceTimersByTime(100);
+        await vi.advanceTimersByTimeAsync(100);
       }
       const reads = (call.mock.calls.length - 3) / 3; // reads after the first, while the burst was still running
       expect(reads).toBeGreaterThanOrEqual(5); // a trailing debounce would have read 0 times
@@ -1470,27 +1472,28 @@ describe('Today loads', () => {
     expect(call).toHaveBeenLastCalledWith('changes.new_since', { root_id: 'rt_a', baseline_run: null, limit: 1 });
   });
 
-  it('re-reads what is new only when a folder scan or the connection changes, never on a plain tree invalidation', () => {
+  it('re-reads what is new only when a folder scan or the connection changes, never on a plain tree invalidation', async () => {
     const call = vi.fn(async () => ({ result: 'answer' }));
     const { state } = today(call);
-    const { effect } = viewScript('today', state, 'newSinceKey') as unknown as { effect(): void };
-    effect(); // folders not read yet: nothing to ask
+    const { effect: run } = viewScript('today', state, 'newSinceKey') as unknown as { effect(): void };
+    const effect = async () => { run(); await new Promise((done) => setTimeout(done)); }; // each read is answered
+    await effect(); // folders not read yet: nothing to ask
     expect(call).not.toHaveBeenCalled();
     state.newSinceKey = 'rt_a|complete|1|t1';
-    effect();
+    await effect();
     expect(call).toHaveBeenCalledTimes(1);
-    for (let n = 0; n < 5; n++) { state.session.epoch++; effect(); } // tree.invalidated bumps the epoch about twice a second per root
+    for (let n = 0; n < 5; n++) { state.session.epoch++; await effect(); } // tree.invalidated bumps the epoch about twice a second per root
     expect(call).toHaveBeenCalledTimes(1);
     state.newSinceKey = 'rt_a|scanning|1|t1'; // a scan starts
-    effect();
+    await effect();
     expect(call).toHaveBeenCalledTimes(2);
-    state.session.epoch++; effect();
+    state.session.epoch++; await effect();
     expect(call).toHaveBeenCalledTimes(2);
     state.newSinceKey = 'rt_a|complete|2|t2'; // and ends
-    effect();
+    await effect();
     expect(call).toHaveBeenCalledTimes(3);
     state.session.connectionEpoch++; // a new connection or a restarted engine
-    state.session.epoch++; effect();
+    state.session.epoch++; await effect();
     expect(call).toHaveBeenCalledTimes(4);
   });
 
@@ -1536,7 +1539,7 @@ describe('Today loads', () => {
     expect(state.reclaimProblems).toEqual([]);
   });
 
-  it('reads at once, then coalesces a burst of scan-end triggers into one more read', () => {
+  it('reads at once, then coalesces a burst of scan-end triggers into one more read', async () => {
     vi.useFakeTimers();
     try {
       const call = vi.fn(todayReply('rt_a'));
@@ -1549,15 +1552,112 @@ describe('Today loads', () => {
       code.onEvent({ event: 'scan.progress' }); // not a trigger
       code.onEvent({ event: 'job.state' });
       expect(call).toHaveBeenCalledTimes(3);
-      vi.advanceTimersByTime(249);
+      await vi.advanceTimersByTimeAsync(249);
       expect(call).toHaveBeenCalledTimes(3);
-      vi.advanceTimersByTime(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(call).toHaveBeenCalledTimes(6); // one more read for the whole burst
-      vi.advanceTimersByTime(1000);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(call).toHaveBeenCalledTimes(6);
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+/** The real client and desktop transport over a shell that refuses a fifth call in flight, as `native/src/lib.rs` does. */
+async function desktop(took: (command: string) => number) {
+  let flying = 0;
+  const sent: { command: string; payload: Record<string, unknown>; at: number }[] = [], refused: string[] = [];
+  const invoke = async (_: string, bytes: unknown) => {
+    const { command, payload, request_id } = JSON.parse(new TextDecoder().decode(bytes as Uint8Array));
+    if (flying === 4) { refused.push(command); throw 'busy: at most four calls in flight'; }
+    flying++;
+    sent.push({ command, payload, at: Date.now() });
+    await new Promise((done) => setTimeout(done, took(command)));
+    flying--;
+    return { protocol: 'loomward/3', request_id, ok: true, result: { roots: [{ root_id: 'rt_a' }], jobs: [], items: [], nodes: [{ files: 7 }], of: payload.root_id ?? payload.volume_id }, meta: {} };
+  };
+  const client = new Client(await createTauriTransport({ invoke, Channel: class { onmessage = () => {}; } }));
+  return { client, sent, refused, of: (command: string) => sent.filter((s) => s.command === command) };
+}
+
+describe('Today over the desktop shell, which refuses a fifth call in flight', () => {
+  const folders = ['rt_1', 'rt_2', 'rt_3', 'rt_4', 'rt_5', 'rt_6'];
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  async function page(took: (command: string) => number) {
+    const shell = await desktop(took), { state, code } = today(vi.fn());
+    state.session.client = shell.client as never;
+    return { ...shell, state, code };
+  }
+  /** As the view's effect does it: a load that ends reads the plans again. */
+  function plansAfterEachLoad(state: object, code: TodayCode, ids: string[]) {
+    let n = 0;
+    Object.defineProperty(state, 'refreshed', { get: () => n, set: (v: number) => { n = v; void code.loadReclaim(ids); } });
+  }
+
+  it('reads every one of six folders from an engine that needs 800 ms for each, and leaves room for a click', async () => {
+    const { state, code, client, refused } = await page(() => 800);
+    void code.loadNewSince(folders);
+    void client.call('jobs.list', { limit: 1 });
+    void client.call('volumes.list', {});
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(refused).toEqual([]);
+    expect([state.failedNewSince, state.newSinceProblems]).toEqual([0, []]);
+    expect([...state.newSince].map(([id, a]) => [id, (a as { of: string }).of])).toEqual(folders.map((id) => [id, id]));
+  });
+
+  it('sends nothing more after the page was left, and its next visit waits for what still runs', async () => {
+    const first = await page(() => 800);
+    void first.code.loadNewSince(folders);
+    void first.code.loadReclaim(['vo_a']);
+    await vi.advanceTimersByTimeAsync(100);
+    first.state.alive = false;
+    const { state, code } = today(vi.fn());
+    state.session.client = first.client as never;
+    state.turns = first.state.turns; // one queue for the whole app
+    void code.loadNewSince(['rt_9']);
+    expect(first.sent).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(first.sent.map((s) => s.payload.root_id)).toEqual(['rt_1', 'rt_2', 'rt_9']);
+    expect([first.state.newSince.size, first.state.newSinceRead, state.newSince.size]).toEqual([0, false, 1]);
+  });
+
+  it('shows a plan that takes 2 s while a scan asks for a refresh all the time, and never has two of them running', async () => {
+    const { state, code, of } = await page((command) => (command === 'reclaim.plan' ? 2000 : 5));
+    plansAfterEachLoad(state, code, ['vo_a']);
+    void code.load();
+    for (let t = 0; t < 7000; t += 100) { code.onEvent({ event: 'job.state' }); await vi.advanceTimersByTimeAsync(100); }
+    expect(state.reclaim.has('vo_a')).toBe(true);
+    const at = of('reclaim.plan').map((s) => s.at);
+    expect(at).toHaveLength(4); // at 0, 2, 4 and 6 s
+    expect(at.slice(1).every((t, i) => t - at[i]! >= 2000)).toBe(true);
+  });
+
+  it('asks once more after a round that a refresh fell into, then stops, and shows the older answer until then', async () => {
+    const { state, code, of } = await page(() => 1000);
+    void code.loadReclaim(['vo_a']);
+    for (let n = 0; n < 3; n++) void code.loadReclaim(['vo_a']);
+    await vi.advanceTimersByTimeAsync(1500);
+    const shown = state.reclaim.get('vo_a');
+    expect(shown).toBeTruthy();
+    expect(of('reclaim.plan')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.reclaim.get('vo_a')).not.toBe(shown);
+    expect(of('reclaim.plan')).toHaveLength(2);
+  });
+
+  it('drops a round of plans at once for other drives or another connection', async () => {
+    const { state, code, of } = await page(() => 1000);
+    void code.loadReclaim(['vo_a', 'vo_b', 'vo_c']);
+    void code.loadReclaim(['vo_d']);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(state.reclaim.size).toBe(0);
+    state.session.connectionEpoch++;
+    void code.loadReclaim(['vo_d']);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(of('reclaim.plan').map((s) => s.payload.volume_id)).toEqual(['vo_a', 'vo_b', 'vo_d', 'vo_d']);
+    expect([...state.reclaim.keys()]).toEqual(['vo_d']);
   });
 });
 
@@ -1652,5 +1752,52 @@ describe('Make room while the drives are read again', () => {
     state.scope = 'vo_gone';
     await code.load();
     expect([state.what, state.scope]).toEqual([null, 'unknown']);
+  });
+});
+
+describe('Make room while many folders are read for the first time', () => {
+  const folder = (n: number) => ({ root_id: `rt_${n}`, display_path: { text: `E:\\Folder ${n}`, truncated: false } });
+  beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal('document', { hidden: false }); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  async function room(count: number, slow = 800) {
+    const shell = await desktop(() => slow);
+    const state = {
+      session: { client: shell.client, connectionEpoch: 0 }, turns: new Turns(), alive: true, peeking: false, what: null as unknown, problem: '', scope: 'vo_e',
+      fresh: Array.from({ length: count }, (_, i) => folder(i)), early: null as { of: string[]; files: number } | null, get found() { return this.early; },
+      within: () => false, filling: (read: unknown[]) => ({ pieces: read }),
+    };
+    const code = viewScript('room', state, 'scans.settled');
+    return { ...shell, state, peek: () => void code.evaluate('peek()') };
+  }
+
+  it('is refused nothing, counts every folder, and shows the first ones before the last is read', async () => {
+    const { state, peek, refused } = await room(9);
+    peek();
+    await vi.advanceTimersByTimeAsync(900);
+    expect(state.early?.files).toBe(14); // two of nine
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.early).toMatchObject({ files: 63, of: state.fresh.map((r) => r.root_id) });
+    expect(refused).toEqual([]);
+    peek(); // a later look replaces the whole list, never by a part of it
+    await vi.advanceTimersByTimeAsync(900);
+    expect(state.early?.files).toBe(63);
+  });
+
+  it.each([
+    ['the page was left', (s: Awaited<ReturnType<typeof room>>['state']) => { s.alive = false; }],
+    ['another drive was picked', (s) => { s.scope = 'vo_f'; }],
+    ['the plan is there', (s) => { s.what = {}; }],
+    ['the connection is a new one', (s) => { s.session.connectionEpoch++; }],
+    ['one of the folders has been read to its end', (s) => { s.fresh = s.fresh.slice(1); }],
+    ['nobody can see the page', () => { vi.stubGlobal('document', { hidden: true }); }],
+  ])('sends and shows nothing more once %s', async (_, change) => {
+    const { state, peek, sent } = await room(6);
+    peek();
+    await vi.advanceTimersByTimeAsync(100);
+    change(state);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(sent).toHaveLength(2);
+    expect(state.early).toBeNull();
+    expect(state.peeking).toBe(false);
   });
 });
