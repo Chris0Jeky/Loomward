@@ -482,6 +482,42 @@ pub(crate) fn rows_until_cut<T>(
         Err(e) => Err(e),
     }
 }
+/// Work budget of a walk that only looks again at given places.
+pub(crate) const AMONG_STEPS: u64 = 10_000_000;
+/// A detector's walk, or the same walk kept to `places`: it opens only them and the folders above them, so every rule and
+/// shield is asked again of the catalogue as it is now.
+pub(crate) fn walk_among(
+    conn: &Connection,
+    sql: &str,
+    places: Option<&[NodeKey]>,
+) -> Result<String> {
+    let Some(places) = places else {
+        return Ok(sql.into());
+    };
+    let ids = |file: bool| {
+        let ids: Vec<_> = places
+            .iter()
+            .filter_map(|node| match node {
+                NodeKey::Dir(id) if !file => Some(id.to_string()),
+                NodeKey::File(id) if file => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        format!("[{}]", ids.join(","))
+    };
+    let folders: String = conn.query_row(
+        "WITH RECURSIVE up(id) AS (
+           SELECT value FROM json_each(?1)
+           UNION SELECT dir_id FROM file WHERE id IN (SELECT value FROM json_each(?2))
+           UNION SELECT d.parent_id FROM up JOIN dir d ON d.id=up.id WHERE d.parent_id IS NOT NULL)
+         SELECT json_group_array(id) FROM up",
+        [ids(false), ids(true)],
+        |r| r.get(0),
+    )?;
+    // The plus keeps the walk on the index of a folder's children.
+    let kept = format!("AND +d.id IN (SELECT value FROM json_each('{folders}'))");
+    Ok(sql.replace("/*among*/", &kept))
+}
 pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     matches!(
         e,

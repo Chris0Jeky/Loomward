@@ -49,7 +49,7 @@ tree(id, anchor_id, prof, bytes) AS (
           AND f.flags & ?2=0 AND f.attrs & 1024=0
           AND (d.listing_state='complete' OR f.seen_run=d.seen_run)) END, d.sub_logical
   FROM tree t JOIN dir p ON p.id=t.id JOIN dir d ON d.parent_id=t.id
-  WHERE t.anchor_id IS NULL
+  WHERE t.anchor_id IS NULL /*among*/
     AND d.flags & ?2=0 AND d.attrs & 1024=0
     AND d.listing_state NOT IN ('excluded','denied','absent_pending')
     AND p.listing_state IN ('complete','incomplete')

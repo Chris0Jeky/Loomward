@@ -171,7 +171,7 @@ tree(id,rule,bytes) AS (
   UNION ALL
   SELECT d.id,r.rule,d.sub_logical FROM tree t JOIN dir p ON p.id=t.id
     JOIN safe d ON d.parent_id=t.id JOIN rules r ON r.id=d.id
-  WHERE t.rule IS NULL AND p.listing_state IN ('complete','incomplete')
+  WHERE t.rule IS NULL /*among*/ AND p.listing_state IN ('complete','incomplete')
     AND coalesce(p.listing_outcome,'complete') NOT IN ('stale','excluded','denied','unscanned')
   ORDER BY 2 DESC,3 DESC
 )

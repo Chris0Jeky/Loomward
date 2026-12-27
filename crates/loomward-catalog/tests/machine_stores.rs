@@ -1502,6 +1502,55 @@ fn a_cut_walk_keeps_what_it_had_found_and_opens_the_largest_folders_first() {
 }
 
 #[test]
+fn a_walk_kept_to_places_finds_them_and_what_is_around_them_by_the_same_rules() {
+    let lab = Lab::new();
+    let steamapps = lab.path(lab.dir, &["steamapps"]);
+    let manifest = lab.file(steamapps, "appmanifest_480.acf", 1, Some(1));
+    let common = lab.directory(steamapps, "common", 0);
+    let game = lab.directory(common, "Synthetic Game", 500);
+    let modules = lab.directory(game, "node_modules", 5);
+    let disks = lab.directory(lab.dir, "disks", 0);
+    let disk = lab.file(disks, "ext4.vhdx", 40, Some(40));
+    let near = lab.store(lab.dir, "npm", 42);
+    let elsewhere = lab.store(disks, "npm", 41);
+    lab.db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000)
+        INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
+        SELECT ?1,?2,'synthetic-'||i,'path_observation','none',2,16,0,'complete',1,1,1 FROM n", params![lab.root, common]).unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    // The walk's own work budget is spent when it looks again.
+    reader.detector_steps = 1;
+    let mut among = |places: &[NodeKey]| {
+        let report = reader
+            .machine_stores_among(lab.root, places, 200, false)
+            .unwrap();
+        assert!(!report.budget_hit);
+        let nodes = report.candidates.iter().map(|c| c.node);
+        nodes.collect::<Vec<_>>()
+    };
+    let (game, disk) = (NodeKey::Dir(game), NodeKey::File(disk));
+    // The game around a dependency folder is found; the stores beside it are not asked for.
+    assert_eq!(among(&[NodeKey::Dir(modules)]), [game]);
+    assert_eq!(among(&[disk]), [disk]);
+    assert_eq!(
+        among(&[NodeKey::Dir(near), disk]),
+        [near]
+            .map(NodeKey::Dir)
+            .into_iter()
+            .chain([disk])
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        among(&[NodeKey::Dir(elsewhere)]),
+        [NodeKey::Dir(elsewhere), disk]
+    );
+    assert_eq!(among(&[]), []);
+    lab.db
+        .execute("DELETE FROM file WHERE id=?1", [manifest])
+        .unwrap();
+    assert_eq!(among(&[NodeKey::Dir(modules), game]), []);
+}
+
+#[test]
 fn the_files_of_a_folder_the_walk_stops_at_are_not_read() {
     let lab = Lab::new();
     let temp = lab.path(lab.dir, &["AppData", "Local", "Temp"]);
