@@ -1,5 +1,7 @@
+use super::keep_record::{self, RecordFolder};
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_engine::{scan::CatalogRootIdentity, scan::GrantedRoot, Engine, EngineConfig};
+use loomward_operations::kept_record::{self, ArchiveId};
 use loomward_operations::stored_manifest;
 use loomward_operations::tree::{DifferenceKind, Report, Tree};
 use loomward_protocol::{DatasetClass, RootId};
@@ -19,11 +21,14 @@ pub(super) struct Args {
     pub(super) manifest_roots: bool,
     /// `--archive-manifest` (LW-152): add the destination's manifest to the report, to keep.
     pub(super) archive_manifest: bool,
+    /// `--keep-record DIR`: keep that manifest in DIR (docs/48). It implies `--archive-manifest`.
+    pub(super) keep_record: Option<PathBuf>,
 }
 
 /// The options that take no value.
 const FLAGS: [&str; 2] = ["--manifest-roots", ARCHIVE_MANIFEST];
 pub(super) const ARCHIVE_MANIFEST: &str = "--archive-manifest";
+pub(super) const KEEP_RECORD: &str = "--keep-record";
 
 pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let usage = || super::USAGE.to_owned();
@@ -52,6 +57,7 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         only: None,
         manifest_roots: given("--manifest-roots") == 1,
         archive_manifest: given(ARCHIVE_MANIFEST) == 1,
+        keep_record: None,
     };
     let mut seen = std::collections::HashSet::new();
     let mut options = rest.chunks_exact(2);
@@ -65,6 +71,10 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
             "--budget-bytes" => parsed.budget_bytes = pair[1].parse().map_err(|_| usage())?,
             "--budget-secs" => parsed.budget_secs = pair[1].parse().map_err(|_| usage())?,
             "--only" => parsed.only = Some(pair[1].clone().into()),
+            KEEP_RECORD => {
+                parsed.keep_record = Some(pair[1].clone().into());
+                parsed.archive_manifest = true;
+            }
             _ => return Err(usage()),
         }
     }
@@ -140,16 +150,21 @@ fn granted_root(
 }
 
 // These are the admitted identities compare_trees bound its pinned opens to, never new path probes.
-pub(super) fn root_identity(root: &GrantedRoot) -> Result<serde_json::Value, String> {
+pub(super) fn identity_of(root: &GrantedRoot) -> Result<ArchiveId, String> {
     use loomward_engine::scan::source::FileIdObs;
     let identity = root
         .expected_identity()
         .ok_or("root identity unavailable")?;
     let volume = identity.volume_guid.ok_or("root volume GUID unavailable")?;
-    let Some(FileIdObs::Id128(id)) = identity.id else {
+    let Some(FileIdObs::Id128(folder)) = identity.id else {
         return Err("root file ID unavailable".into());
     };
-    let file_id: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(ArchiveId { volume, folder })
+}
+
+pub(super) fn root_identity(root: &GrantedRoot) -> Result<serde_json::Value, String> {
+    let ArchiveId { volume, folder } = identity_of(root)?;
+    let file_id: String = folder.iter().map(|byte| format!("{byte:02x}")).collect();
     Ok(serde_json::json!({"volume_guid": format!("{volume:032x}"), "root_file_id": file_id}))
 }
 
@@ -337,6 +352,96 @@ fn no_manifest(asked: &serde_json::Value) -> Option<String> {
     ))
 }
 
+/// Where `--keep-record` points, checked before any tree content is read and before the state folder is made.
+fn record_folder(
+    args: &Args,
+    dir: &std::path::Path,
+) -> Result<(RecordFolder, [PathBuf; 2]), String> {
+    let roots = paths::validate_roots(
+        &[args.source.clone(), args.destination.clone()],
+        Some(&args.state_dir),
+    )
+    .map_err(plain_refusal)?;
+    let roots: [PathBuf; 2] = roots.try_into().map_err(|_| "two roots were expected")?;
+    let folder = RecordFolder::check(dir, &roots[0], &roots[1])?;
+    if folder.is_in(&args.state_dir) {
+        return Err(
+            "--keep-record: it must not be inside the state folder, which is scratch".into(),
+        );
+    }
+    Ok((folder, roots))
+}
+
+/// Keeps the manifest of this run, when it made one.
+fn keep(
+    folder: &RecordFolder,
+    [source, destination]: &[PathBuf; 2],
+    archive: &GrantedRoot,
+    asked: &serde_json::Value,
+) -> Result<keep_record::Kept, String> {
+    if let Some(reason) = asked["reason"].as_str() {
+        return Err(format!("no archive manifest was made: {reason}"));
+    }
+    let manifest = stored_manifest::read(asked.clone()).map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?;
+    keep_record::keep_in(
+        folder,
+        source,
+        destination,
+        identity_of(archive)?,
+        &manifest,
+        &kept_record::utc(now.as_secs()),
+    )
+}
+
+/// The `kept` object of the report and what is said about it.
+fn kept_report(kept: &Result<keep_record::Kept, String>) -> (serde_json::Value, String) {
+    let kept = match kept {
+        Ok(kept) => kept,
+        Err(reason) => {
+            return (
+                serde_json::json!({"file": null, "reason": reason}),
+                format!("\n  the record was not kept: {reason}"),
+            )
+        }
+    };
+    let file = super::restore_check::shown(&kept.file);
+    let mut said = if kept.already_kept {
+        format!("\n  a record with this content was already kept: {file}")
+    } else {
+        format!("\n  the record is kept in {file}")
+    };
+    if kept.other_records > 0 {
+        said += &format!(
+            "\n  records of this archive in that folder that hold different content: {}; look at them before \
+             you trust any",
+            kept.other_records
+        );
+    }
+    if kept.unusable > 0 {
+        said += &format!(
+            "\n  files in that folder named for this archive that cannot be read as its records: {}; \
+             restore-check --kept refuses while they are there",
+            kept.unusable
+        );
+    }
+    if let Some(left) = &kept.temporary {
+        said += &format!(
+            "\n  Windows did not let this run remove its temporary file, which holds the same record: {}",
+            super::restore_check::shown(left)
+        );
+    }
+    let json = serde_json::json!({
+        "file": file,
+        "already_kept": kept.already_kept,
+        "other_records": kept.other_records,
+        "unusable": kept.unusable,
+    });
+    (json, said)
+}
+
 /// JSON text with every character outside ASCII written as its escape. A kept report then survives a
 /// console that re-encodes what is redirected to a file, as Windows PowerShell does. Such characters stand
 /// only inside strings, so this changes the spelling and not the document.
@@ -359,6 +464,10 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
         Some(list) => Some(selection(
             &std::fs::read_to_string(list).map_err(|e| format!("--only: {e}"))?,
         )?),
+        None => None,
+    };
+    let record_folder = match &args.keep_record {
+        Some(dir) => Some(record_folder(&args, dir)?),
         None => None,
     };
     let (engine, source, destination) =
@@ -392,13 +501,19 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
         let selected = only.as_ref().map(|paths| paths.len() as u64);
         json["archive_manifest"] = archive_manifest(&destination_tree, &report, volume, selected)?;
     }
+    let kept = record_folder
+        .map(|(folder, roots)| keep(&folder, &roots, &destination, &json["archive_manifest"]));
+    let mut kept_line = String::new();
+    if let Some(kept) = &kept {
+        (json["kept"], kept_line) = kept_report(kept);
+    }
     let no_manifest = no_manifest(&json["archive_manifest"]);
     let outcome = match status {
         0 => "equal",
         1 => "differences",
         _ => "unknown or refused",
     };
-    if status == 0 && no_manifest.is_some() {
+    if status == 0 && (no_manifest.is_some() || matches!(kept, Some(Err(_)))) {
         // Equal, and still without the record that was asked for.
         status = 2;
     }
@@ -408,7 +523,7 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
     let unread = report.unknowns.iter().map(|u| u.reason);
     let unread = unread.chain(unread_in(&destination_tree));
     eprintln!(
-        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}{}",
+        "loomward-native verify-tree: {outcome}{scope}; {} difference(s), {} unknown(s){}{}{kept_line}",
         report.differences.len(),
         report.unknowns.len(),
         limits_reached(&args, unread),
@@ -550,6 +665,38 @@ mod tests {
             "--manifest-roots",
         ]);
         assert!(parse(&twice).unwrap_err().starts_with("Usage:"));
+    }
+
+    #[test]
+    fn a_temporary_record_that_stayed_is_named() {
+        let mut kept = keep_record::Kept {
+            file: "kept.json".into(),
+            already_kept: false,
+            other_records: 0,
+            unusable: 0,
+            temporary: None,
+        };
+        assert!(!kept_report(&Ok(kept.clone())).1.contains("temporary"));
+        kept.temporary = Some("left.tmp".into());
+        assert!(kept_report(&Ok(kept)).1.contains("left.tmp"));
+    }
+
+    #[test]
+    fn keeping_a_record_asks_for_the_manifest_and_is_given_once() {
+        let words = |extra: &[&str]| args(&[&["a", "b", "--state-dir", "s"], extra].concat());
+        let parsed = parse(&words(&["--keep-record", "d"])).unwrap();
+        assert_eq!(parsed.keep_record, Some(PathBuf::from("d")));
+        assert!(parsed.archive_manifest);
+        assert_eq!(parse(&words(&[])).unwrap().keep_record, None);
+        for extra in [
+            &["--keep-record"][..],
+            &["--keep-record", ""],
+            &["--keep-record", "d", "--keep-record", "d"],
+        ] {
+            assert!(parse(&words(extra)).is_err(), "{extra:?}");
+        }
+        // `covers` and `restore-check` keep nothing.
+        assert!(crate::covers::parse(&words(&["--keep-record", "d"])).is_err());
     }
 
     #[test]

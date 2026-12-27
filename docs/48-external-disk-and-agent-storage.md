@@ -182,7 +182,7 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   `--state-dir` is a separate scratch store, never the desktop's: the CLI records exactly the two folders as grants
   there, as `loomward-serve --grant-root` does (never a volume root), because `compare_trees` admits only an exact
   active grant and overlapping grants are refused. Both must be grantable roots (so `H:` needs lane E0 first).
-- It reads metadata and content only and requests no write access. Content reads are **non-cached**
+- It reads the two trees' metadata and content only and requests no write access to them. Content reads are **non-cached**
   (`FILE_FLAG_NO_BUFFERING`, sector-aligned, as docs/47's read-back), so a destination's bytes are read from the
   device, not from pages still in the system cache. The device's own cache stays outside that proof (docs/47
   section 4).
@@ -212,15 +212,31 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   record of, so that a later check can say whether it still holds what it held today. Each entry has its exact name,
   kind, size and SHA-256; `original_volume` is the source's volume; `root` is the custody root over all entries; and
   `checksum` covers the root and the volume. A reader computes both again (`loomward_operations::stored_manifest`,
-  version 1). They guard against damage and are no signature. Loomward writes no file: redirect the output and keep
-  it, off the archive's own disk. With this option the output is plain ASCII, so a console that re-encodes a redirect
-  cannot change a name. With `--only` there is a manifest too, because the destination is always compared in full. It
+  version 1). They guard against damage and are no signature. With this option alone Loomward keeps no record:
+  redirect the output and keep it, off the archive's own disk, or add `--keep-record`. The output is plain ASCII, so a
+  console that re-encodes a redirect cannot change a name. With `--only` there is a manifest too, because the
+  destination is always compared in full. It
   then carries `selected_paths`, their number, under the checksum too: this record says nothing of what was not chosen.
   When an entry differs in more than metadata, is a link, or was not read, there is none: `format` is `null`, and
   `path` and `reason` name the folder that holds the cause; stderr says so, and the exit code is not 0 even when both
   sides are equal, so a script cannot take a run without a record for one that kept it. Metadata, named streams included, is not recorded, and
   files with attributes the copy would refuse (compressed, system) are recorded like any other. The list of names is
   as private as the folder.
+- `--keep-record DIR` (once; it implies `--archive-manifest`) also keeps the manifest in DIR, when the run makes one.
+  DIR must exist, be on a local drive, be on another volume than the archive (two volumes can still be one disk) and
+  neither be inside SOURCE or ARCHIVE nor hold them, nor be inside the state folder; links are resolved first, and all of this is checked before any
+  file or listing inside the trees is read. A good place is `%LOCALAPPDATA%\Loomward Data\v3\archive-records`,
+  which you make yourself; if that drive is lost, the record is lost with it.
+  - The report gets `kept`: `{"file", "already_kept", "other_records", "unusable"}`, or `{"file": null, "reason"}`. A record with
+    the same content is not written twice. `other_records` counts whole records of this archive that say something
+    else, and `unusable` files named for it that cannot be read; with either, `restore-check --kept` refuses. When both sides are equal and the record could not be kept, the comparison stays in the report, stderr says
+    why and the exit code is not 0. A folder of more than 10,000 entries takes no record.
+  - The file is `<key>-<UTC time>-<8 hex>.json`, with no path or name in it: the key stands for the archive's volume
+    and top folder. Inside are those two identities, the time, the manifest and a checksum over them
+    (`loomward_operations::kept_record`, version 1). It guards against damage and is no signature.
+  - It is written under a temporary name, flushed, read back and only then given its name; no file that is there is
+    replaced or removed. The record holds the archive's file names and stays until you delete it. **Forget** in the
+    app does not know about it.
 - Its result is **observation-time evidence** (docs/47 section 11, C1): it says the two trees matched when read. It
   is not a durable read-back receipt and not by itself permission to retire a source (section 6).
 
@@ -264,12 +280,23 @@ across its reads.
 
 #### Checking an archive whose originals are gone
 
-`loomward-native restore-check ARCHIVE ORIGINAL --manifest FILE --state-dir DIR [--max-entries N] [--budget-bytes N]
-[--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything: does the archive still
+`loomward-native restore-check ARCHIVE ORIGINAL (--manifest FILE | --kept DIR) --state-dir DIR [--max-entries N]
+[--budget-bytes N] [--budget-secs N]` (LW-152) answers two questions without copying, moving or deleting anything:
+does the archive still
 hold what it held, and could it go back to where it came from?
 
-- FILE is a kept report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that
-  Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
+- FILE is a saved report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that
+  Windows PowerShell writes, or a record that `--keep-record` kept. A damaged or edited one is refused before anything
+  of the archive is read.
+- `--kept DIR` finds the record by the archive's volume and top folder, which are read by opening that folder. It
+  refuses, before the state folder is made, when any file in DIR named for this archive is unreadable or damaged; when
+  its records disagree (it lists them with their times; look at them and pass one with `--manifest`, since a later
+  record can have been made after both sides were damaged alike); when there is none (it counts the records of other
+  archives and the `.json` and `.tmp` files it cannot classify); and when DIR cannot be listed whole or holds more
+  than 10,000 entries. The newest record is never picked by itself. The report gets `record`:
+  `{"file", "kept_at", "same_content"}`, the last being how many records say the same. A DIR on the archive's own
+  volume is read, and stderr says so. A copy of an archive, on a new disk or beside the old one, is another archive:
+  pass the old record with `--manifest`.
 - ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
   `extra` or `not_the_same_kind`. An entry that became a link is not followed: it stands under `unknown` with the reason
   `reparse_point`, and the answer is not `clear`. An extra entry does not block: everything recorded is still there.

@@ -60,7 +60,7 @@ The source disk's own speed is not counted, and the plan still writes, approves 
 - **LW-152** is read-only: it compares an archive tree with its manifest and reports whether the original location
   could take it back (space, name collisions, identity), writing nothing. The check itself is
   `loomward_operations::restore_check`, tested on lab folders on every platform. The manifest it needs is kept
-  from `verify-tree --archive-manifest` (docs/48 section 4.5). The command is
+  from `verify-tree --archive-manifest` or `--keep-record` (docs/48 section 4.5). The command is
   `restore-check` (docs/48 section 4.5).
   A clear answer covers content, the volume (the same one, and not read-only), names and space, and nothing else. It does not check permission to write,
   the file system's own limits (4 GiB a file on FAT32), a protected or synced folder, whether the
