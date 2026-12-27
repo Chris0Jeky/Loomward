@@ -30,8 +30,8 @@ These are separate systems on purpose. A file can belong to a project and to Fin
 The rules that follow from this are enforced by the code and its tests, not by good intentions:
 
 - **Unknown stays unknown.** Partial, offline or unverified data is shown as such. Telemetry reports `null` with a reason, never zero. Before any labels exist, the learner reports that it has no model rather than guessing.
-- **Evidence has blanks.** A green backup job is never shown as verified recovery. Restore drills are not built, so the Backups view says so.
-- **Agents get a read-only view.** The native MCP host (`loomward-mcp`, in the nightly installer) has eight read-only tools over the live catalogue: `find`, `describe`, `volumes`, `roots`, `largest`, `breakdown`, `clutter` and `plan_archive`. Each client sees only what you granted it, and what it reads may reach that agent's model. The older Python MCP reference exposes four read-only tools over a supplied snapshot (`workspace_summary`, `catalog_search`, `evidence_explain`, `placement_simulate`). Names are off by default, so only `workspace_summary` and `placement_simulate` are advertised unless disclosure is enabled. There is no tool to execute, delete, move or kill anything of yours, through HTTP, IPC or MCP. MCP has no copy tool.
+- **Evidence has blanks.** A green backup job is never shown as verified recovery. Loomward cannot run a restore drill, and the Backups view says so.
+- **Agents get a read-only view.** The native MCP host (`loomward-mcp`, in the nightly installer) has twelve read-only tools over the live catalogue: `find`, `describe`, `volumes`, `roots`, `largest`, `breakdown`, `clutter`, `copies`, `growth`, `leftovers`, `links` and `plan_archive`. Each client sees only what you granted it, and what it reads may reach that agent's model. The older Python MCP reference exposes four read-only tools over a supplied snapshot (`workspace_summary`, `catalog_search`, `evidence_explain`, `placement_simulate`). Names are off by default, so only `workspace_summary` and `placement_simulate` are advertised unless disclosure is enabled. There is no tool to execute, delete, move or kill anything of yours, through HTTP, IPC or MCP. MCP has no copy tool.
 
 ### The three threads
 
@@ -54,7 +54,7 @@ Research prototype. Not a file manager, not a system optimiser, not a backup too
 | Piece | State | Read more |
 |---|---|---|
 | Python reference (`python/loomward/`) | Frozen since owner decision q-40 (2026-10-12). Synthetic demo, bounded metadata scan of one explicit folder, a small student model, a tier simulator, and a read-only MCP reference. Its legacy browser UI is retired. | [docs/30](docs/30-interface-and-workspace-spec.md#legacy-browser-ui-retired) |
-| Rust engine (`crates/`) | First compiled and tested on Windows 11 on 2026-10-09. [docs/16](docs/16-implementation-status.md) last recorded a full qualification on 2026-11-05: 2,700 workspace tests passed on Windows (10 ignored) and 1,967 on Linux (4 ignored). Hosted CI passed on Ubuntu and Windows at `f218049` on 2026-12-24. Counts move with every merge; the command output is the authority. Windows-only paths run only on Windows. | [Architecture](#architecture) |
+| Rust engine (`crates/`) | First compiled and tested on Windows 11 on 2026-10-09. [docs/16](docs/16-implementation-status.md) last recorded a full qualification on 2026-11-05: 2,700 workspace tests passed on Windows (10 ignored) and 1,967 on Linux (4 ignored). On 2026-12-27 the full local gate passed on Windows 11 at `66906eda`, with 3,124 Rust tests (22 ignored) and 578 Python tests (3 skipped). Counts move with every merge; the command output is the authority. Windows-only paths run only on Windows. | [Architecture](#architecture) |
 | Svelte app (`app/`) | Twenty-two views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Duplicates, Make room, If it were gone, Developer clutter, Reclaim, Folder map, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
 | Desktop shell (`native/`) | Tauri 2 on WebView2, with a strict CSP and a headless `--self-test`. Hosted CI builds it, tests it and runs the self-test on `windows-latest`. | [native/README.md](native/README.md) |
 | Preview release | [`v0.3.0-preview.1`](https://github.com/Chris0Jeky/Loomward/releases/tag/v0.3.0-preview.1) is an unsigned Windows pre-release of 12 October 2026. Much of what this page describes is newer than it. | [RELEASING.md](RELEASING.md) |
@@ -85,7 +85,7 @@ What is built, with the caveats that matter.
 | Accessibility | Checked. | The Playwright suite has a `--a11y` leg for names, focus, announcements, zoom reflow and contrast. |
 | Find (search index over granted roots) | Built. | Owner-local FTS5 name index behind `search.query`. Receipts in [evidence/v3/search-v1.md](evidence/v3/search-v1.md). |
 | Ask (chat over read-only tools) | Built for a local provider; the disk summary needs none. | The owner configures one loopback provider profile on the desktop and grants `ask:local`; every tool call goes through that grant, and the answer is text. A cloud provider waits on q-5. "Summarise disk use" (`ask.summary`) answers what is using space and which build outputs could be reviewed, with citations and unknowns, without any model. [docs/46](docs/46-find-and-ask.md) |
-| Native MCP host | Built, read-only. | Eight tools for a local agent over stdio, each checked against the grant you gave that client. It never touches your files; opening Loomward's own store can migrate it. [crates/loomward-mcp](crates/loomward-mcp/README.md) |
+| Native MCP host | Built, read-only. | Twelve tools for a local agent over stdio, each checked against the grant you gave that client. It never touches your files; opening Loomward's own store can migrate it. [crates/loomward-mcp](crates/loomward-mcp/README.md) |
 | Copy-and-verify | Built for synthetic lab sessions only; copying your files waits on gate C8. | A personal session refuses every copy command. By design it never writes to the source and never replaces an existing destination. Its power-cut floor was passed in a virtual machine, on NTFS, with invented files ([evidence](evidence/v3/copy-power-cut-hyperv.md)). Design and gate: [docs/47](docs/47-copy-and-verify.md). |
 
 ## Architecture
@@ -159,7 +159,7 @@ flowchart LR
 | `crates/loomward-mcp` | The native read-only MCP host. See its [README](crates/loomward-mcp/README.md). |
 | `crates/loomward-worktrees` | Read-only evidence on which Git worktrees you could retire (`loomward-native worktrees`). It removes none. [docs/56](docs/56-worktree-retirement.md) |
 | `crates/loomward-lab` | Synthetic scale trees, four enumeration strategies, and benchmarks. Windows only. See its [README](crates/loomward-lab/README.md). |
-| `crates/loomward-cli` | The `loomward-native` source CLI: `capabilities`, `scan ROOT [MAX_ENTRIES]`, `scan-summary ROOT [MAX_ENTRIES]` (totals, coverage and newest modification time; no names), `plan SCENARIO.json`, `plan-from-scan SPEC.json` (builds the `plan` scenario from one name-free scan summary per declared root and the observed space of each declared volume; heat from the newest write only; read-only, #1189), `verify-tree`, `covers`, `receipt`. |
+| `crates/loomward-cli` | The `loomward-native` source CLI: `capabilities`, `scan ROOT [MAX_ENTRIES]`, `scan-summary ROOT [MAX_ENTRIES]` (totals, coverage and newest modification time; no names; both scans take `--max-seconds N`, a wall-clock budget reported as `coverage.budget_hit`, #1190), `plan SCENARIO.json`, `plan-from-scan SPEC.json` (builds the `plan` scenario from one name-free scan summary per declared root and the observed space of each declared volume; heat from the newest write only; read-only, #1189), `verify-tree`, `covers`, `restore-check`, `receipt`, `worktrees` and `link` (answers another program on this PC over its standard input and output, [docs/57](docs/57-link.md)). |
 | `app/` | Svelte 5, Vite and TypeScript. `app/prototype/` is the no-build woven-atlas and Observatory prototype. |
 | `native/` | Tauri 2 desktop shell. Excluded from the root workspace and built with its own `Cargo.lock`. |
 | `python/loomward/`, `scripts/` | The frozen Python reference: scanner, student, tier simulator, loopback API, CLI and MCP reference. |
@@ -353,7 +353,7 @@ The four strategies agreed exactly on 23 of 24 final-build sweeps. The exception
 **Shipped since the 12 October 2026 decisions** (details in the later sections of [docs/16](docs/16-implementation-status.md)):
 
 - Unsigned preview `0.3.0-preview.1` and the rolling nightly channel (#432). Nightly publishes only after a green CI run on `main`.
-- The daily-use readiness checklist ([docs/45](docs/45-daily-use-readiness.md)): nine items: one pass, seven partial, one unverified. The owner judges "done".
+- The daily-use readiness checklist ([docs/45](docs/45-daily-use-readiness.md)): nine items: one pass, eight partial. It opens with what is still missing before Loomward can copy your own files safely. The owner judges "done".
 - The Python reference frozen and the legacy browser UI retired (q-40).
 - Ask for a local model ([LW-117](backlog/issues/LW-117.md), [LW-118](backlog/issues/LW-118.md)) and the native MCP host.
 - Copy-and-verify for synthetic lab sessions ([docs/47](docs/47-copy-and-verify.md)).
@@ -368,8 +368,8 @@ The four strategies agreed exactly on 23 of 24 final-build sweeps. The exception
 
 **Not established yet:**
 
-- Copy-and-verify of the owner's files, or any other effect on your files or processes. The narrow effects that exist are listed under [No file or process effects](#no-file-or-process-effects).
-- Restore drills for backups.
+- Copy-and-verify of the owner's files (what is missing: [docs/45](docs/45-daily-use-readiness.md#what-is-still-missing-before-loomward-can-copy-your-own-files-safely)), or any other effect on your files or processes. The narrow effects that exist are listed under [No file or process effects](#no-file-or-process-effects).
+- A restore command. Drills with a real restic passed on Linux and have not run on Windows ([evidence](evidence/v3/restore-drill-lw036.md)).
 - A real FAT or exFAT volume test, and a real picker grant exercised by a person.
 - Quiet-host runs for the bulk-load A/B ([#148](https://github.com/Chris0Jeky/Loomward/issues/148)) and the 10-minute telemetry overhead run ([#160](https://github.com/Chris0Jeky/Loomward/issues/160)).
 - Performance of the bulk-load path after the P14 regression ([#386](https://github.com/Chris0Jeky/Loomward/issues/386)).
