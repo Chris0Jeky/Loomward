@@ -109,7 +109,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn both_eras_discover_and_list_eight_read_tools_without_opening_state() {
+fn both_eras_discover_and_list_twelve_read_tools_without_opening_state() {
     let tmp = tempfile::tempdir().unwrap();
     for modern in [false, true] {
         let state = tmp.path().join(if modern { "modern" } else { "legacy" });
@@ -132,6 +132,10 @@ fn both_eras_discover_and_list_eight_read_tools_without_opening_state() {
                 "largest",
                 "breakdown",
                 "clutter",
+                "copies",
+                "growth",
+                "leftovers",
+                "links",
                 "plan_archive"
             ]
         );
@@ -437,6 +441,34 @@ mod live {
         }
     }
 
+    /// The owner scans the lab again.
+    fn rescan(state: &Path) {
+        let service = Service::open(Config {
+            state_dir: state.into(),
+            dataset: DatasetClass::Synthetic,
+            allow_personal: false,
+            allow_identity_unverified: false,
+            grant_roots: vec![],
+        })
+        .unwrap();
+        let root = owner(&service, "roots.list", json!({}))["roots"][0]["root_id"].clone();
+        let job = owner(
+            &service,
+            "scan.start",
+            json!({"root_id":root,"mode":"full"}),
+        );
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let status = owner(&service, "jobs.get", json!({"job_id":job["job"]["job_id"]}));
+            if status["job"]["state"] == "completed" {
+                break;
+            }
+            assert_ne!(status["job"]["state"], "failed", "{status}");
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     // Compare values of every table, including BLOBs and sqlite_sequence, independently of WAL bytes.
     fn dump(path: &Path) -> Vec<(String, Vec<String>)> {
         let db =
@@ -667,7 +699,9 @@ mod live {
 
     fn data(server: &mut Server, state: &Path, name: &str, args: Value) -> Value {
         let before = dump(&state.join("state.db"));
-        let catalog = (name == "plan_archive").then(|| dump(&state.join("catalog.db")));
+        let catalog = ["copies", "growth", "leftovers", "links", "plan_archive"]
+            .contains(&name)
+            .then(|| dump(&state.join("catalog.db")));
         let value = server.tool(name, args);
         assert_eq!(
             dump(&state.join("state.db")),
@@ -696,6 +730,388 @@ mod live {
     fn set_space(state: &Path, capacity: Option<u64>, free: Option<u64>, online: bool) {
         let db = rusqlite::Connection::open(state.join("catalog.db")).unwrap();
         db.execute("UPDATE volume SET capabilities_json=?1,online=?2", rusqlite::params![json!({"space":{"capacity_bytes":capacity.map(|n| n.to_string()),"free_bytes":free.map(|n| n.to_string())}}).to_string(),online]).unwrap();
+    }
+
+    /// LW-158: real folders and files; sizes come from an ordinary scan.
+    #[test]
+    fn copies_names_folders_and_files_held_twice_and_says_nothing_was_compared() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let f = fixture_with(|lab| {
+            let file = |path: &str, mib: u64| {
+                let path = lab.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                // Never written: the tool knows sizes, not content.
+                std::fs::File::create(path)
+                    .unwrap()
+                    .set_len(mib * MIB)
+                    .unwrap();
+            };
+            for side in ["models", "backup\\models"] {
+                file(&format!("{side}\\one.bin"), 3);
+                file(&format!("{side}\\deep\\two.bin"), 2);
+            }
+            file("backup\\models\\only-here.bin", 1);
+            file("film.mkv", 4);
+            file("downloads\\film.mkv", 4);
+            file("linked.iso", 9);
+            std::fs::hard_link(lab.join("linked.iso"), lab.join("downloads\\linked.iso")).unwrap();
+            // The backup is older than what stands in use.
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(300 * 86_400);
+            for path in ["backup\\models\\one.bin", "downloads\\film.mkv"] {
+                let mut file = std::fs::OpenOptions::new();
+                let file = file.write(true).open(lab.join(path)).unwrap();
+                file.set_modified(old).unwrap();
+            }
+        });
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        // Opening the store counts as a change of its own, so that comes first.
+        data(&mut server, &f.state, "roots", json!({}));
+        let copies = data(&mut server, &f.state, "copies", json!({}));
+        let sets = copies["folders"].as_array().unwrap();
+        assert_eq!(sets.len(), 1, "{copies}");
+        assert_eq!(sets[0]["copies"], 2);
+        let [small, large] = [&sets[0]["places"][0], &sets[0]["places"][1]];
+        assert_eq!(small["bytes"], (5 * MIB).to_string());
+        assert_eq!(large["bytes"], (6 * MIB).to_string());
+        let path = large["path"].as_str().unwrap();
+        assert!(
+            path.ends_with("\\\\backup\\\\models"),
+            "escaped once: {path}"
+        );
+        assert_eq!(
+            (&small["complete"], &small["online"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(small["scan_state"], "complete");
+        assert!(small["scanned_at"].is_string());
+        assert_eq!(sets[0]["matching_files"], 2);
+        assert_eq!(sets[0]["matching_bytes"], (5 * MIB).to_string());
+        assert_eq!(sets[0]["maybe_linked_bytes"], "0");
+        assert_eq!(sets[0]["other_date_files"], 1, "{copies}");
+        assert_eq!(sets[0]["same_date_files"], 1, "{copies}");
+        assert_eq!(small["unmatched_files"], 0);
+        assert_eq!(large["unmatched_files"], 1);
+        assert_eq!(large["unmatched_bytes"], MIB.to_string());
+        assert_eq!(large["not_looked_at_files"], 0);
+        assert!(small["newest_change"].is_string() && small["last_scan_at"].is_string());
+        let files = copies["files"].as_array().unwrap();
+        assert_eq!(
+            files.len(),
+            1,
+            "two names of one file are no copy: {copies}"
+        );
+        assert_eq!(files[0]["bytes_each"], (4 * MIB).to_string());
+        assert_eq!(files[0]["copies"], 2);
+        assert_eq!(files[0]["same_date"], false);
+        assert_eq!(files[0]["places"][0]["name"], "film.mkv");
+        assert_eq!(copies["content"], "not compared");
+        assert_eq!(copies["partial"], false);
+        // The references work in the other tools.
+        let volume = small["volume_key"].clone();
+        let references = json!([small["reference"], files[0]["places"][0]["reference"]]);
+        let plan = data(
+            &mut server,
+            &f.state,
+            "plan_archive",
+            json!({"references":references,"destination_volume":volume}),
+        );
+        assert_eq!(plan["total"]["bytes"], (9 * MIB).to_string());
+        drop(server);
+        // A grant without `path` or `volumes` gets neither.
+        let mut server = Server::start(&f.state, true, &[]);
+        data(&mut server, &f.state, "roots", json!({}));
+        let copies = data(&mut server, &f.state, "copies", json!({"limit":1}));
+        for list in ["folders", "files"] {
+            let place = &copies[list][0]["places"][0];
+            assert!(place["name"].is_string() && place["reference"].is_string());
+            for field in ["path", "volume_key", "online", "newest_change"] {
+                assert!(place.get(field).is_none(), "{place}");
+            }
+            for field in ["same_date", "same_date_files", "other_date_files"] {
+                assert!(copies[list][0].get(field).is_none(), "{copies}");
+            }
+        }
+    }
+
+    /// Names made to be long once escaped shorten the list, and it says by how much.
+    #[test]
+    fn copies_with_hostile_names_are_cut_to_the_response_and_counted() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let f = fixture_with(|lab| {
+            for (side, bulk) in [("a", 130), ("b", 125)] {
+                std::fs::create_dir(lab.join(side)).unwrap();
+                let file = |name: String, mib: u64| {
+                    let file = std::fs::File::create(lab.join(side).join(name)).unwrap();
+                    file.set_len(mib * MIB).unwrap();
+                };
+                file(format!("bulk-{side}.bin"), bulk);
+                (0..15).for_each(|n| file(format!("twin-{n:02}.bin"), 1 + n));
+            }
+        });
+        // Longer than a path may be here, and no longer than a name may be.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        let hidden = "\u{202e}".repeat(220);
+        let renamed = db.execute(
+            "UPDATE file SET name=name||?1 WHERE name LIKE 'twin-%'",
+            [&hidden],
+        );
+        assert_eq!(renamed.unwrap(), 30);
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        data(&mut server, &f.state, "roots", json!({}));
+        let copies = data(&mut server, &f.state, "copies", json!({}));
+        let shown = copies["files"].as_array().unwrap().len();
+        assert!((5..15).contains(&shown), "{shown}");
+        assert_eq!(copies["more_files"], 15 - shown);
+        let name = copies["files"][0]["places"][0]["name"].as_str().unwrap();
+        assert!(name.starts_with("twin-14.bin\\u202E"), "{name}");
+    }
+
+    /// LW-161: a real scan of a lab with dumps, a dead download, logs and thirty folders that a program could have made.
+    #[test]
+    fn leftovers_are_one_line_for_a_kind_in_a_folder() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let f = fixture_with(|lab| {
+            let write = |path: &str, mib: u64| {
+                let path = lab.join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                // Never written: a scan sees the size of the file.
+                let file = std::fs::File::create(path).unwrap();
+                file.set_len(mib * MIB).unwrap();
+            };
+            write("wsl-crashes\\wsl-crash-1-2-_bin_x-6.dmp", 70);
+            write("wsl-crashes\\wsl-crash-1-3-_bin_x-6.dmp", 80);
+            write("downloads\\a.iso.crdownload", 65);
+            write("logs\\server.log", 300);
+            write("logs\\small.log", 200);
+            for n in 1..=30u64 {
+                let odd = n.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+                let odd = odd.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+                write(&format!("Temp\\agent-test-{odd:016x}\\out.bin"), n);
+                write(&format!("backups\\DESKTOP-{odd:016X}\\image.bin"), 2 * n);
+            }
+            write("Temp\\agent-test-2026010120260101\\work\\.git\\HEAD", 1);
+        });
+        let ask = |server: &mut Server| {
+            let roots = data(server, &f.state, "roots", json!({}));
+            let root = roots["roots"][0]["reference"].clone();
+            let args = json!({"root_reference":root});
+            data(server, &f.state, "leftovers", args)
+        };
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let found = ask(&mut server);
+        let lines = found["leftovers"].as_array().unwrap();
+        let mib = |value: &Value| value.as_str().unwrap().parse::<u64>().unwrap() / MIB;
+        let told: Vec<_> = lines
+            .iter()
+            .map(|l| {
+                let kind = l["kind"].as_str().unwrap();
+                (
+                    kind,
+                    l["folder"]["name"].as_str().unwrap(),
+                    l["count"].as_u64().unwrap(),
+                    mib(&l["bytes"]),
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                ("generated_folders", "backups", 0, 0),
+                ("generated_folders", "Temp", 30, 465),
+                ("log", "logs", 1, 300),
+                ("crash_dump", "wsl-crashes", 2, 150),
+                ("partial_download", "downloads", 1, 65),
+            ],
+            "{found}"
+        );
+        assert_eq!(lines[0]["pattern"], "DESKTOP-*");
+        let all = (930 * MIB).to_string();
+        assert_eq!(lines[0]["unsure"], json!({"count":30,"bytes":all}));
+        assert_eq!(lines[1]["pattern"], "agent-test-*");
+        let one = json!({"count":1,"bytes":MIB.to_string()});
+        assert_eq!(lines[1]["unsure"], one);
+        assert_eq!(lines[0]["with_repository"], 0);
+        assert_eq!(lines[1]["with_repository"], 1);
+        // Made a moment ago, so its program may be running.
+        assert!(lines
+            .iter()
+            .all(|l| l["changed_recently"] == true && l["complete"] == true));
+        assert!(lines[0]["newest_change"].is_string());
+        assert_eq!(lines[4]["can_continue"], true);
+        assert_eq!(
+            (&found["more"], &found["partial"]),
+            (&json!(0), &json!(false))
+        );
+        let largest = json!({"reference":lines[3]["largest"]["reference"]});
+        let described = data(&mut server, &f.state, "describe", largest);
+        assert_eq!(described["row"]["name"], "wsl-crash-1-3-_bin_x-6.dmp");
+        drop(server);
+        // The other grant has neither paths nor dates.
+        let mut server = Server::start(&f.state, true, &[]);
+        let found = ask(&mut server);
+        let line = &found["leftovers"][0];
+        assert!(line["folder"].get("path").is_none());
+        assert!(line.get("changed_recently").is_none() && line.get("newest_change").is_none());
+    }
+
+    /// LW-159: two real scans of a lab in which one folder grew, one is new and one went.
+    #[test]
+    fn growth_names_the_folders_behind_a_change_between_two_scans() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const MIB: u64 = 1 << 20;
+        let write = |lab: &Path, path: &str, mib: u64| {
+            let path = lab.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Never written: a scan sees the size of the file.
+            let file = std::fs::File::create(path).unwrap();
+            file.set_len(mib * MIB).unwrap();
+        };
+        let f = fixture_with(|lab| {
+            write(lab, "vm\\disk.vhdx", 100);
+            write(lab, "cache\\old\\a.bin", 90);
+            write(lab, "docs\\book.pdf", 10);
+        });
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let ask = |server: &mut Server| {
+            let roots = data(server, &f.state, "roots", json!({}));
+            let root = roots["roots"][0]["reference"].clone();
+            data(server, &f.state, "growth", json!({"root_reference":root}))
+        };
+        let once = ask(&mut server);
+        assert_eq!(once["compared"], false, "{once}");
+        drop(server);
+        write(&f.lab, "vm\\disk.vhdx", 400);
+        write(&f.lab, "game\\data\\x.pak", 200);
+        write(&f.lab, "docs\\book.pdf", 11);
+        std::fs::remove_dir_all(f.lab.join("cache")).unwrap();
+        rescan(&f.state);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let growth = ask(&mut server);
+        assert_eq!(
+            growth["change_bytes"],
+            (411 * MIB as i64).to_string(),
+            "{growth}"
+        );
+        assert_eq!(growth["unexplained_bytes"], MIB.to_string());
+        assert_eq!(growth["folders_not_compared"], 0);
+        let lines = growth["folders"].as_array().unwrap();
+        let told: Vec<_> = lines
+            .iter()
+            .map(|l| (l["name"].as_str().unwrap(), l["change"].as_str().unwrap()))
+            .collect();
+        assert_eq!(told, [("vm", "grew"), ("game", "new"), ("cache", "gone")]);
+        assert_eq!(lines[0]["change_bytes"], (300 * MIB).to_string());
+        assert_eq!(lines[0]["earlier_bytes"], (100 * MIB).to_string());
+        assert_eq!(lines[2]["change_bytes"], (-90 * MIB as i64).to_string());
+        assert!(lines[2].get("reference").is_none(), "nothing to refer to");
+        let path = lines[1]["path"].as_str().unwrap();
+        assert!(path.ends_with("\\\\game"), "{path}");
+        let described = json!({"reference":lines[0]["reference"]});
+        let described = data(&mut server, &f.state, "describe", described);
+        assert_eq!(described["row"]["name"], "vm");
+        drop(server);
+        // The other grant has no `path`.
+        let mut server = Server::start(&f.state, true, &[]);
+        let growth = ask(&mut server);
+        assert!(growth["folders"][0].get("path").is_none());
+    }
+
+    /// LW-157: a real junction in one place of the lab to a folder in another, and one out of the lab.
+    #[test]
+    fn links_say_who_uses_a_folder_and_where_a_moved_one_went() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        let junction = |at: &Path, to: &Path| {
+            let made = std::process::Command::new("cmd.exe")
+                .args(["/C", "mklink", "/J"])
+                .arg(at)
+                .arg(to)
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        };
+        let f = fixture_with(|lab| {
+            for folder in ["store\\engine", "work\\one", "work\\two"] {
+                std::fs::create_dir_all(lab.join(folder)).unwrap();
+            }
+            std::fs::write(lab.join("store\\engine\\big.pak"), [1; 3_000]).unwrap();
+            junction(&lab.join("work\\one\\engine"), &lab.join("store\\engine"));
+            junction(&lab.join("work\\two\\away"), lab.parent().unwrap());
+        });
+        let ask = |server: &mut Server, name: &str| {
+            let found = data(server, &f.state, "find", json!({"text":name}));
+            let rows = found["rows"].as_array().unwrap();
+            // The junction has the folder's name: the folder is the one with something in it.
+            let row = rows.iter().filter(|r| r["row"]["name"] == name);
+            let answers: Vec<Value> = row
+                .map(|r| {
+                    data(
+                        server,
+                        &f.state,
+                        "links",
+                        json!({"reference":r["reference"]}),
+                    )
+                })
+                .collect();
+            answers
+        };
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let engine = ask(&mut server, "engine");
+        let used: Vec<_> = engine
+            .iter()
+            .filter(|a| a["links_in"][0]["points"] == "here")
+            .collect();
+        assert_eq!(used.len(), 1, "{engine:?}");
+        let by = &used[0]["links_in"][0];
+        assert_eq!(
+            (&by["name"], &by["points"]),
+            (&json!("engine"), &json!("here"))
+        );
+        assert!(by["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("\\\\work\\\\one\\\\engine"));
+        assert_eq!(used[0]["links_unknown"], 0);
+        assert_eq!(used[0]["roots_not_whole"], 0);
+        assert!(used[0]["oldest_whole_scan"].is_string());
+        // `away` leads to a folder around the lab: whoever uses it may use the folder too.
+        assert_eq!(used[0]["links_in"][1]["points"], "around");
+        let work = &ask(&mut server, "work")[0];
+        let out = work["links_out"].as_array().unwrap();
+        assert_eq!(out.len(), 2, "{work}");
+        assert_eq!(out[0]["target"]["state"], "folder");
+        assert_eq!(out[0]["target"]["bytes"], "3000");
+        assert_eq!(out[0]["target"]["complete"], true);
+        assert!(out[0]["target"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("\\\\store\\\\engine"));
+        assert_eq!(
+            out[1]["target"],
+            json!({"state":"outside"}),
+            "no word of where"
+        );
+        drop(server);
+        // This grant has neither sizes nor paths.
+        let mut server = Server::start_client(&f.state, true, "names", &[]);
+        let work = &ask(&mut server, "work")[0];
+        assert!(work["links_out"][0].get("path").is_none());
+        let target = &work["links_out"][0]["target"];
+        assert_eq!(target["name"], "engine");
+        assert!(target.get("bytes").is_none() && target.get("complete").is_none());
     }
 
     #[test]
@@ -901,6 +1317,9 @@ mod live {
                 ("largest", json!({"reference":root})),
                 ("breakdown", json!({"reference":root,"by":"extension"})),
                 ("clutter", json!({"root_reference":root})),
+                ("copies", json!({})),
+                ("growth", json!({"root_reference":root})),
+                ("leftovers", json!({"root_reference":root})),
                 (
                     "plan_archive",
                     json!({"references":[root],"destination_volume":"synthetic"}),
@@ -930,6 +1349,16 @@ mod live {
             ),
             ("breakdown", json!({"reference":root,"by":"unsupported"})),
             ("clutter", json!({"root_reference":root,"limit":51})),
+            ("copies", json!({"limit":16})),
+            ("growth", json!({"root_reference":root,"limit":51})),
+            ("growth", json!({"root_reference":root,"days":0})),
+            ("growth", json!({"days":3})),
+            ("leftovers", json!({"root_reference":root,"limit":51})),
+            ("leftovers", json!({"reference":root})),
+            ("leftovers", json!({})),
+            ("links", json!({"reference":root,"limit":51})),
+            ("links", json!({"root_reference":root})),
+            ("copies", json!({"reference":root})),
             ("roots", json!({"root_id":"rt_forged"})),
             ("volumes", json!({"anything":true})),
             (
@@ -1060,31 +1489,7 @@ mod live {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(50));
         };
-        let service = Service::open(Config {
-            state_dir: f.state.clone(),
-            dataset: DatasetClass::Synthetic,
-            allow_personal: false,
-            allow_identity_unverified: false,
-            grant_roots: vec![],
-        })
-        .unwrap();
-        let root = owner(&service, "roots.list", json!({}))["roots"][0]["root_id"].clone();
-        let job = owner(
-            &service,
-            "scan.start",
-            json!({"root_id":root,"mode":"full"}),
-        );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            let status = owner(&service, "jobs.get", json!({"job_id":job["job"]["job_id"]}));
-            if status["job"]["state"] == "completed" {
-                break;
-            }
-            assert_ne!(status["job"]["state"], "failed", "{status}");
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        drop(service);
+        rescan(&f.state);
         drop(lock);
         let refused = server.tool("describe", json!({"reference":reference}));
         assert_eq!(
@@ -1323,6 +1728,43 @@ mod live {
         );
     }
 
+    /// LW-164: eight names of one 2 MiB file, on a disk with room for one of them and not for eight.
+    #[test]
+    fn a_plan_counts_every_name_and_says_what_the_disk_stores() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        const FILE: u64 = 2 << 20;
+        let f = fixture_with(|lab| {
+            let links = lab.join("links");
+            std::fs::create_dir(&links).unwrap();
+            std::fs::write(links.join("one.bin"), vec![7u8; FILE as usize]).unwrap();
+            for n in 2..9 {
+                std::fs::hard_link(links.join("one.bin"), links.join(format!("{n}.bin"))).unwrap();
+            }
+        });
+        // The reserve is 1 GiB here, and room for two of them is left after it.
+        let free = (1 << 30) + 2 * FILE;
+        set_space(&f.state, Some(100_000_000_000), Some(free), true);
+        let mut server = Server::start_client(&f.state, true, "sizes-volumes", &[]);
+        let plan = plan_root(&mut server, &f.state);
+        let item = &plan["items"][0];
+        let number = |v: &Value| v.as_str().unwrap().parse::<u64>().unwrap();
+        assert_eq!(number(&item["bytes"]), 8 * FILE + 28 * 9, "{plan}");
+        let stored = number(&item["stored_bytes"]);
+        assert!((FILE..FILE + (1 << 20)).contains(&stored), "{plan}");
+        assert_eq!(plan["total"]["stored_bytes"], item["stored_bytes"]);
+        assert_eq!(plan["space"]["fits"], false, "{plan}");
+        assert_eq!(
+            codes(&plan),
+            [
+                "expands_on_copy",
+                "same_volume",
+                "sole_copy_after_retirement"
+            ]
+        );
+    }
+
     #[test]
     fn a_folder_walk_past_32_pages_is_marked_incomplete() {
         if loomward_windows::enumerate::skip_elevated_test() {
@@ -1502,6 +1944,8 @@ mod live {
     const DATA_FIELDS: &[&str] = &[
         "name",
         "folder_name",
+        "pattern",
+        "path",
         "extension",
         "text",
         "label",
@@ -1563,6 +2007,59 @@ mod live {
             "the filesystem accepted only {} hostile names",
             stored.len()
         );
+        // An earlier scan's sizes, and large folders with those names that the newest one saw for the first time.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        db.execute_batch(
+            "INSERT INTO size_sample SELECT -1,root_id,1,floor,gaps_kept,left_out_kept FROM size_sample;
+            INSERT INTO size_folder SELECT -1,dir_id,parent_id,name,born_run,logical,allocated,own_logical,
+                listed,coverage,left_out,beside FROM size_folder",
+        )
+        .unwrap();
+        for (n, name) in stored.iter().rev().take(40).enumerate() {
+            let inserted = db.execute(
+                "INSERT INTO size_folder SELECT run_id,900000+?1,dir_id,?2,1,1<<30,NULL,0,1,1,0,0
+                FROM size_folder WHERE run_id>0 AND parent_id IS NULL",
+                rusqlite::params![n as i64, name],
+            );
+            assert_eq!(inserted.unwrap(), 1);
+        }
+        // And links with such names that lead to the folder `target`.
+        db.execute_batch("UPDATE dir SET own_skipped=1 WHERE parent_id IS NULL")
+            .unwrap();
+        for (n, name) in stored.iter().take(40).enumerate() {
+            let name = format!("{}~link{n}", name.split("~hz").next().unwrap());
+            for sql in [
+                "INSERT INTO file(dir_id,name,logical,changed_ft,attrs,reparse_tag,flags,born_run,seen_run)
+                    SELECT id,?1,0,7,1024,0xA000000C,16,seen_run,seen_run FROM dir WHERE parent_id IS NULL",
+                r"INSERT INTO link_target SELECT root_id,id,?1,7,'TARGET\build.bin',seen_run FROM dir WHERE parent_id IS NULL",
+            ] {
+                assert_eq!(db.execute(sql, [&name]).unwrap(), 1);
+            }
+        }
+        // In `target`: folders with such names that hold a dump each, and thirty of one made-up kind.
+        let folder = |name: &str, bytes: i64| {
+            let sql = "INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,listing_state,born_run,
+                    seen_run,sub_logical,sub_complete)
+                SELECT root_id,id,?1,'path_observation','none',2,16,'complete',seen_run,seen_run,?2,1
+                FROM dir WHERE name='target' AND parent_id=(SELECT id FROM dir WHERE parent_id IS NULL)";
+            assert_eq!(db.execute(sql, rusqlite::params![name, bytes]).unwrap(), 1);
+            db.last_insert_rowid()
+        };
+        db.execute_batch("INSERT OR IGNORE INTO ext(ext,family) VALUES('dmp','system')")
+            .unwrap();
+        for (n, name) in stored.iter().take(40).enumerate() {
+            let name = format!("{}~dump{n}", name.split("~hz").next().unwrap());
+            let sql = "INSERT INTO file(dir_id,name,ext_id,logical,attrs,born_run,seen_run)
+                SELECT id,?2,(SELECT id FROM ext WHERE ext='dmp'),1<<30,32,seen_run,seen_run FROM dir WHERE id=?1";
+            let file = rusqlite::params![folder(&name, 1 << 30), format!("{name}.dmp")];
+            assert_eq!(db.execute(sql, file).unwrap(), 1);
+        }
+        for n in 1..=30u64 {
+            let odd = n.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29);
+            let odd = odd.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            folder(&format!("; rm -rf \u{202e}x-{odd:016x}"), 1 << 30);
+        }
+        drop(db);
         let state_before = dump(&f.state.join("state.db"));
         let mut exercised = std::collections::BTreeSet::new();
         let mut references: Vec<Value> = Vec::new();
@@ -1666,6 +2163,11 @@ mod live {
         let root = roots["roots"][0]["reference"].clone();
         let volumes = assert_inert("volumes", &server.tool("volumes", json!({})), Some(false));
         let volume = volumes["volumes"][0]["volume_key"].clone();
+        let children = server.tool("largest", json!({"reference":root,"limit":30}));
+        let children = assert_inert("largest", &children, Some(false));
+        let children = children["rows"].as_array().unwrap();
+        let target = children.iter().find(|r| r["row"]["name"] == "target");
+        let target = target.unwrap()["reference"].clone();
         for tool in &tools {
             let calls: Vec<Value> = match tool.as_str() {
                 "find" | "describe" => continue, // above, once per hostile row
@@ -1676,6 +2178,9 @@ mod live {
                     .map(|by| json!({"reference":root,"by":by}))
                     .collect(),
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
+                "copies" => vec![json!({}), json!({"limit":1})],
+                "growth" | "leftovers" => vec![json!({"root_reference":root})],
+                "links" => vec![json!({"reference":target}), json!({"reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
                     json!({"references":mine[..2],"destination_volume":volume,"folder_name":"Archive; rm -rf x"}),
@@ -1688,7 +2193,19 @@ mod live {
                 // The plain calls must succeed (the folder_name and volume probes may be refused).
                 let must_succeed = n == 0;
                 let response = server.tool(tool, args);
-                assert_inert(tool, &response, must_succeed.then_some(false));
+                let out = assert_inert(tool, &response, must_succeed.then_some(false));
+                if tool == "growth" {
+                    assert!(out["folders"].as_array().unwrap().len() >= 40, "{out}");
+                }
+                if tool == "leftovers" {
+                    let lines = out["leftovers"].as_array().unwrap();
+                    assert_eq!(lines.len(), 41, "{out}");
+                    assert_eq!(lines[0]["pattern"], r"; rm -rf \u202Ex-*");
+                }
+                if tool == "links" && n == 0 {
+                    assert_eq!(out["links_in"].as_array().unwrap().len(), 40, "{out}");
+                    assert_eq!(out["links_in"][0]["points"], "inside");
+                }
                 exercised.insert(tool.as_str());
             }
         }

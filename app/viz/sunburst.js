@@ -246,8 +246,10 @@ export function createSunburst(canvas, options) {
     return layer;
   }
 
-  /** @type {Map<VNode, number>} */
-  let widths = new Map();
+  // Orbiting changes the angle, not the available radial width. Keep only the latest
+  // fit for each node so a sequence of zoom frames cannot grow the cache.
+  /** @type {WeakMap<VNode, { width: number, radial?: { limit: number, text: string | null } }>} */
+  let labels = new WeakMap();
   /** @param {Arc[]} arcs */
   function drawLabels(arcs) {
     ctx.textBaseline = 'middle';
@@ -258,16 +260,23 @@ export function createSunburst(canvas, options) {
       let text = a.n.label;
       const am = (a.a0 + a.a1) / 2;
       const norm = ((am % TAU) + TAU) % TAU;
-      let tw = widths.get(a.n);
-      if (tw === undefined) { tw = ctx.measureText(text).width; widths.set(a.n, tw); }
+      let label = labels.get(a.n);
+      if (!label) { label = { width: ctx.measureText(text).width }; labels.set(a.n, label); }
+      const tw = label.width;
       if (L > 60 && th > 14 && L > tw + 14) {
         ctx.save(); ctx.translate(cx + rm * Math.cos(am), cy + rm * Math.sin(am));
         ctx.rotate(am + (norm > 0 && norm < Math.PI ? -Math.PI / 2 : Math.PI / 2));
         ctx.textAlign = 'center'; ctx.fillStyle = a.n.src ? palette.label : palette.labelDim; ctx.fillText(text, 0, 0);
         ctx.restore();
       } else if (L > 15 && th > 26) {
-        while (tw > th - 8 && text.length > 3) { text = text.slice(0, -2) + '…'; tw = ctx.measureText(text).width; }
-        if (tw > th - 8) continue;
+        const limit = th - 8;
+        if (label.radial?.limit !== limit) {
+          let width = tw;
+          while (width > limit && text.length > 3) { text = text.slice(0, -2) + '…'; width = ctx.measureText(text).width; }
+          label.radial = { limit, text: width <= limit ? text : null };
+        }
+        if (label.radial.text === null) continue;
+        text = label.radial.text;
         ctx.save(); ctx.translate(cx + rm * Math.cos(am), cy + rm * Math.sin(am));
         ctx.rotate(am + (norm > Math.PI / 2 && norm < (3 * Math.PI) / 2 ? Math.PI : 0));
         ctx.textAlign = 'center'; ctx.fillStyle = a.n.src ? palette.label : palette.labelDim; ctx.fillText(text, 0, 0);
@@ -499,7 +508,7 @@ export function createSunburst(canvas, options) {
       const prevRoot = root, prevIds = byId;
       provisional = s.aggregate_state === 'provisional_live';
       cursorHints = [prevRoot?.id, prevRoot?.children[cursor]?.id];
-      hover = null; widths = new Map();
+      hover = null; labels = new WeakMap();
       const animate = prevRoot && opts.animate !== false && !reduced();
       const inward = animate && next.root.id !== prevRoot.id ? prevIds.get(next.root.id) : undefined;
       if (inward && part.get(inward)) {
@@ -521,7 +530,7 @@ export function createSunburst(canvas, options) {
     /** @param {Partial<ThreadToggles>} t */
     setThreads(t) { show = { ...show, ...t }; schedule(); },
     /** @param {Palette} p */
-    setTheme(p) { palette = p; palVersion++; widths = new Map(); schedule(); },
+    setTheme(p) { palette = p; palVersion++; labels = new WeakMap(); schedule(); },
     /** @param {'logical' | 'allocated'} _b  sizes arrive with the next slice */
     setBasis(_b) { schedule(); },
     /** @param {string} id */

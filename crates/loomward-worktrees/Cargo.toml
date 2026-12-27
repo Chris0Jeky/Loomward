@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Read-only worktree retirement evidence (LW-160): pushed, dirty, ignored, linked and idle; no file effects"
+description = "Read-only evidence about checkouts: which worktrees can go (LW-160) and which build output and caches; no file effects"
 
 [dependencies]
 serde.workspace = true
