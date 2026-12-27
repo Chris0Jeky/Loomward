@@ -28,7 +28,7 @@
   let chosen = $state.raw<ReadonlySet<NodeId>>(new Set());
   let touched = $state(false); // by hand: from then on the choice is the owner's
   /** What a first reading of these folders found so far: to look at, not to plan with. */
-  let early = $state.raw<{ of: string[]; files: number; pieces: Piece[] } | null>(null);
+  let early = $state.raw<{ jobs: ReadonlyMap<string, string | undefined>; connection: number; files: number; pieces: Piece[] } | null>(null);
   let problem = $state('');
   let copied = $state('');
   let every = $state(false);
@@ -50,7 +50,10 @@
   /** Folders read for the first time now. A later reading has no sums to show until its end. */
   const fresh = $derived((disk?.roots ?? []).filter((r) => !r.totals && r.scan.generation === null && scans.view(r.root_id, 0)?.active));
   const first = $derived(fresh.length > 0);
-  const found = $derived(early?.of.every((id) => disk?.roots.some((r) => r.root_id === id)) ? early : null);
+  const freshJobs = $derived(new Map(fresh.map((r) => [r.root_id, scans.book[r.root_id]?.job_id])));
+  const diskRoots = $derived(new Set(disk?.roots.map((r) => r.root_id)));
+  const found = $derived(early && early.connection === session.connectionEpoch && [...early.jobs].every(([id, job]) =>
+    diskRoots.has(id) && scans.book[id]?.job_id === job) ? early : null);
   const stuck = $derived(disk?.roots.map((r) => scans.problems[r.root_id]).find(Boolean) ?? '');
   /** Known, and not connected now: its letter may be another drive's by now. */
   const away = $derived(!!volumes.items?.some((v) => v.volume_id === scope && !v.online));
@@ -154,17 +157,49 @@
   const passing = (e: unknown) => midway(e) || (e instanceof LoomwardError && (e.code === 'deadline_exceeded' || e.code === 'busy'));
   let soon: ReturnType<typeof setTimeout> | undefined;
   const again = () => { clearTimeout(soon); soon = setTimeout(() => (loads ? again() : void load()), 4000); };
-  let peeking = false;
-  /** The folders as far as they were read. No proposal is made from it, and a missing answer changes nothing. */
+  let peeking = false, previewEpoch = 0;
+  /** Keep the scan preview read-only. Four outstanding slices at most; advancing a slot never waits for another slot. */
   async function peek(): Promise<void> {
-    const c = session.client, here = scope, roots = fresh;
-    if (!c || peeking || what || !roots.length || document.hidden) return;
+    const c = session.client, here = scope, roots = fresh, jobs = freshJobs;
+    if (!c || peeking || what || problem || !roots.length || document.hidden) return;
+    const slots = 4, view = previewEpoch, connection = session.connectionEpoch;
+    let checked = jobs;
+    const current = () => {
+      if (view !== previewEpoch || here !== scope || c !== session.client || connection !== session.connectionEpoch || what || problem || document.hidden) return false;
+      const now = freshJobs;
+      if (checked !== now) {
+        for (const [id, job] of jobs) if (!now.has(id) || now.get(id) !== job) return false;
+        checked = now;
+      }
+      return true;
+    };
+    type Row = { root: Root; slice: TreeSlice };
+    const rows: Row[] = [];
+    const publish = (read: Row[]) => {
+      const included = read.map((r) => r.root);
+      early = { jobs, connection, files: read.filter((r) => !within(r.root, included)).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
+    };
+    let next = 0;
+    const readNext = async () => {
+      while (next < roots.length && current()) {
+        const i = next++, root = roots[i]!;
+        let slice: TreeSlice;
+        try {
+          slice = (await c.call('tree.slice', { anchor: { kind: 'root', root_id: root.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 })).result;
+        } catch { continue; } // a missing answer is not a zero; the other roots still get a turn
+        if (!current()) return;
+        if (!slice.nodes[0]?.files) continue;
+        rows[i] = { root, slice };
+        // Do not hold the first useful preview behind the last root in a long queue, or replace a previous
+        // complete pass with a single row. The final join below always uses grant order, not arrival order.
+        if (!found && roots.length > slots) publish([rows[i]!]);
+      }
+    };
     peeking = true;
     try {
-      const told = await Promise.allSettled(roots.map((r) => c.call('tree.slice', { anchor: { kind: 'root', root_id: r.root_id }, depth: 2, max_nodes: 600, min_share: 0, basis: 'allocated', include_files: false, while_reading: true }, { deadlineMs: 5000 })));
-      const read = roots.flatMap((root, i) => { const t = told[i]!; return t.status === 'fulfilled' && t.value.result.nodes[0]?.files ? [{ root, slice: t.value.result }] : []; });
-      if (!read.length || here !== scope || what || problem || c !== session.client || !roots.every((r) => fresh.some((f) => f.root_id === r.root_id))) return; // a reading that ended meanwhile has no sums so far
-      early = { of: roots.map((r) => r.root_id), files: read.filter((r) => !within(r.root, read.map((x) => x.root))).reduce((n, r) => n + r.slice.nodes[0]!.files!, 0), pieces: filling(read).pieces };
+      await Promise.all(Array.from({ length: Math.min(slots, roots.length) }, readNext));
+      const read = rows.filter(Boolean);
+      if (read.length && current()) publish(read);
     } finally { peeking = false; }
   }
   const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
@@ -177,12 +212,12 @@
     kept.set(scope, [...next]);
     copied = '';
   }
-  function show(id: string): void { scope = id; touched = false; what = early = null; problem = ''; copied = ''; every = false; void load(); }
+  function show(id: string): void { previewEpoch++; scope = id; touched = false; what = early = null; problem = ''; copied = ''; every = false; void load(); }
   async function copy(): Promise<void> {
     try { await navigator.clipboard.writeText(planText(name, space, list, what?.linked)); copied = 'Copied. Paste it where you will find it.'; } catch { copied = 'It could not be copied. Select the text of the plan instead.'; }
   }
 
-  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); ticket++; }; }); // nothing announces a drive that was unplugged
+  onMount(() => { const t = setInterval(() => void volumes.poll(), 10_000); return () => { clearInterval(t); clearTimeout(soon); ticket++; previewEpoch++; }; }); // nothing announces a drive that was unplugged
   $effect(() => { void session.connectionEpoch; void scans.settled; void volumes.items?.length; void volumes.error; untrack(() => { if (volumes.items || volumes.error) void load(); }); });
   $effect(() => { if (!first) return; untrack(() => void peek()); const t = setInterval(() => void peek(), 2000); return () => clearInterval(t); });
   let asked = route.search;

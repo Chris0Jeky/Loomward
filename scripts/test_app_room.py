@@ -1,8 +1,12 @@
 """Make room, in the browser on the mock transport: the proposal, ticks by keyboard and mouse, the sums, the drive asked for,
 a plan to copy, and a width of 390 px. Every folder is invented."""
+import json
 import re
+from pathlib import Path
+from threading import Event, Lock
 
 from playwright.sync_api import Browser, Page, expect
+from test_app_views import FakeEngine, TOKEN, wait_until
 
 
 def run_room(browser: Browser, base: str, check) -> None:
@@ -73,3 +77,73 @@ def run_room(browser: Browser, base: str, check) -> None:
     page.context.close()
     check(not errors, f'room: no page errors: {errors}')
     print('PASS make room: proposal, ticks, sums, drives, copy, 390 px')
+    run_first_scan_preview(browser)
+
+
+def run_first_scan_preview(browser: Browser) -> None:
+    """A real view over loopback HTTP: the first answer is useful while the others are still held."""
+    class PreviewEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            commands = Path(__file__).resolve().parents[1] / 'contracts/v3/examples/commands'
+            self.drives = json.loads((commands / 'volumes.list.result.json').read_text())['volumes'][:1]
+            job = json.loads((commands / 'scan.start.result.json').read_text())['job']
+            self.roots = []
+            self.found = {'Invented folder': 2000}
+            self.calls = []
+            self.lock = Lock()
+            self.gates = {}
+            for i in range(12):
+                root = self.fake_root(f'E:\\Synthetic-{i:02}')
+                root.update(volume_id=self.drives[0]['volume_id'], dataset_class='synthetic')
+                root['scan'].update(state='scanning', last_job_id=f'jb_preview_{i}')
+                self.roots.append(root)
+                root_id = root['root_id']
+                self.jobs.append({**job, 'root_id': root_id, 'job_id': f'jb_preview_{i}', 'seq': i + 1})
+                self.gates[root_id] = Event()
+
+        def result(self, req):
+            payload = req.get('payload') or {}
+            if req['command'] != 'tree.slice' or not payload.get('while_reading'):
+                return super().result(req)
+            root = payload['anchor']['root_id']
+            with self.lock:
+                self.calls.append(root)
+            if not self.gates[root].wait(15):
+                return ('deadline_exceeded', 'synthetic preview gate timed out')
+            answer = super().result(req)
+            for row in answer['nodes']:
+                row['node_id'] += '_' + root
+            answer['anchor_node_id'] = answer['nodes'][0]['node_id']
+            return answer
+
+    engine = PreviewEngine()
+    engine.start()
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        page.goto(f'{engine.base}/?transport=http#token={TOKEN}')
+        expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
+        # Health hydrates the scan book from jobs.list, as it does after the app connects.
+        page.evaluate("location.hash = '#/health'")
+        wait_until(page, lambda: engine.served.get('jobs.list', 0) > 0)
+        page.evaluate("location.hash = '#/room'")
+        wait_until(page, lambda: len(engine.calls) >= 4)
+        engine.gates[engine.calls[0]].set()
+        early = page.get_by_role('region', name='Found so far, the largest first')
+        expect(early).to_contain_text('2 files so far')
+        expect(page.locator('main p[role=status]', has_text='The largest folders found so far')).to_have_count(1)
+        expect(page.get_by_role('region', name='Your plan')).to_have_count(0)
+        expect(early.get_by_role('checkbox')).to_have_count(0)
+        wait_until(page, lambda: len(engine.calls) >= 5)
+        assert len(engine.calls) == 5, 'one completed read opens exactly one additional slot'
+        for gate in engine.gates.values():
+            gate.set()
+        expect(early).to_contain_text('24 files so far')
+        assert set(engine.calls) == set(engine.gates), 'all synthetic granted roots get a turn'
+        print('PASS Make room bounded first-scan preview: partial result, accessible status, no plan, all 12 roots')
+    finally:
+        for gate in engine.gates.values():
+            gate.set()
+        context.close()
+        engine.stop()

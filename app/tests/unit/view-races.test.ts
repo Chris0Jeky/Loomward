@@ -1654,3 +1654,85 @@ describe('Make room while the drives are read again', () => {
     expect([state.what, state.scope]).toEqual([null, 'unknown']);
   });
 });
+
+describe('Make room first-scan previews', () => {
+  function preview(n: number) {
+    const fresh = Array.from({ length: n }, (_, i) => ({ root_id: 'rt_' + i }));
+    const jobs = new Map(fresh.map(r => [r.root_id, 'job_' + r.root_id]));
+    const waiting: ReturnType<typeof deferred<{ result: { nodes: { files: number }[] } }>>[] = [];
+    const ids: string[] = [];
+    const call = vi.fn((command: string, args: { anchor: { root_id: string }; while_reading: boolean }) => {
+      expect([command, args.while_reading]).toEqual(['tree.slice', true]);
+      ids.push(args.anchor.root_id);
+      const item = deferred<{ result: { nodes: { files: number }[] } }>();
+      waiting.push(item); return item.promise;
+    });
+    const state = {
+      fresh, freshJobs: jobs, previewEpoch: 0, document: { hidden: false }, peeking: false,
+      session: { client: { call }, connectionEpoch: 1 }, scope: 'drive-a', what: null, problem: '',
+      early: null as null | { files: number; pieces: string[] }, get found() { return this.early; }, within: () => false,
+      filling: (rows: { root: { root_id: string } }[]) => ({ pieces: rows.map(r => r.root.root_id) }),
+    };
+    const code = viewScript('room', state, 'void peek()') as unknown as { peek(): Promise<void> };
+    const answer = (i: number, files = 1) => waiting[i]!.resolve({ result: { nodes: [{ files }] } });
+    return { state, ids, waiting, peek: () => code.peek(), answer };
+  }
+
+  it('offers four slots, shows the first useful reply before the tail, and keeps request order in the final preview', async () => {
+    const p = preview(12);
+    const done = p.peek();
+    await p.peek(); // polling again must not double the load
+    expect(p.ids).toEqual(['rt_0', 'rt_1', 'rt_2', 'rt_3']);
+    p.answer(3, 7);
+    await vi.waitFor(() => expect(p.ids).toHaveLength(5));
+    expect(p.state.early).toMatchObject({ files: 7, pieces: ['rt_3'] });
+    p.waiting[1]!.reject(new Error('busy'));
+    p.answer(0, 0); // an empty initial slice is not evidence of zero files
+    p.answer(2);
+    await vi.waitFor(() => expect(p.ids).toHaveLength(8));
+    for (let i = 4; i < 8; i++) p.answer(i);
+    await vi.waitFor(() => expect(p.ids).toHaveLength(12));
+    for (let i = 8; i < 12; i++) p.answer(i);
+    await done;
+    expect(p.ids).toEqual(p.state.fresh.map(r => r.root_id));
+    expect(p.state.early).toEqual(expect.objectContaining({ files: 16, pieces: p.ids.slice(2) }));
+  });
+
+  it('leaves capacity for other work and gets every preview under a finite synthetic reader budget', async () => {
+    const p = preview(64);
+    let offered = 0, active = 0, refused = 0, peak = 0;
+    p.state.session.client.call.mockImplementation(async () => {
+      offered++; active++; peak = Math.max(peak, active);
+      const busy = active > 8;
+      await Promise.resolve();
+      active--;
+      if (busy) { refused++; throw new Error('reader busy'); }
+      return { result: { nodes: [{ files: 1 }] } };
+    });
+    await p.peek();
+    expect({ offered, peak, refused, files: p.state.early?.files }).toEqual({ offered: 64, peak: 4, refused: 0, files: 64 });
+    expect(p.state.early?.pieces).toEqual(p.state.fresh.map(r => r.root_id));
+  });
+
+  it.each(['drive', 'job', 'connection', 'hidden', 'complete'] as const)(
+    'stops dispatching and publishing after %s changes; a later poll can recover', async change => {
+      const p = preview(12), done = p.peek();
+      expect(p.waiting).toHaveLength(4);
+      if (change === 'drive') p.state.previewEpoch++; // including leave-and-return to the same drive
+      if (change === 'job') p.state.freshJobs = new Map(p.state.freshJobs).set('rt_8', 'replacement');
+      if (change === 'connection') p.state.session.connectionEpoch++;
+      if (change === 'hidden') p.state.document.hidden = true;
+      if (change === 'complete') { p.state.freshJobs = new Map(p.state.freshJobs); p.state.freshJobs.delete('rt_8'); }
+      for (let i = 0; i < 4; i++) p.answer(i);
+      await done;
+      expect(p.state.early).toBeNull();
+      expect(p.ids).toHaveLength(4);
+      expect(p.state.peeking).toBe(false);
+      p.state.document.hidden = false;
+      p.state.fresh = [p.state.fresh[0]!];
+      p.state.freshJobs = new Map([['rt_0', 'again']]);
+      const next = p.peek(); p.answer(4, 11); await next;
+      expect(p.state.early).toMatchObject({ files: 11, pieces: ['rt_0'] });
+    },
+  );
+});
