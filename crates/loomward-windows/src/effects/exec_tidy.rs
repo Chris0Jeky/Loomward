@@ -10,7 +10,7 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// The journal has no such entry: this copy did not make it.
+    /// The journal has no such entry: nothing shows that this copy made it.
     NotOurs,
     /// Made by this copy, and changed, replaced or linked since; or its bytes are not the original's.
     Changed,
@@ -74,7 +74,8 @@ pub enum Tidied {
     },
 }
 
-/// The plan's grants, all still active. Asked before every entry is read and at every removal.
+/// The plan's grants, all still active. Asked before every entry is read, before every block of a comparison
+/// and at every removal: no fence reaches a copy that was already stopped.
 pub type Stands<'a> = &'a dyn Fn(&[i64]) -> bool;
 
 struct Standing {
@@ -154,7 +155,7 @@ pub fn remove(
             effect(&mut || remove_folder(&staging, &path, name, &s.key).is_ok())?
         } else {
             // The long comparison runs outside the journal's lock; the file stays held until it goes.
-            let Ok(proven) = prove(&staging, &path, name, s, plan, &r, true) else {
+            let Ok(proven) = prove(&staging, &path, name, s, plan, &r, stands, true) else {
                 return part(removed);
             };
             let mut proven = Some(proven);
@@ -331,7 +332,7 @@ fn examine(
                 let checked = if s.is_dir {
                     prove_folder(staging, &path, name, &s, plan).map(|()| 0)
                 } else {
-                    prove(staging, &path, name, &s, plan, r, false).map(|p| p.bytes())
+                    prove(staging, &path, name, &s, plan, r, stands, false).map(|p| p.bytes())
                 };
                 let result = match checked {
                     Ok(bytes) => (s.is_dir, Some(bytes), None),
@@ -363,6 +364,14 @@ fn examine(
         if let Some(why) = why {
             keep(full, bytes, why);
         }
+    }
+    // It ended while the last entry was compared.
+    if !stands(&plan.grants) {
+        return (
+            report(r, plan, Some(Blocked::AccessEnded)),
+            Vec::new(),
+            keys,
+        );
     }
     kept.sort_by(|a: &Kept, b| a.name.cmp(&b.name));
     look.kept = kept;
@@ -469,6 +478,7 @@ fn staged(e: &io::Error) -> Why {
 
 /// Compare one staged file with its original. A verified file is the whole original, streams included. One
 /// that was not verified is the beginning of it, then zeros only. `going` opens it for deletion.
+#[allow(clippy::too_many_arguments)]
 fn prove(
     staging: &Staging<'_>,
     path: &[(&str, ObjectKey)],
@@ -476,8 +486,13 @@ fn prove(
     s: &Standing,
     plan: &Plan,
     r: &Replay,
+    stands: Stands<'_>,
     going: bool,
 ) -> Result<Proven, Why> {
+    let go = || stands(&plan.grants);
+    if !go() {
+        return Err(Why::Original);
+    }
     let index = s.item.item as usize;
     let whole = r.items[index].verified;
     let want = &plan.manifest.items[index];
@@ -530,7 +545,7 @@ fn prove(
     if !fits(size, want.size) || (whole && sorted(&own) != want.streams) {
         return Err(Why::Changed);
     }
-    if !same_bytes(&mut &file, size, &mut source, whole)? {
+    if !same_bytes(&mut &file, size, &mut source, whole, &go)? {
         return Err(Why::Changed);
     }
     for (stream, size) in &own {
@@ -549,7 +564,7 @@ fn prove(
         )
         .map_err(|e| staged(&e))?;
         let mut original = source.stream_reader(stream).map_err(|_| Why::Original)?;
-        if !same_bytes(&mut &held, *size, &mut original, whole)? {
+        if !same_bytes(&mut &held, *size, &mut original, whole, &go)? {
             return Err(Why::Changed);
         }
         holds.push(held);
@@ -566,15 +581,20 @@ fn prove(
 }
 
 /// `size` staged bytes follow the original; unless `whole`, only zeros may come after the first difference.
-fn same_bytes(
+/// `go` is asked before every block.
+pub(super) fn same_bytes(
     staged: &mut impl Read,
     size: u64,
     original: &mut impl Read,
     whole: bool,
+    go: &dyn Fn() -> bool,
 ) -> Result<bool, Why> {
     let (mut mine, mut theirs) = (vec![0; BLOCK], vec![0; BLOCK]);
     let (mut left, mut following) = (size, true);
     while left != 0 {
+        if !go() {
+            return Err(Why::Original);
+        }
         let n = left.min(BLOCK as u64) as usize;
         staged
             .read_exact(&mut mine[..n])

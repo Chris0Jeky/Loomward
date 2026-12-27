@@ -2609,7 +2609,7 @@ export interface CopyLeftoverRequest {
 /** Why nothing was looked at: the copy was not stopped (abandon it first), no folder of it stands, the access to the original or the destination ended, or something else has the name or the folder cannot be opened. */
 export type CopyLeftoverBlock = "not_stopped" | "gone" | "access_ended" | "unreachable";
 
-/** Why an entry may hold something that exists nowhere else: this copy did not make it; it was changed, replaced or linked since; its original is missing or changed; it could not be read. */
+/** Why an entry may hold something that exists nowhere else: this copy has no record of making it; it was changed, replaced or linked since; its original is missing or changed; it could not be read. */
 export type CopyKeptReason = "not_ours" | "changed" | "original" | "unreadable";
 
 /** name is relative to the folder; "." is the folder itself. */

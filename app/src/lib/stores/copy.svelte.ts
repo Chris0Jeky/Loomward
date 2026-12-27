@@ -245,7 +245,7 @@ export class CopyFlow {
 export const copy = new CopyFlow();
 
 const KEPT: Record<CopyKeptReason, string> = {
-  not_ours: 'this copy did not put it there',
+  not_ours: 'Loomward has no record of making it',
   changed: 'it is not the same as your original, or it was changed after the copy stopped',
   original: 'your original is gone or changed, so this may be the only copy',
   unreadable: 'it cannot be read now, for example because a program has it open',

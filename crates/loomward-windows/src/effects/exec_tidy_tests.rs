@@ -2,7 +2,7 @@
 //! the first is one reason to keep the whole folder.
 use super::crash_tests::{dest_snapshot, fixed_tree, pattern, EXISTING};
 use super::tests::{source_snapshot, Lab};
-use super::tidy::{look, remove, Blocked, Look, Stands, Tidied, Why};
+use super::tidy::{look, remove, same_bytes, Blocked, Look, Stands, Tidied, Why};
 use super::*;
 use std::{
     fs,
@@ -383,6 +383,38 @@ fn an_ended_grant_keeps_the_folder_and_reads_nothing() {
     // No record of the grants: nothing says they stand.
     left.plan.grants.clear();
     left.blocked(Blocked::AccessEnded);
+}
+
+/// A revocation stops the comparison of one large file at its next block, not at its end.
+#[test]
+fn an_access_that_ends_stops_a_comparison_at_the_next_block() {
+    let bytes = vec![7u8; 3 * BLOCK];
+    let (mut mine, mut theirs) = (&bytes[..], &bytes[..]);
+    let asked = AtomicU32::new(0);
+    let go = || asked.fetch_add(1, Ordering::SeqCst) < 1;
+    let size = bytes.len() as u64;
+    assert_eq!(
+        same_bytes(&mut mine, size, &mut theirs, true, &go),
+        Err(Why::Original)
+    );
+    assert_eq!((mine.len(), theirs.len()), (2 * BLOCK, 2 * BLOCK));
+}
+
+/// Wherever it ends during a look, the answer is that it ended, never a report on part of the folder.
+#[test]
+fn an_access_that_ends_anywhere_in_a_look_gives_no_report() {
+    let Some(left) = Left::new(false) else { return };
+    let look_until = |last: u32| {
+        let asked = AtomicU32::new(0);
+        let ends: Stands = &|_| asked.fetch_add(1, Ordering::SeqCst) < last;
+        let seen = look(&left.lab.store, left.op, &left.plan, ends).unwrap();
+        (seen.blocked, asked.load(Ordering::SeqCst))
+    };
+    let (whole, all) = look_until(u32::MAX);
+    assert_eq!(whole, None);
+    for last in 0..all {
+        assert_eq!(look_until(last).0, Some(Blocked::AccessEnded), "{last}");
+    }
 }
 
 #[test]

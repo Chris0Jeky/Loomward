@@ -2081,11 +2081,12 @@ impl Inner {
                         continue;
                     };
                     let seen = look(op, &plan)?;
-                    // One whose access ended is worth naming only when no other folder can be looked at.
+                    // One nobody can look into is worth naming only when no other folder can be looked at.
                     match seen.blocked {
                         Some(Blocked::Gone) => {}
-                        Some(Blocked::AccessEnded) if found.is_some() => {}
-                        Some(Blocked::AccessEnded) => found = Some((op, seen, plan)),
+                        Some(Blocked::AccessEnded | Blocked::Unreachable) => {
+                            found.get_or_insert((op, seen, plan));
+                        }
                         _ => {
                             found = Some((op, seen, plan));
                             break;

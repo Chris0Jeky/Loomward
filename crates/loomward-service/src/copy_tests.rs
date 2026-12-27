@@ -2586,6 +2586,45 @@ mod owner_trial {
     }
 
     /// What the owner was shown is what the yes counts for; and what may be the only copy is never asked about.
+    /// A folder nobody can look into does not hide an older one that can go.
+    #[test]
+    fn an_unreachable_leftover_does_not_hide_an_older_one() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let stop = || {
+            let before: Vec<_> = std::fs::read_dir(&to)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            let op = stopped(&svc, (&holiday, &target), |p| {
+                matches!(p, crate::copy::Point::Written(_))
+            })?;
+            ok(
+                "copy.abandon",
+                svc.call(request("copy.abandon", op.clone()), &yes),
+            );
+            let made = std::fs::read_dir(&to)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| !before.contains(p));
+            std::thread::sleep(Duration::from_millis(2100));
+            Some((op, made.unwrap()))
+        };
+        let Some((older, _)) = stop() else { return };
+        let (newer, folder) = stop().unwrap();
+        // Something else has the newer folder's name now.
+        std::fs::rename(&folder, to.join("moved away")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let seen = left(&svc, newer, &yes);
+        assert_eq!(seen["blocked"], "unreachable");
+        let seen = left(&svc, json!({"operation_id": null}), &yes);
+        assert_eq!(seen["operation_id"], older["operation_id"]);
+        assert_eq!(seen["may_go"], true);
+    }
+
     #[test]
     fn a_leftover_folder_that_changed_since_the_look_stays() {
         let tmp = temp_root();
