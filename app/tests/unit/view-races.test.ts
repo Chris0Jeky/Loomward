@@ -968,6 +968,65 @@ describe('Explorer live-index pagination', () => {
     expect(new Set(state.rows.map(r => r.node_id)).size).toBe(state.rows.length);
     expect(state.found.get(hit.row.node_id)).toEqual(renamed);
   });
+
+  /** What the view says about coverage and about an empty table, by its own template. */
+  const markup = readFileSync(new URL('../../src/views/explorer/View.svelte', import.meta.url), 'utf8');
+  const said = (code: ReturnType<typeof viewScript>) => {
+    const [, any, items] = markup.match(/\{#if (scope && [^}]+)\}\s*<ul [^>]*aria-label="Search coverage">([\s\S]*?)<\/ul>/)!;
+    const lines = [...items!.matchAll(/\{#if ([^}]+)\}<li[^>]*>([^<]+)<\/li>/g)];
+    expect(lines.length).toBeGreaterThan(3);
+    return {
+      coverage: code.evaluate(any!) ? lines.filter(([, when]) => code.evaluate(when!)).map(([, , text]) => text).join(' ') : '',
+      empty: code.evaluate(markup.match(/<td colspan="8" class="muted">\{([^}]+)\}<\/td>/)![1]!),
+    };
+  };
+  const page = (patch: object) => ({ result: { ...searchExample, index_state: 'current', partial: false, substring_searched: true, budget_hit: false, next_cursor: null, ...patch } });
+
+  it('keeps saying that an earlier page was incomplete after a complete one, until the next search', async () => {
+    const call = vi.fn()
+      .mockResolvedValueOnce(page({ index_state: 'building', partial: true, next_cursor: 'a' }))
+      .mockResolvedValueOnce(page({ next_cursor: 'b' }))
+      .mockResolvedValue(page({}));
+    const { state, code } = explorer(call);
+    state.searching = true;
+    await code.show();
+    expect(said(code).coverage).toContain('still being scanned');
+    for (let more = 0; more < 2; more++) {
+      await code.show(true);
+      expect(said(code).coverage).toContain('not proof of absence');
+      expect(said(code).coverage).not.toContain('still being scanned');
+    }
+    await code.show();
+    expect(said(code).coverage).toBe('');
+  });
+
+  it('says "No matches" only when every page behind it was complete', async () => {
+    const none = { hits: [] };
+    const call = vi.fn()
+      .mockResolvedValueOnce(page({ ...none, partial: true, budget_hit: true, next_cursor: 'a' }))
+      .mockResolvedValue(page(none));
+    const { state, code } = explorer(call);
+    state.searching = true;
+    await code.show();
+    await code.show(true);
+    expect(said(code).empty).toContain('not proof of absence');
+    await code.show();
+    expect(said(code).empty).toBe('No matches.');
+  });
+
+  it('an empty collection search with members it could not look at is not "No matches"', async () => {
+    const members = { collection_id: 'co_1', hits: [], next_cursor: null, budget_hit: false, total_members: 2, examined_members: 2 };
+    const call = vi.fn()
+      .mockResolvedValueOnce({ result: { ...members, unavailable_members: 1, partial: true } })
+      .mockResolvedValue({ result: { ...members, unavailable_members: 0, partial: false } });
+    const { state, code } = explorer(call);
+    state.searching = true;
+    state.submittedCollectionId = 'co_1';
+    await code.show();
+    expect(said(code).empty).toContain('not proof of absence');
+    await code.show();
+    expect(said(code).empty).toBe('No matches.');
+  });
 });
 
 const grantedA = { ...rootList.roots[0]!, root_id: 'rt_a', grant_state: 'active', display_path: { text: 'Synthetic A', truncated: false } } as Root;

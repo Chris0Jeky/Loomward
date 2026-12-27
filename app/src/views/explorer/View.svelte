@@ -64,6 +64,7 @@
   let trail = $state<Crumb[]>(restored?.trail ?? []);
   let rows = $state<EntryRow[]>([]);
   let selected = $state<CopyItem[]>([]);
+  const selectedIds = $derived(new Set(selected.map(i => i.node_id))); // every row asks at every tick
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
@@ -101,7 +102,10 @@
   /** Per-row search facts (match tier, highlights, root-relative path), by node ID. */
   let found = $state(new Map<NodeId, SearchHit>());
   /** The honesty flags of the last search page: never an empty page passed off as proof of absence. */
-  let scope = $state<Pick<SearchPage, 'index_state' | 'partial' | 'substring_searched'> | null>(null);
+  let scope = $state<(Pick<SearchPage, 'index_state' | 'partial' | 'substring_searched'> & {
+    /** A page loaded before the last one was partial: its rows, and its gaps, are still on show. */
+    earlier: boolean;
+  }) | null>(null);
   let tableEl = $state<HTMLTableElement>();
   let error = $state('');
   let notice = $state('');
@@ -261,7 +265,8 @@
         const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
         for (const h of page.search.hits) seen.set(h.row.node_id, h);
         found = seen;
-        scope = { index_state: page.search.index_state, partial: page.search.partial, substring_searched: page.search.substring_searched };
+        scope = { index_state: page.search.index_state, partial: page.search.partial, substring_searched: page.search.substring_searched,
+          earlier: append && !!scope && (scope.partial || scope.earlier) };
       } else if (!append) {
         found = new Map();
         scope = null;
@@ -667,11 +672,12 @@
     {#if collectionProgress}
       <p class="muted small" aria-label="Collection search coverage">Examined {formatCount(collectionProgress.examined)} of {formatCount(collectionProgress.total)} direct members; {formatCount(rows.length)} matches loaded. {formatCount(collectionProgress.unavailable)} unavailable members encountered; their metadata was not searched. {#if next}More members remain to be checked.{/if} {#if collectionProgress.partial}Some observations are incomplete or unavailable; a missing match is not proof of absence.{/if}</p>
     {/if}
-    {#if scope && (scope.index_state !== 'current' || scope.partial || !scope.substring_searched)}
+    {#if scope && (scope.index_state !== 'current' || scope.partial || scope.earlier || !scope.substring_searched)}
       <ul class="scope muted small" aria-label="Search coverage">
         {#if scope.index_state === 'building'}<li class="bad">A searched folder is still being scanned, so more results may appear.</li>{/if}
         {#if scope.index_state === 'stale'}<li class="bad">A searched folder's catalogue is stale or failed: results may be out of date.</li>{/if}
         {#if scope.partial}<li>Not every searched folder is fully scanned, so a missing result is not proof of absence.</li>{/if}
+        {#if scope.earlier && !scope.partial}<li>An earlier page of these results was read while part of the catalogue was incomplete or out of date, so a missing result is not proof of absence. Search again to be sure.</li>{/if}
         {#if !scope.substring_searched}<li>Short text: one character searches whole names (or the name before a dot); two also search name and word starts. Matching words separately needs two characters per word for starts and three to match inside names.</li>{/if}
       </ul>
     {/if}
@@ -710,7 +716,7 @@
         {#each rows as r (r.node_id)}
           <tr>
             <th scope="row">
-              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selected.some(i => i.node_id === r.node_id)}
+              <input class="copy-select" type="checkbox" aria-label={`Select ${escapedName(r.name)}`} checked={selectedIds.has(r.node_id)}
                 onchange={(e) => { selected = e.currentTarget.checked ? [...selected, { node_id: r.node_id, name: r.name }] : selected.filter(i => i.node_id !== r.node_id); }} />
               {#if r.kind === 'dir' && !searching && r.coverage !== 'denied'}
                 <button class="crumb" type="button" onclick={() => go([...trail, { id: r.node_id, name: r.name }])}><VisibleName name={r.name} /></button>
@@ -735,7 +741,7 @@
             <td><button class="btn" type="button" data-inspect onkeydown={rowKeys} aria-label={`Inspect ${escapedName(r.name)}`} onclick={() => void inspect(r.node_id)}>Inspect</button></td>
           </tr>
         {:else}
-          <tr><td colspan="8" class="muted">{searching && scopeBlocked ? 'No results are shown until you choose an available scope and search again.' : busy ? 'Loading' : error ? 'Nothing is shown because the last request failed.' : searching && budgetHit ? 'Nothing found yet: the engine stopped at its work budget before finding a match.' : searching && scope?.partial ? 'No matches in what is catalogued so far; coverage is partial, so this is not proof of absence.' : searching ? 'No matches.' : 'Nothing to show.'}</td></tr>
+          <tr><td colspan="8" class="muted">{searching && scopeBlocked ? 'No results are shown until you choose an available scope and search again.' : busy ? 'Loading' : error ? 'Nothing is shown because the last request failed.' : searching && budgetHit ? 'Nothing found yet: the engine stopped at its work budget before finding a match.' : searching && (scope?.partial || scope?.earlier || collectionProgress?.partial) ? 'No matches in what is catalogued so far; coverage is partial, so this is not proof of absence.' : searching ? 'No matches.' : 'Nothing to show.'}</td></tr>
         {/each}
       </tbody>
     </table>
