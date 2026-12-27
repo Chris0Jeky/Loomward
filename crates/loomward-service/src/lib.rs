@@ -139,6 +139,8 @@ pub(crate) struct Inner {
     weak: Weak<Inner>,
     freshness: freshness::Tracker,
     dataset: DatasetClass,
+    /// The owner started this desktop to try one copy of their own files (docs/47 G7).
+    owner_trial: bool,
     state_dir: PathBuf,
     started_at: Timestamp,
     engine: Arc<Engine>,
@@ -281,6 +283,37 @@ impl Service {
         metadata: Option<Arc<dyn inventory::Provider>>,
         client_only: bool,
     ) -> Result<Service, String> {
+        Self::open_all(
+            config,
+            ttl,
+            scan_writer,
+            static_dir,
+            metadata,
+            client_only,
+            false,
+        )
+    }
+
+    /// The desktop the owner started with `--copy-trial` (docs/47 G7): copy-and-verify is served to
+    /// this personal session, over the desktop adapter only, and every copy waits for the owner's
+    /// answer to a native question. No other host may call this; agents never do (AGENTS.md 1).
+    pub fn open_owner_trial(config: Config) -> Result<Service, String> {
+        if config.dataset != DatasetClass::Personal {
+            return Err("the trial copy is for a personal session".into());
+        }
+        Self::open_all(config, idem::TTL, true, None, None, false, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_all(
+        config: Config,
+        ttl: Duration,
+        scan_writer: bool,
+        static_dir: Option<&Path>,
+        metadata: Option<Arc<dyn inventory::Provider>>,
+        client_only: bool,
+        owner_trial: bool,
+    ) -> Result<Service, String> {
         if config.dataset == DatasetClass::Personal && !config.allow_personal {
             return Err("a personal session requires --allow-personal".into());
         }
@@ -389,11 +422,13 @@ impl Service {
             .then(|| client_refs::OpenWitness::read(&sqlite_destination))
             .flatten();
         let client_open = client_before.zip(client_after);
+        let active = db::active_grant_ids(&conn).map_err(|e| format!("state store: {e}"))?;
         let inner = Arc::new_cyclic(|weak| Inner {
             weak: weak.clone(),
             freshness: Default::default(),
             scan: Arc::new(sink::CatalogScanSink::new(weak.clone(), lookups)),
             dataset: config.dataset,
+            owner_trial,
             state_dir,
             started_at: now(),
             engine: Arc::new(engine),
@@ -411,7 +446,11 @@ impl Service {
             dialog: Mutex::new(()),
             picker_last: Mutex::new(None),
             preview: Mutex::new(None),
-            copies: copy::Copies::open(&config.state_dir, config.dataset, !client_only),
+            copies: copy::Copies::open(
+                &config.state_dir,
+                !client_only && (config.dataset == DatasetClass::Synthetic || owner_trial),
+                &active,
+            ),
             reads: Mutex::new(0),
             metadata: metadata
                 .clone()
@@ -639,7 +678,10 @@ fn is_ticketed(c: Command) -> bool {
     !is_revocation(c)
         && !matches!(
             c,
-            Command::RootsRequestGrant | Command::BackupsImport | Command::DiagnosticsSave
+            Command::RootsRequestGrant
+                | Command::BackupsImport
+                | Command::DiagnosticsSave
+                | Command::CopyApprove
         )
 }
 
@@ -796,10 +838,13 @@ impl ViewService for Service {
             return ResponseEnvelope::error(Some(id), e, None);
         }
         // docs/47: copy-and-verify is served for synthetic sessions on registered lab roots (lane C5,
-        // copy.rs). A personal session never gets past this point with a copy command until lane C8
-        // opens its effect gate (AGENTS.md invariant 1). A personal approval over HTTP is refused by its
-        // own rule (G6).
-        if command.as_str().starts_with("copy.") && self.inner.dataset == DatasetClass::Personal {
+        // copy.rs), and for the owner's own calls in a desktop started for the trial copy (G7). No
+        // other personal call gets past this point with a copy command (AGENTS.md invariant 1). A
+        // personal approval over HTTP is refused by its own rule (G6).
+        if command.as_str().starts_with("copy.")
+            && self.inner.dataset == DatasetClass::Personal
+            && !self.inner.copies_personal(ctx)
+        {
             let personal_http = command == Command::CopyApprove
                 && ctx.adapter == loomward_protocol::Adapter::Http
                 && self.inner.dataset == DatasetClass::Personal;
@@ -1120,6 +1165,8 @@ impl Service {
                                 Command::PlacementSimulate
                                     | Command::ScanStart
                                     | Command::DuplicatesInspect
+                                    | Command::CopyApprove
+                                    | Command::CopyStart
                             );
                             settle.outcome = Some(inner.respond(
                                 &request,
@@ -1206,6 +1253,13 @@ impl Drop for Settle {
 }
 
 impl Inner {
+    /// docs/47 G7: the owner's own call, in the desktop they started for a trial copy.
+    fn copies_personal(&self, ctx: &CallContext) -> bool {
+        self.owner_trial
+            && ctx.adapter == loomward_protocol::Adapter::Tauri
+            && ctx.principal == Principal::Owner
+    }
+
     /// Runs one command and wraps it. A result that is not exactly the command's result type is a
     /// service bug and becomes `internal_error`, never a malformed envelope.
     #[allow(clippy::too_many_arguments)]
@@ -1259,7 +1313,13 @@ impl Inner {
         // A saved simulation or a started owner job happened: retain its receipt even past the
         // deadline (#565/#568; the handlers bound their own pre-emption waits).
         let out = if work.is_some_and(|work| self.past(work.deadline))
-            && !matches!(command, Command::ScanStart | Command::DuplicatesInspect)
+            && !matches!(
+                command,
+                Command::ScanStart
+                    | Command::DuplicatesInspect
+                    | Command::CopyApprove
+                    | Command::CopyStart
+            )
             && !(command == Command::PlacementSimulate
                 && request.payload.get("save").and_then(Value::as_bool) == Some(true))
         {

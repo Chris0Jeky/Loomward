@@ -467,6 +467,8 @@ mod live {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         }
+        // The service may now start work of its own; it must not stand between the owner's two scans (#1329).
+        std::thread::sleep(Duration::from_millis(1500));
     }
 
     // Compare values of every table, including BLOBs and sqlite_sequence, independently of WAL bytes.

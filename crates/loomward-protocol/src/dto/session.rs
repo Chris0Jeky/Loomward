@@ -56,6 +56,13 @@ pub struct SessionInfoFeatures {
         skip_serializing_if = "Option::is_none"
     )]
     pub collection_search: Option<bool>,
+    /// docs/47 G7: copying is served to this personal session; absent means it is refused.
+    #[serde(
+        default,
+        deserialize_with = "crate::types::optional_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub owner_copy_trial: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
