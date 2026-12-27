@@ -314,6 +314,20 @@ struct Paths<'a> {
     known: HashMap<i64, Folded>,
 }
 impl Paths<'_> {
+    /// Whether `dir` is `top` or stands below it in one root, which the path of a folder that tells names apart by
+    /// case does not say.
+    fn below(&self, dir: i64, top: i64) -> Result<bool> {
+        let mut up = self
+            .conn
+            .prepare_cached("SELECT parent_id FROM dir WHERE id=?1")?;
+        let mut at = Some(dir);
+        while let Some(dir) = at.filter(|dir| *dir != top) {
+            self.clock.check()?;
+            at = up.query_row([dir], |r| r.get(0))?;
+        }
+        Ok(at.is_some())
+    }
+
     fn of(&mut self, dir: i64) -> Result<Folded> {
         self.clock.check()?;
         let mut up = self
@@ -338,6 +352,8 @@ impl Paths<'_> {
 /// A link to tell of, where it stands and where it points.
 struct Standing {
     node: NodeKey,
+    dir: i64,
+    root: i64,
     place: Folded,
     target: Option<Folded>,
 }
@@ -380,10 +396,12 @@ fn around(
         placed.push(Root { dir: top, path });
     }
     let here = paths.of(dir)?;
+    let own: i64 = conn.query_row("SELECT root_id FROM dir WHERE id=?1", [dir], |r| r.get(0))?;
 
     let mut out = LinksAround::default();
     let mut standing: Vec<Standing> = Vec::new();
     let mut targets = Targets::new();
+    let mut stale: HashSet<Folded> = HashSet::new();
     for &root in roots {
         let found = links(conn, root)?;
         out.roots_not_whole += usize::from(!found.whole);
@@ -398,6 +416,9 @@ fn around(
             let target = link
                 .target
                 .and_then(|target| volumes.place(&target, &parent));
+            if link.stale {
+                stale.insert(place.clone());
+            }
             match targets.entry(place.clone()) {
                 Entry::Vacant(new) => {
                     new.insert((target.clone(), root));
@@ -417,6 +438,8 @@ fn around(
             }
             standing.push(Standing {
                 node: link.node,
+                dir: link.dir_id,
+                root,
                 place,
                 target,
             });
@@ -430,14 +453,28 @@ fn around(
     for link in standing {
         let Standing {
             node,
+            dir: parent,
+            root,
             place,
             target,
         } = link;
-        let (trail, stop) = match &target {
+        let (trail, mut stop) = match &target {
             Some(target) => follow(&targets, target, clock)?,
             None => (vec![], Some(LinkEnd::Unknown)),
         };
-        if holds(&here, &place) {
+        // A way through a link that may be gone, or lead elsewhere by now.
+        let by_stale = |at: &Folded| {
+            let mut ends = at.match_indices('\\').map(|(end, _)| end).chain([at.len()]);
+            ends.any(|end| stale.contains(&at[..end]))
+        };
+        let doubtful = !stale.is_empty() && (stale.contains(&place) || trail.iter().any(by_stale));
+        // `Lib` and `lib` have one path here, and what stands in the one is not in the other.
+        let stands_here = holds(&here, &place)
+            && (root != own || node == NodeKey::Dir(dir) || paths.below(parent, dir)?);
+        if stands_here {
+            if doubtful && stop.is_none() {
+                stop = Some(LinkEnd::NotRead);
+            }
             let end = trail.last();
             if stop.is_none() && place != here && end.is_some_and(|end| holds(&here, end)) {
                 out.within += 1;
@@ -468,7 +505,7 @@ fn around(
                 above = parent;
             }
             into.push((points, place, node));
-        } else if stop == Some(LinkEnd::Unknown) {
+        } else if doubtful || stop == Some(LinkEnd::Unknown) {
             out.unknown += 1;
         } else if let Some(known) = trail.last().and_then(|at| short_name(at)) {
             unclear.push(known.to_owned());
@@ -572,8 +609,15 @@ impl<'a> Inside<'a> {
                 best = end;
             }
         }
-        if best == LinkEnd::Missing && short_name(path).is_some() {
-            best = LinkEnd::NotRead;
+        match short_name(path) {
+            Some(_) if best == LinkEnd::Missing => best = LinkEnd::NotRead,
+            // The short name may be that of a folder around a root, or of the root.
+            Some(known) if best == LinkEnd::Outside => {
+                if roots.iter().any(|root| holds(known, &root.path)) {
+                    best = LinkEnd::Unknown;
+                }
+            }
+            _ => {}
         }
         Ok(best)
     }

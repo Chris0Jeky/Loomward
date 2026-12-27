@@ -661,3 +661,79 @@ fn a_letter_that_may_be_a_mounted_disk_is_told_as_unknown() {
     let mounted = f.around(r"C:\mnt\disk\store");
     assert_eq!((mounted.into.len(), mounted.unknown), (1, 1));
 }
+
+/// The folder around a root may be written by its short name, and then the place may well be in the root.
+#[test]
+fn a_short_name_around_a_root_is_not_told_as_outside() {
+    let mut f = Fixture::new();
+    f.root(
+        r"C:\People\Alex Example\data",
+        "c",
+        &[
+            ("store", Dir),
+            ("work", Dir),
+            ("work\\in", Link(r"\??\C:\People\ALEXEX~1\data\store")),
+            ("work\\out", Link(r"\??\C:\Other\ALEXEX~1\data\store")),
+        ],
+    );
+    let ends = f.out_of(r"C:\People\Alex Example\data\work");
+    let states: Vec<_> = ends.into_iter().map(|l| l.1).collect();
+    assert_eq!(states, ["Unknown", "Outside"]);
+}
+
+/// `Lib` and `lib` side by side: a link in the one that leads to the other comes from outside.
+#[test]
+fn a_link_in_a_folder_named_alike_is_not_one_within() {
+    let mut f = Fixture::new();
+    f.root(
+        r"C:\r",
+        "c",
+        &[
+            ("Lib", Dir),
+            ("Lib\\sub", Dir),
+            ("Lib\\own", Link(r"C:\r\Lib\sub")),
+            ("lib", Dir),
+            ("lib\\use", Link(r"C:\r\Lib")),
+        ],
+    );
+    let found = f.around(r"C:\r\Lib");
+    let users: Vec<_> = found
+        .into
+        .iter()
+        .map(|l| (f.name(l.node), l.points))
+        .collect();
+    assert_eq!(users, [(r"C:\r\lib\use", LinkPoint::Here)]);
+    assert_eq!(found.within, 1);
+}
+
+/// A junction on the way that the last look did not come by again may lead elsewhere by now.
+#[test]
+fn a_way_through_a_link_not_seen_again_has_no_known_end() {
+    let mut f = Fixture::new();
+    let root = f.root(
+        r"C:\r",
+        "c",
+        &[
+            ("work", Dir),
+            ("work\\use", Link(r"C:\r\bridge\j\data")),
+            ("bridge", Dir),
+            ("bridge\\j", Link(r"C:\r\old")),
+            ("old", Dir),
+            ("old\\data", File(5)),
+            ("new", Dir),
+        ],
+    );
+    let ends = |f: &Fixture| -> Vec<_> {
+        let out = f.around(r"C:\r\work").out_of;
+        out.into_iter().map(|link| link.end).collect()
+    };
+    assert!(matches!(ends(&f)[..], [LinkEnd::File { bytes: 5, .. }]));
+    assert_eq!(f.around(r"C:\r\new").unknown, 0);
+    let conn = rusqlite::Connection::open(f._temp.path().join("catalog.db")).unwrap();
+    let broke = "UPDATE dir SET listing_state='incomplete',seen_run=seen_run+1 WHERE root_id=?1 AND name='bridge'";
+    assert_eq!(conn.execute(broke, [root]).unwrap(), 1);
+    assert_eq!(ends(&f), [LinkEnd::NotRead]);
+    // Those who used the old folder are still named, and both links may lead to the new one.
+    assert_eq!(f.around(r"C:\r\old").into.len(), 2);
+    assert_eq!(f.around(r"C:\r\new").unknown, 2);
+}

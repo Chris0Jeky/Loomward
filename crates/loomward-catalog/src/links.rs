@@ -21,6 +21,8 @@ pub struct Link {
     /// As written in the link. `None`: nobody knows where it points. It could not be read, it was changed since, or
     /// the scan that read it is still running or was stopped.
     pub target: Option<String>,
+    /// The last look at its folder was cut short and did not come by it: it may be gone, or lead elsewhere by now.
+    pub stale: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -113,8 +115,9 @@ pub(crate) fn links(conn: &Connection, root: i64) -> Result<Links> {
             AND listing_state IN ('complete','incomplete') ORDER BY id",
     )?;
     let mut inside = conn.prepare(&format!(
-        "SELECT 0,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending' AND {IS_LINK}
-         UNION ALL SELECT 1,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run FROM file WHERE dir_id=?1 AND {IS_LINK} ORDER BY 1,3,2"
+        "WITH p AS MATERIALIZED (SELECT CASE WHEN listing_state!='complete' THEN seen_run END run FROM dir WHERE id=?1)
+         SELECT 0,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run,coalesce(seen_run!=p.run,0) FROM p CROSS JOIN dir WHERE parent_id=?1 AND listing_state!='absent_pending' AND {IS_LINK}
+         UNION ALL SELECT 1,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run,coalesce(seen_run!=p.run,0) FROM p CROSS JOIN file WHERE dir_id=?1 AND {IS_LINK} ORDER BY 1,3,2"
     ))?;
     // Without a change time only the scan that saw the link last can say that it is still the same.
     let mut read = conn.prepare(
@@ -160,6 +163,7 @@ pub(crate) fn links(conn: &Connection, root: i64) -> Result<Links> {
                 dir_id,
                 name,
                 target,
+                stale: row.get(6)?,
             });
         }
     }
