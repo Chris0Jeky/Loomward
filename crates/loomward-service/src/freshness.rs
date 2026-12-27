@@ -598,6 +598,9 @@ impl Inner {
         {
             let row = db::root_for_grant(&self.db(), grant).ok().flatten();
             let Some(row) = row else { return };
+            if matches!(scope, RunScope::FullRoot) {
+                std::thread::sleep(loomward_windows::watch::SCAN_LEAD);
+            }
             let bookmark = if matches!(scope, RunScope::FullRoot) {
                 journal(self, row).and_then(|j| j.head().ok()).map(|h| h.0)
             } else {
