@@ -451,7 +451,9 @@ How revocation meets publish:
 - **Acknowledged before the rename step takes the lock**, whether before or after the publish intent: the step reads
   the new epoch, the intent (if any) is withdrawn, there is no rename, and the run is cancelled.
 - **Requested while the rename step holds the lock:** the acknowledgement waits for the rename to return, then
-  reports `published`. The run goes on to confirmation and `committed`, annotated.
+  reports `published`. The run goes on to its own check of the new folder and `committed`, annotated. That check
+  reads the new folder, not the source. If it finds a change, or the journal refuses a record, the run stops there:
+  a fenced run is not confirmed from its source (#1339), and the copy is reported `needs_attention`.
 - **After a crash between the rename and `committed`:** recovery finds the final name carrying the staging identity
   and confirms (section 5 table). It never cancels. If one of its grants ended meanwhile, nothing confirms it
   (not recovery, abandon or a later revocation), because that reads the source: it stays `needs_attention`.

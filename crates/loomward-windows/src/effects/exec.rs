@@ -457,7 +457,8 @@ pub struct Control {
     /// journaled staging by identity, and a first verification mismatch is redone.
     pub removal: bool,
     /// The grants that still stand, where no resident run is being finished. A copy with an ended grant is
-    /// then not confirmed: that reads its source. `None`: a run that was admitted while its grants stood.
+    /// then not confirmed: that reads its source. `None`: a run that was admitted while its grants stood,
+    /// and is not confirmed either once it is fenced (#1339).
     active: Option<HashSet<i64>>,
     hook: Option<Hook>,
     /// Exercise the production listing bounds with small real trees (#612).
@@ -2552,8 +2553,8 @@ fn source_unverifiable(reason: duplicate_reader::Reason) -> Unconfirmed {
 /// stream lists and EAs, then `committed`. A real difference is `needs_attention`
 /// (`changed_after_verification`, outcome published_unverified). An unverifiable read journals nothing
 /// unless `settle` (owner abandon): then `needs_attention` with that cause. Never cleanup.
-/// Where one of the plan's grants has ended (`Control::active`), nothing is read and nothing journaled: the
-/// copy stays unconfirmed, reported `needs_attention`.
+/// Where one of the plan's grants has ended (`Control::active`), or a resident run is fenced, nothing is read
+/// and nothing journaled: the copy stays unconfirmed, reported `needs_attention`.
 #[allow(clippy::too_many_arguments)]
 fn confirm(
     store: &Mutex<Store>,
@@ -2565,8 +2566,11 @@ fn confirm(
     final_name: &str,
     settle: bool,
 ) -> Result<Outcome, Fault> {
-    let stands = |active: &HashSet<i64>| plan.grants.iter().all(|grant| active.contains(grant));
-    if !control.active.as_ref().is_none_or(stands) {
+    let stands = match &control.active {
+        Some(active) => plan.grants.iter().all(|grant| active.contains(grant)),
+        None => !control.fenced(),
+    };
+    if !stands {
         return status_idle(store, op);
     }
     let journal = Journal {

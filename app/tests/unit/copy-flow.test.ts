@@ -199,6 +199,15 @@ describe('copy UI lifecycle (scripted transport only; no file effects)', () => {
     }
   });
 
+  it('says that nothing was copied when the yes came too late', async () => {
+    const f = selected(), { client, call } = scripted();
+    await f.review(client);
+    call.mockRejectedValueOnce(refusedBy('deadline_exceeded'));
+    await f.approve(client);
+    expect(f.problem).toMatch(/Nothing was copied/); expect(f.problem).not.toMatch(/deadline|outcome unknown/);
+    expect(f.canStart).toBe(false);
+  });
+
   it('shows what a copy came to when only the answer to its start was late', async () => {
     const f = selected(), { client, call } = scripted();
     await f.review(client); await f.approve(client);

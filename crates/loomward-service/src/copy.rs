@@ -1404,7 +1404,7 @@ impl Inner {
         Ok(())
     }
 
-    /// None when they cannot be read, so that nothing is confirmed on a guess.
+    /// Empty when they cannot be read, so that nothing is confirmed on a guess.
     #[cfg(windows)]
     fn active_grants(&self) -> HashSet<i64> {
         db::active_grant_ids(&self.db()).unwrap_or_default()

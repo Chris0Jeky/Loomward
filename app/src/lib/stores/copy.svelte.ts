@@ -145,7 +145,11 @@ export class CopyFlow {
       this.approval = null;
       const p = this.preview!;
       const generation = this.generation;
-      const { result } = await client.call('copy.approve', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT);
+      const { result } = await client.call('copy.approve', { operation_id: p.operation_id, digest: p.digest }, COPY_WAIT).catch(error => {
+        // Approving never copies, so a late answer has a known outcome for the owner's files.
+        if (error instanceof LoomwardError && error.code === 'deadline_exceeded') throw new Error('No answer came within a minute. Nothing was copied. Build a new preview to try again.');
+        throw error;
+      });
       if (generation !== this.generation) return;
       if (result.operation_id !== p.operation_id || result.digest !== p.digest || !(Date.parse(result.expires_at) > Date.now())) throw new Error('Approval does not match this preview or has expired. Preview and approve again.');
       this.approval = result; this.notice = 'Approved for this digest only. Start copying when ready; approval is single use.';

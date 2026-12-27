@@ -2927,6 +2927,77 @@ fn fenced_at(lab: &Lab, op: u64, at: fn(Point) -> bool) -> (Outcome, Ack) {
     })
 }
 
+/// #1339: a revocation between the rename and `committed`, while the new folder changes or the journal refuses
+/// the final record, does not read the source again. It is locked here, so a read would end as `source_in_use`.
+#[test]
+fn a_run_fenced_before_committed_never_reads_its_source_again() {
+    use loomward_operations::store::fault::{Kind, Stage};
+    use std::os::windows::fs::OpenOptionsExt;
+    for changed in [true, false] {
+        let Some(lab) = Lab::new() else { return };
+        fs::create_dir_all(lab.src().join("top")).unwrap();
+        fs::write(lab.src().join("top/f.txt"), b"data").unwrap();
+        let op = lab.start(&["top"]);
+        let (reached, wait) = std::sync::mpsc::channel::<()>();
+        let (go, resume) = std::sync::mpsc::channel::<()>();
+        let resume = Mutex::new(resume);
+        let control = Control::new(false).with_hook(move |p, _| {
+            if p == Point::AfterPublish {
+                reached.send(()).unwrap();
+                resume.lock().unwrap().recv().unwrap();
+            }
+            Flow::Continue
+        });
+        let (outcome, source) = std::thread::scope(|s| {
+            let worker = s.spawn(|| run(&lab.store, op, &control).unwrap());
+            wait.recv().unwrap();
+            let cause = loomward_operations::FenceCause::GrantRevoked;
+            assert_eq!(
+                fence(&lab.store, op, &control, cause).unwrap(),
+                Ack::Published
+            );
+            let source = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(lab.src().join("top/f.txt"))
+                .unwrap();
+            if changed {
+                let folder = fs::read_dir(lab.dest()).unwrap().next().unwrap().unwrap();
+                fs::write(folder.path().join("extra"), b"x").unwrap();
+            } else {
+                let refuse = |record: &Record, at| {
+                    (matches!(record, Record::Committed) && at == Stage::Row).then_some(Kind::Full)
+                };
+                lab.store.lock().unwrap().set_fault(Some(Box::new(refuse)));
+            }
+            go.send(()).unwrap();
+            (worker.join().unwrap(), source)
+        });
+        lab.store.lock().unwrap().set_fault(None);
+        assert_eq!(outcome.state, OpState::NeedsAttention, "changed {changed}");
+        // The fence's own cause. A read of the locked source would have put `source_in_use` here.
+        assert_eq!(
+            outcome.refusal,
+            Some((Refusal::GrantRevoked, None)),
+            "changed {changed}"
+        );
+        drop(source);
+        // Nor does Abandon afterwards, with the source readable again but its grant ended.
+        let ended = Control::new(false).with_active(HashSet::new());
+        let mut plan = lab.plan(op);
+        plan.grants = vec![1]; // the service names them, this lab does not
+        let after = cancel(&lab.store, op, &plan, &ended).unwrap();
+        assert_eq!(after.state, OpState::NeedsAttention, "changed {changed}");
+        let rows = lab.store.lock().unwrap().rows(op).unwrap();
+        let kind =
+            |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap()["kind"].clone();
+        assert!(
+            rows.iter().all(|r| kind(&r.body) != "committed"),
+            "changed {changed}"
+        );
+    }
+}
+
 /// #672 item 3: a create stuck in the OS (the hook parks inside the step, after its durable stop
 /// check) must not hold the store. A same-service fence answers `PendingInFlightStep` within its
 /// wait and status still answers; once the step returns, the run journals the fence and cancels.
