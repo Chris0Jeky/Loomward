@@ -458,6 +458,29 @@ fn a_link_is_neither_the_archived_folder_nor_a_place_to_return_to() {
     assert_eq!(run.verdict(), Verdict::Blocked);
 }
 
+/// A folder that tells upper from lower case can hold two names that are one name here. Both are looked at.
+#[test]
+fn the_second_of_two_names_that_are_one_is_not_overlooked() {
+    let lab = Lab::new();
+    std::fs::create_dir(lab.home().join("album")).unwrap();
+    let mut home = lab.original();
+    let folder = node(&mut home.tree, "album").clone();
+    let mut link = folder.clone();
+    make_link(&mut link);
+    for (other, verdict) in [
+        (folder.clone(), Verdict::Clear),
+        (link, Verdict::Blocked),
+        (Err("access_denied"), Verdict::Unknown),
+    ] {
+        for (upper, lower) in [(&folder, &other), (&other, &folder)] {
+            let mut original = home.clone();
+            original.tree.nodes.insert("ALBUM".into(), upper.clone());
+            original.tree.nodes.insert("album".into(), lower.clone());
+            assert_eq!(lab.against(&original).verdict(), verdict, "{other:?}");
+        }
+    }
+}
+
 #[test]
 fn a_home_that_became_a_file_or_a_link_takes_nothing_back() {
     let lab = Lab::new();

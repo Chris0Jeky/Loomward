@@ -152,6 +152,18 @@ mod native {
         let deeper = lab.original().join("two").join("three");
         let (code, json) = lab.check(&deeper, &[]);
         assert_eq!(code, Some(0), "{json}");
+        // The state folder beside it, so that making one makes the folder above both.
+        let above = lab.temp.path().join("above");
+        let output = Command::new(BIN)
+            .arg("restore-check")
+            .args([lab.archive(), above.join("pictures")])
+            .arg("--manifest")
+            .arg(lab.kept())
+            .arg("--state-dir")
+            .arg(above.join("state"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
         // As a person may type it: with a slash at the end.
         let slash = PathBuf::from(format!("{}/", lab.original().display()));
         let output = lab.output(&slash, &[]);
@@ -294,6 +306,10 @@ mod native {
         for (original, reason) in [
             (lab.archive().join("gone"), "inside the archive"),
             (lab.archive().join("album"), "already_granted"),
+            (
+                lab.temp.path().join(".ssh/keys"),
+                "the original place is refused: whole user-profile folders",
+            ),
             (
                 PathBuf::from(r"\\localhost\share\pictures"),
                 "network_or_removable_unsupported",

@@ -271,7 +271,8 @@ hold what it held, and could it go back to where it came from?
 - FILE is a kept report of `verify-tree SOURCE ARCHIVE --archive-manifest`, whole, in UTF-8 or in the UTF-16 that
   Windows PowerShell writes. A damaged or edited manifest is refused before anything is read.
 - ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
-  `extra`, `not_the_same_kind` or `link`. An extra entry does not block: everything recorded is still there.
+  `extra` or `not_the_same_kind`. An entry that became a link is not followed: it stands under `unknown` with the reason
+  `reparse_point`, and the answer is not `clear`. An extra entry does not block: everything recorded is still there.
   The line on stderr starts with whether everything recorded is still there, whatever else blocks, and counts what could not be read. For a record made
   with `--only` it adds how many paths were chosen, and the report has `recorded_only_chosen_paths`.
 - ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above

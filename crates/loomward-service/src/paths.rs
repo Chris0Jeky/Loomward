@@ -130,10 +130,10 @@ pub struct Vacant {
 const REMOTE: &str = "network_or_removable_unsupported";
 
 /// The absolute form of a path on a local drive, and whether that drive is there. A network path or drive, a
-/// card or a stick is refused by its name and letter, before anything on it is touched: `check_root` looks at a
-/// folder before it asks what holds it.
+/// card or a stick is refused by its name and letter, before anything on it is touched, and so is a path that a
+/// link on the way leads to a server: `check_root` looks at a folder before it asks what holds it.
 pub fn on_local_drive(path: &Path) -> Result<(PathBuf, bool), String> {
-    use loomward_windows::volumes::{letter, Letter};
+    use loomward_windows::volumes::{letter, on_this_pc, Letter};
     if network_path(path) {
         return Err(REMOTE.into());
     }
@@ -144,9 +144,9 @@ pub fn on_local_drive(path: &Path) -> Result<(PathBuf, bool), String> {
         return Err(REMOTE.into());
     }
     match letter(&absolute).map_err(|_| "identity_unavailable")? {
-        Letter::Fixed => Ok((absolute, true)),
+        Letter::Fixed if on_this_pc(&absolute) => Ok((absolute, true)),
         Letter::Absent => Ok((absolute, false)),
-        Letter::Other => Err(REMOTE.into()),
+        Letter::Fixed | Letter::Other => Err(REMOTE.into()),
     }
 }
 
@@ -742,6 +742,14 @@ mod tests {
         for remote in [r"\\server\share\pictures", r"\\?\UNC\server\share\x"] {
             let refused = vacant_place(Path::new(remote)).unwrap_err();
             assert_eq!(refused, "network_or_removable_unsupported");
+        }
+        // A link to a server is refused as the server is, without asking it. Not every account may make one.
+        #[cfg(windows)]
+        if std::os::windows::fs::symlink_dir(r"\\server.invalid\share", root.join("away")).is_ok() {
+            for place in [root.join("away"), root.join("away").join("pictures")] {
+                assert_eq!(on_local_drive(&place).unwrap_err(), REMOTE, "{place:?}");
+            }
+            std::fs::remove_dir(root.join("away")).unwrap();
         }
         // A link on the way down is refused whether or not it leads anywhere.
         #[cfg(unix)]

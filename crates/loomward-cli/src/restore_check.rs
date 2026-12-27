@@ -362,6 +362,17 @@ fn enough_budget(manifest: &ArchiveManifest, args: &Args) -> Result<(), String> 
     Ok(())
 }
 
+const GONE: &str = "the archive is not there, or is not a folder";
+
+/// Of two folders the one that is missing is left out, and it may be the archive, gone since it was looked at. The
+/// original must never be read in its place.
+fn archive_first(granted: &[PathBuf], archive: &Path) -> Result<(), String> {
+    match granted.first() {
+        Some(first) if first == archive => Ok(()),
+        _ => Err(GONE.into()),
+    }
+}
+
 pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     let Command { folders, manifest } = command;
     // Everything that can be refused is refused before the state folder is made.
@@ -369,7 +380,6 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     enough_budget(&manifest, &folders)?;
     let state = Some(folders.state_dir.as_path());
     // The drive letters first: the root check looks at a folder before it asks what kind of drive holds it.
-    const GONE: &str = "the archive is not there, or is not a folder";
     let (_, archive_drive) = paths::on_local_drive(&folders.source)
         .map_err(|reason| format!("the archive is refused: {reason}"))?;
     if !archive_drive {
@@ -380,19 +390,23 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
             "reparse_or_placeholder" => ": a link stands on the way; give the path it leads to",
             _ => "",
         };
-        plain_refusal(format!("the original place is refused: {reason}{help}"))
+        let reason = plain_refusal(reason);
+        format!("the original place is refused: {reason}{help}")
     };
     paths::on_local_drive(&folders.destination).map_err(original_refused)?;
-    paths::validate_roots(std::slice::from_ref(&folders.source), state).map_err(|reason| {
-        if reason.ends_with("not_a_directory") {
+    let found = paths::validate_roots(std::slice::from_ref(&folders.source), state);
+    let found = found.map_err(|reason| {
+        if reason.contains(" refused: not_a_directory") {
             GONE.into()
         } else {
             plain_refusal(reason)
         }
     })?;
+    let archive = found.first().ok_or(GONE)?;
     let both = [folders.source.clone(), folders.destination.clone()];
     let (roots, missing) =
         paths::validate_roots_skipping_missing(&both, state).map_err(plain_refusal)?;
+    archive_first(&roots, archive)?;
     let vacant = if missing.is_empty() {
         None
     } else {
@@ -401,7 +415,6 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         if within(&state, &vacant.place) || within(&vacant.place, &state) {
             return Err("the original place and the state folder must not hold each other".into());
         }
-        let archive = roots.first().ok_or(GONE)?;
         if within(&vacant.place, archive) {
             return Err("the original place is inside the archive".into());
         }
@@ -412,6 +425,12 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         &folders.state_dir,
         &["rt_restore_archive", "rt_restore_original"],
     )?;
+    // Making the state folder may have made a folder above the vacant place, so what is compared below is how the
+    // place stands now.
+    let vacant = match vacant {
+        Some(_) => Some(paths::vacant_place(&folders.destination).map_err(original_refused)?),
+        None => None,
+    };
     let (archive, listed) = engine
         .observe_restore(
             &granted[0],
@@ -600,6 +619,17 @@ mod tests {
         assert!(manifest(&edited.to_string())
             .unwrap_err()
             .contains("damaged"));
+    }
+
+    #[test]
+    fn the_original_is_never_read_in_place_of_an_archive_that_went_away() {
+        let [archive, original] = ["/archive", "/original"].map(PathBuf::from);
+        let both = [archive.clone(), original.clone()];
+        assert!(archive_first(&both, &archive).is_ok());
+        assert!(archive_first(&both[..1], &archive).is_ok());
+        for left in [&both[1..], &[]] {
+            assert_eq!(archive_first(left, &archive).unwrap_err(), GONE);
+        }
     }
 
     #[test]

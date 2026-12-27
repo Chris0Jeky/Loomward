@@ -301,6 +301,9 @@ fn a_metadata_difference_alone_does_not_stop_it_and_a_link_does() {
         .metadata
         .insert(MetadataClass::ReparsePoint, Ok(vec![1]));
     assert!(record(&linked, &compare(&linked, &linked), None, None).is_err());
+    // On either side alone, too.
+    assert!(record(&linked, &compare(&archive(), &linked), None, None).is_err());
+    assert!(record(&archive(), &compare(&linked, &archive()), None, None).is_err());
 
     // Nobody looked whether it is a link: that is not knowing what was archived.
     let node = linked.nodes.get_mut(Path::new("album/2024")).unwrap();
