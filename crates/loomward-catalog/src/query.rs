@@ -482,12 +482,59 @@ pub(crate) fn rows_until_cut<T>(
         Err(e) => Err(e),
     }
 }
+/// Work budget of a walk that only looks again at given places.
+pub(crate) const AMONG_STEPS: u64 = 10_000_000;
+/// A detector's walk, or the same walk kept to `places`: it opens only them and the folders above them, so every rule and
+/// shield is asked again of the catalogue as it is now.
+pub(crate) fn walk_among(
+    conn: &Connection,
+    sql: &str,
+    places: Option<&[NodeKey]>,
+) -> Result<String> {
+    let Some(places) = places else {
+        return Ok(sql.into());
+    };
+    let ids = |file: bool| {
+        let ids: Vec<_> = places
+            .iter()
+            .filter_map(|node| match node {
+                NodeKey::Dir(id) if !file => Some(id.to_string()),
+                NodeKey::File(id) if file => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        format!("[{}]", ids.join(","))
+    };
+    let folders: String = conn.query_row(
+        "WITH RECURSIVE up(id) AS (
+           SELECT value FROM json_each(?1)
+           UNION SELECT dir_id FROM file WHERE id IN (SELECT value FROM json_each(?2))
+           UNION SELECT d.parent_id FROM up JOIN dir d ON d.id=up.id WHERE d.parent_id IS NOT NULL)
+         SELECT json_group_array(id) FROM up",
+        [ids(false), ids(true)],
+        |r| r.get(0),
+    )?;
+    // The plus keeps the walk on the index of a folder's children.
+    let kept = format!("AND +d.id IN (SELECT value FROM json_each('{folders}'))");
+    Ok(sql.replace("/*among*/", &kept))
+}
 pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     matches!(
         e,
         Error::Sql(rusqlite::Error::SqliteFailure(err, _))
             if err.code == rusqlite::ErrorCode::OperationInterrupted
     )
+}
+
+/// The state of one root's catalogue, for an answer kept between reads: any change below the root moves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootStamp {
+    instance: String,
+    generation: Option<i64>,
+    subtree_rev: i64,
+    // A cancelled run takes these back without a new revision.
+    state: String,
+    complete: bool,
 }
 
 impl Reader {
@@ -538,6 +585,27 @@ impl Reader {
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// None while a scan of the root runs or its totals await a rollup: nothing read then is worth calling current later.
+    pub fn root_stamp(&self, root: i64) -> Result<Option<RootStamp>> {
+        let (valid, subtree_rev, complete, state): (bool, i64, bool, String) =
+            self.conn.query_row(
+                "SELECT d.agg_valid_rev>=d.dirty_rev,d.subtree_rev,d.sub_complete,r.state
+             FROM dir d JOIN root r ON r.id=d.root_id WHERE d.root_id=?1 AND d.parent_id IS NULL",
+                [root],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        if !valid || live(&self.conn, root)? {
+            return Ok(None);
+        }
+        Ok(Some(RootStamp {
+            instance: instance(&self.conn)?,
+            generation: revisions(&self.conn, Some(root))?[0].1,
+            subtree_rev,
+            state,
+            complete,
+        }))
     }
 
     /// Every later read sees the catalogue of this moment, however much is written meanwhile: for an answer put

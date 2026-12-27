@@ -41,18 +41,40 @@ impl Reader {
         cap: usize,
         root_stale: bool,
     ) -> Result<MachineStores> {
+        self.machine_walk(root, cap, root_stale, None)
+    }
+
+    /// As `machine_stores_with_root_staleness`, but below the root's own advice it looks only at `places` and the folders
+    /// above them.
+    pub fn machine_stores_among(
+        &mut self,
+        root: i64,
+        places: &[NodeKey],
+        cap: usize,
+        root_stale: bool,
+    ) -> Result<MachineStores> {
+        self.machine_walk(root, cap, root_stale, Some(places))
+    }
+
+    fn machine_walk(
+        &mut self,
+        root: i64,
+        cap: usize,
+        root_stale: bool,
+        places: Option<&[NodeKey]>,
+    ) -> Result<MachineStores> {
         if !(1..=200).contains(&cap) {
             return Err(Error::Invalid("machine stores cap"));
         }
         let deadline = self.deadline;
-        let steps = self.detector_steps;
+        let steps = places.map_or(self.detector_steps, |_| query::AMONG_STEPS);
         if deadline.is_some_and(|at| Instant::now() >= at) {
             return Err(Error::Cancelled);
         }
         // Reader::read can ask the writer to repair aggregates; this advice must not write.
         let result = (|| {
             let tx = self.conn.transaction()?;
-            let report = detect(&tx, root, cap, steps, deadline, root_stale)?;
+            let report = detect(&tx, root, cap, steps, deadline, root_stale, places)?;
             tx.commit()?;
             Ok(report)
         })();
@@ -96,6 +118,7 @@ fn detect(
     steps: u64,
     deadline: Option<Instant>,
     root_stale: bool,
+    places: Option<&[NodeKey]>,
 ) -> Result<MachineStores> {
     // Soft: a walk cut at the deadline still lists the root advice and what it had found.
     let guard = query::WorkGuard::with_soft_deadline(conn, steps, None, deadline, None)?;
@@ -115,9 +138,10 @@ fn detect(
             Found::read,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let walk = query::walk_among(conn, include_str!("machine-stores.sql"), places)?;
     let (walk, budget_hit) = query::rows_until_cut(
         conn,
-        include_str!("machine-stores.sql"),
+        &walk,
         params![root_dir, query::SHIELDED, sizes_uncertain],
         Found::read,
         &guard,

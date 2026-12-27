@@ -55,11 +55,30 @@ impl Reader {
     /// As `developer_clutter`, but a walk cut by its work budget or the deadline answers with the candidates it had
     /// found, `partial` and `budget_hit`.
     pub fn developer_clutter_so_far(&mut self, root: i64, cap: usize) -> Result<DeveloperClutter> {
+        self.developer_walk(root, cap, None)
+    }
+
+    /// As `developer_clutter_so_far`, looking only at `places` and the folders above them.
+    pub fn developer_clutter_among(
+        &mut self,
+        root: i64,
+        places: &[NodeKey],
+        cap: usize,
+    ) -> Result<DeveloperClutter> {
+        self.developer_walk(root, cap, Some(places))
+    }
+
+    fn developer_walk(
+        &mut self,
+        root: i64,
+        cap: usize,
+        places: Option<&[NodeKey]>,
+    ) -> Result<DeveloperClutter> {
         if !(1..=200).contains(&cap) {
             return Err(Error::Invalid("developer clutter cap"));
         }
         let deadline = self.deadline;
-        let steps = self.detector_steps;
+        let steps = places.map_or(self.detector_steps, |_| query::AMONG_STEPS);
         if deadline.is_some_and(|at| std::time::Instant::now() >= at) {
             return Err(Error::Cancelled);
         }
@@ -79,9 +98,10 @@ impl Reader {
             };
             // Exact, case-sensitive names are conservative even on case-sensitive Windows roots.
             // Shields stop traversal; covered prevents double counting dependencies inside outputs.
+            let walk = query::walk_among(conn, include_str!("developer-clutter.sql"), places)?;
             let (mut rows, cut) = query::rows_until_cut(
                 conn,
-                include_str!("developer-clutter.sql"),
+                &walk,
                 params![root_dir, query::SHIELDED, scanning],
                 |r| Ok((
                     r.get::<_, i64>(0)?, r.get::<_, i64>(1)?,
