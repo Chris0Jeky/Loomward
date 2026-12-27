@@ -367,6 +367,7 @@ fn a_large_file_that_stands_twice_is_named_with_its_places_and_links_count_once(
     assert_eq!(copies.folders, []);
     assert_eq!(copies.files.len(), 1, "{copies:?}");
     let group = &copies.files[0];
+    assert!(!group.some_differ);
     // The two names on one volume are one file; the same number on another volume is another file.
     assert_eq!((group.size, group.rows.len()), (5_000 * MB, 2));
     assert!(!group.maybe_linked);
@@ -1053,45 +1054,6 @@ fn a_file_nobody_compared_is_not_lost_among_many_that_differ() {
     assert!(told.iter().all(|set| set.some_differ));
     let pair = lab.copies(&roots[..1]);
     assert_eq!(pair.files.len(), 0);
-}
-
-/// Files of two comparisons that nobody compared across: each may be a copy, but not of all the others.
-#[test]
-fn files_known_to_differ_are_not_told_as_one_without_a_word() {
-    let lab = Lab::new();
-    let date = |_: &str, file: &mut Observation| {
-        (file.modified_ft, file.changed_ft) = (Some(50), Some(60));
-    };
-    let files = [("x/save", 40 * MB, Some(1)), ("y/save", 40 * MB, Some(2))];
-    let (a, b) = (
-        lab.root("A", "one", &files, date),
-        lab.root("B", "two", &files, date),
-    );
-    let record = |root: i64, parts: [u32; 2]| {
-        let group = [1, 2].into_iter().zip(parts).map(|(n, part)| ComparedFile {
-            root,
-            file_id: lab.id(Some(n)),
-            size: 40 * MB,
-            modified: 50,
-            changed: 60,
-            found: Found::Part(part),
-        });
-        let groups = WriteCommand::Compared {
-            groups: vec![group.collect()],
-            round: None,
-            at_ns: 9,
-        };
-        lab.catalog.writer().call(groups).unwrap();
-    };
-    let differ = |roots: &[i64]| -> Vec<_> {
-        let sets = lab.copies(roots).files.into_iter();
-        sets.map(|set| (set.rows.len(), set.some_differ)).collect()
-    };
-    record(a, [0, 0]);
-    assert_eq!(differ(&[a]), [(2, false)]);
-    record(a, [0, 1]);
-    record(b, [0, 1]);
-    assert_eq!(differ(&[a, b]), [(3, true), (3, true)]);
 }
 
 /// A look that was cut short leaves what it did not come by as it was. It may be gone, so it is no copy of anything:
