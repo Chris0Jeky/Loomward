@@ -149,6 +149,40 @@ pub fn scan_with_probe(
     max_depth: usize,
     probe: Option<Probe<'_>>,
 ) -> Result<Value, String> {
+    scan_with_budget(root, max_entries, max_depth, probe, None)
+}
+
+/// [`scan_with_probe`] with an optional wall-clock budget (#1190). A walk that runs out of time
+/// stops like one that reaches `max_entries`: what it saw is kept, `coverage.budget_hit` is true and
+/// the scan is not complete. With no budget the report is unchanged.
+/// The clock is read before each folder and each entry, so a single read that never returns is not
+/// cut short.
+pub fn scan_with_budget(
+    root: &Path,
+    max_entries: usize,
+    max_depth: usize,
+    probe: Option<Probe<'_>>,
+    budget: Option<std::time::Duration>,
+) -> Result<Value, String> {
+    let start = Instant::now();
+    walk(root, max_entries, max_depth, probe, budget, &mut || {
+        budget.is_some_and(|b| start.elapsed() >= b)
+    })
+}
+
+/// The walk behind [`scan_with_budget`]; `spent` says whether the budget has run out, so tests can
+/// end it at a chosen check instead of racing a clock.
+fn walk(
+    root: &Path,
+    max_entries: usize,
+    max_depth: usize,
+    probe: Option<Probe<'_>>,
+    budget: Option<std::time::Duration>,
+    spent: &mut dyn FnMut() -> bool,
+) -> Result<Value, String> {
+    if budget.is_some_and(|b| b.is_zero()) {
+        return Err("invalid scan budget: it must be longer than zero".into());
+    }
     if !(1..=MAX_SCAN_ENTRIES).contains(&max_entries) || max_depth > MAX_SCAN_DEPTH {
         // Name the bounds: they were only in the source (#1182).
         return Err(format!(
@@ -165,6 +199,7 @@ pub fn scan_with_probe(
     let mut skipped = 0;
     let mut errors = 0;
     let mut limit_hit = false;
+    let mut budget_hit = false;
     let mut logical = 0_u64;
     let mut known = 0_u64;
     let mut unknown = 0;
@@ -176,6 +211,11 @@ pub fn scan_with_probe(
     let mut hardlinked = 0_usize;
     let mut identity_unknown = 0_usize;
     while let Some((dir, depth)) = stack.pop() {
+        // Before each folder too: a run of empty folders has no entries to check the clock at.
+        if spent() {
+            budget_hit = true;
+            break;
+        }
         if excluded(&fs::symlink_metadata(&dir).map_err(|e| e.to_string())?) {
             skipped += 1;
             continue;
@@ -188,6 +228,10 @@ pub fn scan_with_probe(
             }
         };
         for entry in entries {
+            if spent() {
+                budget_hit = true;
+                break;
+            }
             if examined >= max_entries {
                 limit_hit = true;
                 break;
@@ -302,7 +346,7 @@ pub fn scan_with_probe(
                 "extension":ext,"size_bytes":meta.len(),"allocated_bytes":allocated,"mtime_ns":unix_ns(meta.modified()),
                 "ctime_ns":null,"nlink":nlink,"flags":flags,"identity_quality":"native_path_observation_not_execution_identity"}));
         }
-        if limit_hit {
+        if limit_hit || budget_hit {
             break;
         }
     }
@@ -311,22 +355,91 @@ pub fn scan_with_probe(
             .as_str()
             .cmp(&b["relative_path"].as_str())
     });
-    Ok(
-        json!({"schema_version":1,"mode":"observed","runtime":"rust_source_foundation","root":root.to_string_lossy(),"root_key":root_key,
+    let stopped = limit_hit || budget_hit;
+    let mut report = json!({"schema_version":1,"mode":"observed","runtime":"rust_source_foundation","root":root.to_string_lossy(),"root_key":root_key,
         "observed_at_unix_seconds":SystemTime::now().duration_since(UNIX_EPOCH).ok().map(|d|d.as_secs()),
         "summary":{"file_count":files.len(),"directory_count":dirs,"logical_bytes":logical,"allocated_bytes_known_sum":known,"allocated_unknown_count":unknown,
             "unique_logical_bytes":unique_logical,"unique_allocated_bytes_known_sum":unique_known,"hardlinked_file_count":hardlinked,
             "hardlink_extra_logical_bytes":linked_extra,"link_identity_unknown_count":identity_unknown,
             "elapsed_seconds":start.elapsed().as_secs_f64(),
             "allocation_note":"logical_bytes and allocated_bytes_known_sum are per-name sums. unique_* count each hard-linked object once among the names scanned; links that leave the root, and names with unknown link identity, are not deduplicated (link_identity_unknown_count)."},
-        "coverage":{"complete_under_policy":!limit_hit&&errors==0,"unqualified_complete":!limit_hit&&errors==0&&skipped==0,"limit_hit":limit_hit,"examined_entries":examined,"skipped_count":skipped,"error_count":errors,"max_entries":max_entries,"max_depth":max_depth},
+        "coverage":{"complete_under_policy":!stopped&&errors==0,"unqualified_complete":!stopped&&errors==0&&skipped==0,"limit_hit":limit_hit,"examined_entries":examined,"skipped_count":skipped,"error_count":errors,"max_entries":max_entries,"max_depth":max_depth},
         "files":files,"capabilities":{"file_mutation":false,"process_mutation":false,"content_hash":false},
-        "identity_note":"IDs are observation keys, not stable native file IDs. Native mtime_ns is a decimal string. Do not pass this snapshot to the Python duplicate reader."}),
-    )
+        "identity_note":"IDs are observation keys, not stable native file IDs. Native mtime_ns is a decimal string. Do not pass this snapshot to the Python duplicate reader."});
+    if let Some(b) = budget {
+        report["coverage"]["budget_hit"] = budget_hit.into();
+        report["coverage"]["budget_seconds"] = b.as_secs_f64().into();
+    }
+    Ok(report)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    fn tree(files: usize) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        for i in 0..files {
+            std::fs::write(t.path().join(format!("f{i}.bin")), b"abc").unwrap();
+        }
+        t
+    }
+
+    #[test]
+    fn a_spent_budget_stops_the_walk_and_is_not_complete() {
+        let t = tree(5);
+        let s = scan_with_budget(t.path(), 1000, 64, None, Some(Duration::from_nanos(1))).unwrap();
+        let c = &s["coverage"];
+        assert_eq!(c["budget_hit"], true);
+        assert_eq!(c["limit_hit"], false);
+        assert_eq!(c["complete_under_policy"], false);
+        assert_eq!(c["unqualified_complete"], false);
+        assert_eq!(c["budget_seconds"], 1e-9);
+        assert!(s["summary"]["file_count"].as_u64().unwrap() < 5);
+    }
+
+    #[test]
+    fn a_roomy_budget_completes_and_says_so() {
+        let t = tree(3);
+        let s = scan_with_budget(t.path(), 1000, 64, None, Some(Duration::from_secs(600))).unwrap();
+        assert_eq!(s["coverage"]["budget_hit"], false);
+        assert_eq!(s["coverage"]["complete_under_policy"], true);
+        assert_eq!(s["coverage"]["budget_seconds"], 600.0);
+        assert_eq!(s["summary"]["file_count"], 3);
+    }
+
+    #[test]
+    fn the_budget_is_checked_before_each_folder_not_only_between_entries() {
+        // Three empty folders: the root's three entries are three checks, and the next check comes
+        // when the first empty folder is taken off the stack, where its own entries are none.
+        let t = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir(t.path().join(name)).unwrap();
+        }
+        let mut checks = 0;
+        let budget = Some(Duration::from_secs(1));
+        let s = walk(t.path(), 1000, 64, None, budget, &mut || {
+            checks += 1;
+            checks > 4
+        })
+        .unwrap();
+        assert_eq!(s["coverage"]["budget_hit"], true, "{}", s["coverage"]);
+        assert_eq!(s["coverage"]["complete_under_policy"], false);
+        assert_eq!(s["summary"]["directory_count"], 3);
+    }
+
+    #[test]
+    fn no_budget_leaves_the_report_unchanged() {
+        let t = tree(2);
+        let s = scan_with_probe(t.path(), 1000, 64, None).unwrap();
+        assert!(s["coverage"].get("budget_hit").is_none());
+        assert!(s["coverage"].get("budget_seconds").is_none());
+        assert!(
+            scan_with_budget(t.path(), 1000, 64, None, Some(Duration::ZERO))
+                .unwrap_err()
+                .contains("longer than zero")
+        );
+    }
     #[test]
     fn logical_count_is_correct() {
         let t = tempfile::tempdir().unwrap();
