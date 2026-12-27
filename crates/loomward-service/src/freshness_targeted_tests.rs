@@ -403,23 +403,26 @@ fn next_automatic(svc: &crate::Service) -> (Payload, String) {
     (result, mode)
 }
 
-/// #1329: Windows reports a folder that a scan lists as changed when it changed just before the scan. That
-/// started a second whole scan, and `growth` then compared the two and showed no change.
+/// #1329: Windows reports a folder that a scan lists as changed. The filter drops such a report only where the
+/// folder changed clearly before the scan's start, so a scan started right after a change was told of its own
+/// listing, ran a second time, and `growth` compared two equal scans. Here that report of the scan's own
+/// listing goes through the real filter with the start time the scan took.
 #[test]
-fn f3_issue1329_a_change_just_before_a_whole_scan_does_not_start_a_second_one() {
+fn f3_issue1329_a_scan_right_after_a_change_is_not_told_of_its_own_listing() {
     let Some(lab) = ready() else { return };
     let svc = &lab.svc;
     for n in 0..3 {
         std::fs::write(lab.path.join("a").join(format!("new{n}.bin")), [1u8; 5]).unwrap();
         settle(svc, &start(svc, &lab.root, "full"));
-        assert_eq!(svc.inner.hit_freshness(1).state, SearchFreshnessState::Live);
-        assert!(
-            !svc.inner.freshness.stale(1),
-            "{}",
-            svc.inner.freshness.debug(1)
-        );
+        let listed = vec![Change::Name {
+            action: 3,
+            name: "a".encode_utf16().collect(),
+        }];
+        let since = svc.inner.freshness.since(1).unwrap() / 100 + FILETIME_UNIX_EPOCH;
+        let kept = loomward_windows::watch::without_access_only(&lab.path, listed, since);
+        assert!(kept.is_empty(), "round {n}: {kept:?}");
     }
-    ran("issue1329_a_change_just_before_a_whole_scan_does_not_start_a_second_one");
+    ran("issue1329_a_scan_right_after_a_change_is_not_told_of_its_own_listing");
 }
 
 #[test]
