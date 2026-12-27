@@ -358,7 +358,16 @@ fn differences(source: &Observed, restored: &Observed) -> Vec<(String, Differenc
     let mut found: Vec<_> = report
         .differences
         .into_iter()
-        .map(|d| (d.path.to_string_lossy().into_owned(), d.kind))
+        .map(|d| {
+            let name = d.path.to_string_lossy().into_owned();
+            // As the names above are written; elsewhere a backslash is part of a name.
+            let name = if cfg!(windows) {
+                name.replace('\\', "/")
+            } else {
+                name
+            };
+            (name, d.kind)
+        })
         .collect();
     if source.symlinks != restored.symlinks {
         found.push(("(symbolic links)".into(), DifferenceKind::Content));
@@ -713,6 +722,7 @@ fn an_older_snapshot_restores_the_older_version_only() {
     let ran = lab.restic.restore(&lab.fixture.snapshot, &source, &[]);
     assert_eq!(ran.code, 0);
     let first = observe(&source);
+    assert_eq!(differences(&lab.fixture.original, &first), []);
     put(&source, NOTES, b"second version\n");
     let newer = lab.restic.backup(&source);
     let second = observe(&source);
