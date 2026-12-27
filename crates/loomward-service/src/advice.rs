@@ -1,7 +1,6 @@
 //! LW-155: space advice for roots too large to walk inside one read. A `reclaim.plan` whose walk was cut asks for the
 //! root here; one background thread walks it, a minute at most for each search, and keeps the rows in memory. The next plan uses them while
-//! nothing below the root has changed. After a change they only fill in what a cut walk missed, as stale rows without
-//! sizes. Nothing is stored: a restart, or any grant leaving `active`, drops every row.
+//! nothing below the root has changed. After a change they only say where a cut walk should look again. Nothing is stored: a restart, or any grant leaving `active`, drops every row.
 use crate::{db, reclaim::DETECTOR_CAP, Inner};
 use loomward_catalog::{DeveloperClutter, MachineStores, NodeKey, Reader, RootStamp};
 use std::{
@@ -27,56 +26,57 @@ impl Kept {
     pub(crate) fn current(&self, reader: &Reader, root: i64) -> bool {
         self.stamp.is_some() && reader.root_stamp(root).is_ok_and(|now| now == self.stamp)
     }
+}
 
-    /// Adds the rows a cut walk did not reach. They were found before the root last changed, so each has to be there
-    /// still under the same name, a build folder beside its project file, and says nothing about its size.
-    pub(crate) fn add_older(
-        &self,
-        reader: &mut Reader,
-        developer: &mut DeveloperClutter,
-        machine: &mut MachineStores,
-    ) {
-        // The folder that holds the entry, if the entry has kept its name.
-        let mut holder = |node: NodeKey, name: &str| {
-            let (row, path) = reader.entry_with_path(node).ok()?;
-            let parent = path.ancestors.len().checked_sub(2)?;
-            (row.name == name).then(|| path.ancestors[parent].node_id.clone())
-        };
-        developer.truncated |= self.developer.truncated;
-        let known: HashSet<_> = developer.candidates.iter().map(|c| c.directory).collect();
-        let missed = self.developer.candidates.iter();
-        for c in missed.filter(|c| !known.contains(&c.directory)) {
-            let Some(folder) = holder(c.directory, &c.directory_name) else {
-                continue;
-            };
-            if holder(c.anchor, &c.anchor_name) != Some(folder) {
-                continue;
-            }
-            if developer.candidates.len() == DETECTOR_CAP {
-                developer.truncated = true;
-                break;
-            }
-            let mut c = c.clone();
-            (c.logical_bytes, c.allocated_bytes) = (None, None);
-            c.coverage = "stale".into();
-            developer.candidates.push(c);
+/// Adds what a cut walk did not reach. Each detector that was cut looks again, by its own rules and in the catalogue as it
+/// is now, at the places the last background walk of the root had found: nothing is listed on the word of an older walk.
+/// The machine-store detector also looks above the build folders, so that one inside a store is not listed without it.
+pub(crate) fn look_again(
+    kept: Option<&Kept>,
+    reader: &mut Reader,
+    root: i64,
+    stale: bool,
+    developer: &mut DeveloperClutter,
+    machine: &mut MachineStores,
+) {
+    if let Some(kept) = kept.filter(|_| developer.budget_hit) {
+        developer.truncated |= kept.developer.truncated;
+        let places: Vec<_> = kept
+            .developer
+            .candidates
+            .iter()
+            .map(|c| c.directory)
+            .collect();
+        if let Ok(found) = reader.developer_clutter_among(root, &places, DETECTOR_CAP) {
+            let list = (&mut developer.candidates, &mut developer.truncated);
+            add(list, found.candidates, |c| c.directory);
         }
-        machine.truncated |= self.machine.truncated;
-        let known: HashSet<_> = machine.candidates.iter().map(|c| c.node).collect();
-        let missed = self.machine.candidates.iter();
-        for c in missed.filter(|c| !known.contains(&c.node)) {
-            if holder(c.node, &c.name).is_none() {
-                continue;
-            }
-            if machine.candidates.len() == DETECTOR_CAP {
-                machine.truncated = true;
-                break;
-            }
-            let mut c = c.clone();
-            (c.logical_bytes, c.allocated_bytes) = (None, None);
-            c.coverage = "stale".into();
-            machine.candidates.push(c);
+    }
+    if machine.budget_hit {
+        let mut places: Vec<_> = developer.candidates.iter().map(|c| c.directory).collect();
+        if let Some(kept) = kept {
+            machine.truncated |= kept.machine.truncated;
+            places.extend(kept.machine.candidates.iter().map(|c| c.node));
         }
+        if let Ok(found) = reader.machine_stores_among(root, &places, DETECTOR_CAP, stale) {
+            let list = (&mut machine.candidates, &mut machine.truncated);
+            add(list, found.candidates, |c| c.node);
+        }
+    }
+}
+
+fn add<T>(
+    (list, truncated): (&mut Vec<T>, &mut bool),
+    found: Vec<T>,
+    node: impl Fn(&T) -> NodeKey,
+) {
+    let known: HashSet<_> = list.iter().map(&node).collect();
+    for c in found.into_iter().filter(|c| !known.contains(&node(c))) {
+        if list.len() == DETECTOR_CAP {
+            *truncated = true;
+            break;
+        }
+        list.push(c);
     }
 }
 

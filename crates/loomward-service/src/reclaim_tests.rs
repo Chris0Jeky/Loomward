@@ -525,7 +525,7 @@ fn reclaim_uses_a_walk_finished_in_the_background_until_the_root_changes() {
     let again = change("UPDATE main.dir SET sub_complete=1 WHERE root_id=?1 AND parent_id IS NULL");
     assert_eq!(again, whole);
 
-    // A change anywhere below the root: what the cut walk misses is listed as stale.
+    // A change anywhere below the root: the cut walk looks again where the background walk had found something.
     let after = change(
         "UPDATE main.dir SET subtree_rev=subtree_rev+1 WHERE root_id=?1 AND parent_id IS NULL",
     );
@@ -533,21 +533,29 @@ fn reclaim_uses_a_walk_finished_in_the_background_until_the_root_changes() {
         (&after["budget_hit"], &after["partial"]),
         (&true.into(), &true.into())
     );
-    assert_eq!(names(&after), names(&whole));
-    for c in after["groups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|g| g["candidates"].as_array().unwrap())
-    {
-        assert_eq!(c["coverage"], "stale", "{c}");
-        assert!(
-            c["logical_bytes"].is_null() && c["allocated_bytes"].is_null(),
-            "{c}"
-        );
-    }
+    assert_eq!(after["groups"], whole["groups"]);
 
-    // A folder that has gone is not listed, nor one that is no longer beside its project file.
+    // Nothing is listed on the word of the older walk: not a folder in a renamed parent, not one without the content
+    // its rule asks for, not an excluded one.
+    let was = |sql: &str, back: &str, left: &[&str]| {
+        assert_eq!(names(&change(sql)), left, "{sql}");
+        assert_eq!(change(back)["groups"], whole["groups"], "{back}");
+    };
+    was(
+        "UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='.cargo'",
+        "UPDATE main.dir SET name='.cargo' WHERE root_id=?1 AND name='renamed'",
+        &["target"],
+    );
+    was(
+        "UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='cache'",
+        "UPDATE main.dir SET name='cache' WHERE root_id=?1 AND name='renamed'",
+        &["target"],
+    );
+    was(
+        "UPDATE main.dir SET listing_state='excluded' WHERE root_id=?1 AND name='target'",
+        "UPDATE main.dir SET listing_state='complete' WHERE root_id=?1 AND name='target'",
+        &["registry"],
+    );
     let after = change("UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='registry'");
     assert_eq!(names(&after), ["target"]);
     let after = change(

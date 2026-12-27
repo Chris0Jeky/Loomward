@@ -3,7 +3,7 @@
 //! metadata-only link-count pass over the plan's candidates and stores one verdict per candidate
 //! in `st.reclaim_relief`, which `reclaim.plan` reads while the root's generation still matches.
 use crate::{
-    catalog_error, db, fail, placement::Input, sql_error, with_reason, Inner, Out, ReadWork,
+    advice, catalog_error, db, fail, placement::Input, sql_error, with_reason, Inner, Out, ReadWork,
 };
 use loomward_catalog::{DeveloperClutter, MachineStores, NodeKey};
 use loomward_engine::{
@@ -338,12 +338,12 @@ impl Inner {
             developer.partial |= coverage != "complete";
             machine.partial |= coverage != "complete";
             if budgeted && (developer.budget_hit || machine.budget_hit) {
-                if let Some(kept) = &kept {
-                    // The walk used up this root's share: a slice of what is left for the whole reply.
-                    let now = Instant::now();
-                    reader.set_deadline(now + deadline.saturating_duration_since(now) / 8);
-                    kept.add_older(&mut reader, &mut developer, &mut machine);
-                }
+                // The walk used up this root's share: a slice of what is left for the whole reply.
+                let now = Instant::now();
+                reader.set_deadline(now + deadline.saturating_duration_since(now) / 8);
+                let kept = kept.as_deref();
+                let (developer, machine) = (&mut developer, &mut machine);
+                advice::look_again(kept, &mut reader, root.root, stale, developer, machine);
                 self.advice_want(root.root);
             }
             if stale {
