@@ -48,7 +48,8 @@ early testers, built from commit `{{SHA}}`.
   own: its state under `%LOCALAPPDATA%\Loomward Data\v3\` and the WebView2 browser data under
   `%LOCALAPPDATA%\dev.loomward.desktop\`. *Revoke* stops it reading a folder; *Forget* on a revoked
   folder then removes its name and catalogue from Loomward's own database and, where it can, from its
-  backup copies (a locked backup copy can keep the name). Your
+  backup copies (a locked backup copy can keep the name). The record of a trial copy is not
+  forgotten: it keeps the paths and names of what was copied. Your
   files are not touched, and traces may remain in unused disk space until it is overwritten.
   Uninstalling leaves the state folder; delete it to remove the app's state. One Loomward window
   runs at a time: a second start says so and exits.

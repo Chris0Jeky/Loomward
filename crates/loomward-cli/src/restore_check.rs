@@ -1,8 +1,13 @@
 //! `restore-check ARCHIVE ORIGINAL --manifest FILE` (LW-152): does an archive still hold what it held when
-//! `verify-tree --archive-manifest` recorded it, and could the original place take it back? Read-only: it
-//! copies, moves and deletes nothing, and a clear answer is not permission to.
-use super::verify_tree::{grant, limits_reached, plain_refusal, root_identity, unread_in, Args};
+//! `verify-tree --archive-manifest` recorded it, and could the original place take it back? `--kept DIR` finds
+//! the record that `verify-tree --keep-record` kept. Read-only: it copies, moves and deletes nothing, and a clear
+//! answer is not permission to.
+use super::keep_record;
+use super::verify_tree::{
+    grant, identity_of, limits_reached, plain_refusal, root_identity, unread_in, Args,
+};
 use loomward_engine::scan::TreeBudget as Budget;
+use loomward_operations::kept_record;
 use loomward_operations::restore_check::Unknown;
 use loomward_operations::stored_manifest;
 use loomward_operations::tree::{
@@ -19,7 +24,7 @@ use std::time::Duration;
 /// Most entries each list carries; the counts always cover everything.
 const LIST_CAP: usize = 1_000;
 /// Far above the text of the 200,000 entries a run can read.
-const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const NOTE: &str = "A dry run at one moment: nothing was restored, and either side may change afterwards. \
 Clear is not permission to delete or copy anything and not proof that a restore works. The manifest records the \
 original's volume and not its path, so check the path above yourself. Not checked: permission to write, the file \
@@ -29,22 +34,37 @@ system's own limits (4 GiB a file on FAT32), synced folders, whether a folder fo
 pub(super) struct Command {
     /// `source` is the archive and `destination` the original place.
     folders: Args,
-    manifest: PathBuf,
+    record: RecordFrom,
+}
+
+/// Where the record of the archive comes from.
+#[derive(Debug, PartialEq, Eq)]
+enum RecordFrom {
+    /// `--manifest FILE`.
+    File(PathBuf),
+    /// `--kept DIR`.
+    Folder(PathBuf),
 }
 
 pub(super) fn parse(args: &[String]) -> Result<Command, String> {
     let usage = || super::USAGE.to_owned();
     let at = args
         .iter()
-        .position(|arg| arg == "--manifest")
+        .position(|arg| arg == "--manifest" || arg == "--kept")
         .filter(|at| *at >= 2 && at % 2 == 0)
         .ok_or_else(usage)?;
-    let manifest = args.get(at + 1).filter(|file| !file.is_empty());
-    let manifest = manifest.ok_or_else(usage)?.into();
+    let path = args.get(at + 1).filter(|path| !path.is_empty());
+    let path = path.ok_or_else(usage)?.into();
+    let record = if args[at] == "--kept" {
+        RecordFrom::Folder(path)
+    } else {
+        RecordFrom::File(path)
+    };
+    // A second one of either is an unknown option to the rest.
     let rest = [&args[..at], &args[at + 2..]].concat();
     Ok(Command {
         folders: super::covers::parse(&rest)?,
-        manifest,
+        record,
     })
 }
 
@@ -67,10 +87,15 @@ fn text(bytes: Vec<u8>) -> Result<String, String> {
     })
 }
 
-/// A report of `verify-tree --archive-manifest`, or the manifest object out of one.
-fn manifest(text: &str) -> Result<ArchiveManifest, String> {
+/// A report of `verify-tree --archive-manifest`, the manifest object out of one, or a kept record. `named` is
+/// the key in the file's name, when it is named as a kept record is.
+fn manifest(text: &str, named: Option<&str>) -> Result<ArchiveManifest, String> {
     let mut value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("--manifest: not JSON: {e}"))?;
+    if kept_record::claims_to_be_one(&value) {
+        let record = kept_record::read(value, named).map_err(|e| format!("--manifest: {e}"))?;
+        return Ok(record.manifest);
+    }
     if let Some(inner) = value.get_mut("archive_manifest") {
         value = inner.take();
         if let Some(reason) = value["reason"].as_str() {
@@ -83,16 +108,17 @@ fn manifest(text: &str) -> Result<ArchiveManifest, String> {
     stored_manifest::read(value).map_err(|e| format!("--manifest: {e}"))
 }
 
-fn read_manifest(file: &Path) -> Result<ArchiveManifest, String> {
+fn read_manifest(path: &Path) -> Result<ArchiveManifest, String> {
     let open = |e| format!("--manifest: {e}");
     let mut bytes = Vec::new();
-    let file = std::fs::File::open(file).map_err(open)?;
+    let file = std::fs::File::open(path).map_err(open)?;
     let mut limited = file.take(MANIFEST_BYTES + 1);
     limited.read_to_end(&mut bytes).map_err(open)?;
     if bytes.len() as u64 > MANIFEST_BYTES {
         return Err("--manifest: larger than 256 MiB".into());
     }
-    manifest(&text(bytes)?)
+    let name = path.file_name().and_then(|name| name.to_str());
+    manifest(&text(bytes)?, name.and_then(kept_record::name_key))
 }
 
 /// What stands at the original place.
@@ -166,7 +192,7 @@ fn space_of(folder: &Path) -> (Observation<OriginalSpace>, Observation<bool>) {
 }
 
 /// Whether `inner` is `outer` or below it, as Windows compares names closely enough for a refusal.
-fn within(inner: &Path, outer: &Path) -> bool {
+pub(super) fn within(inner: &Path, outer: &Path) -> bool {
     let plain = |path: &Path| {
         let text = path.to_string_lossy().to_lowercase();
         PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
@@ -185,7 +211,7 @@ fn names(names: &[String]) -> serde_json::Value {
 }
 
 /// A path as a person writes it, without the prefix Windows puts before a resolved one.
-fn shown(path: &Path) -> String {
+pub(super) fn shown(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.strip_prefix(r"\\?\").unwrap_or(&text).into()
 }
@@ -374,10 +400,16 @@ fn archive_first(granted: &[PathBuf], archive: &Path) -> Result<(), String> {
 }
 
 pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
-    let Command { folders, manifest } = command;
+    let Command { folders, record } = command;
     // Everything that can be refused is refused before the state folder is made.
-    let manifest = read_manifest(&manifest)?;
-    enough_budget(&manifest, &folders)?;
+    let given = match &record {
+        RecordFrom::File(file) => {
+            let manifest = read_manifest(file)?;
+            enough_budget(&manifest, &folders)?;
+            Some(manifest)
+        }
+        RecordFrom::Folder(_) => None,
+    };
     let state = Some(folders.state_dir.as_path());
     // The drive letters first: the root check looks at a folder before it asks what kind of drive holds it.
     let (_, archive_drive) = paths::on_local_drive(&folders.source)
@@ -403,6 +435,17 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         }
     })?;
     let archive = found.first().ok_or(GONE)?;
+    // A kept record is found by the archive's identity, so that folder is opened once before the grant.
+    let (manifest, chosen) = match (&record, given) {
+        (RecordFrom::Folder(dir), _) => {
+            let id = keep_record::archive_id(archive).map_err(|e| format!("--kept: {e}"))?;
+            let chosen = keep_record::choose(dir, id)?;
+            enough_budget(&chosen.manifest, &folders)?;
+            (chosen.manifest.clone(), Some(chosen))
+        }
+        (RecordFrom::File(_), Some(manifest)) => (manifest, None),
+        (RecordFrom::File(_), None) => return Err("--manifest: the file was not read".into()),
+    };
     let both = [folders.source.clone(), folders.destination.clone()];
     let (roots, missing) =
         paths::validate_roots_skipping_missing(&both, state).map_err(plain_refusal)?;
@@ -425,6 +468,9 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         &folders.state_dir,
         &["rt_restore_archive", "rt_restore_original"],
     )?;
+    if let Some(chosen) = &chosen {
+        keep_record::same_archive(chosen.archive, identity_of(&granted[0])?)?;
+    }
     // Making the state folder may have made a folder above the vacant place, so what is compared below is how the
     // place stands now.
     let vacant = match vacant {
@@ -489,10 +535,18 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         "archive": root_identity(&granted[0])?,
         "original": granted.get(1).map(root_identity).transpose()?,
     });
+    if let Some(chosen) = &chosen {
+        json["record"] = serde_json::json!({
+            "file": shown(&chosen.file),
+            "kept_at": chosen.kept_at,
+            "same_content": chosen.same_content,
+        });
+    }
     eprintln!(
-        "loomward-native restore-check: {}{}",
+        "loomward-native restore-check: {}{}{}",
         sentence(&run, &place, manifest.selected),
-        limits_reached(&folders, unread.into_iter())
+        limits_reached(&folders, unread.into_iter()),
+        chosen.as_ref().map_or("", |chosen| chosen.volume_note)
     );
     let status = match run.verdict() {
         Verdict::Clear => 0,
@@ -545,7 +599,7 @@ mod tests {
             ],
         ] {
             let parsed = parse(&words(&line)).unwrap();
-            assert_eq!(parsed.manifest, Path::new("m"));
+            assert_eq!(parsed.record, RecordFrom::File("m".into()));
             assert_eq!(parsed.folders.source, Path::new("a"));
             assert_eq!(parsed.folders.destination, Path::new("o"));
             assert_eq!(parsed.folders.state_dir, Path::new("s"));
@@ -584,6 +638,63 @@ mod tests {
     }
 
     #[test]
+    fn a_kept_folder_stands_where_the_manifest_file_would_and_not_beside_it() {
+        let parsed = parse(&words(&["a", "o", "--state-dir", "s", "--kept", "d"])).unwrap();
+        assert_eq!(parsed.record, RecordFrom::Folder("d".into()));
+        for line in [
+            vec!["a", "o", "--state-dir", "s", "--kept"],
+            vec!["a", "o", "--state-dir", "s", "--kept", ""],
+            vec!["a", "o", "--kept", "d", "--kept", "d", "--state-dir", "s"],
+            vec![
+                "a",
+                "o",
+                "--kept",
+                "d",
+                "--manifest",
+                "m",
+                "--state-dir",
+                "s",
+            ],
+            vec![
+                "a",
+                "o",
+                "--manifest",
+                "m",
+                "--kept",
+                "d",
+                "--state-dir",
+                "s",
+            ],
+        ] {
+            assert!(parse(&words(&line)).is_err(), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_kept_record_is_a_manifest_file_too_and_both_layers_are_checked() {
+        let archive = kept_record::ArchiveId {
+            volume: 1,
+            folder: [2; 16],
+        };
+        let inner = stored_manifest::read(kept()).unwrap();
+        let record = kept_record::write(archive, "2026-01-31T12:00:00Z", &inner).unwrap();
+        let read = manifest(&record.to_string(), None).unwrap();
+        assert_eq!(read, inner);
+        assert!(manifest(&record.to_string(), Some(&archive.key())).is_ok());
+        let why = manifest(&record.to_string(), Some(&"0".repeat(32))).unwrap_err();
+        assert!(why.contains("another archive"), "{why}");
+        for (field, changed) in [("kept_at", "2026-01-31T12:00:01Z"), ("format", "other")] {
+            let mut edited = record.clone();
+            edited[field] = changed.into();
+            assert!(manifest(&edited.to_string(), None).is_err(), "{field}");
+        }
+        let mut edited = record.clone();
+        edited["manifest"]["entries"][1]["size"] = 4.into();
+        let why = manifest(&edited.to_string(), None).unwrap_err();
+        assert!(why.contains("damaged"), "{why}");
+    }
+
+    #[test]
     fn a_kept_report_reads_in_every_encoding_a_console_writes() {
         let report = serde_json::json!({"differences": [], "archive_manifest": kept()});
         let plain = serde_json::to_string_pretty(&report).unwrap();
@@ -594,7 +705,7 @@ mod tests {
         let marked = [b"\xef\xbb\xbf", plain.as_bytes()].concat();
         let bare = serde_json::to_vec(&kept()).unwrap();
         for bytes in [plain.clone().into_bytes(), marked, wide(&plain), bare] {
-            let read = manifest(&text(bytes).unwrap()).unwrap();
+            let read = manifest(&text(bytes).unwrap(), None).unwrap();
             assert_eq!(read.entries.len(), 2);
             assert_eq!(read.volume, Some(7));
         }
@@ -609,14 +720,14 @@ mod tests {
     fn a_report_without_a_manifest_says_why_and_other_json_is_refused() {
         let none =
             r#"{"archive_manifest": {"format": null, "path": "sub", "reason": "unknown_entry"}}"#;
-        let why = manifest(none).unwrap_err();
+        let why = manifest(none, None).unwrap_err();
         assert!(why.contains("\"sub\": unknown_entry"), "{why}");
         for other in ["{}", "[]", "null", "{\"differences\": []}", "not json", ""] {
-            assert!(manifest(other).unwrap_err().starts_with("--manifest"));
+            assert!(manifest(other, None).unwrap_err().starts_with("--manifest"));
         }
         let mut edited = kept();
         edited["entries"][1]["size"] = 4.into();
-        assert!(manifest(&edited.to_string())
+        assert!(manifest(&edited.to_string(), None)
             .unwrap_err()
             .contains("damaged"));
     }
