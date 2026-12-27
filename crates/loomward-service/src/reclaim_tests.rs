@@ -440,6 +440,262 @@ fn reclaim_exhausted_detector_budget_is_explicit_and_partial() {
     assert_eq!(plan["partial"], true);
 }
 
+fn names(plan: &Value) -> Vec<String> {
+    let groups = plan["groups"].as_array().unwrap().iter();
+    groups
+        .flat_map(|g| g["candidates"].as_array().unwrap())
+        .map(|c| c["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn reclaim_keeps_what_a_cut_walk_had_found() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let root = fixture(&svc);
+    let row = svc.inner.root_row(&root).unwrap();
+    let conn = svc.inner.db();
+    let root_dir = crate::db::active_root_dir(&conn, row).unwrap().unwrap();
+    const FOLDER: &str = "INSERT INTO main.dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)";
+    conn.execute(
+        &format!("{FOLDER} VALUES(?1,?2,'wide','path_observation','none',1,16,0,'complete',1,1,1)"),
+        [row, root_dir],
+    )
+    .unwrap();
+    let wide = conn.last_insert_rowid();
+    conn.execute(
+        &format!(
+            "{FOLDER} WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<30000)
+            SELECT ?1,?2,'synthetic-'||i,'path_observation','none',2,16,0,'complete',1,1,1 FROM n"
+        ),
+        [row, wide],
+    )
+    .unwrap();
+    drop(conn);
+    let finished = reclaim(&svc);
+    assert_eq!(finished["budget_hit"], false);
+    let whole = names(&finished);
+    assert!(whole.len() > 1, "{whole:?}");
+    svc.inner
+        .hooks
+        .detector_steps
+        .store(2_000_000, std::sync::atomic::Ordering::SeqCst);
+    let cut = reclaim(&svc);
+    assert_eq!(
+        (&cut["budget_hit"], &cut["partial"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(names(&cut), whole);
+}
+
+/// LW-155: the plan's own walk is cut, one background walk of the root finishes, and the next plans use its rows.
+#[test]
+fn reclaim_uses_a_walk_finished_in_the_background_until_the_root_changes() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let root = fixture(&svc);
+    let row = svc.inner.root_row(&root).unwrap();
+    let whole = reclaim(&svc);
+    assert_eq!(whole["budget_hit"], false);
+    // Two steps cut both walks before their first find.
+    svc.inner.hooks.detector_steps.store(2, SeqCst);
+    let cut = reclaim(&svc);
+    assert_eq!(cut["budget_hit"], true);
+    assert_eq!(names(&cut), [""; 0]);
+
+    svc.inner.hooks.background_advice.store(true, SeqCst);
+    reclaim(&svc);
+    let give_up = Instant::now() + Duration::from_secs(60);
+    while svc.inner.advice.kept(row).is_none() {
+        assert!(Instant::now() < give_up, "the background walk never ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    svc.inner.hooks.background_advice.store(false, SeqCst);
+    assert_eq!(reclaim(&svc), whole);
+
+    let change = |sql: &str| {
+        svc.inner.db().execute(sql, [row]).unwrap();
+        reclaim(&svc)
+    };
+    // A run cancelled before its first folder takes the root's completeness back and moves no revision.
+    let partial =
+        change("UPDATE main.dir SET sub_complete=0 WHERE root_id=?1 AND parent_id IS NULL");
+    assert_eq!(partial["budget_hit"], true);
+    let again = change("UPDATE main.dir SET sub_complete=1 WHERE root_id=?1 AND parent_id IS NULL");
+    assert_eq!(again, whole);
+
+    // A change anywhere below the root: the cut walk looks again where the background walk had found something.
+    let after = change(
+        "UPDATE main.dir SET subtree_rev=subtree_rev+1 WHERE root_id=?1 AND parent_id IS NULL",
+    );
+    assert_eq!(
+        (&after["budget_hit"], &after["partial"]),
+        (&true.into(), &true.into())
+    );
+    assert_eq!(after["groups"], whole["groups"]);
+
+    // Nothing is listed on the word of the older walk: not a folder in a renamed parent, not one without the content
+    // its rule asks for, not an excluded one.
+    let was = |sql: &str, back: &str, left: &[&str]| {
+        assert_eq!(names(&change(sql)), left, "{sql}");
+        assert_eq!(change(back)["groups"], whole["groups"], "{back}");
+    };
+    was(
+        "UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='.cargo'",
+        "UPDATE main.dir SET name='.cargo' WHERE root_id=?1 AND name='renamed'",
+        &["target"],
+    );
+    was(
+        "UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='cache'",
+        "UPDATE main.dir SET name='cache' WHERE root_id=?1 AND name='renamed'",
+        &["target"],
+    );
+    was(
+        "UPDATE main.dir SET listing_state='excluded' WHERE root_id=?1 AND name='target'",
+        "UPDATE main.dir SET listing_state='complete' WHERE root_id=?1 AND name='target'",
+        &["registry"],
+    );
+    let after = change("UPDATE main.dir SET name='renamed' WHERE root_id=?1 AND name='registry'");
+    assert_eq!(names(&after), ["target"]);
+    let after = change(
+        "UPDATE main.dir SET parent_id=(SELECT id FROM main.dir WHERE root_id=?1 AND name='.cargo')
+         WHERE root_id=?1 AND name='target'",
+    );
+    assert_eq!(names(&after), [""; 0]);
+}
+
+/// LW-155: rows name folders of the root, so they go with the grant, and a walk that began before cannot bring them back.
+#[test]
+fn reclaim_background_rows_end_with_the_grant() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let root = fixture(&svc);
+    let row = svc.inner.root_row(&root).unwrap();
+    let walk = || {
+        svc.inner
+            .hooks
+            .background_advice
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        svc.inner.advice_want(row);
+        let give_up = Instant::now() + Duration::from_secs(60);
+        while svc.inner.advice.busy() {
+            assert!(Instant::now() < give_up, "the background walk never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    walk();
+    assert!(svc.inner.advice.kept(row).is_some());
+    assert!(svc.inner.advice_walk(row, 0).is_some());
+    svc.inner.advice.forget();
+    assert!(
+        svc.inner.advice_walk(row, 0).is_none(),
+        "a walk from before the rows were dropped went on"
+    );
+    walk();
+    ok(
+        "roots.revoke",
+        call(
+            &svc,
+            "roots.revoke",
+            json!({"root_id": root, "purge_catalog": false}),
+        ),
+    );
+    assert!(svc.inner.advice.kept(row).is_none());
+    walk();
+    assert!(
+        svc.inner.advice.kept(row).is_none(),
+        "a revoked root was walked"
+    );
+}
+
+/// LW-155's synthetic catalogue: 20 roots, 2 million files, 210,000 folders. Every root has one store and one build
+/// folder near its top and one of each five folders down. A build folder has 500 MB, a store 100 MB and each of the
+/// 500 other folders 200 MB, so neither is found by being the only one with a size.
+#[test]
+#[ignore = "two-million-file synthetic plan measurement; run with --release --ignored --nocapture"]
+fn reclaim_twenty_large_roots_measurement() {
+    let tmp = tempfile::Builder::new()
+        .prefix("reclaim-large-")
+        .tempdir_in(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+        .unwrap();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let found = || {
+        let build = dir("target", &[("output.bin", 500_000_000)], vec![]);
+        let cache = dir("cache", &[("cache.bin", 100_000_000)], vec![]);
+        let cargo = dir(".cargo", &[], vec![dir("registry", &[], vec![cache])]);
+        dir("app", &[("Cargo.toml", 10)], vec![build, cargo])
+    };
+    let deep = ["d4", "d3", "d2", "d1"]
+        .into_iter()
+        .fold(vec![found()], |inside, name| vec![dir(name, &[], inside)]);
+    let [below] = <[_; 1]>::try_from(deep).ok().unwrap();
+    let tree = dir("", &[], vec![found(), below]);
+    for root in 1..=20 {
+        scanned(&svc, root, &tree);
+    }
+    svc.inner.db().execute_batch(
+        "BEGIN;
+         CREATE TEMP TABLE n AS WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<500) SELECT i FROM n;
+         INSERT INTO main.dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,listing_state,listing_outcome,born_run,seen_run,sub_complete,sub_logical)
+         SELECT root_id,id,'set-'||i,'path_observation','none',1,16,'complete','complete',born_run,seen_run,1,200000000
+         FROM main.dir, temp.n WHERE parent_id IS NULL;
+         INSERT INTO main.dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,listing_state,listing_outcome,born_run,seen_run,sub_complete,sub_logical)
+         SELECT root_id,id,'part-'||i,'path_observation','none',2,16,'complete','complete',born_run,seen_run,1,10000000
+         FROM main.dir, temp.n WHERE depth=1 AND name GLOB 'set-*' AND i<=20;
+         INSERT INTO main.file(dir_id,name,logical,allocated,attrs,born_run,seen_run)
+         SELECT id,'item-'||i||'.bin',1000000,1000000,0,born_run,seen_run
+         FROM main.dir, temp.n WHERE depth=2 AND name GLOB 'part-*' AND i<=10;
+         COMMIT;",
+    ).unwrap();
+    let volume = volume_id(&svc);
+    svc.inner
+        .hooks
+        .background_advice
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for (seconds, changed) in [(1, false), (1, false), (5, false), (1, true), (30, false)] {
+        if changed {
+            // Every root changed since its background walk.
+            svc.inner
+                .db()
+                .execute(
+                    "UPDATE main.dir SET subtree_rev=subtree_rev+1 WHERE parent_id IS NULL",
+                    [],
+                )
+                .unwrap();
+        }
+        let req = request("reclaim.plan", json!({"volume_id": volume, "limit": 200}));
+        let work = crate::ReadWork {
+            deadline: Instant::now() + Duration::from_secs(seconds),
+            interrupt: Mutex::new(None),
+            repair_on_read: false,
+        };
+        let start = Instant::now();
+        let plan = svc.inner.reclaim_plan(&req, Some(&work)).unwrap().result;
+        let took = start.elapsed().as_secs_f64();
+        let groups = plan["groups"].as_array().unwrap().iter();
+        let listed: usize = groups
+            .map(|g| g["candidates"].as_array().unwrap().len())
+            .sum();
+        eprintln!(
+            "deadline_s={seconds} changed={changed} took_s={took:.2} listed={listed}/80 budget_hit={}",
+            plan["budget_hit"]
+        );
+        let start = Instant::now();
+        while svc.inner.advice.busy() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("background_s={:.2}", start.elapsed().as_secs_f64());
+    }
+    svc.inner.advice.forget();
+    for row in 1..=20 {
+        svc.inner.advice_want(row);
+    }
+    let start = Instant::now();
+    drop(svc);
+    eprintln!("drop_during_walk_s={:.2}", start.elapsed().as_secs_f64());
+}
+
 #[cfg(windows)]
 #[test]
 fn reclaim_watcher_staleness_hides_all_candidate_sizes() {

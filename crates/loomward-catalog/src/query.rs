@@ -454,12 +454,87 @@ impl Drop for WorkGuard<'_> {
         let _ = self.conn.progress_handler(0, None::<fn() -> bool>);
     }
 }
+/// Flags of a folder or file that no detector looks at or into.
+pub(crate) const SHIELDED: u32 =
+    crate::EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 7) | (1 << 9);
+/// Reading the few rows a detector lists, after its walk: bounded by work, not by the deadline that may have cut the walk.
+pub(crate) const LISTING_STEPS: u64 = 1_000_000;
+/// The rows of a walk that sorts nothing, up to where its guard's work budget or soft deadline cut it. True when cut:
+/// SQLite can be cut while it prepares the statement too.
+pub(crate) fn rows_until_cut<T>(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+    read: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    guard: &WorkGuard<'_>,
+) -> Result<(Vec<T>, bool)> {
+    let mut found = Vec::new();
+    let walked = (|| {
+        let mut stmt = conn.prepare(sql)?;
+        for row in stmt.query_map(params, read)? {
+            found.push(row?);
+        }
+        Ok(())
+    })();
+    match walked {
+        Ok(()) => Ok((found, false)),
+        Err(e) if is_budget_interrupt(&e) && guard.hit() => Ok((found, true)),
+        Err(e) => Err(e),
+    }
+}
+/// Work budget of a walk that only looks again at given places.
+pub(crate) const AMONG_STEPS: u64 = 10_000_000;
+/// A detector's walk, or the same walk kept to `places`: it opens only them and the folders above them, so every rule and
+/// shield is asked again of the catalogue as it is now.
+pub(crate) fn walk_among(
+    conn: &Connection,
+    sql: &str,
+    places: Option<&[NodeKey]>,
+) -> Result<String> {
+    let Some(places) = places else {
+        return Ok(sql.into());
+    };
+    let ids = |file: bool| {
+        let ids: Vec<_> = places
+            .iter()
+            .filter_map(|node| match node {
+                NodeKey::Dir(id) if !file => Some(id.to_string()),
+                NodeKey::File(id) if file => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        format!("[{}]", ids.join(","))
+    };
+    let folders: String = conn.query_row(
+        "WITH RECURSIVE up(id) AS (
+           SELECT value FROM json_each(?1)
+           UNION SELECT dir_id FROM file WHERE id IN (SELECT value FROM json_each(?2))
+           UNION SELECT d.parent_id FROM up JOIN dir d ON d.id=up.id WHERE d.parent_id IS NOT NULL)
+         SELECT json_group_array(id) FROM up",
+        [ids(false), ids(true)],
+        |r| r.get(0),
+    )?;
+    // The plus keeps the walk on the index of a folder's children.
+    let kept = format!("AND +d.id IN (SELECT value FROM json_each('{folders}'))");
+    Ok(sql.replace("/*among*/", &kept))
+}
 pub(crate) fn is_budget_interrupt(e: &Error) -> bool {
     matches!(
         e,
         Error::Sql(rusqlite::Error::SqliteFailure(err, _))
             if err.code == rusqlite::ErrorCode::OperationInterrupted
     )
+}
+
+/// The state of one root's catalogue, for an answer kept between reads: any change below the root moves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RootStamp {
+    instance: String,
+    generation: Option<i64>,
+    subtree_rev: i64,
+    // A cancelled run takes these back without a new revision.
+    state: String,
+    complete: bool,
 }
 
 impl Reader {
@@ -510,6 +585,27 @@ impl Reader {
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
         self.conn.get_interrupt_handle()
+    }
+
+    /// None while a scan of the root runs or its totals await a rollup: nothing read then is worth calling current later.
+    pub fn root_stamp(&self, root: i64) -> Result<Option<RootStamp>> {
+        let (valid, subtree_rev, complete, state): (bool, i64, bool, String) =
+            self.conn.query_row(
+                "SELECT d.agg_valid_rev>=d.dirty_rev,d.subtree_rev,d.sub_complete,r.state
+             FROM dir d JOIN root r ON r.id=d.root_id WHERE d.root_id=?1 AND d.parent_id IS NULL",
+                [root],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        if !valid || live(&self.conn, root)? {
+            return Ok(None);
+        }
+        Ok(Some(RootStamp {
+            instance: instance(&self.conn)?,
+            generation: revisions(&self.conn, Some(root))?[0].1,
+            subtree_rev,
+            state,
+            complete,
+        }))
     }
 
     /// Every later read sees the catalogue of this moment, however much is written meanwhile: for an answer put
@@ -1004,6 +1100,28 @@ impl Reader {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    #[test]
+    fn a_cut_walk_keeps_its_rows_and_a_missed_deadline_does_not() {
+        let conn = Connection::open_in_memory().unwrap();
+        let count = |deadline, soft| {
+            let guard = WorkGuard::with_soft_deadline(&conn, u64::MAX, deadline, soft, None)?;
+            let sql = "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100000) SELECT i FROM n";
+            rows_until_cut(&conn, sql, [], |r| r.get::<_, i64>(0), &guard)
+                .map(|(rows, cut)| (rows.len(), cut))
+        };
+        let past = Some(std::time::Instant::now());
+        assert_eq!(count(None, None).unwrap(), (100_000, false));
+        let (found, cut) = count(None, past).unwrap();
+        assert!(cut && (1..100_000).contains(&found), "{found}");
+        assert!(is_budget_interrupt(&count(past, None).unwrap_err()));
+        // A budget too small to prepare the statement is a cut as well.
+        conn.execute_batch("CREATE TABLE t(a,b); CREATE INDEX i ON t(a); CREATE INDEX j ON t(b)")
+            .unwrap();
+        let guard = WorkGuard::new(&conn, 1, None).unwrap();
+        let sql = "SELECT 1 FROM t x JOIN t y ON x.a=y.b JOIN t z ON z.a=y.a WHERE x.b IN (SELECT b FROM t)";
+        let (rows, cut) = rows_until_cut(&conn, sql, [], |r| r.get::<_, i64>(0), &guard).unwrap();
+        assert!(cut && rows.is_empty());
+    }
     #[test]
     fn generation_precondition_and_query_share_a_snapshot() {
         let tmp = tempfile::tempdir().unwrap();

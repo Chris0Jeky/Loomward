@@ -61,7 +61,7 @@ mod slice;
 mod test_watchdog;
 mod writer;
 pub use model::*;
-pub use query::Reader;
+pub use query::{Reader, RootStamp};
 pub use search::{RankOptions, ALL_TIERS, TIER_CONTEXT, TIER_TOKEN, TIER_TRIGRAM};
 pub use size_history::{Between, SizeChange, SizeChangeKind, SizeChanges, SizeSample};
 pub use writer::{
