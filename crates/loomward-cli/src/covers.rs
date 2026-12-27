@@ -13,6 +13,7 @@ const NOTE: &str = "Content coverage only: every covered A file has a B file of 
 equal content digest. It is not metadata fidelity (timestamps, attributes, ACLs, streams), not an \
 independent backup (B may share a failing disk) and not permission to delete anything. It holds as read: either side may change afterwards. Unknown bytes are a lower bound when size_unknown is above zero.";
 
+/// Two folders, a state folder and the shared limits, for this command and `restore-check`.
 pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     // verify-tree may grow options (#1019 `--only`) that mean nothing here; refuse any but these.
     let known = [
@@ -124,6 +125,7 @@ mod tests {
             vec!["a", "b", "--state-dir", "s", "--only", "list.txt"],
             vec!["a", "b", "--state-dir", "s", "--manifest-roots"],
             vec!["a", "b", "--manifest-roots", "--state-dir", "s"],
+            vec!["a", "b", "--state-dir", "s", "--archive-manifest"],
             vec!["a", "b", "--state-dir", "s", "--unknown", "1"],
             vec!["a", "b"],
             vec!["a", "b", "--state-dir"],
