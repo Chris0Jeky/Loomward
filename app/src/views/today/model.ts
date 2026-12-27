@@ -392,42 +392,73 @@ export function newSinceLines(volumes: Volume[], roots: Root[], reads: NewSinceR
   return volumes.flatMap((v): NewSinceLine[] => {
     const mine = activeRoots(roots).filter((r) => r.volume_id === v.volume_id);
     if (!mine.length) return [];
-    const answers = mine.map((r) => reads.get(r.root_id) ?? null);
-    const counted = answers.flatMap((a) => (a && a.outcome === 'ok' && a.new_files !== null && parseBytes(a.logical_bytes) !== null ? [a] : []));
-    const noBaseline = answers.filter((a) => a?.outcome === 'no_baseline').length;
-    const unread = answers.length - counted.length - noBaseline;
+    let counted = 0;
+    let noBaseline = 0;
+    let files = 0;
+    let bytes = 0n;
+    let oldest: string | null = null;
+    let partial = false;
+    const reasons = new Set<NewSinceReason>();
+    type Ranked = { node_id: string; size: bigint };
+    let folder: Ranked | null = null;
+    let anyFolder: ChangesNewSince['largest_folders'][number] | null = null;
+    // File candidates are only needed when no folder has a known size anywhere.
+    // Keep references until the first such folder; do not flatten either candidate list.
+    const deferredFiles: ChangesNewSince[] = [];
+    for (const r of mine) {
+      const a = reads.get(r.root_id);
+      if (a?.outcome === 'no_baseline') {
+        noBaseline++;
+        continue;
+      }
+      if (a?.outcome !== 'ok') continue;
+      const newFiles = a.new_files;
+      if (newFiles === null) continue;
+      const size = parseBytes(a.logical_bytes);
+      if (size === null) continue;
+      counted++;
+      files += newFiles ?? 0;
+      bytes += size;
+      const date = dateOf(a.baseline?.finished_at);
+      if (date !== null && (oldest === null || date < oldest)) oldest = date;
+      partial ||= a.partial;
+      for (const reason of a.partial_reasons) reasons.add(reason);
+      for (const candidate of a.largest_folders) {
+        anyFolder ??= candidate;
+        const size = parseBytes(candidate.logical_bytes);
+        // A strict greater-than keeps the first occurrence on ties, including zero.
+        if (size !== null && (!folder || size > folder.size)) folder = { node_id: candidate.node_id, size };
+      }
+      if (!folder) deferredFiles.push(a);
+      else if (deferredFiles.length) deferredFiles.length = 0;
+    }
+    const unread = mine.length - counted - noBaseline;
     const notes: string[] = [];
     if (noBaseline) notes.push(`${plural(noBaseline, 'granted folder')} ${noBaseline === 1 ? 'has' : 'have'} no earlier scan to compare with, so ${noBaseline === 1 ? 'it is' : 'they are'} not counted.`);
     if (unread) notes.push(`${plural(unread, 'granted folder')} could not be read, so ${unread === 1 ? 'it is' : 'they are'} not counted.`);
     const base = { volumeId: v.volume_id, name: v.display_name };
-    if (!counted.length) {
+    if (!counted) {
       return [{ ...base, text: 'New since the last scan: not known.', notes, href: null, linkText: '', unknown: true }];
     }
-    const files = counted.reduce((n, a) => n + (a.new_files ?? 0), 0);
-    const bytes = counted.reduce((n, a) => n + (parseBytes(a.logical_bytes) ?? 0n), 0n);
-    const dates = counted.flatMap((a) => dateOf(a.baseline?.finished_at) ?? []).sort();
-    const since = counted.length === 1
-      ? (dates[0] ? `the scan on ${dates[0]}` : 'an earlier scan (date unknown)')
-      : (dates[0] ? `each folder's previous scan (the oldest on ${dates[0]})` : "each folder's previous scan (dates unknown)");
-    const reasons = [...new Set(counted.flatMap((a) => a.partial_reasons))];
-    if (counted.some((a) => a.partial)) {
-      notes.unshift(reasons.length ? `Partial, so the figure may be off: ${reasons.map((x) => REASON_WORDS[x]).join('; ')}.` : 'Partial, so the figure may be off.');
+    const since = counted === 1
+      ? (oldest ? `the scan on ${oldest}` : 'an earlier scan (date unknown)')
+      : (oldest ? `each folder's previous scan (the oldest on ${oldest})` : "each folder's previous scan (dates unknown)");
+    if (partial) {
+      notes.unshift(reasons.size ? `Partial, so the figure may be off: ${[...reasons].map((x) => REASON_WORDS[x]).join('; ')}.` : 'Partial, so the figure may be off.');
     }
     notes.push(MOVED_NOTE);
-    // The largest new folder (else file) across the counted folders, for Explorer.
-    // Only a known size can be "the largest": an unknown-size folder is never ranked as zero, and is a last resort.
-    const pick = (items: { node_id: string; logical_bytes: string | null }[]) =>
-      items.reduce<{ node_id: string; size: bigint } | null>((best, i) => {
-        const size = parseBytes(i.logical_bytes);
-        return size !== null && (!best || size > best.size) ? { node_id: i.node_id, size } : best;
-      }, null);
-    const folders = counted.flatMap((a) => a.largest_folders);
-    const folder = pick(folders);
-    const file = folder ? null : pick(counted.flatMap((a) => a.largest_files));
-    const anyFolder = folder || file ? null : folders[0];
+    let file: Ranked | null = null;
+    if (!folder) {
+      for (const a of deferredFiles) {
+        for (const candidate of a.largest_files) {
+          const size = parseBytes(candidate.logical_bytes);
+          if (size !== null && (!file || size > file.size)) file = { node_id: candidate.node_id, size };
+        }
+      }
+    }
     const target = folder ?? file ?? anyFolder;
     return [{
-      ...base, text: `New since ${since}: ${counted.length < answers.length ? 'At least ' : ''}${formatBytes(String(bytes))} in ${plural(files, 'file')}.`, notes, unknown: false,
+      ...base, text: `New since ${since}: ${counted < mine.length ? 'At least ' : ''}${formatBytes(String(bytes))} in ${plural(files, 'file')}.`, notes, unknown: false,
       href: target ? `#/explorer?node=${encodeURIComponent(target.node_id)}` : null,
       linkText: folder ? 'Open the largest new folder in Explorer' : file ? 'Open the largest new file in Explorer' : 'Open a new folder in Explorer',
     }];
