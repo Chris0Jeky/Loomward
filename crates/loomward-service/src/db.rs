@@ -255,6 +255,13 @@ pub fn forgotten_grants(conn: &Connection, limit: i64) -> Sql<Vec<ForgottenGrant
 
 pub const MAX_ACTIVE_ROOTS: i64 = 64;
 
+/// Every grant that still stands.
+pub(crate) fn active_grant_ids(conn: &Connection) -> Sql<std::collections::HashSet<i64>> {
+    conn.prepare("SELECT id FROM st.root_grant WHERE state='active'")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
 pub fn active_root_paths(conn: &Connection) -> Sql<Vec<std::path::PathBuf>> {
     conn.prepare_cached("SELECT display_path FROM st.root_grant WHERE state='active'")?
         .query_map([], |r| r.get::<_, String>(0).map(Into::into))?

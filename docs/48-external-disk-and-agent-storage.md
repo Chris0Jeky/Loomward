@@ -333,7 +333,8 @@ the owner approves each plan.
 
 - **Personal data, copy gate open (later).** The owner opens the plan's sources in the desktop Copy view, picks the
   destination in the native dialog and approves; copy-and-verify does the rest. Until G5 and G9 pass and C8 opens,
-  personal sessions keep answering `copy_effect_gated`.
+  personal sessions keep answering `copy_effect_gated`, except the owner's trial desktop (docs/47, G7), which still
+  refuses a USB disk as the destination.
 - **Before the gate opens.** The owner's answer to `loomward-first-cleanup-copier` decides: wait, robocopy by an
   agent per approved plan, or the owner copies. robocopy is never wired into Loomward (docs/47 option D stays rejected
   for Loomward code). An agent's robocopy run copies into one new folder and may use only copy flags: `/E /COPY:DAT
