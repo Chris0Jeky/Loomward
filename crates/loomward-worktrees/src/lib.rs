@@ -177,17 +177,20 @@ pub fn tally(repos: &[RepoReport]) -> Totals {
     totals
 }
 
-/// Re-prove one worktree from scratch, right before the owner removes it.
+/// Re-prove one worktree from scratch, right before the owner removes it. No other worktree is assessed.
 pub fn recheck(worktree: &Path, options: Options) -> Result<Worktree, String> {
-    let repo = assess_repo(worktree, options, SystemTime::now());
+    DEADLINE.with(|d| d.set(options.deadline));
+    let repo = assess_scoped(worktree, options, SystemTime::now(), None, Some(worktree));
     if let Some(error) = repo.error {
         return Err(error);
     }
-    let want = same_path_key(worktree);
-    repo.worktrees
-        .into_iter()
-        .find(|w| same_path_key(Path::new(&w.path)) == want)
-        .ok_or_else(|| "not a worktree of the repository it sits in".into())
+    let mut found = repo.worktrees.into_iter();
+    match (found.next(), found.next()) {
+        (Some(worktree), None) => Ok(worktree),
+        (None, _) => Err("not a worktree of the repository it sits in".into()),
+        // One entry's folder is a link to the other's. The HEAD Git lists for it may not be this checkout's.
+        _ => Err("Git lists more than one worktree at this folder: not told apart".into()),
+    }
 }
 
 pub fn assess_repo(repo: &Path, options: Options, now: SystemTime) -> RepoReport {
@@ -204,7 +207,7 @@ pub fn assess_repo_in(
     scope: Option<&Path>,
 ) -> RepoReport {
     DEADLINE.with(|d| d.set(options.deadline));
-    let mut out = assess_scoped(repo, options, now, scope);
+    let mut out = assess_scoped(repo, options, now, scope, None);
     out.deadline_hit = out.error.is_some() && past(options.deadline);
     out
 }
@@ -240,11 +243,13 @@ fn past(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| Instant::now() >= d)
 }
 
+/// With `only`, just what Git lists at that folder is assessed and returned.
 fn assess_scoped(
     repo: &Path,
     options: Options,
     now: SystemTime,
     scope: Option<&Path>,
+    only: Option<&Path>,
 ) -> RepoReport {
     let mut out = RepoReport {
         repo: repo.display().to_string(),
@@ -317,8 +322,10 @@ fn assess_scoped(
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let only = only.map(same_path_key);
     for (index, entry) in entries.iter().enumerate() {
-        if entry.bare {
+        let other = |want: &String| same_path_key(Path::new(&entry.path)) != *want;
+        if entry.bare || only.as_ref().is_some_and(other) {
             continue;
         }
         let late = past(options.deadline);
@@ -1113,7 +1120,8 @@ fn same_path_key(path: &Path) -> String {
 /// Resolved, `/`-separated, no verbatim prefix or trailing slash; case kept.
 fn same_path_key_raw(path: &Path) -> String {
     let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let s = p.to_string_lossy().replace('\\', "/");
+    // On Unix a backslash is a character of the name, not a separator.
+    let s = p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
     let s = s.strip_prefix("//?/").unwrap_or(&s);
     let s = s
         .strip_prefix("UNC/")

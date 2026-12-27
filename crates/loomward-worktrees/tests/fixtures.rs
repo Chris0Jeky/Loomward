@@ -1,8 +1,8 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
 use loomward_worktrees::{
-    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
-    Worktree,
+    assess_repo, assess_repo_in, discover, inside, recheck, relative_to, Options, RepoReport,
+    Verdict, Worktree,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -96,6 +96,20 @@ impl Lab {
             .cloned()
             .unwrap_or_else(|| panic!("{path:?} not listed"))
     }
+}
+
+/// A junction on Windows, where a symbolic link needs a right that not every account has.
+fn link_folder(target: &Path, link: &Path) {
+    #[cfg(windows)]
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link).is_ok();
+    assert!(made, "could not make the fixture link");
 }
 
 fn now_ok() -> Options {
@@ -325,25 +339,7 @@ fn links_inside_need_review() {
     let target = lab.root.join("outside");
     std::fs::create_dir(&target).unwrap();
     std::fs::write(target.join("precious.txt"), "do not delete\n").unwrap();
-    let made = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(wt.join("link"))
-            .arg(&target)
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    } else {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&target, wt.join("link")).is_ok()
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    };
-    assert!(made, "could not make the fixture link");
+    link_folder(&target, &wt.join("link"));
     let w = lab.find(&lab.report(now_ok()), &wt);
     assert_eq!(w.links_inside, vec!["link".to_string()]);
     assert_eq!(w.verdict, Verdict::Review);
@@ -389,6 +385,78 @@ fn recheck_re_proves_one_worktree_and_sees_new_work() {
     std::fs::write(wt.join("late.txt"), "written after the report\n").unwrap();
     assert_eq!(recheck(&wt, now_ok()).unwrap().verdict, Verdict::Keep);
     assert!(recheck(&lab.root.join("nowhere"), now_ok()).is_err());
+}
+
+#[test]
+fn recheck_says_of_each_worktree_what_the_report_says() {
+    let lab = Lab::new();
+    lab.add("clean");
+    let dirty = lab.add("dirty");
+    std::fs::write(dirty.join("notes.md"), "unsaved\n").unwrap();
+    let local = lab.add("local");
+    sh(&local, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    let locked = lab.add("locked");
+    sh(
+        &lab.primary,
+        &["worktree", "lock", locked.to_str().unwrap()],
+    );
+    let ignored = lab.add("ignored");
+    std::fs::write(ignored.join(".env"), "TOKEN=synthetic\n").unwrap();
+    // One worktree inside another: the outer one is kept for it, though only the outer one is asked about.
+    let inner = lab.add("outer").join("inner");
+    let inner = inner.to_str().unwrap();
+    sh(
+        &lab.primary,
+        &["worktree", "add", "-q", "-b", "inner", inner],
+    );
+    let row = |mut w: Worktree| {
+        w.idle_days = w.idle_days.map(|_| 0.0); // the clock moves on between the two
+        serde_json::to_value(w).unwrap()
+    };
+    let report = lab.report(now_ok());
+    assert_eq!(report.worktrees.len(), 8);
+    for listed in report.worktrees {
+        let again = recheck(Path::new(&listed.path), now_ok()).unwrap();
+        assert_eq!(row(again), row(listed));
+    }
+    // Through a link it is the same worktree. A folder inside one is none.
+    let link = lab.root.join("link");
+    link_folder(&dirty, &link);
+    assert_eq!(recheck(&link, now_ok()).unwrap().dirty, Some(true));
+    std::fs::create_dir(ignored.join("sub")).unwrap();
+    assert!(recheck(&ignored.join("sub"), now_ok()).is_err());
+}
+
+#[test]
+fn recheck_refuses_two_entries_at_one_folder() {
+    // The first worktree's folder is now a link to the second. Git lists both, each with its own HEAD, and
+    // the unpushed commit in the folder is on the second alone.
+    let lab = Lab::new();
+    let old = lab.add("a-old");
+    let work = lab.add("work");
+    sh(&work, &["commit", "-q", "--allow-empty", "-m", "unpushed"]);
+    std::fs::remove_dir_all(&old).unwrap();
+    link_folder(&work, &old);
+    let refused = recheck(&work, now_ok()).unwrap_err();
+    assert!(refused.contains("more than one worktree"), "{refused}");
+}
+
+/// Windows allows no backslash in a name.
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_name_is_not_a_separator() {
+    let lab = Lab::new();
+    let nested = lab.add("a/b");
+    let odd = lab.root.join("a\\b");
+    let path = odd.to_str().unwrap();
+    sh(
+        &lab.primary,
+        &["worktree", "add", "-q", "-b", "odd", path, "origin/main"],
+    );
+    std::fs::write(odd.join("notes.md"), "unsaved\n").unwrap();
+    assert_eq!(recheck(&odd, now_ok()).unwrap().verdict, Verdict::Keep);
+    assert!(inside(&nested, &lab.root.join("a")));
+    assert!(!inside(&odd, &lab.root.join("a")));
 }
 
 #[test]
