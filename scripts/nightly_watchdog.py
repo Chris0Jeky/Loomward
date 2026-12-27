@@ -53,7 +53,46 @@ def _parse_time(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
 
 
-def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str], now: dt.datetime) -> dict:
+class CommitFileDecisions:
+    """Per-watchdog invocation cache of complete, SHA-bound shipping decisions.
+
+    Only immutable commit detail can be reused across the alarm recheck. Main,
+    refs, release assets, workflow state and comparisons are fresh observations.
+    Do not keep an absent, capped, ambiguous or otherwise unproven file list.
+    """
+
+    def __init__(self, limit: int = 250):
+        if limit < 0:
+            raise ValueError("negative arrival decision cache limit")
+        self.limit = limit
+        self._known: dict[tuple[str, str], bool] = {}
+
+    def shipping(self, repo: str, sha: str, api: Callable[[str], Any]) -> bool:
+        key = (repo, sha)
+        if key in self._known:
+            decision = self._known.pop(key)
+            self._known[key] = decision  # bounded LRU; keep decisions, not file bodies
+            return decision
+        response = api(f"repos/{repo}/commits/{sha}")
+        changed = (response or {}).get("files")
+        # Same classification as the uncached oldest-arrival path.
+        decision = changed != [] and _ships(changed)
+        if (self.limit and re.fullmatch(r"[0-9a-f]{40}", sha)
+                and isinstance(response, dict) and response.get("sha") == sha
+                and not response.get("truncated") and not response.get("incomplete_results")
+                and isinstance(changed, list) and len(changed) < 300
+                and all(isinstance(f, dict) and isinstance(f.get("filename"), str) and f["filename"]
+                        and (f.get("previous_filename") is None or
+                             isinstance(f["previous_filename"], str) and f["previous_filename"])
+                        for f in changed)):
+            self._known[key] = decision
+            if len(self._known) > self.limit:
+                self._known.pop(next(iter(self._known)))
+        return decision
+
+
+def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str], now: dt.datetime,
+           *, commit_files: CommitFileDecisions | None = None) -> dict:
     """Collects the facts `check` reads. `api` returns parsed JSON or None for 404; `download` an asset's text."""
     main = api(f"repos/{repo}/commits/main")
     if not main:
@@ -95,7 +134,8 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         if due and cmp["status"] == "ahead":
             chain = _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))
             if chain:
-                oldest = _oldest_shipping(chain, lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))
+                decisions = commit_files if commit_files is not None else CommitFileDecisions(limit=0)
+                oldest = _oldest_shipping(chain, lambda sha: decisions.shipping(repo, sha, api))
                 due = oldest is not None
         facts["compare"] = {"status": cmp["status"], "ahead_by": cmp.get("ahead_by", 0), "ships": due,
                             "oldest_missing": oldest}
@@ -128,13 +168,12 @@ def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> li
     return chain[::-1] or None
 
 
-def _oldest_shipping(chain: list[dict], files) -> str | None:
+def _oldest_shipping(chain: list[dict], shipping) -> str | None:
     """When the oldest arrival that ships reached main; None when none does (the compare's file list was only
     full). A merge of documents alone was rightly not published, so the wait must not start there. An arrival
     whose files cannot be read counts as shipping; one that changes no file does not."""
     for commit in chain:
-        changed = files(commit["sha"])
-        if changed != [] and _ships(changed):
+        if shipping(commit["sha"]):
             return commit["commit"]["committer"]["date"]
     return None
 
@@ -361,9 +400,12 @@ def main(argv: list[str]) -> int:
     run_url = None
     if os.environ.get("GITHUB_RUN_ID"):
         run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{args.repo}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    commit_files = CommitFileDecisions()  # local to this invocation, including a single alarm recheck
+
     def measure() -> tuple[list[tuple[str, str]], list[str], int]:
         try:
-            facts = gather(args.repo, _gh_api, _download(args.repo), dt.datetime.now(dt.timezone.utc))
+            facts = gather(args.repo, _gh_api, _download(args.repo), dt.datetime.now(dt.timezone.utc),
+                           commit_files=commit_files)
             findings, summary = check(facts, expect_signed, args.grace_hours, half, args.repo)
             return findings, summary, 1 if findings else 0
         except Exception as e:  # fail open with an alarm: never a silent crash, never a false healthy

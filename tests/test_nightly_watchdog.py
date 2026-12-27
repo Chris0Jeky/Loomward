@@ -4,6 +4,11 @@ import copy
 import datetime as dt
 import importlib.util
 import json
+import io
+import time
+import random
+from contextlib import redirect_stdout
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 
@@ -249,6 +254,175 @@ class Gather(unittest.TestCase):
         api, dl = self.api_for({f"repos/{REPO}/commits/main": None})
         with self.assertRaises(wd.MeasureError):
             wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+
+
+class RecheckCache(unittest.TestCase):
+    """No API or release action: count injected immutable observations."""
+
+    def fixture(self, n=8, files_per=20, stamps=None):
+        sha = lambda i: f"{i:040x}"
+        old, prev = sha(1), sha(0)
+        stamps = stamps or (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=4))
+        commits = []
+        detail = {}
+        for i in range(2,n+2):
+            date = (stamps + dt.timedelta(minutes=i)).isoformat()
+            h = sha(i)
+            commits.append({"sha":h,"parents":[{"sha":sha(i-1)}],
+                            "commit":{"committer":{"date":date}}})
+            changed = [{"filename":f"docs/synthetic-{i}-{j}.md"} for j in range(files_per)]
+            if i == n+1:
+                changed.append({"filename":"app/src/synthetic.ts"})
+            detail[f"repos/{REPO}/commits/{h}"] = {"sha":h,"files":changed}
+        head = commits[-1]["sha"]
+        rel = lambda inst,aid: {"name":"synthetic release","published_at":stamps.isoformat(),"assets":[
+            {"id":aid,"name":inst,"digest":f"sha256:{H1}","state":"uploaded"},
+            {"id":aid+1,"name":wd.SUMS,"digest":"sha256:x","state":"uploaded"}]}
+        table = {**detail,
+                 f"repos/{REPO}/commits/main":commits[-1],
+                 f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={head}&per_page=1":{"workflow_runs":[{"conclusion":"success"}]},
+                 f"repos/{REPO}/releases/tags/nightly":rel(INST,10),
+                 f"repos/{REPO}/git/ref/tags/nightly":{"object":{"type":"commit","sha":old}},
+                 f"repos/{REPO}/releases/tags/nightly-previous":rel(PREV,20),
+                 f"repos/{REPO}/git/ref/tags/nightly-previous":{"object":{"type":"commit","sha":prev}},
+                 f"repos/{REPO}/compare/{old}...{head}":{"status":"ahead","ahead_by":n,
+                      "commits":commits,"files":[{"filename":"app/src/synthetic.ts"}]},
+                 f"repos/{REPO}/compare/{prev}...{old}":{"status":"ahead"}}
+        calls, downloads = [], []
+        def api(path):
+            calls.append(path)
+            return copy.deepcopy(table[path])
+        def download(id):
+            downloads.append(id)
+            return {11:f"{H1}  {INST}\n",21:f"{H1}  {PREV}\n"}[id]
+        return table,detail,calls,downloads,api,download,head
+
+    def test_actual_alarm_recheck_reuses_only_immutable_commit_file_facts(self):
+        table,detail,calls,downloads,api,download,head = self.fixture(20)
+        output = io.StringIO()
+        with patch.object(wd,"_gh_api",side_effect=api), patch.object(wd,"_download",return_value=download), \
+             patch.object(wd,"_pubkey_set",return_value=False), patch.object(wd.time,"sleep"), \
+             patch.object(wd,"_gh",side_effect=AssertionError("outside transport")), \
+             patch.dict(wd.os.environ,{},clear=True), redirect_stdout(output):
+            code = wd.main(["--repo",REPO,"--grace-hours","0","--recheck-seconds","1"])
+        self.assertEqual(code,1)
+        self.assertIn("nightly_stale",output.getvalue())
+        self.assertEqual(sum(path in detail for path in calls),20)  # old CLI made 40 detail calls
+        self.assertEqual(calls.count(f"repos/{REPO}/commits/main"),2)
+        self.assertEqual(calls.count(f"repos/{REPO}/releases/tags/nightly"),2)
+        self.assertEqual(downloads,[11,21,11,21])
+
+    def test_mutable_release_main_and_ci_are_reread_while_cached_decision_stays_exact(self):
+        table,detail,calls,downloads,api,download,head = self.fixture()
+        cache=wd.CommitFileDecisions()
+        now=dt.datetime.now(dt.timezone.utc)
+        first=wd.gather(REPO,api,download,now,commit_files=cache)
+        table[f"repos/{REPO}/actions/workflows/ci.yml/runs?head_sha={head}&per_page=1"]["workflow_runs"][0]["conclusion"]="failure"
+        table[f"repos/{REPO}/releases/tags/nightly"]["assets"][0]["state"]="pending"
+        second=wd.gather(REPO,api,download,now,commit_files=cache)
+        baseline=wd.gather(REPO,api,download,now)
+        self.assertEqual(second,baseline)
+        self.assertEqual(first["compare"],second["compare"])
+        self.assertEqual(second["main"]["ci"],"failure")
+        self.assertIn("nightly_upload_incomplete",codes(second))
+        self.assertEqual(sum(p in detail for p in calls),16) # two scans of 8 (uncached first + reference)
+        self.assertEqual(calls.count(f"repos/{REPO}/commits/main"),3)
+        self.assertEqual(len(downloads),6)
+
+    def test_missing_capped_or_unverified_detail_is_never_cached(self):
+        sha="a"*40
+        good={"sha":sha,"files":[{"filename":"app/src/real.ts"}]}
+        unsafe=(None,{"sha":sha,"files":None},
+                {"sha":sha,"files":[{"filename":f"docs/{i}.md"} for i in range(300)]},
+                {"files":[{"filename":"docs/a.md"}]},
+                {"sha":"b"*40,"files":[{"filename":"docs/a.md"}]},
+                {"sha":sha,"files":[{}]},
+                {"sha":sha,"truncated":True,"files":[{"filename":"docs/a.md"}]})
+        for first in unsafe:
+            with self.subTest(kind=type(first),sha=(first or {}).get("sha")):
+                cache=wd.CommitFileDecisions()
+                responses=iter((first,good))
+                reads=[]
+                def api(p): reads.append(p);return next(responses)
+                cache.shipping(REPO,sha,api)
+                self.assertTrue(cache.shipping(REPO,sha,api))
+                self.assertEqual(len(reads),2)
+                self.assertTrue(cache.shipping(REPO,sha,api))
+                self.assertEqual(len(reads),2)
+
+    def test_rename_empty_and_bounded_lru_and_repository_scope(self):
+        cache=wd.CommitFileDecisions(limit=2)
+        reads=[]
+        def api(path):
+            reads.append(path)
+            sha=path.rsplit("/",1)[-1]
+            files=[] if sha=="a"*40 else [{"filename":"docs/a.md","previous_filename":"app/src/a.ts"}]
+            return {"sha":sha,"files":files}
+        self.assertFalse(cache.shipping(REPO,"a"*40,api))
+        self.assertTrue(cache.shipping(REPO,"b"*40,api))
+        self.assertFalse(cache.shipping(REPO,"a"*40,api)) # touch a; evict b
+        self.assertTrue(cache.shipping(REPO,"c"*40,api))
+        self.assertTrue(cache.shipping(REPO,"b"*40,api))
+        self.assertEqual(len(reads),4)
+        self.assertTrue(cache.shipping("another/repo","c"*40,api))
+        self.assertEqual(len(reads),5)
+        uncached=wd.CommitFileDecisions(limit=0)
+        uncached.shipping(REPO,"a"*40,api);uncached.shipping(REPO,"a"*40,api)
+        self.assertEqual(len(reads),7)
+
+    def test_seeded_complete_path_and_rename_decisions_match_uncached_oracle(self):
+        rng=random.Random(2071)
+        cache=wd.CommitFileDecisions(limit=250)
+        paths=["docs/a.md","app/prototype/a.js","tests/test_x.py","crates/a/tests/c.rs",
+               "README.md","scripts/release_meta.py","app/src/a.ts","unfamiliar/a","evidence/v3/a.md"]
+        def inert(p):
+            return p.startswith(("docs/","app/prototype/","tests/","evidence/")) or "/tests/" in p or ("/" not in p and p.endswith(".md"))
+        reads=0
+        for i in range(200):
+            sha=f"{i:040x}"
+            files=[]
+            expected=False
+            for _ in range(rng.randrange(6)):
+                row={"filename":rng.choice(paths)}
+                if rng.random()<.35:row["previous_filename"]=rng.choice(paths)
+                files.append(row)
+                expected |= any(not inert(p) for p in row.values())
+            def api(_):
+                nonlocal reads
+                reads+=1
+                return {"sha":sha,"files":files}
+            self.assertEqual(cache.shipping(REPO,sha,api),expected)
+            self.assertEqual(cache.shipping(REPO,sha,api),expected)
+        self.assertEqual(reads,200)
+
+    def test_paired_recheck_request_counts_and_wall_overhead(self):
+        now=dt.datetime.now(dt.timezone.utc)
+        def run(n,cached):
+            table,detail,calls,downloads,api,download,head=self.fixture(n,30,now-dt.timedelta(days=4))
+            cache=wd.CommitFileDecisions() if cached else None
+            start=time.perf_counter()
+            facts=[wd.gather(REPO,api,download,now,commit_files=cache) for _ in range(2)]
+            span=(time.perf_counter()-start)*1000
+            # Compare normalized facts without depending on per-fixture creation clock.
+            self.assertEqual(facts[0],facts[1])
+            return (span,len(calls),sum(p in detail for p in calls),len(downloads),facts)
+        for n in (8,200):
+            run(n,False);run(n,True)
+            b,a=[],[]
+            for i in range(9):
+                if i%2: aa=run(n,True);bb=run(n,False)
+                else: bb=run(n,False);aa=run(n,True)
+                self.assertEqual(bb[2],2*n)
+                self.assertEqual(aa[2],n)
+                self.assertEqual(bb[3],aa[3])
+                self.assertEqual(bb[4],aa[4])
+                self.assertEqual(bb[1]-aa[1],n)
+                b.append(bb[0]);a.append(aa[0])
+            print(json.dumps({"commits":n,"api_before":bb[1],"api_after":aa[1],
+                  "details_before":bb[2],"details_after":aa[2],"asset_reads":aa[3],
+                  "before_ms":[round(x,3) for x in b],"after_ms":[round(x,3) for x in a],
+                  "median_before":round(sorted(b)[4],3),"median_after":round(sorted(a)[4],3),
+                  "faster_pairs":sum(y<x for x,y in zip(b,a))}))
 
 
 if __name__ == "__main__":
