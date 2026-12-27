@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { LoomwardError } from '../../src/lib/transport/client';
+import { NewSinceReader } from '../../src/views/today/new-since-reader';
 import { ReviewQueue } from '../../src/views/review/queue.svelte';
 import { fallbackStep, onRefetchError, resolveTrail, STARTS_SLICE, startsOf } from '../../src/views/explorer/refetch';
 import searchExample from '../../../contracts/v3/examples/commands/search.query.result.json';
@@ -1370,7 +1371,7 @@ describe('Explorer linked node is applied once per value (#1082)', () => {
   });
 });
 
-type TodayCode = { load(): Promise<void>; loadReclaim(ids: string[]): Promise<void>; loadNewSince(ids: string[]): Promise<void>; effect(): void; onEvent(ev: { event: string }): void };
+type TodayCode = { load(): Promise<void>; loadReclaim(ids: string[]): Promise<void>; loadNewSince(ids: string[], key: string): Promise<void>; effect(): void; onEvent(ev: { event: string }): void };
 
 function today(call: ReturnType<typeof vi.fn>) {
   const state = {
@@ -1380,6 +1381,7 @@ function today(call: ReturnType<typeof vi.fn>) {
     roots: null as unknown, alerts: null as unknown, jobs: null as unknown, reclaim: new Map<string, unknown>(), failedReclaim: 0,
     loadProblems: [] as string[], reclaimProblems: [] as string[], loaded: false, refreshed: 0,
     newSince: new Map<string, unknown>(), newSinceRead: false, failedNewSince: 0, newSinceProblems: [] as string[],
+    todayNewSinceReader: new NewSinceReader(), newSinceRequest: null,
     askedKey: null as string | null, askedConnection: -1, newSinceKey: null as string | null,
   };
   return { state, code: viewScript('today', state, 'session.epoch') as unknown as TodayCode };
@@ -1461,16 +1463,20 @@ describe('Today loads', () => {
     const call = vi.fn(async () => ({ result: 'new_answer' }));
     call.mockImplementationOnce(() => old.promise as never);
     const { state, code } = today(call);
-    const older = code.loadNewSince(['rt_a']);
-    await code.loadNewSince(['rt_a']);
+    state.newSinceKey = 'rt_a|complete|1|t1';
+    const older = code.loadNewSince(['rt_a'], state.newSinceKey);
+    state.newSinceKey = 'rt_a|complete|2|t2';
+    await code.loadNewSince(['rt_a'], state.newSinceKey);
     old.resolve({ result: 'old_answer' });
     await older;
+    await new Promise<void>(resolve => setImmediate(resolve));
     expect([...state.newSince]).toEqual([['rt_a', 'new_answer']]);
     expect(state.newSinceRead).toBe(true);
-    expect(call).toHaveBeenLastCalledWith('changes.new_since', { root_id: 'rt_a', baseline_run: null, limit: 1 });
+    expect(call).toHaveBeenLastCalledWith('changes.new_since', { root_id: 'rt_a', baseline_run: null, limit: 1 },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
   });
 
-  it('re-reads what is new only when a folder scan or the connection changes, never on a plain tree invalidation', () => {
+  it('re-reads what is new only when a folder scan or the connection changes, never on a plain tree invalidation', async () => {
     const call = vi.fn(async () => ({ result: 'answer' }));
     const { state } = today(call);
     const { effect } = viewScript('today', state, 'newSinceKey') as unknown as { effect(): void };
@@ -1481,23 +1487,33 @@ describe('Today loads', () => {
     expect(call).toHaveBeenCalledTimes(1);
     for (let n = 0; n < 5; n++) { state.session.epoch++; effect(); } // tree.invalidated bumps the epoch about twice a second per root
     expect(call).toHaveBeenCalledTimes(1);
+    // Settle each controlled round before testing the next distinct trigger;
+    // unresolved transport promises deliberately retain their two request slots.
+    const drained = () => new Promise<void>(resolve => setImmediate(resolve));
+    await drained();
+    expect(state.newSinceRead).toBe(true);
     state.newSinceKey = 'rt_a|scanning|1|t1'; // a scan starts
     effect();
     expect(call).toHaveBeenCalledTimes(2);
     state.session.epoch++; effect();
     expect(call).toHaveBeenCalledTimes(2);
+    await drained();
     state.newSinceKey = 'rt_a|complete|2|t2'; // and ends
     effect();
     expect(call).toHaveBeenCalledTimes(3);
+    await drained();
     state.session.connectionEpoch++; // a new connection or a restarted engine
     state.session.epoch++; effect();
     expect(call).toHaveBeenCalledTimes(4);
+    await drained();
+    expect(state.newSinceRead).toBe(true);
   });
 
   it('drops a new-since read that finishes after the connection changed, and stays unread', async () => {
     const reply = deferred<unknown>();
     const { state, code } = today(vi.fn(() => reply.promise as never));
-    const loading = code.loadNewSince(['rt_a']);
+    state.newSinceKey = 'rt_a|complete|1|t1';
+    const loading = code.loadNewSince(['rt_a'], state.newSinceKey);
     state.session.connectionEpoch++;
     reply.resolve({ result: 'answer_from_the_old_engine' });
     await loading;
@@ -1511,18 +1527,46 @@ describe('Today loads', () => {
       return { result: 'answer' };
     });
     const { state, code } = today(call as never);
-    await code.loadNewSince(['rt_a', 'rt_bad']);
-    await code.loadNewSince(['rt_a', 'rt_bad']);
+    state.newSinceKey = 'rt_a|complete|1|t1\nrt_bad|complete|1|t1';
+    await code.loadNewSince(['rt_a', 'rt_bad'], state.newSinceKey);
+    const next = code.loadNewSince(['rt_a', 'rt_bad'], state.newSinceKey);
+    expect(state.newSinceRead).toBe(false);
+    expect(state.failedNewSince).toBe(0); // previous-round failure isn't a current answer while still reading
+    await next;
     expect([...state.newSince]).toEqual([['rt_a', 'answer'], ['rt_bad', null]]);
     expect(state.failedNewSince).toBe(1);
     expect(state.newSinceProblems).toEqual(['new files unreadable']);
     call.mockClear();
-    await code.loadNewSince([]);
+    state.newSinceKey = '';
+    await code.loadNewSince([], state.newSinceKey);
     expect(call).not.toHaveBeenCalled();
     expect(state.newSince.size).toBe(0);
     expect(state.failedNewSince).toBe(0);
     expect(state.newSinceProblems).toEqual([]);
     expect(state.newSinceRead).toBe(true);
+  });
+
+  it('invalidates a round when roots become unavailable and re-reads the same key on recovery', async () => {
+    const old = deferred<unknown>();
+    const call = vi.fn(async () => ({ result: 'new_answer' }));
+    call.mockImplementationOnce(() => old.promise as never);
+    const { state } = today(call);
+    const { effect } = viewScript('today', state, 'newSinceKey') as unknown as { effect(): void };
+    state.newSinceKey = 'rt_a|complete|1|t1';
+    effect();
+    expect(call).toHaveBeenCalledTimes(1);
+    state.newSinceKey = null;
+    effect();
+    expect(state.newSinceRead).toBe(false);
+    expect((call.mock.calls[0] as unknown as [string, unknown, {signal: AbortSignal}])[2].signal.aborted).toBe(true);
+    state.newSinceKey = 'rt_a|complete|1|t1';
+    effect();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(call).toHaveBeenCalledTimes(2);
+    expect([...state.newSince]).toEqual([['rt_a', 'new_answer']]);
+    old.resolve({ result: 'stale' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect([...state.newSince]).toEqual([['rt_a', 'new_answer']]);
   });
 
   it('replaces reclaim errors each round instead of piling them up', async () => {

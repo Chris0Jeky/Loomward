@@ -15,6 +15,7 @@
   import Welcome from '../gone/Welcome.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
+  import { todayNewSinceReader, type NewSinceRequest } from './new-since-reader';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
   import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
@@ -40,6 +41,7 @@
   let ticket = 0;
   let reclaimTicket = 0;
   let newSinceTicket = 0;
+  let newSinceRequest: NewSinceRequest | null = null;
   let askedKey: string | null = null; // the folder-scan key and connection the last new-since read was made for
   let askedConnection = -1;
   let alive = true;
@@ -75,20 +77,33 @@
     reclaimProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
   }
 
-  // One bounded read per active granted folder: what first appeared since its previous scan. Asked again only when a folder's
-  // scan state or the connection changes (not on progress or tree events), because each answer is a pass over that folder's rows.
-  async function loadNewSince(ids: string[]): Promise<void> {
+  function cancelNewSince(): void {
+    newSinceTicket++;
+    newSinceRequest?.cancel();
+    newSinceRequest = null;
+  }
+
+  // One bounded read per active granted folder. Limit the outstanding calls across rounds and
+  // mounts; a changed folder-scan key or connection discards pending old work, not progress events.
+  async function loadNewSince(ids: string[], key: string): Promise<void> {
+    cancelNewSince();
     const c = session.client;
     const epoch = session.connectionEpoch;
-    const mine = ++newSinceTicket;
+    const mine = newSinceTicket;
+    const current = () => alive && mine === newSinceTicket && c === session.client &&
+      epoch === session.connectionEpoch && newSinceKey === key;
     newSinceProblems = [];
-    if (!c || !ids.length) { newSince = new Map(); newSinceRead = true; failedNewSince = 0; return; }
+    failedNewSince = 0;
+    if (!c || !ids.length) { newSince = new Map(); newSinceRead = true; return; }
     newSinceRead = false;
-    const settled = await Promise.allSettled(ids.map((id) => c.call('changes.new_since', { root_id: id, baseline_run: null, limit: 1 })));
-    if (!alive || mine !== newSinceTicket || c !== session.client || epoch !== session.connectionEpoch) return;
-    newSince = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
-    failedNewSince = settled.filter((s) => s.status === 'rejected').length;
-    newSinceProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
+    const request = todayNewSinceReader.start(c, ids, current);
+    newSinceRequest = request;
+    const round = await request.result;
+    if (newSinceRequest === request) newSinceRequest = null;
+    if (!round || !current()) return;
+    newSince = round.reads;
+    failedNewSince = round.errors.length;
+    newSinceProblems = round.errors.map((reason) => session.handle(reason));
     newSinceRead = true;
   }
 
@@ -102,7 +117,7 @@
   }
   function onEvent(ev: { event: string }): void { if (ev.event === 'job.state') refresh(); }
 
-  onMount(() => () => { alive = false; ticket++; reclaimTicket++; newSinceTicket++; clearTimeout(timer); });
+  onMount(() => () => { alive = false; ticket++; reclaimTicket++; cancelNewSince(); clearTimeout(timer); });
   $effect(() => {
     void session.epoch;
     void scans.settled;
@@ -131,12 +146,22 @@
   $effect(() => {
     const key = newSinceKey;
     void session.epoch;
-    if (key === null) return;
     untrack(() => {
+      if (key === null) {
+        if (askedKey !== null || newSinceRequest) {
+          cancelNewSince();
+          askedKey = null;
+          askedConnection = -1;
+          newSinceRead = false;
+          failedNewSince = 0;
+          newSinceProblems = [];
+        }
+        return;
+      }
       if (key === askedKey && session.connectionEpoch === askedConnection) return;
       askedKey = key;
       askedConnection = session.connectionEpoch;
-      void loadNewSince(key ? key.split('\n').map((k) => k.split('|')[0]!) : []);
+      void loadNewSince(key ? key.split('\n').map((k) => k.split('|')[0]!) : [], key);
     });
   });
 
@@ -298,6 +323,9 @@
     </section>
 
     <div class="aside">
+      {#if roots && !noGrant && !newSinceRead}
+        <p class="muted small" role="status">Reading what is new since the last scan.</p>
+      {/if}
       {#if newSinceRows.length}
         <section aria-labelledby="today-new">
           <h2 id="today-new">New since the last scan</h2>

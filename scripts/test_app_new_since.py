@@ -6,6 +6,7 @@ run_new_since(page.context.browser) alongside the other run_views browser checks
 from copy import deepcopy
 import json
 import re
+import threading
 from pathlib import Path
 
 from playwright.sync_api import expect
@@ -108,3 +109,110 @@ def run_new_since(browser):
             context.close()
             engine.stop()
     print('PASS Today comparisons: local dates, real zero, unknowns, partial watcher disclosure, lower bound and Explorer target')
+    run_bounded_new_since(browser)
+
+
+def run_bounded_new_since(browser):
+    """Actual Today/HTTP view, held synthetic responses, then a changed root set."""
+    class HeldComparisonEngine(ComparisonEngine):
+        def __init__(self):
+            super().__init__()
+            self.template = deepcopy(self.roots[0])
+            self.roots = self.make_roots('old', 9)
+            self.gates = {'old': threading.Event(), 'new': threading.Event()}
+            self.calls = []
+            self.finished = []
+            self.lock = threading.Lock()
+
+        def make_roots(self, prefix, count):
+            roots = []
+            for i in range(count):
+                row = deepcopy(self.template)
+                row.update(root_id=f'rt_{prefix}_{i}',
+                           display_path={'text': f'Synthetic {prefix} folder {i}', 'truncated': False})
+                roots.append(row)
+            return roots
+
+        def snapshot(self, prefix, finished=False):
+            with self.lock:
+                return [r for r in (self.finished if finished else self.calls) if r.startswith(f'rt_{prefix}_')]
+
+        def result(self, req):
+            if req['command'] != 'changes.new_since':
+                return super().result(req)
+            root_id = req['payload']['root_id']
+            assert req['payload'] == {'root_id': root_id, 'baseline_run': None, 'limit': 1}
+            prefix = root_id.split('_')[1]
+            with self.lock:
+                self.calls.append(root_id)
+            try:
+                if not self.gates[prefix].wait(20):
+                    return ('resource_budget', 'Synthetic test gate timed out')
+                if prefix == 'old':
+                    return ('resource_budget', 'Obsolete synthetic comparison refusal')
+                if root_id == 'rt_new_4':
+                    return ('resource_budget', 'Synthetic current bounded read refusal')
+                answer = super().result(req)
+                if root_id == 'rt_new_3':
+                    answer.update(outcome='no_baseline', baseline=None, new_files=None, new_dirs=None,
+                                  logical_bytes=None, allocated_bytes=None, allocation_unknown_files=None,
+                                  largest_files=[], largest_folders=[], caveats=[], partial=False, partial_reasons=[])
+                else:
+                    answer.update(new_files=1, logical_bytes='1024')
+                return answer
+            finally:
+                with self.lock:
+                    self.finished.append(root_id)
+
+    engine = HeldComparisonEngine()
+    engine.start()
+    context = browser.new_context()
+    page = context.new_page()
+    try:
+        page.goto(f'{engine.base}/?transport=http#token={TOKEN}')
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        pending = page.get_by_text('Reading what is new since the last scan.', exact=True)
+        region = page.get_by_role('region', name='New since the last scan')
+        wait_until(page, lambda: len(engine.snapshot('old')) >= 2)
+        expect(pending).to_be_visible()
+        expect(region).to_have_count(0)
+        page.wait_for_timeout(150)
+        assert sorted(engine.snapshot('old')) == ['rt_old_0', 'rt_old_1'], 'Only two old reads may be dispatched while held'
+
+        # Change the selected root set, without reloading the document.
+        # The HTTP transport can abort its promises; the fake server deliberately
+        # keeps those old server responses held to test late completion isolation.
+        engine.roots = engine.make_roots('new', 5)
+        engine.invalidate()
+        wait_until(page, lambda: len(engine.snapshot('new')) >= 2)
+        expect(pending).to_be_visible()
+        expect(region).to_have_count(0)
+        assert sorted(engine.snapshot('old')) == ['rt_old_0', 'rt_old_1'], 'No queued obsolete root may be sent'
+        assert sorted(engine.snapshot('new')) == ['rt_new_0', 'rt_new_1']
+
+        # An ordinary invalidation of the same root-scan key must not start a new round.
+        before = engine.served.get('roots.list', 0)
+        engine.invalidate()
+        wait_until(page, lambda: engine.served.get('roots.list', 0) > before)
+        page.wait_for_timeout(150)
+        assert sorted(engine.snapshot('new')) == ['rt_new_0', 'rt_new_1']
+
+        engine.gates['new'].set()
+        expect(region).to_contain_text('At least 3.00 KiB in 3 files.')
+        expect(region).to_contain_text('1 granted folder has no earlier scan to compare with')
+        expect(region).to_contain_text('1 granted folder could not be read')
+        expect(page.get_by_text('Synthetic current bounded read refusal', exact=True)).to_be_visible()
+        expect(pending).to_have_count(0)
+        assert sorted(engine.snapshot('new')) == [f'rt_new_{i}' for i in range(5)]
+
+        engine.gates['old'].set()
+        wait_until(page, lambda: len(engine.snapshot('old', finished=True)) == 2)
+        expect(region).to_contain_text('At least 3.00 KiB in 3 files.')
+        expect(page.get_by_text('Obsolete synthetic comparison refusal', exact=True)).to_have_count(0)
+        assert sorted(engine.snapshot('old')) == ['rt_old_0', 'rt_old_1']
+    finally:
+        for gate in engine.gates.values():
+            gate.set()
+        context.close()
+        engine.stop()
+    print('PASS Today bounded comparison: two held client reads, superseded queue discarded, unchanged key not re-read, late refusal ignored, partial counts honest')
