@@ -2626,6 +2626,35 @@ mod owner_trial {
     }
 
     #[test]
+    fn a_look_that_runs_out_of_time_does_not_say_the_access_ended() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let Some(op) = stopped(&svc, (&holiday, &target), |p| {
+            matches!(p, crate::copy::Point::Written(_))
+        }) else {
+            return;
+        };
+        ok(
+            "copy.abandon",
+            svc.call(request("copy.abandon", op.clone()), &yes),
+        );
+        let work = crate::ReadWork {
+            deadline: std::time::Instant::now(),
+            interrupt: std::sync::Mutex::new(None),
+            repair_on_read: true,
+        };
+        for op in [op, json!({"operation_id": null})] {
+            let late = svc
+                .inner
+                .copy_leftover(&request("copy.leftover", op), &yes, Some(&work));
+            assert_eq!(late.err().unwrap().code, ErrorCode::DeadlineExceeded);
+        }
+    }
+
+    #[test]
     fn a_leftover_folder_that_changed_since_the_look_stays() {
         let tmp = temp_root();
         let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {

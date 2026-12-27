@@ -518,6 +518,70 @@ fn what_changes_between_two_removals_stops_the_rest() {
     }
 }
 
+/// After the look, right before `empty` itself is removed: its original goes, another folder takes the
+/// original's name, or another folder takes the staged one's name. Neither folder is removed then.
+#[test]
+fn a_folder_swapped_right_before_its_removal_stays() {
+    type Act = fn(&Path, &Path, &Path);
+    let cases: [(Act, &str, Why); 3] = [
+        (
+            |_, original, _| fs::remove_dir(original).unwrap(),
+            "empty",
+            Why::Original,
+        ),
+        (
+            |_, original, aside| {
+                fs::rename(original, aside).unwrap();
+                fs::create_dir(original).unwrap();
+            },
+            "empty",
+            Why::Original,
+        ),
+        (
+            |staged, _, aside| {
+                fs::rename(staged, aside).unwrap();
+                fs::create_dir(staged).unwrap();
+            },
+            "empty",
+            Why::Changed,
+        ),
+    ];
+    for (act, name, why) in cases {
+        let Some(left) = Left::new(false) else { return };
+        let staged = left.folder.join("empty");
+        let (before, next) = (left.folder.join("hidden.txt"), left.folder.join("big.bin"));
+        let original = left.lab.src().join("top/empty");
+        let aside = left.lab.tmp.path().join("aside");
+        let result = {
+            let (staged, aside, next) = (staged.clone(), aside.clone(), next.clone());
+            // Eight entries sort after `empty` and go first.
+            left.remove_during(9, move || {
+                assert!(!before.exists() && staged.exists() && next.exists());
+                act(&staged, &original, &aside);
+            })
+        };
+        assert_eq!(result, Tidied::Part { removed: 8 });
+        assert!(staged.exists() && next.exists());
+        left.stays(&[(name, why)]);
+    }
+}
+
+/// Dates and attributes were checked with a verified file: a later change to them is somebody else's.
+#[test]
+fn a_verified_file_with_another_date_or_attribute_keeps_the_folder() {
+    let Some(left) = Left::new(false) else { return };
+    let odd = left.folder.join("odd.bin");
+    let file = fs::OpenOptions::new().write(true).open(&odd).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+        .unwrap();
+    drop(file);
+    left.stays(&[("odd.bin", Why::Changed)]);
+    let Some(left) = Left::new(false) else { return };
+    let hidden = left.folder.join("hidden.txt");
+    super::tests::set_attributes(&hidden, FILE_ATTRIBUTE_NORMAL);
+    left.stays(&[("hidden.txt", Why::Changed)]);
+}
+
 /// A second service on the same state answers a report from before the first one removed anything.
 #[test]
 fn a_second_loomward_acts_on_nothing_the_first_one_changed() {

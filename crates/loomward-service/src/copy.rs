@@ -2052,11 +2052,16 @@ impl Inner {
             *self.copies.shown.lock().unwrap() = None;
             self.copies.reap();
             let active = self.grants_stand();
-            let stands =
-                |grants: &[i64]| !work.is_some_and(|w| self.past(w.deadline)) && active(grants);
+            let late = || work.is_some_and(|w| self.past(w.deadline));
+            let stands = |grants: &[i64]| !late() && active(grants);
             let look = |op, plan: &_| {
-                tidy::look(&store, op, plan, &stands)
-                    .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))
+                let seen = tidy::look(&store, op, plan, &stands)
+                    .map_err(|_| fail(ErrorCode::InternalError, "the journal does not replay"))?;
+                // Out of time is not an ended access, and no reason to look at older copies.
+                if late() {
+                    return Err(fail(ErrorCode::DeadlineExceeded, "looking took too long"));
+                }
+                Ok(seen)
             };
             let mut found = None;
             if let Some(id) = &request.operation_id {

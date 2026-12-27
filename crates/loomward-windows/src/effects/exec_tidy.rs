@@ -5,6 +5,7 @@
 //!
 //! The journal holds no digest of a verified file, so its bytes are compared with the original itself.
 use super::*;
+use std::cell::Cell;
 
 /// Why an entry keeps the folder: it may hold something that exists nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -124,8 +125,10 @@ pub fn remove(
         log(Record::StagingDisposition { facts })?;
     }
     let mut removed = 0;
+    // Set once something went: a flush may fail after that, and then "nothing was removed" is not true.
+    let gone = Cell::new(false);
     let part = |removed| {
-        Ok(if removed == 0 {
+        Ok(if removed == 0 && !gone.get() {
             Tidied::Nothing
         } else {
             Tidied::Part { removed }
@@ -152,14 +155,19 @@ pub fn remove(
             return part(removed);
         };
         let done = if s.is_dir {
-            effect(&mut || remove_folder(&staging, &path, name, &s.key).is_ok())?
+            effect(&mut || {
+                // The look is over: ask again, and hold the original folder until this one is gone.
+                prove_folder(&staging, &path, name, s, plan, true).is_ok_and(|_original| {
+                    remove_folder(&staging, &path, name, &s.key, &gone).is_ok()
+                })
+            })?
         } else {
             // The long comparison runs outside the journal's lock; the file stays held until it goes.
             let Ok(proven) = prove(&staging, &path, name, s, plan, &r, stands, true) else {
                 return part(removed);
             };
             let mut proven = Some(proven);
-            effect(&mut || proven.take().is_some_and(|p| p.remove().is_ok()))?
+            effect(&mut || proven.take().is_some_and(|p| p.remove(&gone).is_ok()))?
         };
         if !done {
             return part(removed);
@@ -168,6 +176,7 @@ pub fn remove(
     }
     let mut staging = Some(staging);
     if !effect(&mut || {
+        gone.set(true);
         staging
             .take()
             .is_some_and(|s| s.cleanup_if(bare_folder).is_ok())
@@ -330,7 +339,7 @@ fn examine(
                     }
                 };
                 let checked = if s.is_dir {
-                    prove_folder(staging, &path, name, &s, plan).map(|()| 0)
+                    prove_folder(staging, &path, name, &s, plan, false).map(|_| 0)
                 } else {
                     prove(staging, &path, name, &s, plan, r, stands, false).map(|p| p.bytes())
                 };
@@ -393,14 +402,16 @@ fn size_of_entry(folder: &Option<PathBuf>, name: &str) -> (bool, Option<u64>) {
 }
 
 /// A staged folder holds nothing of its own (no named stream, no extended attributes), and the folder it
-/// was made for still stands.
+/// was made for still stands. `going` returns that folder and all above it held against renaming and
+/// removal.
 fn prove_folder(
     staging: &Staging<'_>,
     path: &[(&str, ObjectKey)],
     name: &str,
     s: &Standing,
     plan: &Plan,
-) -> Result<(), Why> {
+    going: bool,
+) -> Result<Vec<File>, Why> {
     if !staging
         .folder_plain(path, name, &s.key)
         .map_err(|e| staged(&e))?
@@ -408,10 +419,17 @@ fn prove_folder(
         return Err(Why::Changed);
     }
     let (relative, expected) = &plan.sources[s.item.item as usize];
-    match identity::observe(&plan.source_root.join(relative)) {
-        Ok(o) if o.object == expected.object => Ok(()),
-        _ => Err(Why::Original),
+    let original = plan.source_root.join(relative);
+    let (holds, found) = if going {
+        identity::pin_directory(&original)
+    } else {
+        identity::observe(&original).map(|o| (Vec::new(), o))
     }
+    .map_err(|_| Why::Original)?;
+    if found.object != expected.object {
+        return Err(Why::Original);
+    }
+    Ok(holds)
 }
 
 fn bare_folder(folder: &File) -> io::Result<()> {
@@ -427,10 +445,12 @@ fn remove_folder(
     path: &[(&str, ObjectKey)],
     name: &str,
     key: &ObjectKey,
+    gone: &Cell<bool>,
 ) -> io::Result<()> {
     let access = DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_READ_EA;
     let (pins, folder) = staging.entry(path, name, key, true, access, FILE_SHARE_READ)?;
     remove_if(folder, bare_folder)?;
+    gone.set(true);
     save_folder(pins.last().unwrap())
 }
 
@@ -448,7 +468,7 @@ impl Proven {
         self.size + self.streams.iter().map(|(_, size)| size).sum::<u64>()
     }
     /// Still the only name of the same bytes: then it goes. The holds keep the original where it was found.
-    fn remove(self) -> io::Result<()> {
+    fn remove(self, gone: &Cell<bool>) -> io::Result<()> {
         if identity::from_file(&self.file)?.link_count != 1 {
             return Err(refused("another link appeared"));
         }
@@ -461,6 +481,7 @@ impl Proven {
                 Err(refused("a stream or an attribute appeared"))
             }
         })?;
+        gone.set(true);
         save_folder(self.pins.last().unwrap())
     }
 }
@@ -512,6 +533,15 @@ fn prove(
         .map_err(|e| staged(&e))?
         .EndOfFile as u64;
     if ea_size(&file).map_err(|e| staged(&e))? != 0 {
+        return Err(Why::Changed);
+    }
+    // A verified file also had its dates and attributes checked; before that they are not set yet.
+    if whole
+        && staging
+            .metadata(path, name, &s.key)
+            .map_err(|e| staged(&e))?
+            != preserved(want)
+    {
         return Err(Why::Changed);
     }
     let (relative_path, expected) = &plan.sources[index];

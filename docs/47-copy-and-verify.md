@@ -198,13 +198,15 @@ someone created after a crash under a manifest name is therefore never deleted.
 
 **The separate step (Q1).** Cancel, abandon and a start leave the folder. `exec_tidy.rs` removes it only afterwards.
 `look` reads the folder and compares each file with its original: a verified file must be the whole original, streams
-included; an unverified one must be the beginning of it and then only zeros. The journal has no digest of the bytes, so
+included, with the dates and attributes it was checked with; an unverified one must be the beginning of it and then only zeros. The journal has no digest of the bytes, so
 the original itself is the reference and must still stand, unchanged, under an active grant (asked again before every
 block). One entry that does not fit
 (foreign, changed, linked, with an added stream or extended attribute, in use, or without its original) keeps the whole
 folder. `remove` repeats the look, acts only when it equals the report the owner saw, and removes bottom-up. Each file is
-compared again on the handle that removes it, held against writers, together with its original; a stream or attribute
-that appears after that takes the deletion mark back. After a stop in the middle the next look starts from what stands.
+compared again on the handle that removes it, held against writers, together with its original. Before a folder goes, its
+original is looked up again and held against renaming and removal; a folder's dates are not compared, because they are set
+only at the end of a copy. In both cases a stream or attribute that appears
+after that takes the deletion mark back. After a stop in the middle the next look starts from what stands.
 
 **Checks.** Cloud sync root: `CfGetSyncRootInfoByHandle` needs only read-attributes access and fails when the item
 is not under a sync root [W9]; success on the destination parent refuses the copy (writing there would upload,
