@@ -906,6 +906,12 @@ fn the_working_tree_around_a_folder_is_noticed() {
         let row = &lab.ask(&[root], &ASK).rows[0];
         assert_eq!((row.count, row.complete), (30, true), "{at}");
         assert_eq!(row.repositories, Some(repositories), "{at}");
+        // A listing that broke off may have missed a repository, and has not missed one that it saw.
+        let broke = "UPDATE dir SET listing_state='incomplete' WHERE root_id=?1 AND name='project'";
+        assert_eq!(lab.db().execute(broke, [root]).unwrap(), 1);
+        let row = &lab.ask(&[root], &ASK).rows[0];
+        let known = Some(repositories).filter(|n| *n > 0);
+        assert_eq!((row.count, row.repositories), (30, known), "{at}");
     }
 }
 

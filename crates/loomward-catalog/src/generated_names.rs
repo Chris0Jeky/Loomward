@@ -107,12 +107,20 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
         let pattern = pattern(&pieces);
         let family = by.entry(pattern.clone()).or_default();
         family.pattern = pattern;
-        // Where numbers are all that tells the program, a day among them does not: somebody's backups may stand there.
-        let numbers = !pieces
-            .iter()
-            .any(|piece| matches!(piece, Piece::Random(_) | Piece::Guid));
+        // Where numbers are all that tells one name from another, a day among them does not tell the program: somebody's
+        // backups may stand there.
+        let random = |name: usize| -> Vec<&str> {
+            let parts = parts(names[name], temporary).into_iter();
+            let parts = parts.filter(|part| matches!(part, Part::Mixed(_) | Part::Guid(_)));
+            parts.map(Part::text).collect()
+        };
+        let mut alike: HashMap<Vec<&str>, usize> = HashMap::new();
+        for &name in &held {
+            *alike.entry(random(name)).or_default() += 1;
+        }
         for name in held {
-            let dated = numbers && parts(names[name], temporary).iter().any(is_date);
+            let dated =
+                alike[&random(name)] > 1 && parts(names[name], temporary).iter().any(is_date);
             if !dated && fits(&pieces, names[name]) == Some(true) {
                 family.names.push(name);
             } else {
@@ -694,6 +702,12 @@ mod tests {
         let mut names = many(20, |_, at| format!("{}", 3000 + at * 10));
         names.extend(many(20, |_, at| format!("202612{:02}", at + 1)));
         assert_eq!(told(&names, true), [row("*", 20, 20)]);
+        // One GUID in all of them tells no more.
+        let guid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        let names: Vec<_> = names.iter().map(|name| format!("{guid}-{name}")).collect();
+        let told = told(&names, true);
+        let counts: Vec<_> = told.iter().map(|row| (row.1, row.2)).collect();
+        assert_eq!(counts, [(20, 20)], "{told:?}");
     }
 
     #[test]

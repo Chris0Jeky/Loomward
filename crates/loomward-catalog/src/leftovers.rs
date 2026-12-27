@@ -507,15 +507,18 @@ fn generated(
         UNION ALL SELECT NULL,NULL,0,0,2 FROM t CROSS JOIN dir d ON d.parent_id=t.id
             WHERE d.listing_state!='absent_pending' AND ({REPOSITORY})",
     ))?;
-    // Whether a folder stands in what a repository keeps, and whether it stands in the working tree of one.
+    // Whether a folder is or holds what a repository keeps, whether it is the working tree of one, and whether all in it
+    // was listed.
     let mut above = conn.prepare(&format!(
-        "WITH RECURSIVE a(id) AS (
-            SELECT ?1 UNION ALL SELECT d.parent_id FROM a CROSS JOIN dir d ON d.id=a.id WHERE d.parent_id IS NOT NULL)
-        SELECT EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.id=a.id WHERE {REPOSITORY})
-                OR EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE {BARE}),
-            EXISTS(SELECT 1 FROM a CROSS JOIN dir d ON d.parent_id=a.id WHERE d.listing_state!='absent_pending' AND ({REPOSITORY}))
-                OR EXISTS(SELECT 1 FROM a CROSS JOIN file f ON f.dir_id=a.id WHERE {CHECKOUT})"
+        "SELECT x.parent_id,
+            EXISTS(SELECT 1 FROM dir d WHERE d.id=x.id AND ({REPOSITORY}))
+                OR EXISTS(SELECT 1 FROM dir d WHERE d.parent_id=x.id AND {BARE}),
+            EXISTS(SELECT 1 FROM dir d WHERE d.parent_id=x.id AND d.listing_state!='absent_pending' AND ({REPOSITORY}))
+                OR EXISTS(SELECT 1 FROM file f WHERE f.dir_id=x.id AND {CHECKOUT}),
+            x.listing_state='complete'
+        FROM dir x WHERE x.id=?1"
     ))?;
+    let mut known = HashMap::new();
     let mut deep = DEEP;
     for (dir, siblings) in crowded {
         let place = places.get(dir)?;
@@ -553,19 +556,17 @@ fn generated(
         let families = families(&names, fewest, place.for_temporary);
         places.steps.take(0)?;
         out.partial |= families.cut;
-        // Once for all the families in this folder: it reads every name in the folders above.
-        let (inside, in_tree): (bool, bool) = if families.found.is_empty() {
-            (false, false)
-        } else {
-            above.query_row([dir], |r| Ok((r.get(0)?, r.get(1)?)))?
-        };
+        if families.found.is_empty() {
+            continue;
+        }
+        let around = around(&mut above, &mut known, dir)?;
         for family in families.found {
             let little = |row: &Leftover| {
                 let (bytes, count) = row.holds();
                 bytes < ask.floor && count < CROWD as u64
             };
             // What a repository keeps of its worktrees has names like those of the worktrees.
-            let sure = !inside && is_sure(&family.pattern, place);
+            let sure = !around.inside && is_sure(&family.pattern, place);
             // With the names of one file counted as often as they stand: never less than the row will hold.
             let mut row = Leftover::new(LeftoverKind::Generated, dir, place, Some(family.pattern));
             for &at in family.names.iter().chain(&family.unsure) {
@@ -589,11 +590,12 @@ fn generated(
                     }
                     None => found.complete = false,
                 }
-                found.repository |= inside || in_tree;
+                found.repository |= around.inside || around.in_tree;
                 let seen = places.seen_at(found.seen)?;
                 row.add(found, sure, &mut most, seen, ask.recent_days);
             }
-            row.repositories = row.repositories.filter(|n| *n > 0 || row.complete);
+            let looked = row.complete && around.whole;
+            row.repositories = row.repositories.filter(|n| *n > 0 || looked);
             if little(&row) {
                 continue;
             }
@@ -606,6 +608,52 @@ fn generated(
         }
     }
     Ok(())
+}
+
+/// What stands around a folder, itself included.
+#[derive(Clone, Copy)]
+struct Around {
+    /// It stands in what a repository keeps.
+    inside: bool,
+    /// It stands in the working tree of a repository.
+    in_tree: bool,
+    /// Every folder up to the root was listed whole, so that no repository can have been missed.
+    whole: bool,
+}
+
+/// Reads the names in each folder above only once, however many folders below it ask.
+fn around(above: &mut Statement, known: &mut HashMap<i64, Around>, dir: i64) -> Result<Around> {
+    let (mut below, mut at) = (Vec::new(), Some(dir));
+    let mut all = Around {
+        inside: false,
+        in_tree: false,
+        whole: true,
+    };
+    while let Some(dir) = at {
+        if let Some(around) = known.get(&dir) {
+            all = *around;
+            break;
+        }
+        let one = above.query_row([dir], |r| {
+            let one = Around {
+                inside: r.get(1)?,
+                in_tree: r.get(2)?,
+                whole: r.get(3)?,
+            };
+            Ok((r.get(0)?, one))
+        })?;
+        at = one.0;
+        below.push((dir, one.1));
+    }
+    for (dir, one) in below.into_iter().rev() {
+        all = Around {
+            inside: all.inside || one.inside,
+            in_tree: all.in_tree || one.in_tree,
+            whole: all.whole && one.whole,
+        };
+        known.insert(dir, all);
+    }
+    Ok(all)
 }
 
 /// Dates of folders, gaps in dates and repositories, none of which the sums of a folder have, and files that they count
