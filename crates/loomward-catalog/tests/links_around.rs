@@ -703,7 +703,17 @@ fn a_link_in_a_folder_named_alike_is_not_one_within() {
         .map(|l| (f.name(l.node), l.points))
         .collect();
     assert_eq!(users, [(r"C:\r\lib\use", LinkPoint::Here)]);
-    assert_eq!(found.within, 1);
+    // Which of the two a link means that stands in one of them is not told apart.
+    for (at, link) in [("Lib", "own"), ("lib", "use")] {
+        let ends = f.out_of(&format!(r"C:\r\{at}"));
+        let ends: Vec<_> = ends.into_iter().collect();
+        assert_eq!(ends.len(), 1, "{ends:?}");
+        assert!(
+            ends[0].0.ends_with(link) && ends[0].1 == "Unknown",
+            "{ends:?}"
+        );
+        assert_eq!(f.around(&format!(r"C:\r\{at}")).within, 0);
+    }
 }
 
 /// A junction on the way that the last look did not come by again may lead elsewhere by now.
@@ -736,4 +746,38 @@ fn a_way_through_a_link_not_seen_again_has_no_known_end() {
     // Those who used the old folder are still named, and both links may lead to the new one.
     assert_eq!(f.around(r"C:\r\old").into.len(), 2);
     assert_eq!(f.around(r"C:\r\new").unknown, 2);
+    // The same where the look at a folder above was cut short and did not come by the one with the junction.
+    let whole = "UPDATE dir SET listing_state='complete',seen_run=seen_run-1 WHERE root_id=?1 AND name='bridge'";
+    assert_eq!(conn.execute(whole, [root]).unwrap(), 1);
+    assert_eq!(f.around(r"C:\r\new").unknown, 0);
+    for sql in [
+        "UPDATE dir SET seen_run=seen_run+1 WHERE root_id=?1 AND name!='bridge'",
+        "UPDATE dir SET listing_state='incomplete' WHERE root_id=?1 AND parent_id IS NULL",
+    ] {
+        assert!(conn.execute(sql, [root]).unwrap() > 0);
+    }
+    assert_eq!(ends(&f), [LinkEnd::NotRead]);
+    assert_eq!(f.around(r"C:\r\new").unknown, 2);
+}
+
+/// A circle through a link that may be gone is none that is known.
+#[test]
+fn a_circle_through_a_link_not_seen_again_is_not_told_as_one() {
+    let mut f = Fixture::new();
+    let root = f.root(
+        r"C:\r",
+        "c",
+        &[
+            ("work", Dir),
+            ("work\\use", Link(r"C:\r\bridge\j")),
+            ("bridge", Dir),
+            ("bridge\\j", Link(r"C:\r\work\use")),
+        ],
+    );
+    let end = |f: &Fixture| f.around(r"C:\r\work").out_of[0].end;
+    assert_eq!(end(&f), LinkEnd::Circle);
+    let conn = rusqlite::Connection::open(f._temp.path().join("catalog.db")).unwrap();
+    let broke = "UPDATE dir SET listing_state='incomplete',seen_run=seen_run+1 WHERE root_id=?1 AND name='bridge'";
+    assert_eq!(conn.execute(broke, [root]).unwrap(), 1);
+    assert_eq!(end(&f), LinkEnd::NotRead);
 }

@@ -5,7 +5,7 @@ use crate::{
     query::{is_budget_interrupt, revisions, WorkGuard},
     Error, NodeKey, Reader, Result,
 };
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
     time::Instant,
@@ -312,8 +312,62 @@ struct Paths<'a> {
     conn: &'a Connection,
     clock: Clock,
     known: HashMap<i64, Folded>,
+    stale: HashMap<i64, bool>,
 }
 impl Paths<'_> {
+    /// Whether the last look at a folder above `dir` was cut short and did not come by the way to it, so that all in it
+    /// may be gone.
+    fn stale(&mut self, dir: i64) -> Result<bool> {
+        let mut up = self.conn.prepare_cached(
+            "SELECT p.id,p.listing_state!='complete' AND d.seen_run!=p.seen_run FROM dir d JOIN dir p ON p.id=d.parent_id WHERE d.id=?1",
+        )?;
+        let (mut below, mut at) = (Vec::new(), dir);
+        let stale = loop {
+            self.clock.check()?;
+            if let Some(stale) = self.stale.get(&at) {
+                break *stale;
+            }
+            below.push(at);
+            match up
+                .query_row([at], |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)))
+                .optional()?
+            {
+                None => break false,
+                Some((_, true)) => break true,
+                Some((parent, false)) => at = parent,
+            }
+        };
+        self.stale.extend(below.into_iter().map(|dir| (dir, stale)));
+        Ok(stale)
+    }
+
+    /// Whether another folder beside `dir`, or beside one above it, has its name but for the case.
+    fn has_twin(&self, dir: i64) -> Result<bool> {
+        let mut one = self
+            .conn
+            .prepare_cached("SELECT parent_id,name FROM dir WHERE id=?1")?;
+        let mut beside = self.conn.prepare_cached(
+            "SELECT name FROM dir WHERE parent_id=?1 AND id!=?2 AND listing_state!='absent_pending'",
+        )?;
+        let mut at = dir;
+        loop {
+            let (parent, name): (Option<i64>, String) =
+                one.query_row([at], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            let Some(parent) = parent else {
+                return Ok(false);
+            };
+            let name = fold(&name);
+            let mut names = beside.query([parent, at])?;
+            while let Some(r) = names.next()? {
+                self.clock.check()?;
+                if fold(&r.get::<_, String>(0)?) == name {
+                    return Ok(true);
+                }
+            }
+            at = parent;
+        }
+    }
+
     /// Whether `dir` is `top` or stands below it in one root, which the path of a folder that tells names apart by
     /// case does not say.
     fn below(&self, dir: i64, top: i64) -> Result<bool> {
@@ -373,6 +427,7 @@ fn around(
         conn,
         clock,
         known: HashMap::new(),
+        stale: HashMap::new(),
     };
     for &root in roots {
         revisions(conn, Some(root))?;
@@ -416,7 +471,7 @@ fn around(
             let target = link
                 .target
                 .and_then(|target| volumes.place(&target, &parent));
-            if link.stale {
+            if link.stale || paths.stale(link.dir_id)? {
                 stale.insert(place.clone());
             }
             match targets.entry(place.clone()) {
@@ -447,6 +502,7 @@ fn around(
     }
 
     let (mut into, mut out_of) = (Vec::new(), Vec::new());
+    let mut twin = None;
     // Folders with a link that leads here somewhere below, and the folders in which links go on by a short name.
     let mut holding: HashSet<String> = HashSet::new();
     let mut unclear: Vec<Folded> = Vec::new();
@@ -472,11 +528,23 @@ fn around(
         let stands_here = holds(&here, &place)
             && (root != own || node == NodeKey::Dir(dir) || paths.below(parent, dir)?);
         if stands_here {
-            if doubtful && stop.is_none() {
+            if doubtful && stop != Some(LinkEnd::Unknown) {
                 stop = Some(LinkEnd::NotRead);
             }
-            let end = trail.last();
-            if stop.is_none() && place != here && end.is_some_and(|end| holds(&here, end)) {
+            let mut within = stop.is_none()
+                && place != here
+                && trail.last().is_some_and(|end| holds(&here, end));
+            if within {
+                let twin = match twin {
+                    Some(twin) => twin,
+                    None => *twin.insert(paths.has_twin(dir)?),
+                };
+                // It may lead to `Lib` as well as to `lib`.
+                if twin {
+                    (within, stop) = (false, Some(LinkEnd::Unknown));
+                }
+            }
+            if within {
                 out.within += 1;
             } else {
                 let end = stop.map_or_else(|| Ok(trail.last().cloned().unwrap_or_default()), Err);
@@ -612,10 +680,11 @@ impl<'a> Inside<'a> {
         match short_name(path) {
             Some(_) if best == LinkEnd::Missing => best = LinkEnd::NotRead,
             // The short name may be that of a folder around a root, or of the root.
-            Some(known) if best == LinkEnd::Outside => {
-                if roots.iter().any(|root| holds(known, &root.path)) {
-                    best = LinkEnd::Unknown;
-                }
+            Some(known)
+                if best == LinkEnd::Outside
+                    && roots.iter().any(|root| holds(known, &root.path)) =>
+            {
+                best = LinkEnd::Unknown;
             }
             _ => {}
         }
