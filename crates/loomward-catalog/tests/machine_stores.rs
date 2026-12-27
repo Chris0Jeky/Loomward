@@ -3,12 +3,13 @@ use rusqlite::{params, Connection};
 
 // Synthetic catalogue rows only; no store paths are ever opened.
 struct Lab {
-    _temp: tempfile::TempDir,
     catalog: Catalog,
     db: Connection,
     grant: i64,
     root: i64,
     dir: i64,
+    /// Last, so the folder goes after what holds files open in it.
+    _temp: tempfile::TempDir,
 }
 impl Lab {
     fn new() -> Self {

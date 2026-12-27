@@ -5,11 +5,12 @@ const JUNCTION: u32 = 0xA000_0003;
 const SYMLINK: u32 = 0xA000_000C;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
     catalog: Catalog,
     grant: i64,
     root: i64,
     top: i64,
+    /// Last, so the folder goes after what holds files open in it.
+    _temp: tempfile::TempDir,
 }
 /// A folder or file under `name`, with a change time.
 fn entry(name: &str, id: u8, attrs: u32, tag: Option<u32>, changed: i64) -> Observation {

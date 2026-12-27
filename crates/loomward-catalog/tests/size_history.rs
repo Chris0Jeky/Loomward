@@ -7,11 +7,12 @@ const HOUR: i64 = 3_600_000_000_000;
 const DAY: i64 = 24 * HOUR;
 
 struct Lab {
-    temp: tempfile::TempDir,
     catalog: Catalog,
     grant: i64,
     root: i64,
     top: i64,
+    /// Last, so the folder goes after what holds files open in it.
+    temp: tempfile::TempDir,
 }
 type File<'a> = (&'a str, u64);
 

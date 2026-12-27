@@ -17,9 +17,10 @@ const ASK: LeftoverRequest = LeftoverRequest {
 };
 
 struct Lab {
-    temp: tempfile::TempDir,
     catalog: Catalog,
     next: u64,
+    /// Last, so the folder goes after what holds files open in it.
+    temp: tempfile::TempDir,
 }
 
 /// What stands in the folder at a path: folders by name with days since they changed, files with size and days.

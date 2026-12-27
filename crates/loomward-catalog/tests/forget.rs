@@ -19,12 +19,13 @@ fn ranked() -> CatalogOptions {
 }
 
 struct Fixture {
-    temp: tempfile::TempDir,
     catalog: Catalog,
     grant_a: i64,
     grant_b: i64,
     root_a: i64,
     root_b: i64,
+    /// Last, so the folder goes after what holds files open in it.
+    temp: tempfile::TempDir,
 }
 
 fn root(c: &Catalog, volume: &str, name: &str, path: &str, id: u8, file: &str) -> (i64, i64, i64) {

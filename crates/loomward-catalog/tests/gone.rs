@@ -2,10 +2,11 @@
 use loomward_catalog::*;
 
 struct Fixture {
-    _temp: tempfile::TempDir,
     catalog: Catalog,
     /// Grant, root and root folder of every root registered so far, by its number.
     roots: std::cell::RefCell<std::collections::HashMap<u8, (i64, i64, i64)>>,
+    /// Last, so the folder goes after what holds files open in it.
+    _temp: tempfile::TempDir,
 }
 fn file(name: &str, id: u8, size: u64) -> Observation {
     let mut f = Observation::file(name, size, Some(4096));
