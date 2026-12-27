@@ -1496,6 +1496,7 @@ fn recovery_confirm_checks_the_destination_volume_guid() {
                 &lab.store,
                 op,
                 &plan,
+                &Control::new(false),
                 &r,
                 r.staging.unwrap(),
                 &plan.manifest.destination.folder_name,
@@ -1593,7 +1594,17 @@ fn a_copy_whose_final_name_cannot_be_saved_is_never_called_committed() {
             let r = replay(&lab.store, op).unwrap();
             let plan = lab.plan(op);
             let name = &plan.manifest.destination.folder_name;
-            confirm(&lab.store, op, &plan, &r, r.staging.unwrap(), name, false).unwrap()
+            confirm(
+                &lab.store,
+                op,
+                &plan,
+                &Control::new(false),
+                &r,
+                r.staging.unwrap(),
+                name,
+                false,
+            )
+            .unwrap()
         };
         assert_eq!(confirm_now(&lab).state, OpState::Publishing);
         SAVE_FAILS.set(None);
@@ -1729,7 +1740,17 @@ fn a_read_only_folder_is_copied_and_committed() {
             let plan = lab.plan(op);
             let name = &plan.manifest.destination.folder_name;
             let staging = r.staging.unwrap();
-            let done = confirm(&lab.store, op, &plan, &r, staging, name, false).unwrap();
+            let done = confirm(
+                &lab.store,
+                op,
+                &plan,
+                &Control::new(false),
+                &r,
+                staging,
+                name,
+                false,
+            )
+            .unwrap();
             assert_eq!(done.state, OpState::Committed, "{done:?}");
         } else {
             assert_eq!(ran.as_ref().unwrap().state, OpState::Committed, "{ran:?}");
