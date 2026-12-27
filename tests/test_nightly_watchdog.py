@@ -239,11 +239,86 @@ class Gather(unittest.TestCase):
 
     def test_a_capped_compare_is_stale_not_healthy(self):
         # Past 250 commits main's head is not in the list, so the arrival time is unknown: alarm.
-        self.assertIsNone(wd._arrivals([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40, 1))
+        self.assertIsNone(wd._arrivals([{"sha": "b" * 40, "parents": [], "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}], "m" * 40, "n" * 40, 1))
         # A list shorter than ahead_by may hold the head yet omit the oldest arrival: unknown too.
         head = {"sha": "m" * 40, "parents": [{"sha": "x" * 40}], "commit": {"committer": {"date": "2026-12-18T14:00:00Z"}}}
-        self.assertIsNone(wd._arrivals([head], "m" * 40, 300))
-        self.assertEqual(wd._arrivals([head], "m" * 40, 1), [head])
+        self.assertIsNone(wd._arrivals([head], "m" * 40, "x" * 40, 300))
+        self.assertEqual(wd._arrivals([head], "m" * 40, "x" * 40, 1), [head])
+
+
+    def test_incomplete_first_parent_compare_never_claims_docs_only(self):
+        key = f"repos/{REPO}/compare/{'n' * 40}...{'m' * 40}"
+        good = self.api_for()[0](key)
+        docs = {"files": [{"filename": "docs/notes.md"}]}
+        details = {f"repos/{REPO}/commits/{i * 40}": docs for i in ("x", "m")}
+        def missing_interior(c):
+            c["commits"] = [r for r in c["commits"] if r["sha"] != "x" * 40]
+            c["commits"].append({"sha": "u" * 40, "parents": [{"sha": "n" * 40}]})
+        def wrong_base(c):
+            c["commits"][1]["parents"][0]["sha"] = "u" * 40
+        def duplicate(c):
+            c["commits"][0] = copy.deepcopy(c["commits"][2])
+        def count_conflicts(c):
+            c["ahead_by"] = 3
+        def bad_date(c):
+            c["commits"][1]["commit"]["committer"]["date"] = "unavailable"
+        for mutate in (missing_interior, wrong_base, duplicate, count_conflicts, bad_date):
+            with self.subTest(mutation=mutate.__name__):
+                sample = copy.deepcopy(good)
+                mutate(sample)
+                api, dl = self.api_for({key: sample, **details})
+                facts = wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))
+                self.assertIsNone(facts["compare"]["oldest_missing"])
+                self.assertTrue(facts["compare"]["ships"])
+                self.assertEqual(codes(facts), ["nightly_stale"])
+        api, dl = self.api_for(details)
+        self.assertEqual(codes(wd.gather(REPO, api, dl, dt.datetime(2026, 12, 18, 16, tzinfo=dt.timezone.utc))), [])
+
+    def test_arrivals_matches_first_parent_oracle_on_shuffled_merge_lists(self):
+        import random
+        rng = random.Random(0xA123)
+        for _ in range(240):
+            base = "base"
+            records, chain = [], []
+            parent = base
+            for i in range(rng.randint(1, 35)):
+                first_parent = parent
+                parents = [{"sha": first_parent}]
+                if rng.randrange(2):
+                    side = {"sha": f"side-{i}", "parents": parents[:]}
+                    records.append(side)
+                    parents.append({"sha": side["sha"]})
+                main = {"sha": f"main-{i}", "parents": parents,
+                        "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}
+                records.append(main)
+                chain.append(main)
+                parent = main["sha"]
+            rng.shuffle(records)
+            self.assertEqual(wd._arrivals(records, parent, base, len(records)), chain)
+            # The same-length list with a broken edge cannot prove the whole interval.
+            bad = copy.deepcopy(records)
+            oldest = next(record for record in bad if record["sha"] == "main-0")
+            oldest["parents"][0]["sha"] = "missing"
+            self.assertIsNone(wd._arrivals(bad, parent, base, len(bad)))
+
+    def test_malformed_arrival_records_are_unknown(self):
+        def commit(sha, parent):
+            return {"sha": sha, "parents": [{"sha": parent}],
+                    "commit": {"committer": {"date": "2026-12-18T12:00:00Z"}}}
+        head = commit("head", "middle")
+        middle = commit("middle", "base")
+        for records in (
+            [head, commit("middle", "head")],  # inconsistent first-parent cycle
+            [head, {**middle, "parents": []}],
+            [head, {**middle, "parents": [{"sha": []}]}],
+            [head, {**middle, "commit": {"committer": {"date": "2026-12-18T12:00:00"}}}],
+            [head, {**middle, "commit": None}],
+            [head, None],
+            [head, commit("base", "before")],
+        ):
+            self.assertIsNone(wd._arrivals(records, "head", "base", len(records)))
+        self.assertIsNone(wd._arrivals([head, middle], "head", "base", True))
+        self.assertEqual(wd._arrivals([head, middle], "head", "base", 2), [middle, head])
 
     def test_an_unmeasurable_main_raises(self):
         api, dl = self.api_for({f"repos/{REPO}/commits/main": None})

@@ -93,7 +93,7 @@ def gather(repo: str, api: Callable[[str], Any], download: Callable[[int], str],
         due = _ships(cmp.get("files"))
         oldest = None
         if due and cmp["status"] == "ahead":
-            chain = _arrivals(cmp.get("commits") or [], main["sha"], cmp.get("ahead_by"))
+            chain = _arrivals(cmp.get("commits") or [], main["sha"], nightly["sha"], cmp.get("ahead_by"))
             if chain:
                 oldest = _oldest_shipping(chain, lambda sha: (api(f"repos/{repo}/commits/{sha}") or {}).get("files"))
                 due = oldest is not None
@@ -113,18 +113,40 @@ def _ships(files: list[dict] | None) -> bool:
     return ships([f[k] for f in files for k in ("filename", "previous_filename") if f.get(k)])
 
 
-def _arrivals(commits: list[dict], head: str, ahead_by: int | None = None) -> list[dict] | None:
-    """The commits the nightly lacks on main's first-parent chain (merges and direct pushes), oldest first:
-    a PR-branch commit may be days older than its arrival. None when the chain cannot be followed (the
-    compare list is capped at 250 commits)."""
-    if not isinstance(ahead_by, int) or ahead_by > len(commits):
-        return None  # a truncated list may omit the oldest arrival: unknown, so an alarm
-    by_sha = {c["sha"]: c for c in commits}
-    sha, chain = head, []
-    while sha in by_sha:
-        chain.append(by_sha[sha])
-        parents = by_sha[sha].get("parents") or []
-        sha = parents[0]["sha"] if parents else None
+def _arrivals(commits: list[dict], head: str, base: str, ahead_by: int | None = None) -> list[dict] | None:
+    """Complete first-parent arrivals, oldest first, ending exactly at the published commit.
+
+    Compare lists can include PR-side commits (ahead_by counts those too). A list truncated at 250,
+    a broken first-parent edge, or a malformed record is unknown, not a documents-only channel.
+    """
+    if not isinstance(commits, list) or type(ahead_by) is not int or not 0 < ahead_by == len(commits) <= 250:
+        return None
+    by_sha = {}
+    for commit in commits:
+        sha = commit.get("sha") if isinstance(commit, dict) else None
+        if not isinstance(sha, str) or not sha or sha == base or sha in by_sha:
+            return None
+        by_sha[sha] = commit
+    sha, chain, visited = head, [], set()
+    while sha != base:
+        if sha not in by_sha or sha in visited:
+            return None
+        visited.add(sha)
+        record = by_sha[sha]
+        parents = record.get("parents")
+        if not isinstance(parents, list) or not parents or not isinstance(parents[0], dict):
+            return None
+        parent = parents[0].get("sha")
+        if not isinstance(parent, str) or not parent:
+            return None
+        try:
+            date = _parse_time(record["commit"]["committer"]["date"])
+            if date.utcoffset() is None:
+                return None
+        except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+            return None
+        chain.append(record)
+        sha = parent
     return chain[::-1] or None
 
 
