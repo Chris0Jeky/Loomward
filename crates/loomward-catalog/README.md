@@ -267,7 +267,7 @@ or deadline interruption leaves the count unknown and is never cached. Hardlink
 suspicion bookkeeping does not change this size-based eligibility. Synthetic
 SQL work and parity evidence are in [the count/cache receipt](../../evidence/v3/duplicate-space-1104-1105.md).
 
-## Machine store advice (rules v5)
+## Machine store advice (rules v6)
 
 `Reader::machine_stores(root, cap)` recognises machine-level build outputs, package caches,
 model stores, virtual disks, worktree-shaped directories, the Recycle Bin and Windows-managed
@@ -309,6 +309,9 @@ to ComfyUI advice rather than disappearing from both providers. Existing provide
 precedence for mixed signatures is retained. Custom-cache advice names `hf cache ls --cache-dir <dir>` and
 requires `<dir>` to be this detected folder. ComfyUI caches retain the warning
 about unique checkpoints/LoRAs and the `extra_model_paths.yaml` relocation setting.
+Rules v6 add Unreal Engine (`engine_cache`, and `project_build_output` for `Saved/Cooked`) beside a
+`.uproject` file, its shared caches, and the Epic Games Launcher's `launcher_vault`. `Saved`
+itself is never a candidate.
 Layout context outside a granted `models` or `steamapps/common` root is never
 inferred from its display path.
 Synthetic recognition, decoy, shielding, coverage and row-checksum tests are in
