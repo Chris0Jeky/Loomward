@@ -17,6 +17,8 @@ fn sh(dir: &Path, args: &[&str]) {
         .arg("-C")
         .arg(dir)
         .args(["-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"])
+        // A commit starts maintenance that outlives it and touches .git while a test compares the folder.
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", dir.join("no-such-global-config"))
