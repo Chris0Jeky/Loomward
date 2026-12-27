@@ -19,6 +19,8 @@
   import { findHref, PRESETS } from '../../lib/search/find';
   import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
+  import { todayReclaimReader, type ReclaimRequest } from './reclaim-reader';
+
   const JOBS_LIMIT = 50; // the most jobs.list answers
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
   const REFRESH_MS = 250;
@@ -28,6 +30,7 @@
   let jobs = $state<Job[] | null>(null);
   let reclaim = $state(new Map<string, ReclaimPlan | null>());
   let failedReclaim = $state(0);
+  let reclaimLoading = $state(false);
   let newSince = $state(new Map<string, ChangesNewSince | null>());
   let newSinceRead = $state(false); // true once the answers for the current set of granted folders arrived
   let failedNewSince = $state(0);
@@ -39,6 +42,7 @@
   let now = $state(Date.now());
   let ticket = 0;
   let reclaimTicket = 0;
+  let reclaimRequest: ReclaimRequest | null = null;
   let newSinceTicket = 0;
   let askedKey: string | null = null; // the folder-scan key and connection the last new-since read was made for
   let askedConnection = -1;
@@ -64,15 +68,28 @@
 
   async function loadReclaim(ids: string[]): Promise<void> {
     const c = session.client;
-    const epoch = session.connectionEpoch; // the client object is constant across reconnects, the epoch is not
+    const epoch = session.connectionEpoch;
+    const key = ids.join('\n');
+    const revision = refreshed;
     const mine = ++reclaimTicket;
-    reclaimProblems = []; // each round replaces the last round's errors, they do not pile up
-    if (!c || !ids.length) { reclaim = new Map(); failedReclaim = 0; return; }
-    const settled = await Promise.allSettled(ids.map((id) => c.call('reclaim.plan', { volume_id: id, limit: 20 })));
-    if (!alive || mine !== reclaimTicket || c !== session.client || epoch !== session.connectionEpoch) return;
-    reclaim = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
-    failedReclaim = settled.filter((s) => s.status === 'rejected').length;
-    reclaimProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
+    const current = () => alive && mine === reclaimTicket && c === session.client
+      && epoch === session.connectionEpoch && targetKey === key && refreshed === revision;
+    reclaimRequest?.cancel();
+    reclaimRequest = null;
+    reclaimProblems = []; // each round replaces the last round's errors, not a growing list
+    failedReclaim = 0;
+    reclaim = new Map(); // do not present a superseded plan as the current answer
+    reclaimLoading = !!c && ids.length > 0;
+    if (!c || !ids.length) return;
+    const request = todayReclaimReader.start(c, ids, current);
+    reclaimRequest = request;
+    const round = await request.result;
+    if (reclaimRequest === request) reclaimRequest = null;
+    if (!round || !current()) return;
+    reclaim = round.plans;
+    failedReclaim = round.errors.length;
+    reclaimProblems = round.errors.map((e) => session.handle(e));
+    reclaimLoading = false;
   }
 
   // One bounded read per active granted folder: what first appeared since its previous scan. Asked again only when a folder's
@@ -113,6 +130,8 @@
     const t = setInterval(() => { now = Date.now(); void volumes.poll(); }, 10_000); // ages ("5 min ago") move without a reload, and a drive that went is seen
     return () => clearInterval(t);
   });
+
+  onMount(() => () => reclaimRequest?.cancel());
 
   // Reclaim plans are read only for nearly full volumes that hold a granted folder, and only when that set or a load changes.
   const targetKey = $derived(volumes.items && roots && alerts ? reclaimTargets(volumes.items, roots, alerts).join('\n') : '');
@@ -273,7 +292,8 @@
     <section aria-labelledby="today-needs">
       <h2 id="today-needs">{count === 0 ? 'Needs you' : count === 1 ? 'One thing needs you' : `${count} things need you`}</h2>
       {#if count > 1 && singleKeys.on}<p class="keys muted small"><kbd>J</kbd> <kbd>K</kbd> move through them</p>{/if}
-      {#if needs.length === 0}
+      {#if reclaimLoading}<p class="muted small" role="status">Reading reclaim plans for the nearly full volumes.</p>{/if}
+      {#if needs.length === 0 && !reclaimLoading}
         <p>{needsEmptyText(missing.length, unevaluated)}</p>
       {:else}
         {#each needs as s (s.section)}

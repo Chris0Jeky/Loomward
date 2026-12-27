@@ -23,6 +23,7 @@ import type { Root } from '../../src/lib/contracts.gen';
 import type { BackupEvidence } from '../../src/lib/contracts.gen';
 import * as backupModel from '../../src/views/backups/model';
 import backupList from '../../../contracts/v3/examples/commands/backups.list.result.json';
+import { ReclaimReader } from '../../src/views/today/reclaim-reader';
 
 /** Run the real instance-script functions/effect without a DOM or canvas. State is supplied by
  * the test; imports and rendering are excluded, so deferred replies control the interleaving. */
@@ -1374,6 +1375,7 @@ type TodayCode = { load(): Promise<void>; loadReclaim(ids: string[]): Promise<vo
 
 function today(call: ReturnType<typeof vi.fn>) {
   const state = {
+    todayReclaimReader: new ReclaimReader(), reclaimRequest: null, reclaimLoading: false, targetKey: 'vo_a',
     session: { client: { call }, epoch: 0, connectionEpoch: 0, handle: (e: Error) => e.message },
     scans: { settled: 0 }, untrack, alive: true, ticket: 0, reclaimTicket: 0, newSinceTicket: 0, started: false, timer: undefined,
     JOBS_LIMIT: 100, REFRESH_MS: 250,
@@ -1421,10 +1423,14 @@ describe('Today loads', () => {
     call.mockImplementationOnce(() => old.promise as never);
     const { state, code } = today(call);
     const older = code.loadReclaim(['vo_a']);
-    await code.loadReclaim(['vo_a']);
-    old.resolve({ result: 'old_plan' });
+    const newer = code.loadReclaim(['vo_a']);
     await older;
+    expect(call).toHaveBeenCalledTimes(1); // retain the heavy in-flight slot
+    expect(state.reclaimLoading).toBe(true);
+    old.resolve({ result: 'old_plan' });
+    await newer;
     expect([...state.reclaim]).toEqual([['vo_a', 'new_plan']]);
+    expect(state.reclaimLoading).toBe(false);
   });
 
   it('drops a reclaim read that finishes after the connection changed, though the client object is the same', async () => {
@@ -1523,6 +1529,47 @@ describe('Today loads', () => {
     expect(state.failedNewSince).toBe(0);
     expect(state.newSinceProblems).toEqual([]);
     expect(state.newSinceRead).toBe(true);
+  });
+
+  it('coalesces repeated Today refreshes into the newest plan list and drops old target results', async () => {
+    const old = deferred<unknown>();
+    const call = vi.fn(async (_c: string,p: {volume_id:string}) => ({ result: 'new_' + p.volume_id }));
+    call.mockImplementationOnce(() => old.promise as never);
+    const { state } = today(call);
+    const { effect } = viewScript('today', state, 'targetKey') as unknown as { effect(): void };
+    state.targetKey = 'vo_a\nvo_b';
+    effect();
+    for(let i=0;i<8;i++){state.refreshed++;effect();}
+    state.targetKey = 'vo_c\nvo_d'; state.refreshed++; effect();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(state.reclaim.size).toBe(0);
+    expect(state.reclaimLoading).toBe(true);
+    old.resolve({result:'superseded_plan'});
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(call.mock.calls.map(args=>args[1].volume_id)).toEqual(['vo_a','vo_c','vo_d']);
+    expect([...state.reclaim]).toEqual([['vo_c','new_vo_c'],['vo_d','new_vo_d']]);
+    expect(state.reclaimLoading).toBe(false);
+  });
+
+  it('clears previous plan evidence when targets change and never publishes a late plan for a removed target', async () => {
+    const call = vi.fn(async () => ({result:'first_plan'}));
+    const {state,code}=today(call);
+    await code.loadReclaim(['vo_a']);
+    expect([...state.reclaim]).toEqual([['vo_a','first_plan']]);
+    const late=deferred<unknown>();
+    call.mockImplementationOnce(()=>late.promise as never);
+    state.targetKey='vo_b';
+    const pending=code.loadReclaim(['vo_b']);
+    expect(state.reclaim.size).toBe(0);
+    expect(state.reclaimLoading).toBe(true);
+    state.targetKey='';
+    await code.loadReclaim([]);
+    expect(state.reclaimLoading).toBe(false);
+    late.resolve({result:'removed_plan'});
+    await pending;
+    await new Promise<void>(resolve=>setImmediate(resolve));
+    expect(state.reclaim.size).toBe(0);
+    expect(state.failedReclaim).toBe(0);
   });
 
   it('replaces reclaim errors each round instead of piling them up', async () => {

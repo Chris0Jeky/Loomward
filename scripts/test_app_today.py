@@ -1,5 +1,9 @@
 """Today in the browser: the disk on show, the cloth that follows it, and its picks by mouse, keyboard and touch."""
 import re
+import json
+import threading
+from copy import deepcopy
+from pathlib import Path
 
 from playwright.sync_api import Browser, Page, expect
 
@@ -152,6 +156,7 @@ def run_today(browser: Browser, base: str, check) -> None:
     check(page.evaluate("(() => { const r = document.activeElement.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()"), '2.4.7 with large text in a short window the headline that takes the focus is on screen')
     page.context.close()
     check(not errors, f'today: no page errors {errors[:2]}')
+    run_reclaim_coalescing(browser)
 
 
 def run_thread(browser: Browser, base: str, check) -> None:
@@ -227,3 +232,104 @@ def run_thread(browser: Browser, base: str, check) -> None:
     page.keyboard.press('j')
     check(page.evaluate("document.activeElement.closest('.needs')") is None and page.locator('.keys').count() == 0, '2.1.4 J and K are off with the other plain keys')
     page.context.close()
+
+
+def run_reclaim_coalescing(browser):
+    """Real Today/HTTP view: held synthetic heavy plan, repeated reads, new target scope."""
+    from test_app_views import FakeEngine, TOKEN, wait_until
+
+    fixtures = Path(__file__).resolve().parents[1] / 'contracts/v3/examples/commands'
+
+    def fixture(command):
+        return json.loads((fixtures / f'{command}.result.json').read_text())
+
+    def root_for(volume_id):
+        root = deepcopy(fixture('roots.list')['roots'][0])
+        root.update(root_id='rt_' + volume_id, volume_id=volume_id,
+                    display_path={'text': 'Synthetic ' + volume_id, 'truncated': False})
+        return root
+
+    class SlowReclaimEngine(FakeEngine):
+        def __init__(self):
+            super().__init__()
+            self.roots = [root_for('vo_old_a'), root_for('vo_old_b')]
+            self.drives = []
+            for id in ('vo_old_a', 'vo_old_b', 'vo_new_a', 'vo_new_b'):
+                volume = deepcopy(fixture('volumes.list')['volumes'][0])
+                volume.update(volume_id=id, display_name=id, mount_points=[], capacity_bytes='100000000000', free_bytes='1')
+                self.drives.append(volume)
+            self.held_plan = threading.Event()
+            self.calls = []
+            self.lock = threading.Lock()
+
+        def plan_calls(self):
+            with self.lock:
+                return self.calls[:]
+
+        def result(self, req):
+            cmd = req['command']
+            if cmd == 'alerts.list':
+                answer = fixture(cmd)
+                answer.update(items=[], active_count=0)
+                return answer
+            if cmd == 'changes.new_since':
+                answer = fixture(cmd)
+                answer.update(root_id=req['payload']['root_id'], outcome='no_baseline', baseline=None,
+                              new_files=None, new_dirs=None, logical_bytes=None, allocated_bytes=None,
+                              allocation_unknown_files=None, largest_files=[], largest_folders=[], caveats=[],
+                              partial=False, partial_reasons=[])
+                return answer
+            if cmd != 'reclaim.plan':
+                return super().result(req)
+            id = req['payload']['volume_id']
+            assert req['payload'] == {'volume_id': id, 'limit': 20}
+            with self.lock:
+                self.calls.append(id)
+            if id.startswith('vo_old'):
+                if not self.held_plan.wait(20):
+                    return ('resource_budget', 'Synthetic test gate timed out')
+                return ('resource_budget', 'Obsolete synthetic reclaim refusal')
+            if id == 'vo_new_b':
+                return ('resource_budget', 'Current synthetic reclaim refusal')
+            answer = fixture(cmd)
+            answer['volume']['volume_id'] = id
+            return answer
+
+    engine = SlowReclaimEngine()
+    engine.start()
+    context = browser.new_context()
+    page = context.new_page()
+    try:
+        page.goto(f'{engine.base}/?transport=http#token={TOKEN}')
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        pending = page.get_by_text('Reading reclaim plans for the nearly full volumes.', exact=True)
+        expect(pending).to_be_visible()
+        wait_until(page, lambda: len(engine.plan_calls()) >= 1)
+        assert engine.plan_calls() == ['vo_old_a']
+        # Repeated refreshed snapshots while the real fake-engine plan is held.
+        for _ in range(3):
+            before = engine.served.get('roots.list', 0)
+            engine.invalidate()
+            wait_until(page, lambda: engine.served.get('roots.list', 0) > before)
+            page.wait_for_timeout(120)
+            assert engine.plan_calls() == ['vo_old_a']
+        engine.roots = [root_for('vo_new_a'), root_for('vo_new_b')]
+        before = engine.served.get('roots.list', 0)
+        engine.invalidate()
+        wait_until(page, lambda: engine.served.get('roots.list', 0) > before)
+        page.wait_for_timeout(200)
+        assert engine.plan_calls() == ['vo_old_a']
+        expect(pending).to_be_visible()
+        expect(page.locator('.needs [data-need^="reclaim-"]')).to_have_count(0)
+
+        engine.held_plan.set()
+        expect(page.locator('.needs [data-need="reclaim-vo_new_a"]')).to_be_visible()
+        expect(page.get_by_text('Current synthetic reclaim refusal', exact=True)).to_be_visible()
+        expect(page.get_by_text('Obsolete synthetic reclaim refusal', exact=True)).to_have_count(0)
+        expect(pending).to_have_count(0)
+        assert engine.plan_calls() == ['vo_old_a', 'vo_new_a', 'vo_new_b']
+    finally:
+        engine.held_plan.set()
+        context.close()
+        engine.stop()
+    print('PASS Today reclaim coalescing: held heavy call drains, burst and removed target dropped, newest plans/failure disclosed')
