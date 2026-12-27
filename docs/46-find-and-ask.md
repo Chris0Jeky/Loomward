@@ -487,7 +487,10 @@ A settled full-root traversal can be current while coverage remains partial (for
 directory or an excluded reparse entry). Search uses the existing `index_state: current` with
 `partial: true` and root `coverage: partial`; watched hits may be `live`. This does not claim complete
 coverage or authorise absence reconciliation. Cancelled, limited or unsettled traversals remain stale,
-as do traversals followed by newer watcher hints or lacking a healthy watcher checkpoint.
+as do traversals followed by newer watcher hints or lacking a healthy watcher checkpoint. After a settled
+full-root traversal, newer hints that each name an entry ask for a targeted refresh of their folders, not for a
+second full one (#1329): Windows reports folders that the traversal itself listed, and a second full traversal
+would leave *what grew* comparing two equal scans. Lost watcher coverage still asks for a full one.
 
 A bounded targeted refresh can also make watched hits current when every consumed hint resolves
 exactly to a listed target before the run begins, every visited listing succeeds without skipped
