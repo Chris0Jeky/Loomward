@@ -202,6 +202,11 @@ pub fn receipt(manifest: &Manifest, basis: &Basis, standing: Standing) -> Option
     } else {
         ""
     };
+    let stayed = match (basis.unrecorded, basis.unrecorded_is_whole) {
+        (0, true) => String::new(),
+        (names, true) => format!(" The record does not know {names} name(s) in the archive; they stayed there."),
+        (names, false) => format!(" The record does not know at least {names} name(s) in the archive, which was not listed to its end; they stayed there."),
+    };
     let item = standing.not_as_recorded;
     let item = item.and_then(|item| manifest.items.get(item as usize));
     Some(RestoreReceipt {
@@ -212,7 +217,7 @@ pub fn receipt(manifest: &Manifest, basis: &Basis, standing: Standing) -> Option
         basis: basis.clone(),
         not_as_recorded: item.map(|item| item.name.clone()),
         explanation: format!(
-            "{said}. Record of {} with {} entries.{scope}{weaker} The record proves names, sizes and content as they were on that day, not that they were good then. Creation and last-write times, attributes and named streams come from the archive as it is now and are not in the record. Other dates are not kept, and access rights come from the new place. The archive was only read; this is no reason to delete it.",
+            "{said}. Record of {} with {} entries.{scope}{weaker}{stayed} The record proves names, sizes and content as they were on that day, not that they were good then. Creation and last-write times, attributes and named streams come from the archive as it is now and are not in the record. Other dates are not kept, and access rights come from the new place. The archive was only read; this is no reason to delete it.",
             basis.kept_at, basis.entries
         ),
     })

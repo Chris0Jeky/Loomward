@@ -80,6 +80,13 @@ pub fn check(
     };
     let (tree, _) = duplicate_reader::read_tree(&path, &opened, budget, limits.entries, cancel)
         .map_err(|reason| NoRestore::Unread(reason.as_str()))?;
+    // What a cut-off listing hides is not known to the record either, but how much of it there is must be said.
+    let cut_off = |node: &loomward_operations::tree::Observation<
+        loomward_operations::tree::Node,
+    >| { matches!(node, Ok(node) if node.children == Err("entry_budget")) };
+    if tree.nodes.values().any(cut_off) {
+        return Err(NoRestore::Unread("entry_budget"));
+    }
     let plan = restore_plan::plan(&archive.record.manifest, &tree).map_err(NoRestore::Record)?;
     let recorded = archive.record.archive;
     let this_one = opened.volume_guid == Some(recorded.volume) && folder_id == recorded.folder;
@@ -121,7 +128,8 @@ pub fn prepare(
     prepare_with_limit(request, limit, Some(&checked.wanted))
 }
 
-/// What may be said of a restore now. `None` for an operation that is a plain copy.
+/// What may be said of a restore now. `None` for a plain copy, and for an operation that stopped before its plan
+/// was stored: nothing had been written then, and nothing says what it was to be.
 pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, Fault> {
     let r = replay(store, op)?;
     let (plan, rows) = {
@@ -130,7 +138,9 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
         let plan = store.plan(op).map_err(|e| failed(e.to_string()))?;
         (plan, store.rows(op).map_err(|e| failed(e.to_string()))?)
     };
-    let plan = plan.ok_or_else(|| Fault::Journal("no plan".into()))?;
+    let Some(plan) = plan else {
+        return Ok(None);
+    };
     let plan: Plan = serde_json::from_str(&plan).map_err(|e| Fault::Journal(e.to_string()))?;
     if !plan_stands(&plan, &r) {
         return Err(Fault::Journal("not the approved plan".into()));
@@ -138,24 +148,36 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
     let Some(basis) = &plan.restore else {
         return Ok(None);
     };
-    let not_as_recorded = rows.iter().rev().find_map(|row| {
+    let (mut intended, mut not_as_recorded) = (false, None);
+    for row in &rows {
         let entry = serde_json::from_str::<loomward_operations::Entry>(&row.body);
         match entry.map(|entry| entry.record) {
+            Ok(Record::PublishIntent { .. }) => intended = true,
             Ok(Record::ItemFailed {
                 item,
                 code: Refusal::RecordMismatch,
-            }) => Some(item),
-            _ => None,
+            }) => not_as_recorded = Some(item),
+            _ => {}
         }
-    });
-    let published = match (r.state, &r.publish, r.staging) {
-        (OpState::Committed, ..) => Some(true),
-        (_, Some(_), Some(_)) => match published_on_disk(store, op, &r) {
-            Ack::Published => Some(true),
-            Ack::StoppedBeforePublish => Some(false),
-            _ => None,
-        },
-        // No intent to publish stands, so no rename was ever tried or it was seen not to have happened.
+    }
+    let published = match (r.state, r.staging) {
+        (OpState::Committed, _) => Some(true),
+        // Once the renaming was intended only a look can tell. That a cancel withdrew the intent does not:
+        // the owner may have moved a folder that already had its name.
+        (_, Some(staging)) if intended && !r.staging_removed => {
+            let disk = PathDisk::new(&plan, &r);
+            let at = |name: &str| {
+                disk.in_parent(name)
+                    .is_some_and(|seen| staging.matches(&seen, r.staging_planned))
+            };
+            if at(&plan.manifest.destination.folder_name) {
+                Some(true)
+            } else if r.staging_tokens.last().is_some_and(|token| at(token)) {
+                Some(false)
+            } else {
+                None
+            }
+        }
         _ => Some(false),
     };
     let standing = Standing {

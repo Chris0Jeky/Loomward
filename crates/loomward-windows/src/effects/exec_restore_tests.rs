@@ -195,15 +195,16 @@ fn an_archive_and_its_record_give_the_whole_folder_back() {
         assert!(is_whole(&record, &back.join("top")));
         // Content as the originals had it, and times, attributes and streams as the archive has them.
         for known in [&original, &expected] {
-            let mut known = known.clone();
-            let mut got = c1(&back.join("top"));
-            // The folders whose own times moved when something was added to them.
-            for moved in ["", "deep"] {
-                known.nodes.remove(Path::new(moved));
-                got.nodes.remove(Path::new(moved));
-            }
-            let report = tree::compare(&known, &got);
-            assert!(report.equal(), "{report:#?}");
+            let report = tree::compare(known, &c1(&back.join("top")));
+            assert!(report.unknowns.is_empty(), "{report:#?}");
+            // Only the times of the two folders that something was added to have moved.
+            let moved = |d: &tree::Difference| {
+                matches!(d.kind, tree::DifferenceKind::Metadata(_))
+                    && ["", "deep"]
+                        .iter()
+                        .any(|folder| d.path == Path::new(folder))
+            };
+            assert!(report.differences.iter().all(moved), "{report:#?}");
         }
         assert!(tree::compare(&before, &c1(&archive)).differences.is_empty());
     }
@@ -323,7 +324,8 @@ fn a_file_that_fails_after_the_first_reading_stops_the_whole_restore_and_is_name
             let names = lab.dest_names();
             assert!(names.iter().all(|n| n.starts_with("~lw-staging-")));
             assert_eq!(names.len(), 1, "{step}: left for the owner");
-            cancel(&lab.store, op, &lab.plan(op), &Control::new(false)).unwrap();
+            // Where a copy would remove its staging folder, a restore leaves it.
+            cancel(&lab.store, op, &lab.plan(op), &Control::new(true)).unwrap();
         }
     }
 }
@@ -393,7 +395,8 @@ fn a_byte_that_changes_in_the_new_folder_is_never_called_whole() {
     small_tree(&lab.src().join("top"));
     let op = start_whole(&lab, &record_of(&lab.src().join("top")));
     let dest = lab.dest();
-    let control = Control::new(false).with_hook(move |p, _| {
+    // Removal on: a copy would write the file once more, a restore stops.
+    let control = Control::new(true).with_hook(move |p, _| {
         if p == Point::Written(0) {
             let staging = fs::read_dir(&dest).unwrap().next().unwrap().unwrap();
             rot(&staging.path().join("a.bin"), 100);
@@ -466,9 +469,70 @@ fn a_restore_is_confirmed_only_while_the_archive_and_the_new_folder_can_be_read(
     assert_eq!(said(&lab, op).answer, Answer::Whole);
 }
 
-/// Promise 3: a name that is taken stays what it is. The file in the way is held so that nobody can open it.
+/// The new folder got its name, and the owner moved it before the crash was looked into. A cancel then finds
+/// neither it nor the staging folder: the receipt never says that nothing has the name.
 #[test]
-fn nothing_that_has_the_name_is_opened_or_changed() {
+fn a_cancel_that_does_not_find_the_new_folder_does_not_deny_it() {
+    let Some(mut lab) = Lab::new() else { return };
+    let top = lab.src().join("top");
+    small_tree(&top);
+    let op = start_whole(&lab, &record_of(&top));
+    let ran = run(&lab.store, op, &stop_at(Point::AfterPublish));
+    assert!(matches!(ran, Err(Fault::Crashed)));
+    lab.reopen();
+    let (new, moved) = (lab.dest().join("top"), lab.dest().join("mine"));
+    fs::rename(&new, &moved).unwrap();
+    assert_eq!(said(&lab, op).answer, Answer::Unknown);
+    cancel(&lab.store, op, &lab.plan(op), &Control::new(false)).unwrap();
+    assert_eq!(said(&lab, op).answer, Answer::Unknown);
+    fs::rename(&moved, &new).unwrap();
+    assert_eq!(said(&lab, op).answer, Answer::NotConfirmed);
+}
+
+/// A first reading that a limit ends gives no restore, also when only the listing of something that the record
+/// does not know was cut off.
+#[test]
+fn a_reading_that_a_limit_ends_gives_no_restore() {
+    let Some(lab) = Lab::new() else { return };
+    let top = lab.src().join("top");
+    small_tree(&top);
+    let record = record_of(&top);
+    fs::create_dir(top.join("zz added")).unwrap();
+    for n in 0..20 {
+        fs::write(top.join(format!("zz added/{n}")), b"").unwrap();
+    }
+    let source_root = lab.src();
+    let archive = Archive {
+        source_root: &source_root,
+        folder: Path::new("top"),
+        record: &record,
+        weaker: false,
+    };
+    // The archive's own folder, six recorded entries, one added folder and the twenty files in it.
+    for (bytes, entries, sound) in [(1 << 30, 28, true), (9_000, 28, false)]
+        .into_iter()
+        .chain((1..28).map(|entries| (1 << 30, entries, false)))
+    {
+        let limits = Limits {
+            bytes,
+            time: Duration::from_secs(120),
+            entries,
+        };
+        let checked = check(&archive, &limits, Default::default());
+        assert_eq!(checked.is_ok(), sound, "{bytes} {entries}: {checked:?}");
+    }
+    let limits = Limits {
+        bytes: 1 << 30,
+        time: Duration::ZERO,
+        entries: 28,
+    };
+    assert!(check(&archive, &limits, Default::default()).is_err());
+}
+
+/// Promise 3: a name that is taken stays what it is. What is in the way is held so that nobody else can read,
+/// list, write or remove it.
+#[test]
+fn nothing_that_has_the_name_is_read_or_changed() {
     for folder in [true, false] {
         let Some(lab) = Lab::new() else { return };
         let record = {
@@ -485,8 +549,13 @@ fn nothing_that_has_the_name_is_opened_or_changed() {
         fs::write(&inside, b"the owner's").unwrap();
         fs::write(lab.dest().join("neighbour"), b"n").unwrap();
         let before = source_snapshot(&lab.dest());
-        let mut open = fs::OpenOptions::new();
-        let held = open.read(true).share_mode(0).open(&inside).unwrap();
+        let hold = |path: &Path| {
+            let mut open = fs::OpenOptions::new();
+            open.read(true).share_mode(0);
+            open.custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+            open.open(path).unwrap()
+        };
+        let held = (hold(&inside), folder.then(|| hold(&taken)));
         let op = start_whole(&lab, &record);
         let out = run(&lab.store, op, &Control::new(false)).unwrap();
         drop(held);
@@ -573,9 +642,10 @@ fn a_place_inside_or_around_the_archive_or_outside_the_lab_is_refused() {
 }
 
 /// Promise 5: every file and folder of the archive is held so that Windows refuses any open that asks to
-/// write or delete. A restore does not notice.
+/// write its content, add to it or delete it. A restore does not notice. Such a hold does not refuse an open for
+/// attributes or permissions; that those are as before shows the picture at the end.
 #[test]
-fn the_archive_is_only_ever_opened_to_read() {
+fn the_archive_is_never_opened_to_write_or_delete() {
     let Some(lab) = Lab::new() else { return };
     let top = lab.src().join("top");
     small_tree(&top);

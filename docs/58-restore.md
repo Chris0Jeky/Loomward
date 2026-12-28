@@ -144,8 +144,13 @@ These need more than that and are not claimed until they ran:
    `run`, `recover` and `cancel` are those of the copy. The receipt has four answers: *whole*, *not confirmed*,
    *not there* and, when the new folder cannot be seen, *unknown*; and it names a file whose bytes were not the recorded
    ones. No command, page or session starts one, and it refuses any session but a synthetic one.
-   Section 3 is tested on Windows as an ordinary user, but for two rows: "the page never shows the staging folder" waits
-   for the page, and records that are damaged or disagree are stopped by their readers before a restore begins. Not
+   Of section 3 its own tests cover: the originals and the state lost; one damaged entry at a time; damage between the
+   first reading and the copy; a byte changed in the new folder; a taken name; a place inside or around the archive; a
+   kill at every kind of journal step and effect (all of them with `LOOMWARD_CRASH_SWEEP=full`); a record of another
+   folder or of chosen paths. Left to the tests of the copy, because the code is the same: synced, full, read-only or
+   replaced destinations and disks without file identities. Left to the readers of the records: damaged ones and two
+   that disagree. That the archive is only read is shown by holds that refuse any opening to write or delete, and by a
+   picture before and after, not by a list of every access. Not
    built: an archive that is a whole drive (it has no folder to name the new one after), and everything of piece 4.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.

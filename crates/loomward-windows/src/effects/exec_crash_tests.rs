@@ -997,7 +997,7 @@ fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
 }
 
 /// The same for a restore (docs/58 section 3, promise 4): the run that brings a folder back, and what follows a
-/// stop, killed at the same boundaries. Removal off, as a restore always leaves its staging folder.
+/// stop, killed at the same boundaries, once per class by default. Removal off, since a restore ignores it.
 #[test]
 fn a_restore_killed_at_every_point_leaves_nothing_or_all_of_it_under_the_name() {
     matrix(true);

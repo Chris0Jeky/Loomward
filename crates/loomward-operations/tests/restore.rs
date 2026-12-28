@@ -269,6 +269,7 @@ fn the_receipt_repeats_the_record_and_names_the_file_that_was_not_as_recorded() 
     assert_eq!(said.not_as_recorded.as_deref(), Some("sub/b.bin"));
     assert_eq!(said.basis, basis);
     assert!(said.explanation.contains("2026-12-01T10:00:00Z"));
+    assert!(said.explanation.contains("does not know 1 name(s)"));
     assert!(!said.explanation.contains("chosen path"));
     assert!(!said.explanation.contains("own volume"));
     let said = receipt(&preview.manifest, &basis, standing(None)).unwrap();

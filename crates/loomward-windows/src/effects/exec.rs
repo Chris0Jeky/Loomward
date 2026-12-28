@@ -1388,7 +1388,7 @@ impl Runner<'_, '_> {
         if replay.state != OpState::Copying {
             return Err(stop);
         }
-        if !self.control.removal {
+        if !self.control.removal || self.plan.restore.is_some() {
             self.journal.log(Record::Transition {
                 to: OpState::NeedsAttention,
                 code: Some(Refusal::VerificationMismatch),
@@ -2225,7 +2225,8 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
         journal.settle(control, cancelled).map_err(fault)?;
         return status(store, op);
     };
-    if !control.removal {
+    // The staging folder of a restore is always left to the owner (docs/58 section 2).
+    if !control.removal || plan.restore.is_some() {
         log(Record::StagingLeft { id: staging_id })?;
         journal.settle(control, cancelled).map_err(fault)?;
         return status(store, op);
