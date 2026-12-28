@@ -31,8 +31,9 @@
 
   async function act(task: (client: NonNullable<typeof session.client>) => Promise<void>, focus?: () => HTMLElement | undefined): Promise<void> {
     if (!session.client) return;
+    const before = restore.error;
     await task(session.client);
-    if (restore.error instanceof TransportError) session.handle(restore.error);
+    if (restore.error !== before && restore.error instanceof TransportError) session.handle(restore.error);
     await tick(); focus?.()?.focus();
   }
   const look = (record: string | null = null) => act((client) => restore.look(client, record), () => checkHeading);
@@ -141,12 +142,12 @@
                   {#if !f.for_this_archive}<span class="tag warn">not made for this folder</span>{/if}
                   <small class="muted"><VisibleName name={f.file} /></small>
                 </div>
-                {#if f.usable}<button class="btn" type="button" disabled={restore.busy} aria-label={`Go by record ${i + 1}${f.kept_at ? `, kept on ${day(f.kept_at)}` : ''}`} onclick={() => void look(f.record_id)}>Go by this one</button>{/if}
+                {#if f.usable}<button class="btn" type="button" disabled={!restore.canCheck} aria-label={`Go by record ${i + 1}${f.kept_at ? `, kept on ${day(f.kept_at)}` : ''}`} onclick={() => void look(f.record_id)}>Go by this one</button>{/if}
               </li>
             {/each}
           </ul>
           {#if c.record_file_count > c.record_files.length}<p class="muted">{formatCount(c.record_file_count - c.record_files.length)} more are not listed.</p>{/if}
-          <p class="muted">Loomward then reads the archive and compares it with the one you choose.</p>
+          <p class="muted">{restore.archive && restore.records ? 'Loomward then reads the archive and compares it with the one you choose.' : 'To go by one of them, choose the archive and the folder with its record above again, and check it.'}</p>
         {/if}
       {:else}
         {#if c.stays_out.length}{@render stayed(c.stays_out, c.stays_out_count, 'What cannot come back')}{/if}
@@ -206,7 +207,7 @@
           {:else if restore.lost}What became of it is not known
           {:else if said}<span class={said.tone}>{said.title}</span>
           {:else if s?.state === 'refused'}<span class="bad">It did not start</span>
-          {:else if restore.settling}Finishing…
+          {:else if restore.settling}{restore.canEnd ? 'It stopped' : 'Finishing…'}
           {:else if restore.stopping}Stopping…
           {:else if restore.running}Bringing it back…
           {:else}What became of it is not known{/if}
@@ -215,7 +216,7 @@
       {#if restore.starting}
         <p>Loomward looks at every recorded entry of the archive once more before it writes anything. This can take a minute.</p>
       {:else if restore.uncertain}
-        <p>Loomward did not answer in time, so whether the restore began is not known yet. This page keeps looking, and never starts it twice.</p>
+        <p>Loomward did not answer in time, so whether the restore began is not known yet. {restore.blind ? 'Look again below' : 'This page keeps looking'}. Loomward never starts it twice.</p>
       {:else if restore.lost}
         <p>Loomward no longer knows this restore, so it cannot say how it ended. Look at the place yourself, and do not rely on a new folder that you find there.</p>
         {@render lookAgain()}
@@ -241,7 +242,7 @@
       {:else if s?.state === 'refused'}
         <p>{s.refusal ? whyRefused(s.refusal.code) : 'Loomward refused it.'} There is no new folder.</p>
       {:else if restore.settling}
-        <p>The last step is done. Loomward reads what became of it.</p>
+        <p>{restore.canEnd ? '' : 'The last step is done. '}Loomward reads what became of it.</p>
       {:else if restore.stopping}
         <p>Loomward finishes the step it is on and then stops. The archive stays as it is.</p>
       {:else if restore.running && s}
@@ -250,6 +251,7 @@
         {:else}<p class="muted">It is too late to cancel: the folder is getting its name.</p>{/if}
       {:else}
         <p>Loomward has no receipt for it. Do not rely on a folder that you find there.</p>
+        {#if s?.refusal}<p>{whyRefused(s.refusal.code)}</p>{/if}
         {@render lookAgain()}
       {/if}
       {#if s?.leftover_staging_folders?.length}{@render leftovers(s.leftover_staging_folders)}{/if}

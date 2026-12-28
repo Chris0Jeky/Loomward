@@ -5,7 +5,7 @@ import schema from '../../../contracts/v3/view-service.schema.json';
 import receiptFixture from '../../../contracts/v3/examples/dtos/restore-receipt-partly.json';
 import { COMMANDS, type CopyStatus, type RestoreAnswer, type RestoreCheck, type RestorePreview, type RestoreReceipt } from '../../src/lib/contracts.gen';
 import { ANSWERS, outReason, refusalLines, RestoreFlow, unreadReason, whyRefused } from '../../src/lib/stores/restore.svelte';
-import { Client, LoomwardError } from '../../src/lib/transport/client';
+import { Client, LoomwardError, TransportError } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 
 const codes = schema.$defs.CopyRefusalCode.enum;
@@ -300,7 +300,7 @@ describe('the restore page (scripted transport only; no file effects)', () => {
 
   it('a check that no longer holds is not left on the page', async () => {
     for (const error of [failure('not_found'), failure('permission_denied', 'grant_revoked'), failure('stale_precondition', 'record_does_not_fit')]) {
-      const s = scripted({ 'restore.preview': [error] });
+      const s = scripted({ 'restore.preview': [error], 'restore.report': [check, failure('not_found')] });
       const flow = await checked(s);
       await flow.ask(s.client, 'still_good');
       expect([flow.check, flow.asking, flow.problem]).toEqual([null, false, '']);
@@ -312,6 +312,105 @@ describe('the restore page (scripted transport only; no file effects)', () => {
     await flow.look(s.client);
     expect(flow.check).toBeNull();
     expect(flow.problem).toContain('no longer has access');
+  });
+
+  it('a place that is gone does not throw a long reading away', async () => {
+    const s = scripted({ 'restore.preview': [failure('not_found'), failure('not_found')], 'restore.report': [check, check, failure('not_found')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    expect([flow.check?.state, flow.destination, flow.problem]).toEqual(['some', null, '']);
+    expect(flow.notice).toContain('Choose it again');
+    flow.choose('destination', { node_id: 'nd_place', name: 'place' });
+    await flow.ask(s.client, 'still_good');
+    expect([flow.check, flow.destination?.name]).toEqual([null, 'place']);
+  });
+
+  it('a connection that ended is told once, and forgotten when a look succeeds', async () => {
+    const s = scripted({ 'copy.start': [new TransportError('gone')], 'copy.status': [status('copying')] });
+    const flow = await begun(s);
+    expect([flow.uncertain, flow.error instanceof TransportError]).toEqual([true, true]);
+    await flow.poll(s.client);
+    expect([flow.uncertain, flow.error]).toEqual([false, null]);
+  });
+
+  it('an engine that failed inside a start may have begun it', async () => {
+    const s = scripted({ 'copy.start': [failure('internal_error')] });
+    const flow = await begun(s);
+    expect([flow.uncertain, flow.locked, flow.begun === null]).toEqual([true, true, false]);
+    await flow.ask(s.client, 'still_good');
+    expect(s.names().filter((n) => n === 'restore.preview')).toHaveLength(1);
+  });
+
+  it('what was said of a press does not stand beside the end', async () => {
+    const s = scripted({ 'copy.cancel': [failure('busy', 'pending_in_flight_step')], 'copy.status': [status('publishing'), status('committed', 'whole')] });
+    const flow = await begun(s);
+    await flow.cancel(s.client);
+    await flow.poll(s.client);
+    expect(flow.problem).toContain('stops after that');
+    await flow.poll(s.client);
+    expect([flow.problem, flow.status?.restored?.answer]).toEqual(['', 'whole']);
+  });
+
+  it('one that was cancelled before it was written down is not called lost', async () => {
+    const s = scripted({ 'copy.cancel': [status('cancelled')], 'copy.status': [failure('not_found')] });
+    const flow = await begun(s);
+    await flow.cancel(s.client);
+    await flow.poll(s.client);
+    expect([flow.lost, flow.begun, flow.notice]).toEqual([false, null, 'It was cancelled before it began. Nothing was written.']);
+  });
+
+  it('a press is dropped when the look before it says that there is nothing left to press', async () => {
+    const during = async (s: ReturnType<typeof scripted>, flow: RestoreFlow, answer: unknown, press: () => Promise<void>) => {
+      const now = held(answer);
+      s.call.mockImplementationOnce(async () => { const said = await now.later; if (said instanceof Error) throw said; return { result: said } as never; });
+      const look = flow.poll(s.client);
+      const pressed = press();
+      now.go(); await look; await pressed;
+    };
+    const reading = scripted();
+    const first = chosen();
+    await first.look(reading.client);
+    await during(reading, first, check, () => first.stop(reading.client));
+    expect([reading.names().at(-1), first.check?.state]).toEqual(['restore.report', 'some']);
+
+    const copying = scripted();
+    const second = await begun(copying);
+    await during(copying, second, status('committed', 'whole'), () => second.cancel(copying.client));
+    expect([copying.names().at(-1), second.status?.restored?.answer]).toEqual(['copy.status', 'whole']);
+
+    const stopping = scripted({ 'copy.status': [status('cancelling')] });
+    const third = await begun(stopping);
+    await third.poll(stopping.client);
+    await during(stopping, third, failure('not_found'), () => third.end(stopping.client));
+    expect([stopping.names().includes('copy.abandon'), third.lost, third.uncertain, third.starting]).toEqual([false, true, false, false]);
+  });
+
+  it('an answer that comes after the page moved on is not taken', async () => {
+    const s = scripted();
+    const flow = await begun(s);
+    const now = held(status('committed', 'whole'));
+    s.call.mockImplementationOnce(async () => ({ result: await now.later }) as never);
+    const look = flow.poll(s.client);
+    (flow as unknown as { forget(): void }).forget();
+    now.go(); await look;
+    expect(flow.status).toBeNull();
+
+    await flow.look(s.client);
+    const report = held(check);
+    s.call.mockImplementationOnce(async () => ({ result: await report.later }) as never);
+    const other = flow.poll(s.client);
+    flow.leave(); // counts as moving on
+    report.go(); await other;
+    expect(flow.check?.state).toBe('reading');
+  });
+
+  it('leaving the page keeps a restore that runs, and a blocked one can be closed', async () => {
+    const s = scripted({ 'copy.status': [status('blocked', 'not_there')] });
+    const flow = await begun(s);
+    const look = flow.poll(s.client);
+    flow.leave();
+    await look;
+    expect([flow.status?.state, flow.canEnd]).toEqual(['blocked', true]);
   });
 
   it('a question does not come up by itself after the page was left', async () => {
