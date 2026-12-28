@@ -1101,7 +1101,7 @@ struct Runner<'a, 'd> {
     staging: Staging<'d>,
     /// Current identity of every staged directory, by staging-relative name.
     keys: HashMap<String, ObjectKey>,
-    /// Identity of every staged file as it was created, before its dates were set.
+    /// Identity, as it was created, of every staged file that is not written yet.
     made: HashMap<usize, ObjectKey>,
     /// Files that a restore of what is still good went on without. What was written of them is gone.
     left_out: HashSet<usize>,
@@ -1323,7 +1323,10 @@ impl Runner<'_, '_> {
         let mut written = Vec::new();
         for (i, file) in std::mem::take(&mut open) {
             match self.write(i, &file) {
-                Ok(w) => written.push(w),
+                Ok(w) => {
+                    written.push(w);
+                    self.made.remove(&i);
+                }
                 Err(Stop::LeaveOut(code)) => {
                     drop(file);
                     self.leave_out(i, code)?;

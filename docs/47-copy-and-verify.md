@@ -177,7 +177,7 @@ Copy correctness never depends on a named-stream hold blocking the rename: named
 before publish and the streams re-hashed after it. A test that needs a guaranteed rename blocker must use one that
 blocks everywhere (an incompatible open without delete sharing), not a named-stream hold.
 
-**Staging removal.** Only on cancel, abandon or a redo after a failed item. Only inside the staging folder whose
+**Staging removal.** Only on cancel, abandon or a redo after a failed item, and of a file that a lab restore of what is still good goes on without ([58](58-restore.md)). Only inside the staging folder whose
 identity was journaled, and only for entries whose identity was journaled. Before touching any entry, cleanup checks
 two things and refuses outright, with the operation going to `needs_attention`, if either fails:
 
@@ -442,6 +442,13 @@ head. Upgrading to a reader that understands the record restores replay. The exa
 refusing future unknown kinds too. This is an explicit fail-closed rollback policy for the lab-only
 copy journal, not backward-readable metadata.
 
+**A file that is left out.** The same holds for the row kind `item_left_out { item, code }`, written only by a lab
+restore of what is still good ([58](58-restore.md) section 4, piece 4). It is legal only in `copying`, outside an open
+batch, for a created item that is not verified, and once. After it the item can neither fail, nor be verified, nor be
+created again; the one record left for it is `item_removed` with its journaled identity. `staged` needs every item
+either verified, or left out and removed. An older binary refuses the row and so never takes such an operation for a
+copy of everything; a copy never writes one.
+
 This retention lasts for the live service; it is not a durable outbox. If the service or process ends
 before any durable fence or annotation, its volatile request, including unknown provenance, remains
 lost; a new terminal
@@ -585,7 +592,7 @@ Checked at preview (P), at start or resume (S) and per item at open (I). "Resuma
 | `verification_mismatch` | file verification fails after any permitted retry, or directory metadata differs | I | no: `needs_attention` |
 | `grant_revoked` | a source grant revoked, or emergency stop (section 5) | P, S, then every cooperative boundary | no: cancels the run |
 | `elevated`, `approval_expired`, `digest_mismatch`, `manifest_limit` | authority checks; limit 200,000 entries per operation (assumption) | P, S | no |
-| `record_mismatch` | the bytes just read from a file are not the ones that its expected digest names. Only a lab restore or a lab copy with expected digests can meet it ([58](58-restore.md) section 4) | I | no; the run goes to `needs_attention`, staging kept |
+| `record_mismatch` | the bytes just read from a file are not the ones that its expected digest names. Only a lab restore or a lab copy with expected digests can meet it ([58](58-restore.md) section 4) | I | no; the run goes to `needs_attention`, staging kept. A lab restore of what is still good goes on without the file, as it does for every other failure of a source file (section 5, `item_left_out`) |
 
 A `refused` status with a null `refusal` means the engine could not classify the cause (for
 example an unrecognised OS error creating the staging folder). It is reported as unknown, never as a guessed code.

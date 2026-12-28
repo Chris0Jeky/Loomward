@@ -1,6 +1,6 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; pieces 1 to 3 of section 4 are built, the restore itself for lab folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
+Status: **design; pieces 1 to 4 of section 4 are built, the restore itself for lab folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
 There is no restore command and no button. Personal copying, daily use and personal restore stay closed; opening any of them is the
 owner's decision.
 
@@ -68,7 +68,9 @@ archive, damaged files included.
 name. In "what is still good" that file moves to the list of what stayed out, and the rest goes on, because a failing
 disk may not give a second chance. That departs from 47, which stops. What was already written of the file is removed
 from the staging folder by its recorded identity, which the question says beforehand; if it cannot be removed, nothing
-is published.
+is published. That holds for what the archive no longer gives. A failure of the new place, such as other bytes when a
+file is read back or a full disk, stops this restore too. When every file has moved to that list, nothing is published:
+folders alone are not what is still good.
 
 **After the last step** the new folder is checked once more, as in 47: a hold keeps the content from being changed until
 then, and after a crash everything is read again. If anything differs then, the folder stays, because it may hold the
@@ -119,9 +121,9 @@ These need more than that and are not claimed until they ran:
    can come back*. It never says *whole*: that word belongs to a finished restore. Every recorded entry is in exactly
    one of the first two lists; what lies under a folder that does not come back is out with it. It takes what was read
    of the archive whole, with the attributes, because the result of today's `restore-check` no longer says what 47
-   refuses; that command now shows the plan. The named streams of a file are not looked at yet:
-   47 refuses more than 64 of them, and only the copy itself would find that. Tested on every platform, also with random
-   trees.
+   refuses; that command now shows the plan. The named streams of a file count where they were read: `restore-check` does not
+   read them, the reading before a restore does, and a file with more than the 64 that 47 copies, or with one that
+   cannot be read, stays out. Tested on every platform, also with random trees.
 2. **The expected digests: built**, lab folders only (`Request::expected` in `loomward_windows::effects::exec`). The
    executor takes the SHA-256 of every file and compares it with the bytes it has just read, before the file counts.
    The digests must name exactly the files of the copy, or there is no preview; the approval is bound to them. When one
@@ -152,8 +154,26 @@ These need more than that and are not claimed until they ran:
    the records: damaged ones and two that disagree. That the archive is only read is shown by holds that refuse any
    opening to write content, to add or to delete during the check and the run, and by a picture before and after, not
    by a list of every access. Not tested: a read-only destination, and a kill while the run stops at a damaged file. Not
-   built: an archive that is a whole drive (it has no folder to name the new one after), and everything of piece 4.
-4. "What is still good", with files that drop out while it runs.
+   built: an archive that is a whole drive (it has no folder to name the new one after).
+4. "What is still good", with files that drop out while it runs: **built**, lab folders only, in the same places. When
+   `check` finds that not everything can come back, it names what stays out and gives the rest as a second thing to ask
+   for, unless no file is left. The approval covers each name that stays out and its reason, so it is never that of a
+   whole restore. While it runs, a file that the archive no longer gives, or gives with other bytes, is journaled as
+   left out (`item_left_out`, 47 section 5), and what was written of it is removed; nothing is staged before that is
+   recorded. A removal that somebody's reading delays is tried again as long as a renaming is, about half a minute.
+   This is the only thing that a restore removes. The receipt has a fifth answer, *partly*, and names every entry that
+   stayed out: with the reason of the first reading, or `changed` (other bytes) or `not_read_again` (anything else) for
+   one that failed while it ran.
+   Its own tests cover: each entry of a tree damaged in each way of section 3, after which the rest comes back; a file
+   that is damaged, gone, locked, longer, has a new stream or fails in its last block after the first reading; a
+   staged file that got a second name or is being read when it should go; every file failing; other bytes in the new
+   folder; a crash behind the renaming, after which the file left out must still not be there; and a kill before and
+   after every journal record, removal, created item and chunk of a run in which two files fail, of a cancel and of a
+   confirmation.
+   Limits: a file that is lost between the check and the start is not left out; that needs a new check. After a crash
+   behind the renaming the archive is read once more, as 47 has it: a disk that died meanwhile leaves the new folder
+   *not confirmed*. An archive whose name leaves no room for ` (incomplete)` within 255 characters has no such restore.
+   Not tested: a disk that really fails or disappears.
 5. The page and the question, on synthetic sessions.
 6. Power cuts. Then the owner's decision on a trial of their own.
 
@@ -164,8 +184,8 @@ These need more than that and are not claimed until they ran:
   2026-12-28: a second copy beside the archive, marked as the weaker one (below).
 - **Another PC.** The record is found by the archive's volume GUID and top folder. Another PC may give the volume
   another GUID (not measured). The owner then passes the record as a file.
-- **Everything is read twice**, once for the check and once for the copy. A dying disk may not survive that. Piece 4
-  could leave out the first reading; it is not in this design.
+- **Everything is read twice**, once for the check and once for the copy. A dying disk may not survive that. "What is
+  still good" could leave out the first reading; it does not, and that is not in this design.
 - **Dates and named streams are unproven** until the record holds them (a version 2 of the record).
 
 **The second copy of the record** (built; what the commands do is in [48](48-external-disk-and-agent-storage.md)
