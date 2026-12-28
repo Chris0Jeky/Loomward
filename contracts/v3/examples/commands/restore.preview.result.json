@@ -2,7 +2,7 @@
   "check_id": "rc_7f3a9c",
   "what": "still_good",
   "preview": {
-    "operation_id": "cp_7f3a9c",
+    "operation_id": "cp_restore_7f3a9c",
     "state": "draft",
     "digest": "sha256:5ce0591058a0177bddc74b27b2c9112cb19f70fbf8cc335841231638aec983c8",
     "folder_name": "Album (incomplete)",

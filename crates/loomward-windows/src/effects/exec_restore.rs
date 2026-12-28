@@ -9,7 +9,7 @@
 //!
 //! Only the service starts one, and only for a session with invented files (docs/58, piece 5).
 use super::*;
-use loomward_operations::kept_record::KeptRecord;
+use loomward_operations::kept_record::{ArchiveId, KeptRecord};
 use loomward_operations::restore::{self, RestoreReceipt, Standing, Wanted};
 use loomward_operations::restore_plan::{self, Plan as WhatComesBack};
 use loomward_operations::tree::{Node, Observation};
@@ -22,6 +22,9 @@ pub struct Archive<'a> {
     pub source_root: &'a Path,
     pub folder: &'a Path,
     pub record: &'a KeptRecord,
+    /// The folder that the record was looked for. When another one is opened there is no restore. `None` when the
+    /// caller chose the record by hand and looked at no folder.
+    pub id: Option<ArchiveId>,
     /// The record was found beside the archive, on its volume.
     pub weaker: bool,
 }
@@ -105,6 +108,13 @@ pub fn check(
         Some(enumerate::FileIdObs::Id128(id)) if id == object.file_id => id,
         _ => return Err(NoRestore::Unread("identity_unverified")),
     };
+    let seen = opened.volume_guid.map(|volume| ArchiveId {
+        volume,
+        folder: folder_id,
+    });
+    if archive.id.is_some() && archive.id != seen {
+        return Err(NoRestore::Unread("archive_changed"));
+    }
     let budget = duplicate_reader::Budget {
         bytes: limits.bytes,
         time: limits.time,
@@ -115,8 +125,7 @@ pub fn check(
         return Err(NoRestore::Unread(limit));
     }
     let plan = restore_plan::plan(&archive.record.manifest, &tree).map_err(NoRestore::Record)?;
-    let recorded = archive.record.archive;
-    let this_one = opened.volume_guid == Some(recorded.volume) && folder_id == recorded.folder;
+    let this_one = seen == Some(archive.record.archive);
     let checked = |wanted| Checked {
         wanted,
         unrecorded: plan.unrecorded.clone(),

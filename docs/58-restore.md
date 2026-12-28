@@ -132,7 +132,7 @@ These need more than that and are not claimed until they ran:
    `record_mismatch`, a word of its own (47, section 7). After a crash behind the renaming, the new folder already has its name. It is compared with them once
    more; when it differs it is kept but not confirmed, with `changed_after_verification` and no file named. Compared is
    the content of a file, not its named streams or dates. A copy without expected digests reads, writes and approves
-   what it did before, and the service asks for no other, so no command, page or session can start one with them. For
+   what it did before, and only a restore has them, which the service starts for a session with invented files alone. For
    every copy, a stored plan that no longer matches the approved digest is now refused: a plan that lost all its
    expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
    while size and times stay: a plain copy takes the same damage over unseen.
@@ -146,7 +146,7 @@ These need more than that and are not claimed until they ran:
    made for this folder, whether it is the weaker one, how many paths were chosen, and how many names stay behind.
    `run`, `recover` and `cancel` are those of the copy. The receipt has four answers: *whole*, *not confirmed*,
    *not there* and, when the new folder cannot be seen, *unknown*; and it names a file whose bytes were not the recorded
-   ones. No command, page or session starts one, and it refuses any session but a synthetic one.
+   ones. It refuses any session but a synthetic one.
    Of section 3 its own tests cover: the originals and the state lost; one damaged entry at a time; damage between the
    first reading and the copy; a byte changed in the new folder; a taken name; a place inside or around the archive; a
    kill before and after every journal record of a run, a cancel and a confirmation, at every created item, every chunk

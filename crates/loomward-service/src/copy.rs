@@ -74,6 +74,10 @@ pub(crate) struct Copies {
     pub(crate) ops: Mutex<HashMap<String, u64>>,
     #[cfg(windows)]
     pub(crate) running: Mutex<HashMap<u64, Run>>,
+    /// Operations whose worker is being registered, or was taken out of `running` to be stopped: it may still
+    /// write, so nothing final is said of them.
+    #[cfg(windows)]
+    pub(crate) moving: Mutex<HashSet<u64>>,
     /// Pending fence metadata outlives worker handles, including a failed no-worker revocation.
     /// One Control per operation; unresolved entries stop new admission instead of being evicted.
     #[cfg(windows)]
@@ -894,6 +898,17 @@ fn unknown() -> ErrorBody {
     fail(ErrorCode::NotFound, "unknown copy operation")
 }
 
+/// Holds an operation in `Copies::moving`.
+#[cfg(windows)]
+struct Moving<'a>(&'a Copies, u64);
+#[cfg(windows)]
+impl Drop for Moving<'_> {
+    fn drop(&mut self) {
+        let mut moving = self.0.moving.lock().unwrap_or_else(|e| e.into_inner());
+        moving.remove(&self.1);
+    }
+}
+
 /// Marks a preview as no longer starting when `copy.start` returns without starting it.
 #[cfg(windows)]
 struct Starting<'a>(&'a Copies, &'a str);
@@ -982,6 +997,7 @@ impl Copies {
                 pending: Mutex::default(),
                 ops: Mutex::default(),
                 running: Mutex::default(),
+                moving: Mutex::default(),
                 pending_fences: Mutex::default(),
                 removal,
                 shown: Mutex::default(),
@@ -1060,6 +1076,19 @@ impl Copies {
             .lock()
             .unwrap()
             .retain(|_, p| p.starting || now_ms < p.expires_ms);
+    }
+
+    #[cfg(windows)]
+    fn between(&self, op: u64) -> Moving<'_> {
+        self.moving.lock().unwrap().insert(op);
+        Moving(self, op)
+    }
+
+    /// `moving` is looked at on both sides of `running`: a worker goes from one to the other and is always in one.
+    #[cfg(windows)]
+    fn is_live(&self, op: u64) -> bool {
+        let moving = || self.moving.lock().unwrap().contains(&op);
+        moving() || self.running.lock().unwrap().contains_key(&op) || moving()
     }
 
     /// Drop finished worker handles (#569), retaining any cause whose journal acknowledgement
@@ -1345,7 +1374,14 @@ impl Inner {
     /// An operation whose journal tail every store refuses is skipped, not pending (#636 item 3): it
     /// can take no further effect, and no retry would change the answer.
     pub(crate) fn copies_fence(&self, grant: i64) -> Result<(), ErrorBody> {
-        self.restores.fence(grant);
+        // Stop the reading, stop what writes, and only then wait for the reading.
+        let check = self.restores.stop_for(grant);
+        let fenced = self.fence_copies(grant);
+        let ended = crate::restore::Restores::ended(check);
+        fenced.and(ended)
+    }
+
+    fn fence_copies(&self, grant: i64) -> Result<(), ErrorBody> {
         #[cfg(windows)]
         {
             use loomward_windows::effects::exec;
@@ -1375,6 +1411,7 @@ impl Inner {
                     .copies
                     .removal
                     .load(std::sync::atomic::Ordering::SeqCst);
+                let _between = self.copies.between(op);
                 let running = self.copies.running.lock().unwrap().remove(&op);
                 let control = self.copies.fence_control(op, running.as_ref(), removal);
                 let cause = loomward_operations::FenceCause::GrantRevoked;
@@ -1501,11 +1538,11 @@ impl Inner {
         &self,
         sources: Vec<String>,
         destination: String,
-        restore: Option<Arc<Checked>>,
+        restore: Option<(Arc<Checked>, i64)>,
     ) -> Result<(Value, Option<u128>), ErrorBody> {
         {
             let (preview, plan, from) =
-                self.copy_prepare(&sources, &destination, restore.as_deref())?;
+                self.copy_prepare(&sources, &destination, restore.as_ref().map(|r| &*r.0))?;
             self.copies.reap();
             self.copies.evict_expired(now_ns() / 1_000_000);
             let mut id = [0u8; 9];
@@ -1566,11 +1603,14 @@ impl Inner {
             self.copies.pending.lock().unwrap().insert(
                 operation_id,
                 Pending {
-                    restore,
+                    restore: restore.as_ref().map(|r| r.0.clone()),
                     question,
                     sources,
                     destination,
-                    grants: plan.grants.clone(),
+                    // The folder with the record as well: what was read there rests on that access.
+                    grants: (plan.grants.iter().copied())
+                        .chain(restore.as_ref().map(|r| r.1))
+                        .collect(),
                     preview,
                     approval: None,
                     asked: 0,
@@ -1769,7 +1809,7 @@ impl Inner {
             self.copies.check_admission()?;
             let shown = parse_digest(request.digest.as_str())?;
             // The approval is consumed here whatever follows: single use.
-            let (sources, destination, approval, question, restore) = {
+            let (sources, destination, approval, question, restore, rests_on) = {
                 let mut pending = self.copies.pending.lock().unwrap();
                 let p = pending.get_mut(&id).ok_or_else(unknown)?;
                 let approval = p.approval.take().ok_or_else(|| {
@@ -1800,6 +1840,7 @@ impl Inner {
                     approval,
                     question,
                     p.restore.clone(),
+                    p.grants.clone(),
                 )
             };
             // A refused start leaves the preview behind, so its status can say that nothing started.
@@ -1850,7 +1891,7 @@ impl Inner {
             // A fence may have failed while preparation was outside `mutation`. Preserve its
             // retry budget before admitting another journal/worker, just as for the grant recheck.
             self.copies.check_admission()?;
-            for &grant in &plan.grants {
+            for &grant in plan.grants.iter().chain(&rests_on) {
                 let state: Option<String> = self
                     .db()
                     .query_row(
@@ -1877,14 +1918,16 @@ impl Inner {
                     )
                 })?;
             plan.operation_id = id.clone();
-            let op = {
+            // Until its worker is registered nobody may take it for one that stopped.
+            let (op, between) = {
                 let mut s = store.lock().unwrap();
                 let op = s
                     .start(0, admitted)
                     .map_err(|_| fail(ErrorCode::InternalError, "the journal refused the start"))?;
+                let between = self.copies.between(op);
                 s.set_plan(op, &serde_json::to_string(&plan).unwrap_or_default())
                     .map_err(|_| fail(ErrorCode::InternalError, "the journal refused the plan"))?;
-                op
+                (op, between)
             };
             self.copies.pending.lock().unwrap().remove(&id);
             let control = exec::Control::new(
@@ -1926,6 +1969,7 @@ impl Inner {
                 );
                 self.copies.ops.lock().unwrap().insert(id.clone(), op);
             }
+            drop(between);
             self.copy_status_of(&id, op)
         }
         #[cfg(not(windows))]
@@ -1973,6 +2017,7 @@ impl Inner {
         #[cfg(windows)]
         {
             use loomward_windows::effects::exec;
+            let between = self.copies.between(op);
             let running = self.copies.running.lock().unwrap().remove(&op);
             let removal = self
                 .copies
@@ -2023,6 +2068,7 @@ impl Inner {
             let control = exec::Control::new(removal).with_active(self.active_grants());
             exec::cancel(&store, op, &plan, &control)
                 .map_err(|_| fail(ErrorCode::InternalError, "the journal refused the cancel"))?;
+            drop(between);
         }
         #[cfg(not(windows))]
         let _ = store;
@@ -2308,7 +2354,7 @@ impl Inner {
         {
             self.copies.reap();
             let store = self.copies_store()?;
-            let live = self.copies.running.lock().unwrap().contains_key(&op);
+            let live = self.copies.is_live(op);
             let status = if live {
                 loomward_windows::effects::exec::status
             } else {

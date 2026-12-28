@@ -163,11 +163,25 @@ pub struct Found {
 }
 
 pub fn search(folder: &Path, archive: ArchiveId, most: usize) -> Result<Found, String> {
+    search_until(folder, archive, most, &|| false)
+}
+
+/// `stop` is asked before every entry and every record.
+pub fn search_until(
+    folder: &Path,
+    archive: ArchiveId,
+    most: usize,
+    stop: &dyn Fn() -> bool,
+) -> Result<Found, String> {
+    let stopped = || Err("stopped".to_owned());
     let listing = |e: std::io::Error| format!("the record folder could not be listed whole: {e}");
     let key = archive.key();
     let mut found = Found::default();
     let mut candidates = Vec::new();
     for (seen, entry) in std::fs::read_dir(folder).map_err(listing)?.enumerate() {
+        if stop() {
+            return stopped();
+        }
         if seen >= most {
             return Err(format!("the record folder holds more than {most} entries"));
         }
@@ -196,6 +210,9 @@ pub fn search(folder: &Path, archive: ArchiveId, most: usize) -> Result<Found, S
     candidates.sort();
     found.other_archives.sort();
     for file in candidates {
+        if stop() {
+            return stopped();
+        }
         match read_record(&file, &key) {
             Ok((_, record)) if record.archive == archive => {
                 found.records.push(Record {
