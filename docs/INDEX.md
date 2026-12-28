@@ -62,5 +62,6 @@ Chapters 00-22 preserve the initial project. Chapters 23-40 expand it. Start wit
 - [55: Lessons from cleaning four real disks](55-real-disk-cleanup-lessons.md)
 - [56: Worktree retirement evidence (LW-160)](56-worktree-retirement.md)
 - [57: The link: Loomward answers another program on this PC](57-link.md)
+- [58: The way back: restoring an archived folder](58-restore.md)
 
 [Expansion research references](EXPANSION-SOURCES.md) · [Backlog](../backlog/INDEX.md) · [Contract index](../contracts/v2/README.md) · [Handoff](../handoff/START-HERE.md)
