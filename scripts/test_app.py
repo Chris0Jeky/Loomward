@@ -1176,6 +1176,10 @@ def main() -> None:
         if subprocess.run([sys.executable, str(ROOT / 'scripts/test_app_restore.py'), '--browser', engine, '--screenshots', str(shots)]).returncode:
             failed.append(engine)
         for picture in shots.glob('*.png'):
+            import base64
+            text = base64.b64encode(picture.read_bytes()).decode()
+            for at in range(0, len(text), 4000):
+                print(f'@@PIC {engine}-{picture.name} {text[at:at + 4000]}')
             picture.replace(out / f'search-root-{engine}-{picture.name}')
     sys.exit(f'failed: {failed}' if failed else 0)
     if a.live_serve:
