@@ -305,7 +305,8 @@ hold what it held, and could it go back to where it came from?
   Windows PowerShell writes, or a record that `--keep-record` kept. A damaged or edited one is refused before anything
   of the archive is read.
 - `--kept DIR` finds the record by the archive's volume and top folder, which are read by opening that folder. It
-  refuses, before the state folder is made, when any file in DIR named for this archive is unreadable or damaged; when
+  refuses, before the state folder is made, when any file in DIR named for this archive is unreadable, damaged or a
+  link; when
   its records disagree (it lists them with their times; look at them and pass one with `--manifest`, since a later
   record can have been made after both sides were damaged alike); when there is none (it counts the records of other
   archives and the `.json` and `.tmp` files it cannot classify); and when DIR cannot be listed whole or holds more

@@ -7,7 +7,7 @@
 //! as a second, separate thing to ask for: what is still good. Its new folder has another name, and it goes on
 //! without a file that fails while it runs.
 //!
-//! No service, command, page or session starts one.
+//! Only the service starts one, and only for a session with invented files (docs/58, piece 5).
 use super::*;
 use loomward_operations::kept_record::KeptRecord;
 use loomward_operations::restore::{self, RestoreReceipt, Standing, Wanted};

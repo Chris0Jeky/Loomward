@@ -513,6 +513,9 @@ mod lab_restore {
             contents(&set.at("place")).is_empty(),
             "a preview writes nothing"
         );
+        // Its ID says that it is a restore: the status of a plain copy never reads a plan.
+        let op = seen["preview"]["operation_id"].as_str().unwrap();
+        assert!(op.starts_with("cp_restore_"), "{op}");
         let done = set.run(&seen);
         assert_eq!(done["state"], "committed", "{done:?}");
         assert_eq!(done["restored"]["answer"], "whole");

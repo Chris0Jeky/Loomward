@@ -226,7 +226,7 @@
   <p role="status" class="live" class:has={!!(restore.notice || restore.problem)}>{restore.notice}</p>
   {#if restore.problem}<p class="bad" role="alert">{restore.problem}{#if restore.locked}{' '}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.poll(client))}>Look again</button>{/if}</p>{/if}
 
-  <dialog bind:this={question} aria-labelledby="restore-question" oncancel={(e) => { e.preventDefault(); restore.no(); }}>
+  <dialog bind:this={question} aria-labelledby={restore.asking ? 'restore-question' : undefined} oncancel={(e) => { e.preventDefault(); restore.no(); }}>
     {#if restore.asking && restore.preview}
       {@const q = restore.preview}
       {@const p = q.preview}
