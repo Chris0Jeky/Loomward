@@ -1,0 +1,185 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import checkFixture from '../../../contracts/v3/examples/commands/restore.report.result.json';
+import previewFixture from '../../../contracts/v3/examples/commands/restore.preview.result.json';
+import receiptFixture from '../../../contracts/v3/examples/dtos/restore-receipt-partly.json';
+import { COMMANDS, type CopyStatus, type RestoreAnswer, type RestoreCheck, type RestorePreview, type RestoreReceipt } from '../../src/lib/contracts.gen';
+import { ANSWERS, outReason, RestoreFlow, unreadReason } from '../../src/lib/stores/restore.svelte';
+import { Client, LoomwardError } from '../../src/lib/transport/client';
+import { createMockTransport } from '../../src/lib/transport/mock';
+
+const check = checkFixture as unknown as RestoreCheck;
+const preview = previewFixture as unknown as RestorePreview;
+const receipt = receiptFixture.value as unknown as RestoreReceipt;
+const consent = { operation_id: preview.preview.operation_id, digest: preview.preview.digest };
+const status = (state: CopyStatus['state'], restored?: RestoreAnswer): CopyStatus => ({
+  ...consent, state, items_total: 4, items_verified: 1, staging_folder: null, leftover_staging_folders: [], unjournaled_items: [], unjournaled_item_count: 0, refusal: null,
+  ...(restored ? { restored: { ...receipt, answer: restored } } : {}),
+});
+const failure = (code: string, reason?: string) => new LoomwardError({ code, message: `engine says ${code}`, retryable: false, detail: reason ? { reason } : null } as never);
+afterEach(() => { vi.restoreAllMocks(); });
+
+function scripted(answers: Record<string, unknown[]> = {}) {
+  const usual: Record<string, unknown> = {
+    'restore.check': { ...check, state: 'reading' }, 'restore.report': check, 'restore.stop': { ...check, state: 'stopped' },
+    'restore.preview': preview, 'copy.approve': { ...consent, approved_at: '2026-12-28T00:00:00Z', expires_at: '2099-01-01T00:00:00Z' },
+    'copy.start': status('copying'), 'copy.status': status('committed', 'partly'), 'copy.cancel': status('cancelled', 'not_there'), 'copy.abandon': status('needs_attention', 'not_confirmed'),
+  };
+  const call = vi.fn(async (command: string, _payload?: unknown) => {
+    const next = answers[command]?.length ? answers[command]!.shift() : usual[command];
+    if (next instanceof Error) throw next;
+    return { result: structuredClone(next) };
+  });
+  return { call, client: { call } as unknown as Client, names: () => call.mock.calls.map((c) => c[0]) };
+}
+function chosen(): RestoreFlow {
+  const flow = new RestoreFlow();
+  flow.choose('archive', { node_id: 'nd_archive', name: 'Album' });
+  flow.choose('records', { node_id: 'nd_records', name: 'records' });
+  flow.choose('destination', { node_id: 'nd_place', name: 'place' });
+  return flow;
+}
+async function checked(script: ReturnType<typeof scripted>): Promise<RestoreFlow> {
+  const flow = chosen();
+  await flow.look(script.client);
+  await flow.poll(script.client);
+  return flow;
+}
+
+describe('the restore page (scripted transport only; no file effects)', () => {
+  it('is refused by the app without an engine, every command of it', async () => {
+    const names = Object.keys(COMMANDS).filter((name) => name.startsWith('restore.')).sort();
+    expect(names).toEqual(['restore.check', 'restore.preview', 'restore.report', 'restore.stop']);
+    const c = new Client(createMockTransport());
+    await expect(c.call('restore.report', { check_id: 'rc_1' })).rejects.toMatchObject({ code: 'capability_unavailable', detail: { reason: 'restore_lab_only' } });
+  });
+
+  it('checks before it asks, asks before it starts, and starts exactly what it asked about', async () => {
+    const s = scripted();
+    const flow = await checked(s);
+    expect(flow.check?.state).toBe('some');
+    await flow.yes(s.client);
+    expect(s.names()).toEqual(['restore.check', 'restore.report']); // nothing was asked yet
+    await flow.ask(s.client, 'still_good');
+    expect(s.call).toHaveBeenLastCalledWith('restore.preview', { check_id: check.check_id, destination_node_id: 'nd_place', what: 'still_good' }, { deadlineMs: 60_000 });
+    expect(flow.asking).toBe(true);
+    await flow.yes(s.client);
+    expect(s.call.mock.calls.slice(-2).map((c) => [c[0], c[1]])).toEqual([['copy.approve', consent], ['copy.start', consent]]);
+    expect([flow.asking, flow.running]).toEqual([false, true]);
+    await flow.poll(s.client);
+    expect([flow.running, flow.status?.restored?.answer]).toEqual([false, 'partly']);
+    await flow.yes(s.client); // the yes was used
+    expect(s.names().filter((n) => n === 'copy.start')).toHaveLength(1);
+  });
+
+  it('a no writes nothing and forgets the question', async () => {
+    const s = scripted();
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    flow.no();
+    await flow.yes(s.client);
+    expect(flow.asking).toBe(false);
+    expect(flow.notice).toContain('Nothing was written');
+    expect(s.names().filter((n) => n.startsWith('copy.'))).toEqual([]);
+  });
+
+  it('a refused preview is no question', async () => {
+    const refused = { ...preview, preview: { ...preview.preview, state: 'refused', refusals: [{ code: 'destination_inside_source', node_id: null }], refusal_count: 1 } };
+    const s = scripted({ 'restore.preview': [refused] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    expect(flow.asking).toBe(false);
+    await flow.yes(s.client);
+    expect(s.names()).not.toContain('copy.approve');
+  });
+
+  it('another archive or record drops what was found, and another place keeps it', async () => {
+    const s = scripted();
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    flow.choose('destination', { node_id: 'nd_other', name: 'other' });
+    expect([flow.asking, flow.check?.state]).toEqual([false, 'some']);
+    flow.choose('records', { node_id: 'nd_other', name: 'other' });
+    expect(flow.check).toBeNull();
+  });
+
+  it('nothing else can be chosen or asked while one is read or written', async () => {
+    const s = scripted();
+    const flow = chosen();
+    await flow.look(s.client);
+    expect(flow.locked).toBe(true);
+    expect(flow.choose('archive', { node_id: 'nd_x', name: 'x' })).toBe(false);
+    await flow.look(s.client);
+    await flow.ask(s.client, 'whole');
+    expect(s.names()).toEqual(['restore.check']);
+    await flow.stop(s.client);
+    expect([flow.locked, flow.check?.state]).toEqual([false, 'stopped']);
+  });
+
+  it('a start without an answer is unknown until the engine says more, and is never sent twice', async () => {
+    const s = scripted({ 'copy.start': [failure('deadline_exceeded')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    expect([flow.uncertain, flow.locked, flow.canCancel]).toEqual([true, true, false]);
+    await flow.look(s.client);
+    await flow.ask(s.client, 'still_good');
+    await flow.poll(s.client);
+    expect([flow.uncertain, flow.status?.restored?.answer]).toEqual([false, 'partly']);
+    expect(s.names().filter((n) => n === 'copy.start')).toHaveLength(1);
+  });
+
+  it('a start that the engine refused did not start, and the reason is said in words', async () => {
+    const s = scripted({ 'copy.start': [failure('permission_denied', 'copy_paths_changed')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    expect([flow.running, flow.begun]).toEqual([false, null]);
+    expect(flow.problem).toBe('A folder was renamed or moved after the question. Nothing was written.');
+  });
+
+  it('an approval that failed starts nothing', async () => {
+    const s = scripted({ 'copy.approve': [failure('permission_denied', 'preview_expired')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    expect(s.names()).not.toContain('copy.start');
+    expect(flow.begun).toBeNull();
+  });
+
+  it('an answer about another restore is not believed', async () => {
+    const s = scripted({ 'copy.status': [{ ...status('committed', 'whole'), digest: `sha256:${'b'.repeat(64)}` }] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    await flow.poll(s.client);
+    expect(flow.status?.restored).toBeUndefined();
+    expect(flow.problem).toContain('something else');
+  });
+
+  it('a restore that stopped can be closed once, and that removes nothing', async () => {
+    const s = scripted({ 'copy.status': [status('needs_attention', 'not_confirmed')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    await flow.poll(s.client);
+    expect([flow.running, flow.canEnd]).toEqual([false, true]);
+    await flow.end(s.client);
+    expect([s.names().at(-1), flow.canEnd]).toEqual(['copy.abandon', false]);
+    expect(s.names()).not.toContain('copy.tidy');
+  });
+
+  it('a reading that a restarted engine no longer knows is over', async () => {
+    const s = scripted({ 'restore.report': [failure('not_found')] });
+    const flow = chosen();
+    await flow.look(s.client);
+    await flow.poll(s.client);
+    expect([flow.check, flow.problem, flow.locked]).toEqual([null, '', false]);
+    expect(flow.notice).toContain('Check the archive again');
+  });
+
+  it('only one answer says that everything is back, and no word of the engine shows raw', () => {
+    expect(Object.entries(ANSWERS).filter(([, a]) => a.tone === 'ok').map(([k]) => k)).toEqual(['whole']);
+    for (const why of ['missing', 'changed', 'sharing_violation']) expect(outReason(why)).toMatch(/^[A-Z][^_]*\.$/);
+    for (const why of ['time_budget', 'some_new_word', null]) expect(unreadReason(why)).toMatch(/^[A-Z][^_]*\.$/);
+  });
+});

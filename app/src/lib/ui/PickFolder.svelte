@@ -1,0 +1,85 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import type { CopyItem } from '../stores/copy.svelte';
+  import { session } from '../stores/session.svelte';
+  import { escapedName } from '../format/names';
+  import VisibleName from './VisibleName.svelte';
+
+  /** One folder out of the catalogue. `what` names it in every control, so that several of these can share a page. */
+  let { what, hint, roots, picked, disabled = false, onpick }: { what: string; hint: string; roots: CopyItem[]; picked: CopyItem | null; disabled?: boolean; onpick: (item: CopyItem) => void } = $props();
+  const uid = $props.id();
+  let open = $state(false);
+  let trail = $state<CopyItem[]>([]);
+  let folders = $state<CopyItem[]>([]);
+  let cursor = $state<string | null>(null);
+  let busy = $state(false);
+  let problem = $state('');
+  let budgetHit = $state(false);
+  let toggle = $state<HTMLButtonElement>();
+  let use = $state<HTMLButtonElement>();
+  let generation = 0;
+  const here = $derived(trail.at(-1));
+
+  async function browse(next: CopyItem[], more = false): Promise<void> {
+    const current = next.at(-1);
+    if (!current || !session.client) return;
+    const mine = ++generation;
+    busy = true; problem = '';
+    if (!more) { trail = next; folders = []; cursor = null; budgetHit = false; }
+    try {
+      const { result } = await session.client.call('tree.children', { node_id: current.node_id, sort: 'name_asc', basis: 'logical', limit: 100, cursor: more ? cursor : null });
+      if (mine !== generation) return;
+      const dirs = result.items.filter((i) => i.kind === 'dir').map((i) => ({ node_id: i.node_id, name: i.name }));
+      folders = more ? [...folders, ...dirs] : dirs;
+      cursor = result.next_cursor; budgetHit = result.budget_hit;
+    } catch (e) { if (mine === generation) problem = session.handle(e); }
+    finally { if (mine === generation) busy = false; }
+    if (!more && mine === generation) { await tick(); use?.focus(); }
+  }
+  async function choose(): Promise<void> {
+    if (!here) return;
+    onpick(here); open = false; trail = []; folders = [];
+    await tick(); toggle?.focus();
+  }
+</script>
+
+<div class="pick" role="group" aria-labelledby={`${uid}-l`}>
+  <h3 id={`${uid}-l`}>{what}</h3>
+  <p class="muted small">{hint}</p>
+  <div class="row">
+    {#if picked}<strong><VisibleName name={picked.name} /></strong>{:else}<span class="unknown">Nothing chosen yet</span>{/if}
+    <button class="btn" type="button" bind:this={toggle} {disabled} aria-expanded={open && !disabled} aria-label={`${picked ? 'Change' : 'Choose'}: ${what}`} onclick={() => { open = !open; trail = []; folders = []; }}>{picked ? 'Change' : 'Choose…'}</button>
+  </div>
+  {#if open && !disabled}
+    <div class="box">
+      {#if here}
+        <nav class="row" aria-label={`Path: ${what}`}>
+          <button class="btn" type="button" disabled={busy} aria-label={`All folders: ${what}`} onclick={() => { generation++; trail = []; folders = []; busy = false; }}>All</button>
+          {#each trail as part, i (part.node_id)}<span aria-hidden="true">›</span><button class="btn" type="button" disabled={busy} aria-current={i === trail.length - 1 ? 'location' : undefined} aria-label={`Back to ${escapedName(part.name)}: ${what}`} onclick={() => void browse(trail.slice(0, i + 1))}><VisibleName name={part.name} /></button>{/each}
+        </nav>
+        <ul aria-label={`Folders in it: ${what}`} aria-busy={busy}>
+          {#each folders as folder (folder.node_id)}<li><button class="btn" type="button" disabled={busy} aria-label={`Open ${escapedName(folder.name)}: ${what}`} onclick={() => void browse([...trail, folder])}><VisibleName name={folder.name} /></button></li>{/each}
+        </ul>
+        {#if !busy && !problem && !folders.length}<p class="muted">{cursor || budgetHit ? 'No folder among the entries read so far.' : 'No folders in it.'}</p>{/if}
+        {#if cursor}<button class="btn" type="button" disabled={busy} aria-label={`More folders: ${what}`} onclick={() => void browse(trail, true)}>More</button>{/if}
+        {#if budgetHit}<p class="unknown">The listing was cut short; more folders may exist.</p>{/if}
+        <button class="btn primary" type="button" bind:this={use} disabled={busy || !!problem} aria-label={`Use ${escapedName(here.name)}: ${what}`} onclick={() => void choose()}>Use this folder</button>
+      {:else}
+        <ul aria-label={`Folders Loomward can see: ${what}`}>
+          {#each roots as root (root.node_id)}<li><button class="btn" type="button" disabled={busy} aria-label={`Open ${escapedName(root.name)}: ${what}`} onclick={() => void browse([root])}><VisibleName name={root.name} /></button></li>{/each}
+        </ul>
+        {#if !roots.length}<p class="muted">Loomward has not read any folder yet. <a href="#/explorer">Explorer</a> shows how to add one.</p>{/if}
+      {/if}
+      {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .pick + :global(.pick) { margin-top: var(--sp-4); }
+  h3 { font-size: 1rem; margin-bottom: 2px; }
+  .small { margin-bottom: var(--sp-2); max-width: var(--measure); }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); overflow-wrap: anywhere; }
+  .box { margin-top: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+  .box ul { list-style: none; margin: var(--sp-3) 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+</style>
