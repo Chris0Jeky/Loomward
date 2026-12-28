@@ -90,7 +90,8 @@ def fits(page: Page, what: str, shots: Path | None, name: str) -> None:
     for width in (1280, 390):
         page.set_viewport_size({'width': width, 'height': 900})
         ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'restore: {what} fits at {width}px')
-        ok(not duplicate_names(page) and not dangling_refs(page), f'restore: {what} has unique names at {width}px')
+        wrong = duplicate_names(page) + dangling_refs(page)
+        ok(not wrong, f'restore: every control of {what} has its own name at {width}px {wrong or ""}')
         if shots:
             shots.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(shots / f'{name}-{width}.png'), full_page=not page.locator('dialog[open]').count())
