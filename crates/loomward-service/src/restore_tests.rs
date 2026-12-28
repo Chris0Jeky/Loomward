@@ -833,12 +833,15 @@ mod lab_restore {
         assert!(!set.at("place").join("a").exists());
     }
 
-    /// Holds the next run at its first step, until the second end is dropped.
+    /// Holds the next run when its first file is written and read back, until the second end is dropped.
     fn hold(svc: &Service) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
         let (reached, at) = std::sync::mpsc::channel::<()>();
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let gate = Mutex::new(Some((reached, wait)));
-        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(move |_, _| {
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(move |p, _| {
+            if !matches!(p, crate::copy::Point::Verified(_)) {
+                return crate::copy::Flow::Continue;
+            }
             if let Some((reached, wait)) = gate.lock().unwrap().take() {
                 reached.send(()).unwrap();
                 let _ = wait.recv_timeout(Duration::from_secs(20));
