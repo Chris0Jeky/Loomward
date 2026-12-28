@@ -70,6 +70,7 @@ fn ctx() -> Context {
         elevated: false,
         grants_active: true,
         named_streams: true,
+        incomplete: false,
         date: "2026-10-17".into(),
     }
 }
@@ -218,6 +219,22 @@ fn folder_name_proposals_never_need_an_overwrite() {
     d.case_sensitive = true;
     let p = preview(sample(), &d, &ctx());
     assert_eq!(p.manifest.destination.folder_name, "Album");
+
+    // What is not everything says so in its name, after a number if one is needed (docs/58).
+    let some = Context {
+        incomplete: true,
+        ..ctx()
+    };
+    let mut d = dest();
+    for (taken, named) in [
+        ("Album", "Album (incomplete)"),
+        ("album (INCOMPLETE)", "Album (2) (incomplete)"),
+        ("Album (2) (incomplete)", "Album (3) (incomplete)"),
+    ] {
+        d.existing_names.push(taken.into());
+        let p = preview(sample(), &d, &some);
+        assert_eq!(p.manifest.destination.folder_name, named);
+    }
 
     // A lone file or an empty folder stays an item inside a new folder.
     let p = preview(vec![dir("Empty", 1)], &dest(), &ctx());

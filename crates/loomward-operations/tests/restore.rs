@@ -1,11 +1,13 @@
-//! docs/58, piece 3, without a disk: what a whole restore must copy, and what its receipt may say.
+//! docs/58, pieces 3 and 4, without a disk: what a restore must copy, and what its receipt may say.
 use loomward_operations::kept_record::{self, ArchiveId, KeptRecord};
-use loomward_operations::restore::{receipt, rests_on, wanted, Answer, Basis, Standing, Wanted};
+use loomward_operations::restore::{
+    receipt, rests_on, still_good, wanted, Answer, Basis, Standing, StaysOut, Wanted,
+};
 use loomward_operations::restore_plan::plan;
 use loomward_operations::tree::{Kind, MetadataClass, Node, Tree};
 use loomward_operations::{
     approve, preview, ArchiveEntry, ArchiveManifest, Code, Context, DestinationFacts, Identity,
-    Manifest, OpState, Preview, SourceEntry,
+    Manifest, OpState, Preview, Refusal, SourceEntry,
 };
 use std::path::PathBuf;
 
@@ -110,6 +112,7 @@ fn copy_of(names: &[Named]) -> Preview {
         elevated: false,
         grants_active: true,
         named_streams: true,
+        incomplete: false,
         date: "2026-12-28".into(),
     };
     preview(entries, &facts, &context)
@@ -236,6 +239,7 @@ fn only_a_finished_restore_of_every_entry_is_called_whole() {
                     items_verified: verified,
                     published,
                     not_as_recorded: None,
+                    left_out: &[],
                 };
                 let said = receipt(&preview.manifest, &basis, standing).unwrap();
                 let whole = state == OpState::Committed && (total, verified) == (4, 4);
@@ -263,6 +267,7 @@ fn the_receipt_repeats_the_record_and_names_the_file_that_was_not_as_recorded() 
         items_verified: 0,
         published: Some(false),
         not_as_recorded,
+        left_out: &[],
     };
     let (preview, basis) = bound(&record(None));
     let said = receipt(&preview.manifest, &basis, standing(Some(3))).unwrap();
@@ -283,6 +288,7 @@ fn the_receipt_repeats_the_record_and_names_the_file_that_was_not_as_recorded() 
         items_verified: 3,
         published: Some(true),
         not_as_recorded: None,
+        left_out: &[],
     };
     let answer = receipt(&fewer, &basis, finished).unwrap().answer;
     assert_eq!(answer, Answer::NotConfirmed);
@@ -301,4 +307,192 @@ fn the_receipt_repeats_the_record_and_names_the_file_that_was_not_as_recorded() 
     let said = receipt(&manifest, &wanted.basis, standing(None)).unwrap();
     assert!(said.explanation.contains("only 2 chosen path(s)"));
     assert!(said.explanation.contains("own volume"));
+}
+
+fn out(name: &str, why: &str) -> StaysOut {
+    StaysOut {
+        name: name.into(),
+        why: why.into(),
+    }
+}
+
+/// The archive without the entries `gone`.
+fn without(gone: &[&str]) -> Tree {
+    let mut archive = archive();
+    for name in gone {
+        archive.nodes.remove(&PathBuf::from(name));
+    }
+    archive
+}
+
+/// A restore of what is still good after `a.bin` was lost: two folders and `sub/b.bin`.
+fn some() -> (Manifest, Basis) {
+    let record = record(None);
+    let plan = plan(&record.manifest, &without(&["a.bin"])).unwrap();
+    let wanted = still_good(&record, &plan, true, false).unwrap();
+    let mut manifest = copy_of(&NAMES[1..]).manifest;
+    assert!(wanted.bind(&mut manifest));
+    (manifest, wanted.basis)
+}
+
+#[test]
+fn what_is_still_good_is_wanted_only_when_something_is_not() {
+    let record = record(None);
+    let of = |archive: &Tree| {
+        let plan = plan(&record.manifest, archive).unwrap();
+        still_good(&record, &plan, true, false)
+    };
+    // Everything can come back: that is a whole restore, and never a lesser one.
+    assert_eq!(of(&archive()), None);
+    // No file can: folders alone are nothing to bring back.
+    assert_eq!(of(&without(&["a.bin", "sub/b.bin"])), None);
+    assert_eq!(of(&without(&[""])), None);
+
+    let some = of(&without(&["a.bin"])).unwrap();
+    assert!(some.basis.is_of_what_is_still_good());
+    assert_eq!(some.basis.entries, 4);
+    assert_eq!(some.basis.stays_out, [out("a.bin", "missing")]);
+    assert!(some.has("sub/b.bin") && some.has("empty") && !some.has("a.bin"));
+    // A folder that stays out takes along what is in it.
+    let some = of(&without(&["sub"])).unwrap();
+    let both = [
+        out("sub", "missing"),
+        out("sub/b.bin", "its_folder_stays_out"),
+    ];
+    assert_eq!(some.basis.stays_out, both);
+    assert!(some.has("a.bin") && !some.has("sub/b.bin"));
+
+    // The whole archive is not a copy of what is still good, nor is less than that.
+    let some = of(&without(&["a.bin"])).unwrap();
+    for names in [&NAMES[..], &NAMES[2..]] {
+        assert!(!some.bind(&mut copy_of(names).manifest));
+    }
+    // The plan of a record that knows less than this one names less than the whole.
+    let mut less = record.manifest.clone();
+    less.entries.retain(|entry| entry.name != "empty");
+    let less = plan(&less, &without(&["a.bin"])).unwrap();
+    assert_eq!(still_good(&record, &less, true, false), None);
+}
+
+/// The approval covers each name that stays out, and why. The digest was computed outside this crate from the
+/// described encoding.
+#[test]
+fn the_approval_covers_what_stays_out() {
+    let (manifest, basis) = some();
+    let hex = |digest: [u8; 32]| digest.map(|b| format!("{b:02x}")).concat();
+    assert_eq!(
+        hex(basis.digest()),
+        "04692b535e6c34d92846cad602d928d9f1b0a71fd373cacd0705cd16b998b78c"
+    );
+    let changes: [fn(&mut Basis); 4] = [
+        |b| b.stays_out[0].name = "b.bin".into(),
+        |b| b.stays_out[0].why = "changed".into(),
+        |b| b.stays_out.push(out("empty", "missing")),
+        |b| b.stays_out.clear(),
+    ];
+    for change in changes {
+        let mut other = basis.clone();
+        change(&mut other);
+        assert!(!rests_on(&manifest, Some(&other)), "{other:?}");
+    }
+    // It is stored with the plan. A whole restore writes nothing of it, as before.
+    let stored = serde_json::to_string(&basis).unwrap();
+    assert_eq!(serde_json::from_str::<Basis>(&stored).unwrap(), basis);
+    let whole = serde_json::to_string(&all(&record(None)).basis).unwrap();
+    assert!(!whole.contains("stays_out"));
+}
+
+/// *Partly* is said only of a finished restore whose every recorded entry is back or named, with a file among
+/// those that are back. A whole restore is never *partly*, and what is still good never *whole*.
+#[test]
+fn only_a_finished_restore_that_names_what_is_not_back_is_called_partly() {
+    let lost: [&[(u32, Refusal)]; 3] = [
+        &[],
+        &[(2, Refusal::RecordMismatch)],
+        &[(0, Refusal::SourceInUse)],
+    ];
+    for whole in [true, false] {
+        let (manifest, basis) = match whole {
+            true => {
+                let (preview, basis) = bound(&record(None));
+                (preview.manifest, basis)
+            }
+            false => some(),
+        };
+        let items = manifest.items.len() as u32;
+        for state in OpState::ALL {
+            for published in [Some(true), Some(false), None] {
+                for left_out in lost {
+                    for verified in 0..=items {
+                        let standing = Standing {
+                            state,
+                            items_total: items,
+                            items_verified: verified,
+                            published,
+                            not_as_recorded: None,
+                            left_out,
+                        };
+                        let said = receipt(&manifest, &basis, standing).unwrap();
+                        let back = items - left_out.len() as u32;
+                        // Without `sub/b.bin` what is still good has no file left.
+                        let some_file = left_out.first().is_none_or(|(item, _)| *item != 2);
+                        let done = state == OpState::Committed && verified == back;
+                        let want = match (state, published) {
+                            _ if done && whole && left_out.is_empty() => Answer::Whole,
+                            _ if done && !whole && some_file => Answer::Partly,
+                            (OpState::Committed, _) | (_, Some(true)) => Answer::NotConfirmed,
+                            (_, Some(false)) => Answer::NotThere,
+                            (_, None) => Answer::Unknown,
+                        };
+                        assert_eq!(said.answer, want, "{standing:?} {whole}");
+                        let named = usize::from(!whole) + left_out.len();
+                        assert_eq!(said.stayed_out.len(), named);
+                        assert_eq!(said.files + said.folders, u64::from(back));
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What is still good, finished without these items.
+fn finished_without(left_out: &[(u32, Refusal)]) -> Standing<'_> {
+    Standing {
+        state: OpState::Committed,
+        items_total: 3,
+        items_verified: 3,
+        published: Some(true),
+        not_as_recorded: None,
+        left_out,
+    }
+}
+
+#[test]
+fn the_receipt_names_every_entry_that_stayed_out_with_its_reason() {
+    let (manifest, basis) = some();
+    let said = receipt(&manifest, &basis, finished_without(&[])).unwrap();
+    assert_eq!(said.answer, Answer::Partly);
+    assert_eq!((said.files, said.folders), (1, 2));
+    assert_eq!(said.stayed_out, [out("a.bin", "missing")]);
+    assert!(said.explanation.starts_with("partly:"));
+    assert!(said.explanation.contains("each named with its reason: 1."));
+    assert!(!said.explanation.contains("every recorded entry is back"));
+    // Item 2 is `sub/b.bin`. The basis keeps saying what was asked for; the receipt adds what failed since.
+    for (code, why) in [
+        (Refusal::RecordMismatch, "changed"),
+        (Refusal::SourceInUse, "not_read_again"),
+        (Refusal::SourceChanged, "not_read_again"),
+    ] {
+        let left = [(2, code)];
+        let said = receipt(&manifest, &basis, finished_without(&left)).unwrap();
+        let both = [out("a.bin", "missing"), out("sub/b.bin", why)];
+        assert_eq!(said.stayed_out, both, "{code:?}");
+        assert_eq!(said.basis, basis);
+        assert_eq!((said.files, said.folders), (0, 2));
+    }
+    // In name order, whichever of them failed first.
+    let left = [(2, Refusal::RecordMismatch), (0, Refusal::RecordMismatch)];
+    let said = receipt(&manifest, &basis, finished_without(&left)).unwrap();
+    let names: Vec<_> = said.stayed_out.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a.bin", "empty", "sub/b.bin"]);
 }

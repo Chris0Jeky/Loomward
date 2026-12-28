@@ -1,6 +1,6 @@
 //! docs/58 piece 3 on synthetic lab roots: an archive and its kept record give the whole folder back, or
-//! nothing under its name. The kills at every journal step are in `exec_crash_tests.rs`. Disposable temp
-//! directories only.
+//! nothing under its name. What is still good of a damaged one is in `exec_still_good_tests.rs`, the kills at
+//! every journal step are in `exec_crash_tests.rs`. Disposable temp directories only.
 use super::expected_tests::rot;
 use super::restore::{check, ended_by, prepare, receipt, Archive, Checked, Limits, NoRestore};
 use super::tests::{c1, set_attributes, source_snapshot, tree_fixture, Lab};
@@ -51,7 +51,7 @@ fn again(archive: ArchiveId, manifest: &ArchiveManifest) -> KeptRecord {
     kept_record::read(written, None).unwrap()
 }
 
-fn checked(root: &Path, record: &KeptRecord) -> Result<Checked, NoRestore> {
+pub(super) fn checked(root: &Path, record: &KeptRecord) -> Result<Checked, NoRestore> {
     let archive = Archive {
         source_root: root,
         folder: Path::new("top"),
@@ -68,7 +68,7 @@ fn checked(root: &Path, record: &KeptRecord) -> Result<Checked, NoRestore> {
 
 /// Question, yes, start: the operation is journaled with its plan and nothing is written yet. `between` runs
 /// after the yes and before the start looks again.
-fn start_between(
+pub(super) fn start_between(
     lab: &Lab,
     root: &Path,
     dest: &Path,
@@ -111,11 +111,11 @@ pub(super) fn start_whole(lab: &Lab, record: &KeptRecord) -> u64 {
     start_between(lab, &lab.src(), &lab.dest(), &checked, || {}).unwrap()
 }
 
-fn said(lab: &Lab, op: u64) -> RestoreReceipt {
+pub(super) fn said(lab: &Lab, op: u64) -> RestoreReceipt {
     receipt(&lab.store, op).unwrap().expect("a restore")
 }
 
-fn stop_at(at: Point) -> Control {
+pub(super) fn stop_at(at: Point) -> Control {
     Control::new(false).with_hook(move |p, _| match p == at {
         true => Flow::Crash,
         false => Flow::Continue,
@@ -128,8 +128,17 @@ fn is_whole(record: &KeptRecord, folder: &Path) -> bool {
     plan.can_come_back() == CanComeBack::All && plan.unrecorded.is_empty()
 }
 
+/// `folder` holds every entry of the record but these, and nothing else.
+#[track_caller]
+pub(super) fn holds_but(record: &KeptRecord, folder: &Path, lost: &[&str]) {
+    let plan = plan(&record.manifest, &c1(folder)).unwrap();
+    let out: Vec<_> = plan.out.iter().map(|(e, _)| e.name.as_str()).collect();
+    assert_eq!(out, lost, "{plan:?}");
+    assert!(plan.unrecorded.is_empty(), "{plan:?}");
+}
+
 /// Files of three sizes in nested folders, and an empty folder.
-fn small_tree(top: &Path) {
+pub(super) fn small_tree(top: &Path) {
     for folder in ["sub/deep", "empty"] {
         fs::create_dir_all(top.join(folder)).unwrap();
     }
@@ -210,8 +219,20 @@ fn an_archive_and_its_record_give_the_whole_folder_back() {
     }
 }
 
+/// Start to restore what is still good of `src/top` into `dest`.
+pub(super) fn start_still_good(lab: &Lab, record: &KeptRecord) -> u64 {
+    let Err(NoRestore::NotWhole {
+        still_good: Some(still_good),
+        ..
+    }) = checked(&lab.src(), record)
+    else {
+        panic!("nothing is still good, or everything is")
+    };
+    start_between(lab, &lab.src(), &lab.dest(), &still_good, || {}).unwrap()
+}
+
 #[derive(Debug, Clone, Copy)]
-enum Damage {
+pub(super) enum Damage {
     Flip(usize),
     Shorter,
     Longer,
@@ -222,64 +243,80 @@ enum Damage {
     Link,
 }
 
-/// Promises 1 and 2: one entry at a time, everything that can happen to it. Never a restore, and exactly
-/// that entry is named; for a folder, everything recorded below it too.
-#[test]
-fn an_archive_with_one_damaged_entry_gives_no_restore_and_names_it() {
-    use Damage::*;
-    let files = ["a.bin", "sub/b.bin", "sub/deep/c.bin"];
-    let sizes = [9_000, 3, 513];
-    let mut cases = Vec::new();
-    for (name, size) in files.into_iter().zip(sizes) {
-        let flips = [Flip(0), Flip(size / 2), Flip(size - 1)];
-        let others = [Shorter, Longer, Gone, Locked, Folder, Link];
-        cases.extend(flips.into_iter().chain(others).map(|how| (name, how)));
+impl Damage {
+    /// Every entry of `small_tree`, with everything that can happen to it.
+    pub(super) fn all() -> Vec<(&'static str, Damage)> {
+        use Damage::*;
+        let mut cases = Vec::new();
+        for (name, size) in [("a.bin", 9_000), ("sub/b.bin", 3), ("sub/deep/c.bin", 513)] {
+            let flips = [Flip(0), Flip(size / 2), Flip(size - 1)];
+            let others = [Shorter, Longer, Gone, Locked, Folder, Link];
+            cases.extend(flips.into_iter().chain(others).map(|how| (name, how)));
+        }
+        for name in ["sub", "sub/deep", "empty"] {
+            cases.extend([Gone, File, Link].map(|how| (name, how)));
+        }
+        cases
     }
-    for name in ["sub", "sub/deep", "empty"] {
-        cases.extend([Gone, File, Link].map(|how| (name, how)));
-    }
-    let Some(lab) = Lab::new() else { return };
-    let top = lab.src().join("top");
-    for (name, how) in cases {
-        small_tree(&top);
-        let record = record_of(&top);
-        assert!(checked(&lab.src(), &record).is_ok());
-        let path = top.join(name);
-        let aside = lab.tmp.path().join("aside");
-        let mut lock = None;
-        match how {
-            Flip(at) => rot(&path, at),
-            Shorter => fs::write(&path, vec![7u8; fs::read(&path).unwrap().len() - 1]).unwrap(),
-            Longer => fs::write(&path, vec![7u8; fs::read(&path).unwrap().len() + 1]).unwrap(),
+
+    /// Do it to `path`. What was there goes to `aside`. A lock lasts as long as what is given back.
+    pub(super) fn to(self, path: &Path, aside: &Path, lab: &Lab) -> Option<fs::File> {
+        use Damage::*;
+        match self {
+            Flip(at) => rot(path, at),
+            Shorter => fs::write(path, vec![7u8; fs::read(path).unwrap().len() - 1]).unwrap(),
+            Longer => fs::write(path, vec![7u8; fs::read(path).unwrap().len() + 1]).unwrap(),
             Locked => {
                 let mut open = fs::OpenOptions::new();
-                lock = Some(open.read(true).share_mode(0).open(&path).unwrap());
+                return Some(open.read(true).share_mode(0).open(path).unwrap());
             }
             Gone | Folder | File | Link => {
-                fs::rename(&path, &aside).unwrap();
-                match how {
-                    Folder => fs::create_dir(&path).unwrap(),
-                    File => fs::write(&path, b"").unwrap(),
-                    Link if aside.is_dir() => crate::fixtures::junction(&path, &aside).unwrap(),
-                    Link => crate::fixtures::junction(&path, &lab.dest()).unwrap(),
+                fs::rename(path, aside).unwrap();
+                match self {
+                    Folder => fs::create_dir(path).unwrap(),
+                    File => fs::write(path, b"").unwrap(),
+                    Link if aside.is_dir() => crate::fixtures::junction(path, aside).unwrap(),
+                    Link => crate::fixtures::junction(path, &lab.src()).unwrap(),
                     _ => {}
                 }
             }
         }
+        None
+    }
+}
+
+/// The recorded entries that are lost with `name`: itself, and for a folder everything recorded below it.
+pub(super) fn lost_with<'r>(record: &'r KeptRecord, name: &str) -> Vec<&'r str> {
+    let below = format!("{name}/");
+    let entries = record.manifest.entries.iter().map(|e| e.name.as_str());
+    let mut lost: Vec<_> = entries
+        .filter(|entry| *entry == name || entry.starts_with(&below))
+        .collect();
+    lost.sort_unstable();
+    lost
+}
+
+/// Promises 1 and 2: one entry at a time, everything that can happen to it. Never a whole restore, and exactly
+/// that entry is named; for a folder, everything recorded below it too. The rest comes back when it is asked for,
+/// under a name of its own, and the receipt names what did not.
+#[test]
+fn an_archive_with_one_damaged_entry_gives_no_whole_restore_and_names_it() {
+    use Damage::*;
+    let Some(lab) = Lab::new() else { return };
+    let top = lab.src().join("top");
+    for (name, how) in Damage::all() {
+        small_tree(&top);
+        let record = record_of(&top);
+        assert!(checked(&lab.src(), &record).is_ok());
+        let aside = lab.tmp.path().join("aside");
+        let lock = how.to(&top.join(name), &aside, &lab);
         let refused = checked(&lab.src(), &record);
-        drop(lock);
         let case = format!("{name} {how:?}");
-        let Err(NoRestore::NotWhole(plan)) = refused else {
+        let Err(NoRestore::NotWhole { plan, still_good }) = refused else {
             panic!("{case}: {refused:?}")
         };
-        let mut out: Vec<_> = plan.out.iter().map(|(e, _)| e.name.as_str()).collect();
-        let below = format!("{name}/");
-        let entries = record.manifest.entries.iter().map(|e| e.name.as_str());
-        let mut want: Vec<_> = entries
-            .filter(|entry| *entry == name || entry.starts_with(&below))
-            .collect();
-        out.sort_unstable();
-        want.sort_unstable();
+        let out: Vec<_> = plan.out.iter().map(|(e, _)| e.name.as_str()).collect();
+        let want = lost_with(&record, name);
         assert_eq!(out, want, "{case}");
         let why = plan.out.iter().find(|(e, _)| e.name == name).unwrap().1;
         match how {
@@ -288,6 +325,27 @@ fn an_archive_with_one_damaged_entry_gives_no_restore_and_names_it() {
             Locked => assert!(matches!(why, Why::Unknown(_)), "{case}: {why:?}"),
             Folder | File | Link => {}
         }
+        assert!(lab.dest_names().is_empty(), "{case}: only looked at");
+
+        let still_good = still_good.expect("a file is left in every case");
+        assert!(still_good.basis().is_of_what_is_still_good());
+        let op = start_between(&lab, &lab.src(), &lab.dest(), &still_good, || {}).unwrap();
+        let ran = run(&lab.store, op, &Control::new(false)).unwrap();
+        assert_eq!(
+            (ran.state, ran.refusal),
+            (OpState::Committed, None),
+            "{case}"
+        );
+        let said = said(&lab, op);
+        assert_eq!(said.answer, Answer::Partly, "{case}");
+        let named: Vec<_> = said.stayed_out.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(named, want, "{case}");
+        let first = said.stayed_out.iter().find(|e| e.name == name).unwrap();
+        assert_eq!(first.why, why.word(), "{case}");
+        assert_eq!(lab.dest_names(), ["top (incomplete)"], "{case}");
+        holds_but(&record, &lab.dest().join("top (incomplete)"), &want);
+        fs::remove_dir_all(lab.dest().join("top (incomplete)")).unwrap();
+        drop(lock);
         for left in [&top, &aside] {
             if left.is_dir() {
                 fs::remove_dir_all(left).unwrap();
@@ -296,7 +354,6 @@ fn an_archive_with_one_damaged_entry_gives_no_restore_and_names_it() {
             }
         }
     }
-    assert!(lab.dest_names().is_empty());
 }
 
 /// Promise 2: the damage came after the first reading, and size and times do not show it.

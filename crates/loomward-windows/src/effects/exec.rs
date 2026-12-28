@@ -308,6 +308,7 @@ fn prepare_with_limit(
         grants_active: request.grants_active,
         // H1 measured PASS on NTFS (evidence/v3/copy-primitives.md).
         named_streams: true,
+        incomplete: wanted.is_some_and(|wanted| wanted.basis.is_of_what_is_still_good()),
         date: request.date.to_string(),
     };
     let mut preview = loomward_operations::preview(entries, &facts, &ctx);
@@ -673,6 +674,9 @@ enum Stop {
     Refused(Refusal, Option<u32>),
     /// Journal and disk disagree, or an error with no section 7 code: `needs_attention`, touch nothing.
     Attention(Option<Refusal>),
+    /// The archive gave no bytes of this file, or not the recorded ones, and the owner asked for what is still
+    /// good (docs/58): the run goes on without the file.
+    LeaveOut(Refusal),
     Cancel,
     /// Another control changed the journal: observe its decision without settling it again.
     Superseded,
@@ -1023,7 +1027,9 @@ fn status_observing(store: &Mutex<Store>, op: u64, idle: bool) -> Result<Outcome
     let mut refusal = None;
     for row in &rows {
         match serde_json::from_str::<loomward_operations::Entry>(&row.body).map(|e| e.record) {
-            Ok(Record::ItemFailed { item, code }) => refusal = Some((code, Some(item))),
+            Ok(Record::ItemFailed { item, code } | Record::ItemLeftOut { item, code }) => {
+                refusal = Some((code, Some(item)))
+            }
             Ok(Record::Transition {
                 code: Some(code), ..
             }) => refusal = Some((code, None)),
@@ -1095,6 +1101,10 @@ struct Runner<'a, 'd> {
     staging: Staging<'d>,
     /// Current identity of every staged directory, by staging-relative name.
     keys: HashMap<String, ObjectKey>,
+    /// Identity of every staged file as it was created, before its dates were set.
+    made: HashMap<usize, ObjectKey>,
+    /// Files that a restore of what is still good went on without. What was written of them is gone.
+    left_out: HashSet<usize>,
     /// Current identity of every verified file.
     files: HashMap<usize, ObjectKey>,
     /// Deny-write holds on default streams from verification until `committed` (docs/47 section 4;
@@ -1221,6 +1231,8 @@ fn copy(journal: &Journal, plan: &Plan, control: &Control, dest: &Destination) -
         control,
         staging,
         keys: HashMap::new(),
+        made: HashMap::new(),
+        left_out: HashSet::new(),
         files: HashMap::new(),
         holds: Vec::new(),
         stream_holds: Vec::new(),
@@ -1230,6 +1242,7 @@ fn copy(journal: &Journal, plan: &Plan, control: &Control, dest: &Destination) -
     for batch in order.chunks(loomward_operations::MAX_BATCH) {
         runner.batch(batch)?;
     }
+    runner.some_file_is_left()?;
     runner.directories()?;
     runner.publish()
 }
@@ -1282,7 +1295,10 @@ impl Runner<'_, '_> {
                     hit("created item");
                     created.push((i as u32, oid(&key)));
                     match file {
-                        Some(f) => open.push((i, f)),
+                        Some(f) => {
+                            self.made.insert(i, key);
+                            open.push((i, f));
+                        }
                         None => {
                             self.keys.insert(item.name.clone(), key);
                         }
@@ -1305,16 +1321,22 @@ impl Runner<'_, '_> {
         self.journal.log(Record::Identities { items: created })?;
         self.control.at(Point::Identities(batch[0] as u32))?;
         let mut written = Vec::new();
-        for (i, file) in &open {
-            match self.write(*i, file) {
+        for (i, file) in std::mem::take(&mut open) {
+            match self.write(i, &file) {
                 Ok(w) => written.push(w),
+                Err(Stop::LeaveOut(code)) => {
+                    drop(file);
+                    self.leave_out(i, code)?;
+                    continue;
+                }
                 Err(stop) => {
-                    let stop = with_item(stop, *i as u32);
+                    let stop = with_item(stop, i as u32);
                     self.refuse(&stop)?;
                     return Err(stop);
                 }
             }
-            self.control.at(Point::Written(*i as u32))?;
+            self.control.at(Point::Written(i as u32))?;
+            open.push((i, file));
         }
         if open.is_empty() {
             return Ok(());
@@ -1417,6 +1439,78 @@ impl Runner<'_, '_> {
         self.batch(&[i])
     }
 
+    /// A failure that comes from the original, not from the new place. A copy and a whole restore stop at it. A
+    /// restore of what is still good goes on without the file, since a failing disk may not give a second
+    /// chance (docs/58 section 2).
+    fn original_failed(&self, stop: Stop) -> Stop {
+        let restore = self.plan.restore.as_ref();
+        if !restore.is_some_and(|basis| basis.is_of_what_is_still_good()) {
+            return stop;
+        }
+        match stop {
+            Stop::Refused(code, _) => Stop::LeaveOut(code),
+            // A read error without a code of its own, as `write_error` has it.
+            Stop::Attention(_) => Stop::LeaveOut(Refusal::SourceChanged),
+            other => other,
+        }
+    }
+
+    /// Go on without this file: say so first, then remove what was written of it, by the identity it was
+    /// created with. This is the only thing that a restore ever removes. While it cannot be removed the item
+    /// stays in the journal, and nothing gets the final name.
+    fn leave_out(&mut self, i: usize, code: Refusal) -> Result<(), Stop> {
+        let item = i as u32;
+        self.journal.log(Record::ItemLeftOut { item, code })?;
+        let key = self.made.get(&i).ok_or(Stop::Attention(None))?;
+        let (path, name) = path_of(&self.item(i).name, &self.keys)?;
+        let mut tries = 1;
+        let failed = loop {
+            let removed = {
+                let _step = self.control.admit()?;
+                self.journal.while_copying(|| {
+                    self.control.at(Point::CheckedRemoval)?;
+                    hit("before cleanup removal");
+                    let removed = self.staging.cleanup_file(&path, name, key);
+                    hit("after cleanup removal");
+                    Ok(removed)
+                })?
+            };
+            match removed {
+                Ok(()) => break None,
+                Err(e) if transient(&e) && tries < PUBLISH_TRIES => {
+                    self.control.check()?;
+                    self.control.pause(PUBLISH_WAIT);
+                    tries += 1;
+                }
+                Err(e) => break Some(e),
+            }
+        };
+        if let Some(e) = failed {
+            let stop = Stop::Attention(match io_refusal(&e) {
+                Stop::Refused(code, _) => Some(code),
+                _ => None,
+            });
+            self.refuse(&stop)?;
+            return Err(stop);
+        }
+        let id = oid(key);
+        self.journal.log(Record::ItemRemoved { item, id })?;
+        self.left_out.insert(i);
+        Ok(())
+    }
+
+    /// Folders alone are not what is still good: when every file was left out, nothing gets the final name.
+    fn some_file_is_left(&self) -> Result<(), Stop> {
+        let items = self.plan.manifest.items.iter().enumerate();
+        let mut files = items.filter(|(_, item)| item.kind == Kind::File);
+        if self.left_out.is_empty() || files.any(|(i, _)| !self.left_out.contains(&i)) {
+            return Ok(());
+        }
+        let stop = Stop::Attention(None);
+        self.refuse(&stop)?;
+        Err(stop)
+    }
+
     /// Journal a runtime refusal (section 7: no further effects for that item, or the run).
     fn refuse(&self, stop: &Stop) -> Result<(), Stop> {
         match *stop {
@@ -1453,7 +1547,8 @@ impl Runner<'_, '_> {
             },
             SOURCE_BUDGET,
         )
-        .map_err(source_refusal)?;
+        .map_err(|reason| self.original_failed(source_refusal(reason)))?;
+        let changed = || self.original_failed(Stop::Refused(Refusal::SourceChanged, None));
         // The streams read now must be the ones the owner approved.
         let mut found: Vec<(String, u64)> = source
             .streams()
@@ -1462,7 +1557,7 @@ impl Runner<'_, '_> {
             .collect();
         found.sort();
         if found != item.streams {
-            return Err(Stop::Refused(Refusal::SourceChanged, None));
+            return Err(changed());
         }
         self.control.at(Point::Writing(i as u32))?;
         let digest = {
@@ -1473,7 +1568,7 @@ impl Runner<'_, '_> {
         // The bytes just read are not the expected ones: damaged, though the signature may still agree. The
         // file never counts, and nothing gets the final name (docs/58 section 1, promise 2).
         if item.expected_sha256.is_some_and(|want| want != digest) {
-            return Err(Stop::Refused(Refusal::RecordMismatch, None));
+            return Err(self.original_failed(Stop::Refused(Refusal::RecordMismatch, None)));
         }
         let mut streams = Vec::new();
         for (name, size) in &item.streams {
@@ -1487,14 +1582,15 @@ impl Runner<'_, '_> {
             };
             let mut reader = source
                 .stream_reader(&format!(":{name}:$DATA"))
-                .map_err(|_| Stop::Refused(Refusal::SourceChanged, None))?;
+                .map_err(|_| changed())?;
             let mut reader = Cancellable::new(&mut reader, self.control, &self.journal)?;
             let d = stream
                 .write_and_flush(&mut reader, *size)
                 .map_err(|e| reader.stop(&e, |e| self.write_error(e)))?;
             streams.push((name.clone(), d, *size));
         }
-        source.finish().map_err(source_refusal)?;
+        let finished = source.finish();
+        finished.map_err(|reason| self.original_failed(source_refusal(reason)))?;
         Ok(Written {
             item: i,
             digest,
@@ -1507,7 +1603,7 @@ impl Runner<'_, '_> {
         if (e.kind() == io::ErrorKind::Other && e.to_string().starts_with("source"))
             || e.kind() == io::ErrorKind::UnexpectedEof
         {
-            Stop::Refused(Refusal::SourceChanged, None)
+            self.original_failed(Stop::Refused(Refusal::SourceChanged, None))
         } else {
             io_refusal(e)
         }
@@ -1734,14 +1830,16 @@ impl Runner<'_, '_> {
         Ok(ok)
     }
 
-    /// Exactly the manifest's names under identity-pinned folders, nothing more.
+    /// Exactly the manifest's names under identity-pinned folders, but for the files left out, and nothing more.
     fn shape_matches(&self) -> io::Result<bool> {
         let want: BTreeSet<String> = self
             .plan
             .manifest
             .items
             .iter()
-            .map(|i| i.name.clone())
+            .enumerate()
+            .filter(|(i, _)| !self.left_out.contains(i))
+            .map(|(_, item)| item.name.clone())
             .collect();
         #[cfg(test)]
         let limit = self.control.staging_entry_limit.load(Ordering::SeqCst);
@@ -1753,6 +1851,9 @@ impl Runner<'_, '_> {
     /// Preserved metadata of every entry, and no named stream or EA on any folder (#526).
     fn metadata_matches(&self) -> io::Result<bool> {
         for (i, item) in self.plan.manifest.items.iter().enumerate() {
+            if self.left_out.contains(&i) {
+                continue;
+            }
             let key = match item.kind {
                 Kind::Directory => self.keys.get(&item.name),
                 Kind::File => self.files.get(&i),
@@ -2146,7 +2247,14 @@ fn finish(
         Err(Stop::Journal(e)) => return Err(Fault::Journal(e)),
         Err(Stop::Cancel) => return cancel(store, op, plan, control),
         // Keep the journaled refusal or the newer control's decision; staging stays untouched.
-        Err(Stop::Refused(..) | Stop::Attention(_) | Stop::Superseded | Stop::Unconfirmed) => {}
+        // A file left out never ends a run: `batch` has gone on without it.
+        Err(
+            Stop::Refused(..)
+            | Stop::Attention(_)
+            | Stop::LeaveOut(_)
+            | Stop::Superseded
+            | Stop::Unconfirmed,
+        ) => {}
     }
     status(store, op)
 }
@@ -2653,10 +2761,15 @@ fn confirm(
             &creations(staging_id, r.staging_planned),
         )
         .map_err(|e| unverifiable(&e))?;
-        let want: BTreeSet<String> = plan.manifest.items.iter().map(|i| i.name.clone()).collect();
+        // A file that a restore went on without is not in the new folder, and must not be.
+        let there = || {
+            let items = plan.manifest.items.iter().enumerate();
+            items.filter(|(i, _)| r.items[*i].left_out.is_none())
+        };
+        let want: BTreeSet<String> = there().map(|(_, item)| item.name.clone()).collect();
         let mut keys = HashMap::new();
         let mut holds = Vec::new();
-        for (i, item) in plan.manifest.items.iter().enumerate() {
+        for (i, item) in there() {
             hit("confirm item");
             let journaled = &r.items[i];
             let id = journaled.id.ok_or(Changed)?;
@@ -2783,6 +2896,10 @@ mod expected_tests;
 #[cfg(test)]
 #[path = "exec_restore_tests.rs"]
 mod restore_tests;
+
+#[cfg(test)]
+#[path = "exec_still_good_tests.rs"]
+mod still_good_tests;
 
 #[cfg(test)]
 #[path = "exec_crash_tests.rs"]

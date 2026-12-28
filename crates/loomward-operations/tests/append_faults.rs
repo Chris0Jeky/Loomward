@@ -36,6 +36,7 @@ fn admitted() -> Admitted {
         grants_active: true,
         named_streams: false,
         date: "2026-10-17".into(),
+        incomplete: false,
     };
     let entry = SourceEntry {
         name: "a.bin".into(),

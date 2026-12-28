@@ -153,6 +153,7 @@ fn context() -> Context {
         elevated: false,
         grants_active: true,
         named_streams: true,
+        incomplete: false,
         date: "2026-10-17".into(),
     }
 }

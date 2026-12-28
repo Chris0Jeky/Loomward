@@ -1,10 +1,13 @@
-//! A whole restore on lab roots (docs/58, piece 3): the copy of this module's parent from an archive to a new
+//! A restore on lab roots (docs/58, pieces 3 and 4): the copy of this module's parent from an archive to a new
 //! folder, bound to the kept record of that archive. `check` reads the archive and compares it with the
 //! record; `prepare` observes it again without reading content, once for the question and once at the start,
 //! as a copy does. `run`, `recover` and `cancel` are those of the copy, and `receipt` says what came of it.
 //!
-//! No service, command, page or session starts one. There is no "bring back what is still good" yet: an
-//! archive that lost one entry gives no restore here.
+//! An archive that lost one entry gives no whole restore. `check` then says what stays out, and gives the rest
+//! as a second, separate thing to ask for: what is still good. Its new folder has another name, and it goes on
+//! without a file that fails while it runs.
+//!
+//! No service, command, page or session starts one.
 use super::*;
 use loomward_operations::kept_record::KeptRecord;
 use loomward_operations::restore::{self, RestoreReceipt, Standing, Wanted};
@@ -30,7 +33,8 @@ pub struct Limits {
     pub entries: usize,
 }
 
-/// The archive held every recorded entry when it was read.
+/// What a restore may be asked for: everything recorded, as the archive held it when it was read, or what was
+/// still good of it then.
 #[derive(Debug, Clone)]
 pub struct Checked {
     wanted: Wanted,
@@ -52,8 +56,12 @@ pub enum NoRestore {
     /// The archive's own folder could not be opened or read as one.
     Unread(&'static str),
     Record(ArchiveManifestError),
-    /// Not everything can come back. The plan names every entry that would stay out, and why.
-    NotWhole(Box<WhatComesBack>),
+    /// Not everything can come back. The plan names every entry that would stay out, and why. What is still good
+    /// is a question of its own; there is none when no file is.
+    NotWhole {
+        plan: Box<WhatComesBack>,
+        still_good: Option<Box<Checked>>,
+    },
 }
 
 /// The limit or the cancel that ended the reading of this entry. Asked of every entry, also of one that the
@@ -109,18 +117,24 @@ pub fn check(
     let plan = restore_plan::plan(&archive.record.manifest, &tree).map_err(NoRestore::Record)?;
     let recorded = archive.record.archive;
     let this_one = opened.volume_guid == Some(recorded.volume) && folder_id == recorded.folder;
-    let Some(wanted) = restore::wanted(archive.record, &plan, this_one, archive.weaker) else {
-        return Err(NoRestore::NotWhole(Box::new(plan)));
-    };
-    Ok(Checked {
+    let checked = |wanted| Checked {
         wanted,
-        unrecorded: plan.unrecorded,
-        archive: object,
+        unrecorded: plan.unrecorded.clone(),
+        archive: object.clone(),
         folder: archive.folder.to_path_buf(),
+    };
+    if let Some(wanted) = restore::wanted(archive.record, &plan, this_one, archive.weaker) {
+        return Ok(checked(wanted));
+    }
+    let still_good = restore::still_good(archive.record, &plan, this_one, archive.weaker);
+    let still_good = still_good.map(|wanted| Box::new(checked(wanted)));
+    Err(NoRestore::NotWhole {
+        plan: Box::new(plan),
+        still_good,
     })
 }
 
-/// `prepare` of the copy for exactly the recorded entries. `request` names the archive's folder and nothing
+/// `prepare` of the copy for exactly the entries that are to come back. `request` names the archive's folder and nothing
 /// else, without expected digests of its own.
 pub fn prepare(
     request: &Request,
@@ -205,12 +219,16 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
         }
         _ => Some(false),
     };
+    let left_out = r.items.iter().zip(0..);
+    let left_out = left_out.filter_map(|(item, at)| item.left_out.map(|code| (at, code)));
+    let left_out: Vec<_> = left_out.collect();
     let standing = Standing {
         state: r.state,
         items_total: r.items.len() as u32,
         items_verified: r.items.iter().filter(|item| item.verified).count() as u32,
         published,
         not_as_recorded,
+        left_out: &left_out,
     };
     Ok(restore::receipt(&plan.manifest, basis, standing))
 }

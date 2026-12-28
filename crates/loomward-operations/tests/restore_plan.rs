@@ -163,22 +163,56 @@ fn every_fault_in_one_file_keeps_that_file_out_and_no_other() {
 #[test]
 fn what_docs_47_copies_or_only_reports_keeps_nothing_out() {
     for class in MetadataClass::ALL {
-        if REFUSED.contains(&class) {
+        // The streams of a file have a test of their own, as those of a folder.
+        if REFUSED.contains(&class) || class == MetadataClass::NamedStreams {
             continue;
         }
         for value in [Ok(vec![1]), Err("not_seen")] {
             let plan = after(|archive| {
-                let streams = class == MetadataClass::NamedStreams;
-                for name in ["notes.txt", "album"]
-                    .into_iter()
-                    .take(2 - usize::from(streams))
-                {
+                for name in ["notes.txt", "album"] {
                     let node = seen(archive, name).as_mut().unwrap();
                     node.metadata.insert(class, value.clone());
                 }
             });
             assert_eq!(plan.can_come_back(), CanComeBack::All, "{class:?}");
         }
+    }
+}
+
+/// docs/47 copies at most 64 of them. Where the reading did not look, nothing is said.
+#[test]
+fn a_file_with_too_many_or_unreadable_named_streams_stays_out() {
+    let streams = MetadataClass::NamedStreams;
+    // As the native reader packs them: units of the name, the name, the size, the SHA-256.
+    let packed = |count: usize| {
+        let name = ":s\u{e9}:$DATA".encode_utf16();
+        let name: Vec<u8> = name.flat_map(u16::to_le_bytes).collect();
+        let mut one = (name.len() as u32 / 2).to_le_bytes().to_vec();
+        one.extend(name);
+        one.extend([7; 8 + 32]);
+        one.repeat(count)
+    };
+    let mut cut = packed(2);
+    cut.pop();
+    let many = Some(Why::TooManyStreams);
+    for (seen_as, why) in [
+        (None, None),
+        (Some(Err("not_requested")), None),
+        (Some(Ok(packed(0))), None),
+        (Some(Ok(packed(1))), None),
+        (Some(Ok(packed(64))), None),
+        (Some(Ok(packed(65))), many),
+        (Some(Ok(cut)), many),
+        (Some(Ok(vec![0xff; 60])), many),
+        (Some(Err("in_the_way")), Some(Why::Unknown("in_the_way"))),
+    ] {
+        let plan = after(|archive| {
+            let metadata = &mut seen(archive, "notes.txt").as_mut().unwrap().metadata;
+            metadata.remove(&streams);
+            metadata.extend(seen_as.clone().map(|value| (streams, value)));
+        });
+        let want: Vec<_> = why.map(|why| ("notes.txt", why)).into_iter().collect();
+        assert_eq!(out(&plan), want, "{seen_as:?}");
     }
 }
 
