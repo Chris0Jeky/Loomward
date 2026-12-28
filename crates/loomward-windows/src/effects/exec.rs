@@ -747,7 +747,9 @@ fn source_refusal(reason: duplicate_reader::Reason) -> Stop {
 /// Whether an error of the writer is one of the source that it reads: a failed read surfaces as an `Other` error
 /// naming the source, a source that ends early as the end of the file. Every other one is of the new place.
 fn source_gave_out(e: &io::Error) -> bool {
-    e.raw_os_error() != Some(5)
+    (e.kind() == io::ErrorKind::Other && e.to_string().starts_with("source"))
+        || e.kind() == io::ErrorKind::UnexpectedEof
+        || e.raw_os_error() == Some(112)
 }
 
 fn with_item(stop: Stop, item: u32) -> Stop {
