@@ -497,9 +497,10 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
     let top = lab.src().join("top");
     small_tree(&top);
     let record = record_of(&top);
-    fs::create_dir(top.join("zz added")).unwrap();
+    // Listed after the recorded folders, so that a limit can end with everything recorded read.
+    fs::create_dir(top.join("0 added")).unwrap();
     for n in 0..20 {
-        fs::write(top.join(format!("zz added/{n}")), b"").unwrap();
+        fs::write(top.join(format!("0 added/{n}")), b"").unwrap();
     }
     let source_root = lab.src();
     let archive = Archive {
@@ -607,13 +608,12 @@ fn a_name_taken_on_the_way_is_not_replaced() {
 }
 
 #[test]
-fn a_place_inside_or_around_the_archive_or_outside_the_lab_is_refused() {
+fn a_place_inside_or_around_the_archive_is_refused() {
     let Some(lab) = Lab::new() else { return };
     let top = lab.src().join("top");
     small_tree(&top);
     let checked = checked(&lab.src(), &record_of(&top)).unwrap();
     let before = source_snapshot(&lab.src());
-    let selected = [PathBuf::from("top")];
     let src = lab.src();
     let inside = "DestinationInsideSource";
     let around = "destination_around_the_archive";
@@ -627,6 +627,18 @@ fn a_place_inside_or_around_the_archive_or_outside_the_lab_is_refused() {
         let started = start_between(&lab, &src, &place, &checked, || {});
         assert_eq!(started.unwrap_err(), want, "{place:?}");
     }
+    assert_eq!(source_snapshot(&lab.src()), before);
+    assert!(lab.dest_names().is_empty());
+}
+
+#[test]
+fn a_session_that_is_no_lab_or_another_folder_gives_no_restore() {
+    let Some(lab) = Lab::new() else { return };
+    let top = lab.src().join("top");
+    small_tree(&top);
+    let checked = checked(&lab.src(), &record_of(&top)).unwrap();
+    let selected = [PathBuf::from("top")];
+    let src = lab.src();
     let dest = lab.dest();
     let personal = Request {
         synthetic_lab: false,
@@ -637,7 +649,6 @@ fn a_place_inside_or_around_the_archive_or_outside_the_lab_is_refused() {
     let other = [PathBuf::from("top/sub")];
     let refused = prepare(&lab.request(&src, &dest, &other), &checked).unwrap_err();
     assert_eq!(refused.to_string(), "not_the_checked_archive");
-    assert_eq!(source_snapshot(&lab.src()), before);
     assert!(lab.dest_names().is_empty());
 }
 
