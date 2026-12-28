@@ -231,7 +231,10 @@ pub(super) fn keep_beside(
     )?;
     apart(&place, source, state)?;
     let (folder, new) = made(&place)?;
-    let mut kept = copy_into(&folder, first, id)?;
+    let mut kept = copy_into(&folder, first, id).map_err(|why| match new {
+        true => format!("{why}; the folder {} was made and stays", shown(&folder)),
+        false => why,
+    })?;
     kept.made_folder = new.then_some(folder);
     Ok(kept)
 }
@@ -430,7 +433,8 @@ fn give_name(
         }
     }
     Err(format!(
-        "every name for this record is taken by another file, and none is replaced; look at what is there:{taken}"
+        "every name for this record is taken by another file, and none is replaced; restore-check --kept may refuse until you have \
+         looked at what is there:{taken}"
     ))
 }
 

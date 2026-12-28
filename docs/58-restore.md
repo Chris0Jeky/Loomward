@@ -163,7 +163,7 @@ section 4.5):
   record does not know, which prevents nothing. But `verify-tree` finds an extra entry in it then and keeps no new
   record of it; it says so when it makes the folder.
 - **The writing** comes after the first copy was read back, in the same way: a temporary name, flushed, read back, no
-  file replaced. When it fails, the first copy stays good, and the report says that there is only one.
+  file replaced. When it fails, the first copy stays good, and the report says why there may be only one.
 - **The mark** is where the file lies, not a word inside it: a record on the archive's own volume is the weaker one,
   because one failure can take both. Its checksum shows damage, not a missing file.
 - **The use.** A restore looks in the folder of the first copy, then beside the archive. Two copies that say the same
