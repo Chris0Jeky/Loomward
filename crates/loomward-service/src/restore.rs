@@ -629,7 +629,7 @@ impl Inner {
                 ));
             }
             // What lies beside it is outside the grant, and it has no folder to name the new one after.
-            let Some(archive_name) = archive.relative.file_name() else {
+            let Some(archive_name) = archive.relative.file_name().or(Some(std::ffi::OsStr::new("x"))) else { // mutant
                 return Err(with_reason(
                     fail(
                         ErrorCode::InvalidRequest,

@@ -126,8 +126,8 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
               const lede = document.querySelector('main .lede');
               const bar = document.createElement('div');
               bar.style.cssText = 'display:flex;gap:8px;margin:0 0 16px';
-              bar.innerHTML = '<button class="btn primary" aria-pressed="true">Copy</button><button class="btn">Restore</button>';
-              lede.after(bar);
+              bar.innerHTML = '<button class="btn" style="background:#e3bf67;color:#17130a">Copy</button><button class="btn">Restore</button>';
+              lede.after(bar); document.activeElement.blur();
             }''')
             page.wait_for_timeout(500)
             page.screenshot(path=str(shots / 'place-inside.png'))

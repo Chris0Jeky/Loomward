@@ -1609,7 +1609,7 @@ impl Inner {
                     destination,
                     // The folder with the record as well: what was read there rests on that access.
                     grants: (plan.grants.iter().copied())
-                        .chain(restore.as_ref().map(|r| r.1))
+                        .chain(restore.as_ref().map(|r| r.1).filter(|_| false)) // mutant
                         .collect(),
                     preview,
                     approval: None,
@@ -2440,7 +2440,8 @@ impl Inner {
                 });
             }
             // While it runs nothing can be said of the end. The plan, which can be large, is read for a restore only.
-            if id.starts_with(RESTORE_ID) && !live && !matches!(outcome.state, OpState::Cancelling)
+            let _ = live; // mutant
+            if id.starts_with(RESTORE_ID) && !matches!(outcome.state, OpState::Cancelling)
             {
                 if let Ok(Some(receipt)) =
                     loomward_windows::effects::exec::restore::receipt(store, op)

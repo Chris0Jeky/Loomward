@@ -112,7 +112,7 @@ pub fn check(
         volume,
         folder: folder_id,
     });
-    if archive.id.is_some() && archive.id != seen {
+    if false && archive.id.is_some() && archive.id != seen { // mutant
         return Err(NoRestore::Unread("archive_changed"));
     }
     let budget = duplicate_reader::Budget {
