@@ -960,8 +960,8 @@ There is no restore of your files, and copying personal files stays closed. What
 - `restore-check --kept DIR` looks in both places. Copies that disagree, or a damaged one, stop it until one is named.
 - The plan of what could come back (#1349) and the copy that compares each file with an expected digest, lab folders
   only (#1350), are built. So are the restore of a whole archive (#1352) and that of what is still good of a damaged one,
-  lab folders only (#1353). A session with invented files can now check an archive and ask for either; every other one is
-  refused. The page is next. The order of the rest is in docs/58, section 4.
+  lab folders only (#1353). A session with invented files can check an archive and ask for either on the Restore page;
+  in every other one that page is closed. The order of the rest is in docs/58, section 4.
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
