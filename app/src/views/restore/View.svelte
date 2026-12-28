@@ -73,7 +73,7 @@
 {/snippet}
 
 {#snippet lookAgain()}
-  <button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.again(client))}>Look again</button>
+  <p><button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.again(client))}>Look again</button></p>
 {/snippet}
 
 {#snippet leftovers(names: string[])}
@@ -217,7 +217,7 @@
       {:else if restore.uncertain}
         <p>Loomward did not answer in time, so whether the restore began is not known yet. This page keeps looking, and never starts it twice.</p>
       {:else if restore.lost}
-        <p>Loomward has no record of this restore. It may have restarted before it wrote anything, but it cannot prove that. Look at the place yourself, and do not rely on a new folder that you find there.</p>
+        <p>Loomward no longer knows this restore, so it cannot say how it ended. Look at the place yourself, and do not rely on a new folder that you find there.</p>
         {@render lookAgain()}
       {:else if said && result}
         <p>{said.text}</p>
@@ -254,7 +254,7 @@
       {/if}
       {#if s?.leftover_staging_folders?.length}{@render leftovers(s.leftover_staging_folders)}{/if}
       {#if s?.staging_folder && !restore.running}
-        <p class="unknown">An unfinished working folder is left in {@render folder(restore.destination)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
+        <p class="unknown">An unfinished working folder {restore.lost ? 'was last seen' : 'is left'} in {@render folder(restore.destination)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
       {/if}
       {#if restore.canEnd}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.end(client), () => doneHeading)}>Close this restore</button> <span class="muted">Removes nothing.</span>{/if}
     </section>
