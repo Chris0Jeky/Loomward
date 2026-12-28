@@ -39,8 +39,9 @@
   const ask = (what: RestoreWhat) => act((client) => restore.ask(client, what));
   const yes = () => act((client) => restore.yes(client), () => doneHeading);
 
+  // Not while the answer is still settling: a disabled Cancel cannot take the focus.
   $effect(() => {
-    if (restore.asking && question && !question.open) { question.showModal(); cancelButton?.focus(); }
+    if (restore.asking && !restore.busy && question && !question.open) { question.showModal(); cancelButton?.focus(); }
     else if (!restore.asking && question?.open) question.close();
   });
   onMount(() => {

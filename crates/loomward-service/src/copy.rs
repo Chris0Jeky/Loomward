@@ -1891,7 +1891,13 @@ impl Inner {
             // A fence may have failed while preparation was outside `mutation`. Preserve its
             // retry budget before admitting another journal/worker, just as for the grant recheck.
             self.copies.check_admission()?;
-            for &grant in plan.grants.iter().chain(&rests_on) {
+            // The journal names every access this rests on: ending one of them later stops the run as well.
+            for grant in rests_on {
+                if !plan.grants.contains(&grant) {
+                    plan.grants.push(grant);
+                }
+            }
+            for &grant in &plan.grants {
                 let state: Option<String> = self
                     .db()
                     .query_row(

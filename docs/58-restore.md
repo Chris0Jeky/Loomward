@@ -1,8 +1,7 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; pieces 1 to 4 of section 4 are built, and of piece 5 what the page needs; the restore itself for lab
-folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036). There is no restore command and no
-button, and only a session with invented files gets an answer when it asks for one. Personal copying, daily use and
+Status: **design; pieces 1 to 5 of section 4 are built; the restore itself for lab folders only**, 2026-12-28 (gap 2 of
+[45](45-daily-use-readiness.md), LW-036). The app has a Restore page, and only a session with invented files can use it. Personal copying, daily use and
 personal restore stay closed; opening any of them is the owner's decision.
 
 A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
@@ -181,7 +180,7 @@ These need more than that and are not claimed until they ran:
    behind the renaming the archive is read once more, as 47 has it: a disk that died meanwhile leaves the new folder
    *not confirmed*. An archive whose name leaves no room for ` (incomplete)` within 255 characters has no such restore.
    Not tested: a disk that really fails or disappears.
-5. The page and the question, on synthetic sessions. What they need from the service: **built**
+5. The page and the question, on synthetic sessions: **built**. What they need from the service
    (`crates/loomward-service/src/restore.rs`, `contracts/v3/semantics.md`, "Restore of an archived folder"). It finds
    the record by the rules of `restore-check --kept`, reads the archive in the background, says what can come back and
    what stays out, and gives one preview for *whole* or one for *what is still good*. The approval, the run and the
@@ -191,6 +190,13 @@ These need more than that and are not claimed until they ran:
    Limits: a check is kept for the session only, and only the last one; nothing says how far a reading is; the owner
    names a folder that Loomward has read, not a file; and it is not asked in a Windows question, because a synthetic
    session is not (47).
+   The page (`app/src/views/restore`) has the owner choose the archive and the folder with its record, names every entry
+   that stays out before anything can be asked for, and then asks for a place. The question is a dialog of the page:
+   Cancel first and focused, Escape is a no, and one yes approves and starts exactly what it showed, once. It says what
+   section 2 asks of it, with the names of the folders and not their paths, which no page is given; the Windows question
+   for real files will have to show those. The page never calls the staging folder a result, and what it cannot tell it
+   calls not known. In every other session it says that restoring is closed, and has nothing to press. Its tests
+   (`scripts/test_app_restore.py`, `app/tests/unit/restore-flow.test.ts`) run against a scripted engine.
 6. Power cuts. Then the owner's decision on a trial of their own.
 
 ## 5. Weak places, known now

@@ -823,6 +823,30 @@ mod lab_restore {
         assert!(!set.at("place").join("a").exists());
     }
 
+    /// Holds the next run at its first step, until the second end is dropped.
+    fn hold(svc: &Service) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (reached, at) = std::sync::mpsc::channel::<()>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(Some((reached, wait)));
+        *svc.inner.copies.hook.lock().unwrap() = Some(Arc::new(move |_, _| {
+            if let Some((reached, wait)) = gate.lock().unwrap().take() {
+                reached.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+            }
+            crate::copy::Flow::Continue
+        }));
+        (at, go)
+    }
+
+    /// Waits until the worker is out of `running`, while it is still held at a step.
+    fn out_of_running(svc: &Service) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !svc.inner.copies.running.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn nothing_final_is_said_while_a_cancelled_restore_may_still_write() {
         let Some(set) = Set::new() else { return };
@@ -830,16 +854,7 @@ mod lab_restore {
         let Some(seen) = set.preview(&check, "whole") else {
             return;
         };
-        let (reached, at) = std::sync::mpsc::channel::<()>();
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        let gate = Mutex::new(Some((reached, wait)));
-        *set.svc().inner.copies.hook.lock().unwrap() = Some(Arc::new(move |_, _| {
-            if let Some((reached, wait)) = gate.lock().unwrap().take() {
-                reached.send(()).unwrap();
-                let _ = wait.recv_timeout(Duration::from_secs(20));
-            }
-            crate::copy::Flow::Continue
-        }));
+        let (at, go) = hold(set.svc());
         let consent = json!({
             "operation_id": seen["preview"]["operation_id"],
             "digest": seen["preview"]["digest"],
@@ -854,12 +869,7 @@ mod lab_restore {
         std::thread::scope(|scope| {
             let cancel =
                 scope.spawn(|| ok("copy.cancel", call(set.svc(), "copy.cancel", of.clone())).0);
-            // The worker is out of `running` and still held at a step.
-            let deadline = Instant::now() + Duration::from_secs(20);
-            while !set.svc().inner.copies.running.lock().unwrap().is_empty() {
-                assert!(Instant::now() < deadline);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            out_of_running(set.svc());
             let (now, _) = ok("copy.status", call(set.svc(), "copy.status", of.clone()));
             assert!(!now.contains_key("restored"), "{now:?}");
             assert_ne!(now["state"], "blocked");
@@ -868,6 +878,40 @@ mod lab_restore {
             assert_eq!(done["state"], "cancelled", "{done:?}");
             assert_eq!(done["restored"]["answer"], "not_there");
         });
+    }
+
+    /// The same access, ended while the restore works: it is stopped like one whose own folder is taken away.
+    #[test]
+    fn an_ended_access_to_the_record_stops_a_running_restore() {
+        let Some((set, grant)) = Set::elsewhere() else {
+            return;
+        };
+        let check = set.check();
+        let Some(seen) = set.preview(&check, "whole") else {
+            return;
+        };
+        let (at, go) = hold(set.svc());
+        let consent = json!({
+            "operation_id": seen["preview"]["operation_id"],
+            "digest": seen["preview"]["digest"],
+        });
+        ok(
+            "copy.approve",
+            call(set.svc(), "copy.approve", consent.clone()),
+        );
+        ok("copy.start", call(set.svc(), "copy.start", consent));
+        at.recv_timeout(Duration::from_secs(20)).unwrap();
+        std::thread::scope(|scope| {
+            let ended = scope.spawn(|| set.svc().inner.revoke(grant).unwrap());
+            out_of_running(set.svc());
+            drop(go);
+            ended.join().unwrap();
+        });
+        let of = json!({"operation_id": seen["preview"]["operation_id"]});
+        let (now, _) = ok("copy.status", call(set.svc(), "copy.status", of));
+        assert_eq!(now["state"], "cancelled", "{now:?}");
+        assert_eq!(now["restored"]["answer"], "not_there");
+        assert!(contents(&set.at("place")).is_empty());
     }
 
     #[test]
