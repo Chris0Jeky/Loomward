@@ -9,6 +9,7 @@ use super::verify_tree::{
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_operations::kept_record;
 use loomward_operations::restore_check::Unknown;
+use loomward_operations::restore_plan::{plan, CanComeBack, Plan, Why};
 use loomward_operations::stored_manifest;
 use loomward_operations::tree::{
     Difference, DifferenceKind, Kind, MetadataClass, Node, Observation, Tree,
@@ -291,6 +292,52 @@ fn render(
     })
 }
 
+/// Which recorded entries a restore could bring back, and why the others not (docs/58).
+fn render_plan(plan: &Plan) -> serde_json::Value {
+    let reason = |why: Why| match why {
+        Why::Missing => "missing",
+        Why::NotTheSameKind => "not_the_same_kind",
+        Why::Refused(MetadataClass::UnsupportedAttributes) => "attributes_not_copied",
+        Why::Refused(MetadataClass::ExtendedAttributes) => "extended_attributes_not_copied",
+        Why::Refused(MetadataClass::NamedStreams) => "folder_streams_not_copied",
+        Why::Refused(_) => "link",
+        Why::Changed => "changed",
+        Why::Unknown(reason) => reason,
+        Why::SameButForCase => "same_name_but_for_case",
+        Why::Folder => "its_folder_stays_out",
+    };
+    let out = plan.out.iter();
+    let out =
+        out.map(|(entry, why)| serde_json::json!({"path": entry.name, "reason": reason(*why)}));
+    let unrecorded = plan.unrecorded.iter();
+    let unrecorded = unrecorded.map(|path| path.to_string_lossy().replace('\\', "/").into());
+    serde_json::json!({
+        "answer": match plan.can_come_back() {
+            CanComeBack::All => "all",
+            CanComeBack::Some => "some",
+            CanComeBack::None => "none",
+        },
+        "entries": plan.back.len(),
+        "bytes": plan.back.iter().map(|entry| entry.size).fold(0, u64::saturating_add),
+        "archive_folder_reason": plan.folder.map(reason),
+        "stay_out": list(out.collect()),
+        "not_in_the_record": list(unrecorded.collect()),
+        "not_in_the_record_is_whole": plan.unrecorded_is_whole,
+    })
+}
+
+/// The end of the line on stderr, when something would stay out.
+fn plan_sentence(plan: &Plan) -> String {
+    let (back, out) = (plan.back.len(), plan.out.len());
+    if out == 0 {
+        return String::new();
+    }
+    format!(
+        "; of {} recorded entries {out} could not come back as they are now (can_come_back says which and why)",
+        back + out
+    )
+}
+
 fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
     let sizes = manifest.entries.iter().map(|entry| entry.size);
     sizes.fold(0, u64::saturating_add)
@@ -530,7 +577,9 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         tree: listed.unwrap_or_else(|| there.tree()),
     };
     let run = dry_run(&manifest, &archive, &original).map_err(|e| format!("--manifest: {e:?}"))?;
+    let back = plan(&manifest, &archive).map_err(|e| format!("--manifest: {e:?}"))?;
     let mut json = render(&run, &place, there, &manifest);
+    json["can_come_back"] = render_plan(&back);
     json["roots"] = serde_json::json!({
         "archive": root_identity(&granted[0])?,
         "original": granted.get(1).map(root_identity).transpose()?,
@@ -543,8 +592,9 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         });
     }
     eprintln!(
-        "loomward-native restore-check: {}{}{}",
+        "loomward-native restore-check: {}{}{}{}",
         sentence(&run, &place, manifest.selected),
+        plan_sentence(&back),
         limits_reached(&folders, unread.into_iter()),
         chosen.as_ref().map_or("", |chosen| chosen.volume_note)
     );

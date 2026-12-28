@@ -148,6 +148,11 @@ mod native {
         assert_eq!(json["original"]["space"]["answer"], "fits");
         assert_eq!(json["archive"]["recorded_entries"], 5);
         assert!(!lab.original().exists(), "a check brings nothing back");
+        let back = &json["can_come_back"];
+        assert_eq!(back["answer"], "all", "{json}");
+        assert_eq!((&back["entries"], &back["bytes"]), (&5.into(), &37.into()));
+        assert_eq!(back["stay_out"]["count"], 0);
+        assert_eq!(back["not_in_the_record_is_whole"], true);
         // Two folders above it gone as well: the volume is still found.
         let deeper = lab.original().join("two").join("three");
         let (code, json) = lab.check(&deeper, &[]);
@@ -221,6 +226,17 @@ mod native {
                 ("missing", "notes.txt")
             ]
         );
+        assert_eq!(
+            json["can_come_back"]["stay_out"]["items"],
+            serde_json::json!([
+                {"path": odd, "reason": "changed"},
+                {"path": "notes.txt", "reason": "missing"},
+            ])
+        );
+        assert_eq!(
+            json["can_come_back"]["not_in_the_record"]["items"],
+            serde_json::json!(["new.txt"])
+        );
         // Cut short, it knows less and never more: nothing is called intact that was not read.
         let (code, json) = lab.check(&lab.original(), &["--budget-secs", "0"]);
         assert_ne!(code, Some(0), "{json}");
@@ -229,6 +245,35 @@ mod native {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(said.contains("pass --budget-bytes 37 or more"), "{said}");
+    }
+
+    #[test]
+    fn a_whole_file_that_the_copy_would_refuse_is_named() {
+        let Some(lab) = Lab::new() else { return };
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        let system = |path: PathBuf| {
+            let done = Command::new("attrib").arg("+S").arg(path).status();
+            assert!(done.unwrap().success());
+        };
+        system(lab.archive().join("notes.txt"));
+        let output = lab.output(&lab.original(), &[]);
+        let json: Value = serde_json::from_slice(&output.stdout).unwrap();
+        // Everything recorded is still there, so the older answer stays.
+        assert_eq!(json["verdict"], "clear", "{json}");
+        let back = &json["can_come_back"];
+        assert_eq!(back["answer"], "some");
+        assert_eq!(
+            back["stay_out"]["items"],
+            serde_json::json!([{"path": "notes.txt", "reason": "attributes_not_copied"}])
+        );
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("of 5 recorded entries 1 could not"), "{said}");
+        system(lab.archive().join("album"));
+        let (_, json) = lab.check(&lab.original(), &[]);
+        assert_eq!(json["can_come_back"]["answer"], "none", "{json}");
+        let items = json["can_come_back"]["stay_out"]["items"].as_array();
+        let inside = |item: &&Value| item["reason"] == "its_folder_stays_out";
+        assert_eq!(items.unwrap().iter().filter(inside).count(), 3);
     }
 
     #[test]

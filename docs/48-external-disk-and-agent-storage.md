@@ -302,6 +302,12 @@ hold what it held, and could it go back to where it came from?
   `reparse_point`, and the answer is not `clear`. An extra entry does not block: everything recorded is still there.
   The line on stderr starts with whether everything recorded is still there, whatever else blocks, and counts what could not be read. For a record made
   with `--only` it adds how many paths were chosen, and the report has `recorded_only_chosen_paths`.
+- `can_come_back` says which recorded entries a restore could bring back, whatever ORIGINAL looks like (docs/58, piece
+  1): `answer` is `all`, `some` or `none`; `entries` and `bytes` count what could; `stay_out` names every other recorded
+  entry with its `reason`; `not_in_the_record` names what else is in the archive, and `not_in_the_record_is_whole` is
+  false when a folder could not be listed to its end. It is stricter than `verdict`: a file that is whole but has an
+  attribute that the copy refuses (docs/47 section 6: compressed, system and others) can stand under `clear` and still
+  stay out. Then stderr says how many stay out. The named streams of a file are not looked at.
 - ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above
   it says which volume it is on, and it is looked at again at the end; if it changed meanwhile the run ends without an
   answer. The report gives the path that was checked, that volume (`same`, `replaced`, `offline` or `unknown`),

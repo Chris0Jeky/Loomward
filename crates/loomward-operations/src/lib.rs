@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod receipt;
 pub mod recovery;
 pub mod restore_check;
+pub mod restore_plan;
 pub mod state;
 pub mod store;
 pub mod stored_manifest;
