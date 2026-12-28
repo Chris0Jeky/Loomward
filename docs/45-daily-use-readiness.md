@@ -33,7 +33,7 @@ Checked against the code and the documents on 27 December 2026. The most importa
 | | What is missing | What would close it |
 |---|---|---|
 | 1 | **Loomward copies your files only in a trial that you start yourself**, with `--copy-trial` and one Windows question for each copy ([#1291](https://github.com/Chris0Jeky/Loomward/pull/1291)). Every other personal session refuses (`copy_effect_gated`). It has only ever copied invented files so far. | One small copy of your own, started by you in the app (G7). A second strict review of the copy code (G8). The rest of the fault tests ([#47](https://github.com/Chris0Jeky/Loomward/issues/47)) and the open points of [#526](https://github.com/Chris0Jeky/Loomward/issues/526). The checklist items above that are still PARTIAL. Then your yes to gate C8 ([47](47-copy-and-verify.md), section 11). |
-| 2 | **There is no restore.** No command and no button puts a file back. The tests lose the originals and get a whole copy back, but only with invented files. | A restore that starts in the app, has its own gate, and compares what came back with the record of the archive ([design](58-restore.md); LW-036, [#41](https://github.com/Chris0Jeky/Loomward/issues/41)). |
+| 2 | **There is no restore.** No command and no button puts a file back. The engine can bring a whole archive back and compare it with its record, but only invented files in test folders, and nothing in the app starts it. | A restore that starts in the app, has its own gate, and compares what came back with the record of the archive ([design](58-restore.md); LW-036, [#41](https://github.com/Chris0Jeky/Loomward/issues/41)). |
 | 3 | **Loomward keeps the record of an archive only when you ask.** `verify-tree --keep-record` keeps it in a folder of your choice on another volume than the archive (which can still be the same disk), with a second, weaker copy beside the archive, and `restore-check --kept` finds them. The app does neither. A copy never reads it: an archive that was damaged later copies back and still ends as `committed`. Only `restore-check`, run before that, finds the damage. | The app keeps the record itself, away from the archive's disk, and a restore checks the archive against it first. |
 | 4 | **A USB disk is refused as the place to copy your own files to.** Only test sessions may copy to one ([48](48-external-disk-and-agent-storage.md), section 2). | Gate C8 opened for fixed USB disks as well. Row 9 is about the same disks. |
 | 5 | **A copy always makes one new folder.** It cannot put only the missing files back into a folder that you still have. | A decision to allow it, then a way that adds missing names and never replaces anything (question Q3 in 47, section 12). |
@@ -387,6 +387,9 @@ save can replace a file that you pick, after a second question; nothing brings t
   (`a_committed_copy_comes_back_equal_after_the_originals_are_lost`).
 - Ten drills with a real restic passed on Linux ([evidence](../evidence/v3/restore-drill-lw036.md), 2026-12-25). They
   test restic and Loomward's reader of its reports, not a restore by Loomward.
+
+- The restore of a whole archive from its kept record ([58](58-restore.md), piece 3), lab folders only: tested on Windows
+  with one damaged entry at a time and with a kill at every step of a run, a cancel and a confirmation.
 
 **Gap.** Loomward has no restore command, and nothing but invented files was ever copied back. The restic drills have not
 run on Windows, and one of them changed on 27 December and has not run since. Backups are evidence import only

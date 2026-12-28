@@ -60,6 +60,7 @@ pub enum CopyRefusalCode {
     ApprovalExpired,
     DigestMismatch,
     ManifestLimit,
+    RecordMismatch,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

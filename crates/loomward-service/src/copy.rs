@@ -294,6 +294,7 @@ mod pending_fence_tests {
                     streams: vec![],
                     expected_sha256: None,
                 }],
+                restores: None,
             };
             let digest = manifest.digest();
             let plan = exec::Plan {
@@ -309,6 +310,7 @@ mod pending_fence_tests {
                 destination_root_guid: None,
                 grants: vec![grant],
                 manifest,
+                restore: None,
                 sources: vec![(
                     PathBuf::from("fixture.bin"),
                     ObservedIdentity {

@@ -1,7 +1,7 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; only pieces 1 and 2 of section 4 and the second copy of the record (section 5) are built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
-There is no restore command. Personal copying, daily use and personal restore stay closed; opening any of them is the
+Status: **design; pieces 1 to 3 of section 4 are built, the restore itself for lab folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
+There is no restore command and no button. Personal copying, daily use and personal restore stay closed; opening any of them is the
 owner's decision.
 
 A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
@@ -58,7 +58,7 @@ archive, damaged files included.
 | The archive folder's name is free there | The new folder takes it. The owner is told that this may not be the original's name |
 | That name is taken, by any folder or file, equal or not | The new folder gets the next free name, ` (2)`, and the question shows it. Loomward does not compare, merge or replace; `verify-tree` can compare the two afterwards |
 | The name is taken between the question and the end | Nothing is replaced. The run stops with the complete staging folder, and the owner decides |
-| Inside the archive, or around it | Refused |
+| Inside the archive, or a folder that the archive lies in | Refused |
 | Another disk than the original's, for instance a new one after the old one died | Allowed; the question says so when the record shows it |
 | The archive's own drive | Allowed unless 47 refuses that drive, as it does a USB disk today; the question says that both are lost if it fails |
 | After the question, another disk stands under the letter it named | Refused |
@@ -126,8 +126,7 @@ These need more than that and are not claimed until they ran:
    executor takes the SHA-256 of every file and compares it with the bytes it has just read, before the file counts.
    The digests must name exactly the files of the copy, or there is no preview; the approval is bound to them. When one
    differs, the run stops in `needs_attention`, names the file, and nothing gets the final name. The code is
-   `source_changed`, as for a file whose size or times changed; piece 3 gives damage a word of its own when it writes
-   the receipt. After a crash behind the renaming, the new folder already has its name. It is compared with them once
+   `record_mismatch`, a word of its own (47, section 7). After a crash behind the renaming, the new folder already has its name. It is compared with them once
    more; when it differs it is kept but not confirmed, with `changed_after_verification` and no file named. Compared is
    the content of a file, not its named streams or dates. A copy without expected digests reads, writes and approves
    what it did before, and the service asks for no other, so no command, page or session can start one with them. For
@@ -135,7 +134,25 @@ These need more than that and are not claimed until they ran:
    expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
    while size and times stay: a plain copy takes the same damage over unseen.
 3. The second copy of the record (section 5): **built**, written by `verify-tree --keep-record` and read by
-   `restore-check --kept`. Then the restore operation for *whole*, lab only, with the kill matrix.
+   `restore-check --kept`. The restore operation for *whole*: **built**, lab folders only
+   (`loomward_windows::effects::exec::restore`, with what needs no disk in `loomward_operations::restore`). `check`
+   reads the archive and compares it with the kept record; when one entry would stay out there is no restore, and the
+   plan names it. `prepare` then looks at the recorded entries again without reading content, once for the question and
+   once at the start; what the record does not know is passed over. The approval covers the place, the new name, every
+   file with its expected digest, and what the receipt will say of the record: its day and checksum, whether it was
+   made for this folder, whether it is the weaker one, how many paths were chosen, and how many names stay behind.
+   `run`, `recover` and `cancel` are those of the copy. The receipt has four answers: *whole*, *not confirmed*,
+   *not there* and, when the new folder cannot be seen, *unknown*; and it names a file whose bytes were not the recorded
+   ones. No command, page or session starts one, and it refuses any session but a synthetic one.
+   Of section 3 its own tests cover: the originals and the state lost; one damaged entry at a time; damage between the
+   first reading and the copy; a byte changed in the new folder; a taken name; a place inside or around the archive; a
+   kill before and after every journal record of a run, a cancel and a confirmation, at every created item, every chunk
+   written and the renaming; a record of another folder or of chosen paths. Left to the tests of the copy, because the
+   code is the same: synced, full or replaced destinations and disks without file identities. Left to the readers of
+   the records: damaged ones and two that disagree. That the archive is only read is shown by holds that refuse any
+   opening to write content, to add or to delete during the check and the run, and by a picture before and after, not
+   by a list of every access. Not tested: a read-only destination, and a kill while the run stops at a damaged file. Not
+   built: an archive that is a whole drive (it has no folder to name the new one after), and everything of piece 4.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.
 6. Power cuts. Then the owner's decision on a trial of their own.

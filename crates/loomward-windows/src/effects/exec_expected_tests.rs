@@ -75,7 +75,7 @@ fn spoil(plan: &mut Plan, (name, digest): (Option<&str>, Option<[u8; 32]>)) {
 
 /// Flip one byte as a failing disk does: identity, size and every time stay as they were, so the signature
 /// that the executor checks at open still agrees.
-fn rot(path: &Path, at: usize) {
+pub(super) fn rot(path: &Path, at: usize) {
     use std::os::windows::fs::FileExt;
     let signature = || {
         let mut seen = identity::observe(path).unwrap();
@@ -140,7 +140,7 @@ fn a_file_damaged_between_the_first_reading_and_its_copy_never_counts() {
                 continue;
             }
             assert_eq!(out.state, OpState::NeedsAttention, "{case}");
-            let want = Some((Refusal::SourceChanged, Some(1)));
+            let want = Some((Refusal::RecordMismatch, Some(1)));
             assert_eq!(out.refusal, want, "{case}");
             assert_eq!(out.items_verified, 0, "{case}");
             // Only the staging folder is there, and an abandon does not give it the final name either.
@@ -176,7 +176,7 @@ fn a_file_damaged_before_the_copy_was_prepared_never_counts() {
         let items = lab.plan(op).manifest.items;
         let item = items.iter().position(|i| i.name == "streamed.txt").unwrap();
         assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
-        let want = Some((Refusal::SourceChanged, Some(item as u32)));
+        let want = Some((Refusal::RecordMismatch, Some(item as u32)));
         assert_eq!(out.refusal, want);
         assert!(!lab.dest().join("top").exists());
     }
@@ -242,7 +242,7 @@ fn several_selected_items_are_compared_by_their_names_in_the_new_folder() {
         let items = lab.plan(op).manifest.items;
         let item = items.iter().position(|i| i.name == "top/odd.bin").unwrap();
         assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
-        let want = Some((Refusal::SourceChanged, Some(item as u32)));
+        let want = Some((Refusal::RecordMismatch, Some(item as u32)));
         assert_eq!(out.refusal, want);
     }
 }

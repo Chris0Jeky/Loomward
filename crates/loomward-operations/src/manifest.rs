@@ -71,10 +71,11 @@ pub enum Code {
     ApprovalExpired,
     DigestMismatch,
     ManifestLimit,
+    RecordMismatch,
 }
 
 impl Code {
-    pub const ALL: [Code; 31] = {
+    pub const ALL: [Code; 32] = {
         use Code::*;
         [
             IdentityUnverified,
@@ -108,6 +109,7 @@ impl Code {
             ApprovalExpired,
             DigestMismatch,
             ManifestLimit,
+            RecordMismatch,
         ]
     };
 
@@ -126,6 +128,7 @@ impl Code {
                 | PublishInUse
                 | VerificationMismatch
                 | DestinationAclNotInherited
+                | RecordMismatch
         )
     }
 }
@@ -232,6 +235,10 @@ pub struct Manifest {
     /// (its times and attributes go to the new folder) and `items` are its descendants.
     pub root: Option<ManifestItem>,
     pub items: Vec<ManifestItem>,
+    /// For a restore (docs/58, piece 3): the digest of what it rests on, set by [`crate::restore::Wanted::bind`].
+    /// A copy has none, and is written and digested as before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restores: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -501,6 +508,7 @@ pub fn preview(entries: Vec<SourceEntry>, dest: &DestinationFacts, ctx: &Context
             },
             root,
             items,
+            restores: None,
         },
         refusals,
         files,
@@ -578,12 +586,15 @@ impl Manifest {
 
     fn hash(&self, full: bool) -> [u8; 32] {
         let mut c = Canon(Sha256::new());
-        let expects = full && self.expects();
-        c.0.update(match (full, expects) {
-            (true, true) => b"loomward/copy-manifest/2\0".as_slice(),
-            (true, false) => b"loomward/copy-manifest/1\0".as_slice(),
-            (false, _) => b"loomward/copy-shape/1\0".as_slice(),
+        let restores = self.restores.filter(|_| full);
+        let expects = full && (self.expects() || restores.is_some());
+        c.0.update(match (full, restores, expects) {
+            (true, Some(_), _) => b"loomward/copy-manifest/3\0".as_slice(),
+            (true, None, true) => b"loomward/copy-manifest/2\0".as_slice(),
+            (true, None, false) => b"loomward/copy-manifest/1\0".as_slice(),
+            (false, ..) => b"loomward/copy-shape/1\0".as_slice(),
         });
+        c.0.update(restores.as_ref().map_or(&[][..], |digest| digest));
         c.u64(self.destination.grant);
         c.id(self.destination.parent);
         c.str(&self.destination.folder_name);
@@ -604,7 +615,7 @@ impl Manifest {
     /// Canonical SHA-256 over destination (grant, parent identity, new folder name), membership (exact
     /// names, never normalised, in sorted order), bytes, identities and the preserved metadata the
     /// executor will compare. Integers little-endian, strings length-prefixed UTF-8. Expected digests are
-    /// in it too, under a version of their own, so an approval is bound to them.
+    /// in it too, and so is what a restore rests on, each under a version of its own: an approval is bound to them.
     pub fn digest(&self) -> [u8; 32] {
         self.hash(true)
     }

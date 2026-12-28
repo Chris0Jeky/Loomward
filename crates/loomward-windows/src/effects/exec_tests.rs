@@ -368,11 +368,11 @@ fn prepare_bounds_pending_before_observing_a_wide_tree() {
         .to_str()
         .is_some()));
     let selected = [PathBuf::from("wide")];
-    let error = prepare_with_limit(&lab.request(&src, &dest, &selected), 8).unwrap_err();
+    let error = prepare_with_limit(&lab.request(&src, &dest, &selected), 8, None).unwrap_err();
     assert_eq!(error.to_string(), "manifest_limit");
     assert!(lab.dest_names().is_empty());
     fs::remove_file(invalid).unwrap();
-    let (preview, _) = prepare_with_limit(&lab.request(&src, &dest, &selected), 9).unwrap();
+    let (preview, _) = prepare_with_limit(&lab.request(&src, &dest, &selected), 9, None).unwrap();
     assert!(preview.refusals.is_empty(), "{:?}", preview.refusals);
     assert_eq!((preview.files, preview.folders), (8, 1));
 }
@@ -382,7 +382,7 @@ fn prepare_bounds_the_initial_selection_before_observing_it() {
     let Some(lab) = Lab::new() else { return };
     let (src, dest) = (lab.src(), lab.dest());
     let selected = vec![PathBuf::from("absent"); 9];
-    let error = prepare_with_limit(&lab.request(&src, &dest, &selected), 8).unwrap_err();
+    let error = prepare_with_limit(&lab.request(&src, &dest, &selected), 8, None).unwrap_err();
     assert_eq!(error.to_string(), "manifest_limit");
     assert!(lab.dest_names().is_empty());
 }
