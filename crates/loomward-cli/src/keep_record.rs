@@ -162,10 +162,26 @@ fn standing(place: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// The folder for second copies, made when it is not there. Its parent must be.
-fn made(place: &Path) -> Result<PathBuf, String> {
+/// Whether a second copy may go to `place`: like the first, never into the source, around it or into the state
+/// folder, which is scratch.
+fn apart(place: &Path, source: &Path, state: &Path) -> Result<(), String> {
+    let refused = |why| Err(format!("{} {why}", shown(place)));
+    if within(place, source) || within(source, place) {
+        return refused("is inside the source, or holds it");
+    }
+    if state
+        .canonicalize()
+        .is_ok_and(|state| within(place, &state))
+    {
+        return refused("is inside the state folder, which is scratch");
+    }
+    Ok(())
+}
+
+/// The folder for second copies and whether this run made it. Its parent must be there.
+fn made(place: &Path) -> Result<(PathBuf, bool), String> {
     if let Some(folder) = standing(place)? {
-        return Ok(folder);
+        return Ok((folder, false));
     }
     if let Err(e) = std::fs::create_dir(place) {
         if e.kind() != std::io::ErrorKind::AlreadyExists {
@@ -173,17 +189,24 @@ fn made(place: &Path) -> Result<PathBuf, String> {
         }
     }
     reached("folder made");
-    standing(place)?.ok_or_else(|| format!("{} did not stay there", shown(place)))
+    let folder = standing(place)?.ok_or_else(|| format!("{} did not stay there", shown(place)))?;
+    Ok((folder, true))
 }
 
 /// The folder beside `archive` that holds the second copies, when there is one. When that cannot be told, a copy
 /// that disagrees could be there, so this is refused and not passed over.
 pub(super) fn weaker_folder(archive: &Path, id: ArchiveId) -> Result<Option<PathBuf>, String> {
-    let there = beside(archive, id).and_then(|place| match place {
-        Some(place) => standing(&place),
-        None => Ok(None),
-    });
-    there.map_err(|why| {
+    let look = || -> Result<Option<PathBuf>, String> {
+        // Whether it is there first: that needs no right to list the folder around the archive.
+        let Some(place) = archive.parent().map(|parent| parent.join(WEAKER_FOLDER)) else {
+            return Ok(None);
+        };
+        match standing(&place)? {
+            Some(folder) if beside(archive, id)?.is_some() => Ok(Some(folder)),
+            _ => Ok(None),
+        }
+    };
+    look().map_err(|why| {
         format!(
             "--kept: whether a second copy of the record beside the archive says something else could not be told: \
              {why}\n  look at it, and pass the record to go by with --manifest FILE"
@@ -197,6 +220,7 @@ pub(super) fn keep_beside(
     first: &Path,
     source: &Path,
     archive: &Path,
+    state: &Path,
     id: ArchiveId,
 ) -> Result<Kept, String> {
     if archive_id(archive)? != id {
@@ -205,20 +229,11 @@ pub(super) fn keep_beside(
     let place = beside(archive, id)?.ok_or(
         "the archive has no place beside it: it is a whole drive, or has the name of the folder for second copies",
     )?;
-    if within(&place, source) || within(source, &place) {
-        return Err(format!(
-            "{} is inside the source, or holds it",
-            shown(&place)
-        ));
-    }
-    let folder = made(&place)?;
-    if identify(&folder)?.0 != Some(id.volume) {
-        return Err(format!(
-            "{} is not on the volume of the archive",
-            shown(&folder)
-        ));
-    }
-    copy_into(&folder, first, id)
+    apart(&place, source, state)?;
+    let (folder, new) = made(&place)?;
+    let mut kept = copy_into(&folder, first, id)?;
+    kept.made_folder = new.then_some(folder);
+    Ok(kept)
 }
 
 /// The record in `first`, byte for byte and under the same name, in `folder`.
@@ -243,6 +258,8 @@ pub(super) struct Kept {
     pub(super) unusable: usize,
     /// This run's own temporary file, when Windows did not let it be removed. It holds the same record.
     pub(super) temporary: Option<PathBuf>,
+    /// The folder for second copies, when this run made it.
+    pub(super) made_folder: Option<PathBuf>,
 }
 
 /// Keeps the record in the folder that was checked before the trees were read. `archive` is the identity of the
@@ -313,6 +330,7 @@ fn settle(
         other_records,
         unusable: found.unusable.len(),
         temporary,
+        made_folder: None,
     })
 }
 
@@ -858,7 +876,7 @@ mod tests {
                 .unwrap()
         }
         fn copy(&self) -> Result<Kept, String> {
-            copy_into(&made(&self.place())?, &self.first, ARCHIVE)
+            copy_into(&made(&self.place())?.0, &self.first, ARCHIVE)
         }
         fn choose(&self) -> Result<Chosen, String> {
             choose(
@@ -924,6 +942,44 @@ mod tests {
         assert_eq!(beside(&WEAKER_FOLDER.to_uppercase(), Some(1)), Ok(None));
         let root = Path::new(if cfg!(windows) { r"\\?\C:\" } else { "/" });
         assert_eq!(super::beside(root, ARCHIVE), Ok(None));
+    }
+
+    #[test]
+    fn the_second_place_is_apart_from_the_source_and_the_state_folder() {
+        let two = Two::new();
+        let disk = two.temp.path().join("disk").canonicalize().unwrap();
+        let place = disk.join(WEAKER_FOLDER);
+        let (source, state) = (disk.join("source"), disk.join("state"));
+        assert_eq!(apart(&place, &source, &state), Ok(()));
+        for source in [place.clone(), place.join("source"), disk.clone()] {
+            let why = apart(&place, &source, &state).unwrap_err();
+            assert!(why.contains("inside the source, or holds it"), "{why}");
+        }
+        std::fs::create_dir(&place).unwrap();
+        for state in [&place, &disk] {
+            let why = apart(&place, &source, state).unwrap_err();
+            assert!(why.contains("inside the state folder"), "{why}");
+        }
+    }
+
+    /// Needs the identities that only Windows gives, and a user who is not elevated.
+    #[cfg(windows)]
+    #[test]
+    fn a_second_copy_is_only_kept_beside_the_archive_that_was_compared() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        let two = Two::new();
+        let archive = two.temp.path().join("disk/archive").canonicalize().unwrap();
+        let (source, state) = (two.records(), two.temp.path().join("state"));
+        let why = keep_beside(&two.first, &source, &archive, &state, ARCHIVE).unwrap_err();
+        assert!(why.contains("no longer at its place"), "{why}");
+        assert!(!two.place().exists());
+        let id = archive_id(&archive).unwrap();
+        let first = keep(&two.records(), id, &manifest(1), WHEN).unwrap().file;
+        let kept = keep_beside(&first, &source, &archive, &state, id).unwrap();
+        assert!(kept.made_folder.is_some());
+        assert_eq!(weaker_folder(&archive, id).unwrap(), kept.made_folder);
     }
 
     #[test]
@@ -1077,7 +1133,8 @@ mod tests {
     #[test]
     fn a_taken_name_in_the_second_place_is_said_and_left_alone() {
         let two = Two::new();
-        let place = made(&two.place()).unwrap();
+        let (place, new) = made(&two.place()).unwrap();
+        assert!(new && !made(&two.place()).unwrap().1);
         let name = place.join(two.first.file_name().unwrap());
         std::fs::write(&name, b"someone's own file").unwrap();
         let why = two.copy().unwrap_err();
@@ -1102,7 +1159,7 @@ mod tests {
     #[test]
     fn a_second_place_with_too_many_entries_is_refused_in_both_directions() {
         let two = Two::new();
-        let place = made(&two.place()).unwrap();
+        let (place, _) = made(&two.place()).unwrap();
         for n in 0..=FOLDER_ENTRIES {
             std::fs::File::create(place.join(format!("{n}.dat"))).unwrap();
         }
@@ -1136,7 +1193,7 @@ mod tests {
         STOP.set(step.into_string().unwrap()).unwrap();
         reached("first copy kept");
         let place = place_beside(&root.join("disk/archive"), &root.join("disk"), Some(1), 1);
-        let folder = made(&place.unwrap().unwrap()).unwrap();
+        let (folder, _) = made(&place.unwrap().unwrap()).unwrap();
         copy_into(&folder, &first.file, ARCHIVE).unwrap();
     }
 

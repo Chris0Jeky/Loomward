@@ -379,6 +379,7 @@ type Copies = (keep_record::Kept, Result<keep_record::Kept, String>);
 fn keep(
     folder: &RecordFolder,
     [source, destination]: &[PathBuf; 2],
+    state: &std::path::Path,
     archive: &GrantedRoot,
     asked: &serde_json::Value,
 ) -> Result<Copies, String> {
@@ -392,7 +393,7 @@ fn keep(
     let id = identity_of(archive)?;
     let kept_at = kept_record::utc(now.as_secs());
     let first = keep_record::keep_in(folder, source, destination, id, &manifest, &kept_at)?;
-    let second = keep_record::keep_beside(&first.file, source, destination, id);
+    let second = keep_record::keep_beside(&first.file, source, destination, state, id);
     Ok((first, second))
 }
 
@@ -425,7 +426,7 @@ fn kept_report(kept: &Result<Copies, String>) -> (serde_json::Value, String) {
         ),
         Err(reason) => (
             serde_json::json!({"file": null, "reason": reason}),
-            format!("\n  this is the only copy; no second one was kept beside the archive: {reason}"),
+            format!("\n  no second copy was kept beside the archive, so this may be the only one: {reason}"),
         ),
     };
     json["second_copy"] = second;
@@ -440,7 +441,7 @@ fn copy_report(kept: &keep_record::Kept, [new, old]: [&str; 2]) -> (serde_json::
     if kept.other_records > 0 {
         said += &format!(
             "\n  records of this archive in that folder that hold different content: {}; look at them before \
-             you trust any",
+             you trust any; restore-check --kept refuses while they are there",
             kept.other_records
         );
     }
@@ -449,6 +450,13 @@ fn copy_report(kept: &keep_record::Kept, [new, old]: [&str; 2]) -> (serde_json::
             "\n  files in that folder named for this archive that cannot be read as its records: {}; \
              restore-check --kept refuses while they are there",
             kept.unusable
+        );
+    }
+    if let Some(folder) = &kept.made_folder {
+        said += &format!(
+            "\n  the folder {} was made for it; when the folder that holds it is compared as an archive too, \
+             verify-tree finds it there as an extra entry and keeps no record of that one",
+            super::restore_check::shown(folder)
         );
     }
     if let Some(left) = &kept.temporary {
@@ -525,8 +533,10 @@ pub(super) fn run(args: Args) -> Result<(serde_json::Value, u8), String> {
         let selected = only.as_ref().map(|paths| paths.len() as u64);
         json["archive_manifest"] = archive_manifest(&destination_tree, &report, volume, selected)?;
     }
-    let kept = record_folder
-        .map(|(folder, roots)| keep(&folder, &roots, &destination, &json["archive_manifest"]));
+    let kept = record_folder.map(|(folder, roots)| {
+        let made = &json["archive_manifest"];
+        keep(&folder, &roots, &args.state_dir, &destination, made)
+    });
     let mut kept_line = String::new();
     if let Some(kept) = &kept {
         (json["kept"], kept_line) = kept_report(kept);
@@ -583,6 +593,7 @@ mod tests {
             other_records: 0,
             unusable,
             temporary: None,
+            made_folder: None,
         };
         let first = || copy("first.json", false, 0);
         let (json, said) = kept_report(&Ok((first(), Ok(copy("second.json", true, 2)))));
@@ -602,8 +613,18 @@ mod tests {
             json["second_copy"],
             serde_json::json!({"file": null, "reason": "no place"})
         );
-        assert!(said.contains("this is the only copy"), "{said}");
+        assert!(said.contains("this may be the only one"), "{said}");
         assert!(said.ends_with(": no place"), "{said}");
+
+        let mut second = copy("second.json", false, 0);
+        second.made_folder = Some("beside".into());
+        second.other_records = 1;
+        let (_, said) = kept_report(&Ok((first(), Ok(second))));
+        assert!(said.contains("the folder beside was made for it"), "{said}");
+        assert!(
+            said.contains("--kept refuses while they are there"),
+            "{said}"
+        );
 
         let (json, _) = kept_report(&Err("full".into()));
         assert_eq!(json, serde_json::json!({"file": null, "reason": "full"}));
@@ -733,6 +754,7 @@ mod tests {
             other_records: 0,
             unusable: 0,
             temporary: None,
+            made_folder: None,
         };
         assert!(!kept_report(&Ok((kept.clone(), Ok(kept.clone()))))
             .1

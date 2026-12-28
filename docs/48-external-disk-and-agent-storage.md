@@ -231,10 +231,15 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
     `Loomward records (weaker copy)` next to ARCHIVE, which Loomward makes when it is not there. It is the weaker one
     because it is on the archive's own volume, where one failure can take both; the folder's name says so, the file
     does not. It is written only after the first copy was read back, in the same way. When an older second copy
-    already says the same, nothing is written. There is none when ARCHIVE is a drive mounted in a folder, when a link
-    or a file stands under the folder's name, when that folder is inside SOURCE or holds it, or when another file has
-    the record's name there. Then the first copy is as good as before, the report and stderr say that it is the only
-    one and why, and the exit code does not change.
+    already says the same, nothing is written. None is written when a link or a file stands under the folder's name,
+    when that folder is inside SOURCE or the state folder or holds SOURCE, or when another file has the record's name
+    there. Then the first copy is as good as before, the report and stderr say why there may be only one, and the exit
+    code does not change.
+  - The new folder counts as an entry of the folder around it. When you compare that one as an archive too,
+    `verify-tree` finds an extra entry and keeps no record of it, so keep the record of the outer folder first, or
+    choose one of the two. stderr says so when the folder is made.
+  - When the archive changed and is recorded again, the older second copy stays, and `restore-check --kept` refuses
+    until you look at both and move one away or pass one with `--manifest`, also when DIR is a new folder.
   - The report gets `kept`: `{"file", "already_kept", "other_records", "unusable", "second_copy"}`, the last with the
     same four fields for the second copy or `{"file": null, "reason"}`; or `{"file": null, "reason"}`. A record with
     the same content is not written twice. `other_records` counts whole records of this archive that say something

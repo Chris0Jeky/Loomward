@@ -159,8 +159,9 @@ section 4.5):
 - **The place** is a folder `Loomward records (weaker copy)` in the folder that holds the archive, never inside the
   archive. An archive that is a whole drive has no such place: it gets no second copy, and the report says so.
   So does one that already has that name, because its copy would lie inside it.
-  If the folder that holds it is an archive too, the next check of that one names the copy as something its record does
-  not know, which prevents nothing.
+  If the folder that holds it is an archive too, the next `restore-check` of that one names the copy as something its
+  record does not know, which prevents nothing. But `verify-tree` finds an extra entry in it then and keeps no new
+  record of it; it says so when it makes the folder.
 - **The writing** comes after the first copy was read back, in the same way: a temporary name, flushed, read back, no
   file replaced. When it fails, the first copy stays good, and the report says that there is only one.
 - **The mark** is where the file lies, not a word inside it: a record on the archive's own volume is the weaker one,

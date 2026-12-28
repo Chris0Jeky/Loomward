@@ -431,9 +431,11 @@ mod keeping {
         assert_eq!(names(&lab.second_place()).len(), 1);
         assert_eq!(names(&lab.archive()), ["album", "notes.txt"]);
 
-        // Both there: the first is used and the other one named.
+        // Both there: the first is used and the other one named. The originals still stand at their place, so the
+        // answer is blocked by their names and by nothing in the archive.
         let (output, _) = lab.check("--kept", &lab.records());
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report(&output)["archive"]["findings"]["count"], 0);
         let record = &report(&output)["record"];
         assert_eq!(record["file"], json["kept"]["file"]);
         assert_eq!(record["second_copy"], json["kept"]["second_copy"]["file"]);
@@ -478,14 +480,16 @@ mod keeping {
         std::fs::write(&second, &bytes[..bytes.len() / 2]).unwrap();
         let why = refused(lab.check("--kept", &lab.records()), "cannot be used");
         assert!(why.contains(&plain(&second)), "{why}");
+        // The originals still stand there, which alone blocks; the archive is as recorded.
         let (output, _) = lab.check("--manifest", &first);
-        assert_eq!(output.status.code(), Some(0), "{output:?}");
-        // Another keep says that there is only one copy, replaces nothing and still exits 0.
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report(&output)["archive"]["findings"]["count"], 0);
+        // Another keep says that there may be only one copy, replaces nothing and still exits 0.
         let (output, json) = keep(&lab);
         assert_eq!(output.status.code(), Some(0), "{output:?}");
         assert_eq!(json["kept"]["second_copy"]["file"], Value::Null);
         assert!(
-            said(&output).contains("this is the only copy"),
+            said(&output).contains("this may be the only one"),
             "{output:?}"
         );
         assert_eq!(std::fs::read(&second).unwrap(), bytes[..bytes.len() / 2]);
