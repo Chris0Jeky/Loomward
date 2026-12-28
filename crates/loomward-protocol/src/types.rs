@@ -519,6 +519,16 @@ id_newtype!(
     "cp_"
 );
 id_newtype!(
+    /// One reading of an archive before a restore (docs/58): held in memory for this session only.
+    RestoreCheckId,
+    "rc_"
+);
+id_newtype!(
+    /// A file that the last check found and the owner can name as the record: never its name or path.
+    RestoreRecordId,
+    "rr_"
+);
+id_newtype!(
     /// Ask turn id (LW-118): held in memory for this session only.
     AskTurnId,
     "at_"

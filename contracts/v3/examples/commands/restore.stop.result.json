@@ -1,0 +1,26 @@
+{
+  "check_id": "rc_7f3a9c",
+  "state": "stopped",
+  "archive_name": "Album",
+  "record_problem": null,
+  "record_files": [],
+  "record_file_count": 0,
+  "record": {
+    "kept_at": "2026-01-31T12:00:00Z",
+    "entries": 6,
+    "selected": null,
+    "made_for_this_folder": true,
+    "weaker": true
+  },
+  "record_named": false,
+  "reason": null,
+  "files_back": 0,
+  "folders_back": 0,
+  "bytes_back": "0",
+  "stays_out": [],
+  "stays_out_count": 0,
+  "files_out": 0,
+  "unrecorded": [],
+  "unrecorded_count": 0,
+  "unrecorded_is_whole": false
+}

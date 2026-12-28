@@ -1,0 +1,33 @@
+{
+  "check_id": "rc_7f3a9c",
+  "what": "still_good",
+  "preview": {
+    "operation_id": "cp_7f3a9c",
+    "state": "draft",
+    "digest": "sha256:5ce0591058a0177bddc74b27b2c9112cb19f70fbf8cc335841231638aec983c8",
+    "folder_name": "Album (incomplete)",
+    "files": 2,
+    "folders": 2,
+    "bytes": "5010",
+    "space_needed": "20480",
+    "space_reserve": "2147483648",
+    "same_volume": false,
+    "explicit_acl_items": 0,
+    "hard_link_names": 0,
+    "refusals": [],
+    "refusal_count": 0
+  },
+  "archive_name": "Album",
+  "record": {
+    "kept_at": "2026-01-31T12:00:00Z",
+    "entries": 6,
+    "selected": null,
+    "made_for_this_folder": true,
+    "weaker": true
+  },
+  "record_named": false,
+  "stays_out_count": 2,
+  "files_out": 2,
+  "name_taken": false,
+  "original_drive": "other"
+}

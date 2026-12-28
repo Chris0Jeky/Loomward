@@ -1,0 +1,29 @@
+{
+  "def": "RestoreReceipt",
+  "value": {
+    "answer": "partly",
+    "folder_name": "Album (incomplete)",
+    "files": 2,
+    "folders": 2,
+    "record": {
+      "kept_at": "2026-01-31T12:00:00Z",
+      "entries": 6,
+      "selected": null,
+      "made_for_this_folder": true,
+      "weaker": true
+    },
+    "stayed_out": [
+      {
+        "name": "2019/IMG_0412.jpg",
+        "why": "changed"
+      },
+      {
+        "name": "2019/IMG_0413.jpg",
+        "why": "missing"
+      }
+    ],
+    "stayed_out_count": 2,
+    "not_as_recorded": null,
+    "explanation": "partly: some of the recorded entries are back in the new folder, whose name says that it is incomplete, and the bytes of every file there, read back from it, equal the record. The archive was only read; this is no reason to delete it."
+  }
+}

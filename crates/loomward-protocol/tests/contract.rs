@@ -966,6 +966,8 @@ fn example_directories_hold_exactly_the_expected_files() {
             "reclaim-observe-running.json".to_string(),
             "reclaim-selection-request.json".to_string(),
             "reclaim-selection-recorded.json".to_string(),
+            "restore-check-record-needed.json".to_string(),
+            "restore-receipt-partly.json".to_string(),
             "search-freshness-restarting.json".to_string(),
             "search-page-federated.json".to_string(),
             "search-request-federated.json".to_string()

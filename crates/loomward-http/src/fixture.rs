@@ -169,20 +169,30 @@ impl FixtureService {
     }
 }
 
+/// Why the fixture never answers a copy or a restore, in the engine service's own words.
+fn closed(command: &str) -> Option<(&'static str, &'static str)> {
+    if command.starts_with("copy.") {
+        return Some((
+            "copy-and-verify is not open: its effect gate (docs/47 lane C8) is closed",
+            "copy_effect_gated",
+        ));
+    }
+    command.starts_with("restore.").then_some((
+        "restoring is open for invented sessions on registered lab roots only",
+        "restore_lab_only",
+    ))
+}
+
 impl ViewService for FixtureService {
     fn call(&self, request: RequestEnvelope, ctx: &CallContext) -> ResponseEnvelope {
         // Answer copy commands exactly like the engine service (docs/47 C4): the effect gate is closed,
         // so the contract examples are never replayed as if an operation existed. The fixture is
         // synthetic only, so the personal-approval rule (G6) never arises here.
-        if request.command.starts_with("copy.") {
-            let mut e = ErrorBody::new(
-                ErrorCode::CapabilityUnavailable,
-                "copy-and-verify is not open: its effect gate (docs/47 lane C8) is closed",
-                false,
-            );
+        if let Some((message, reason)) = closed(&request.command) {
+            let mut e = ErrorBody::new(ErrorCode::CapabilityUnavailable, message, false);
             e.detail = Detail::new(std::collections::BTreeMap::from([(
                 "reason".to_string(),
-                json!("copy_effect_gated"),
+                json!(reason),
             )]))
             .ok();
             return ResponseEnvelope::error(Some(request.request_id), e, None);
@@ -411,19 +421,14 @@ mod tests {
             }))
             .unwrap();
             let response = service.call(request, &CallContext::http());
-            if command.as_str().starts_with("copy.") {
-                // Like the engine service (docs/47 C4): no copy command is answered.
+            if let Some((_, expected)) = closed(command.as_str()) {
+                // Like the engine service (docs/47 C4, docs/58): no copy or restore is answered.
                 let ResponseEnvelope::Err(e) = response else {
                     panic!("{} answered", command.as_str())
                 };
                 assert_eq!(e.error.code, ErrorCode::CapabilityUnavailable);
                 let reason = e.error.detail.as_ref().and_then(|d| d.get("reason"));
-                assert_eq!(
-                    reason,
-                    Some(&json!("copy_effect_gated")),
-                    "{}",
-                    command.as_str()
-                );
+                assert_eq!(reason, Some(&json!(expected)), "{}", command.as_str());
                 continue;
             }
             match response {

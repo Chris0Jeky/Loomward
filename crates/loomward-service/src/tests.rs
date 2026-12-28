@@ -3094,7 +3094,10 @@ fn every_command_answers_a_complete_envelope_and_core_reads_serve_the_catalogue(
                     | Command::DiagnosticsSave
             )
             // docs/47 C5: synthetic sessions serve copy on Windows (copy_tests.rs pins both classes).
-            && !(cfg!(windows) && command.as_str().starts_with("copy."))
+            && !(cfg!(windows)
+                && ["copy.", "restore."]
+                    .iter()
+                    .any(|family| command.as_str().starts_with(family)))
             // LW-118: Ask is served (ask_tests.rs pins its refusals).
             && !command.as_str().starts_with("ask."))
             || command == Command::RootsRequestGrant
@@ -10354,6 +10357,8 @@ mod diagnostics_tests;
 mod copy_tests;
 #[path = "gap_tests.rs"]
 mod gap_tests;
+#[path = "restore_tests.rs"]
+mod restore_tests;
 
 #[cfg(test)]
 #[path = "alerts_tests.rs"]

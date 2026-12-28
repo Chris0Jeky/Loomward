@@ -39,6 +39,9 @@ pub(crate) struct Pending {
     starting: bool,
     /// What a personal session's native question shows, from the stored manifest and plan.
     pub(crate) question: CopyConfirmation,
+    /// What a restore was checked for (docs/58); none for a plain copy.
+    #[cfg(windows)]
+    restore: Option<Arc<crate::restore::Checked>>,
 }
 
 #[cfg(all(test, windows))]
@@ -1125,18 +1128,18 @@ impl Copies {
 }
 
 /// One resolved node: its root row, the granted root's verbatim path, and its path below it.
-struct Resolved {
-    root: db::RootRow,
-    root_path: PathBuf,
+pub(crate) struct Resolved {
+    pub(crate) root: db::RootRow,
+    pub(crate) root_path: PathBuf,
     /// The grant's verified root identity: (volume serial, file ID).
-    root_id: (u64, [u8; 16]),
-    root_guid: Option<u128>,
-    relative: PathBuf,
-    is_dir: bool,
+    pub(crate) root_id: (u64, [u8; 16]),
+    pub(crate) root_guid: Option<u128>,
+    pub(crate) relative: PathBuf,
+    pub(crate) is_dir: bool,
 }
 
 impl Inner {
-    fn copy_node(
+    pub(crate) fn copy_node(
         &self,
         id: &str,
         reader: &mut loomward_catalog::Reader,
@@ -1217,6 +1220,7 @@ impl Inner {
         &self,
         sources: &[String],
         destination: &str,
+        restore: Option<&crate::restore::Checked>,
     ) -> Result<
         (
             loomward_operations::Preview,
@@ -1284,7 +1288,11 @@ impl Inner {
                 .push(request.destination_root_guid);
             return Err(fail(ErrorCode::PermissionDenied, "preparation intercepted"));
         }
-        let (preview, mut plan) = exec::prepare(&request).map_err(|e| {
+        let prepared = match restore {
+            Some(checked) => exec::restore::prepare(&request, checked),
+            None => exec::prepare(&request),
+        };
+        let (preview, mut plan) = prepared.map_err(|e| {
             with_reason(
                 fail(
                     ErrorCode::PermissionDenied,
@@ -1328,6 +1336,7 @@ impl Inner {
     /// An operation whose journal tail every store refuses is skipped, not pending (#636 item 3): it
     /// can take no further effect, and no retry would change the answer.
     pub(crate) fn copies_fence(&self, grant: i64) -> Result<(), ErrorBody> {
+        self.restores.fence(grant);
         #[cfg(windows)]
         {
             use loomward_windows::effects::exec;
@@ -1416,7 +1425,9 @@ impl Inner {
         db::active_grant_ids(&self.db()).unwrap_or_default()
     }
 
-    fn copies_store(&self) -> Result<&Arc<Mutex<loomward_operations::Store>>, ErrorBody> {
+    pub(crate) fn copies_store(
+        &self,
+    ) -> Result<&Arc<Mutex<loomward_operations::Store>>, ErrorBody> {
         #[cfg(windows)]
         {
             self.copies.store.as_ref().ok_or_else(not_open)
@@ -1460,7 +1471,32 @@ impl Inner {
         {
             let sources: Vec<String> = request.sources.iter().map(|s| s.to_string()).collect();
             let destination = request.destination_node_id.to_string();
-            let (preview, plan, from) = self.copy_prepare(&sources, &destination)?;
+            let (result, _) = self.preview_of(sources, destination, None)?;
+            Ok(Out {
+                result,
+                catalog_rev: None,
+                state_rev: None,
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = request;
+            Err(not_open())
+        }
+    }
+
+    /// The preview of a copy, or of what a restore was checked for, kept until it is approved and started. Also
+    /// the volume that it goes to.
+    #[cfg(windows)]
+    pub(crate) fn preview_of(
+        &self,
+        sources: Vec<String>,
+        destination: String,
+        restore: Option<Arc<crate::restore::Checked>>,
+    ) -> Result<(Value, Option<u128>), ErrorBody> {
+        {
+            let (preview, plan, from) =
+                self.copy_prepare(&sources, &destination, restore.as_deref())?;
             self.copies.reap();
             self.copies.evict_expired(now_ns() / 1_000_000);
             let mut id = [0u8; 9];
@@ -1520,10 +1556,11 @@ impl Inner {
             self.copies.pending.lock().unwrap().insert(
                 operation_id,
                 Pending {
+                    restore,
                     question,
                     sources,
                     destination,
-                    grants: plan.grants,
+                    grants: plan.grants.clone(),
                     preview,
                     approval: None,
                     asked: 0,
@@ -1531,16 +1568,7 @@ impl Inner {
                     expires_ms: now_ms.saturating_add(PREVIEW_TTL_MS),
                 },
             );
-            Ok(Out {
-                result,
-                catalog_rev: None,
-                state_rev: None,
-            })
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = request;
-            Err(not_open())
+            Ok((result, plan.destination_root_guid))
         }
     }
 
@@ -1731,7 +1759,7 @@ impl Inner {
             self.copies.check_admission()?;
             let shown = parse_digest(request.digest.as_str())?;
             // The approval is consumed here whatever follows: single use.
-            let (sources, destination, approval, question) = {
+            let (sources, destination, approval, question, restore) = {
                 let mut pending = self.copies.pending.lock().unwrap();
                 let p = pending.get_mut(&id).ok_or_else(unknown)?;
                 let approval = p.approval.take().ok_or_else(|| {
@@ -1756,7 +1784,13 @@ impl Inner {
                 }
                 p.starting = true;
                 let question = p.question.clone();
-                (p.sources.clone(), p.destination.clone(), approval, question)
+                (
+                    p.sources.clone(),
+                    p.destination.clone(),
+                    approval,
+                    question,
+                    p.restore.clone(),
+                )
             };
             // A refused start leaves the preview behind, so its status can say that nothing started.
             let _starting = Starting(&self.copies, &id);
@@ -1769,7 +1803,8 @@ impl Inner {
                     "digest_mismatch",
                 ));
             }
-            let (fresh, mut plan, from) = self.copy_prepare(&sources, &destination)?;
+            let (fresh, mut plan, from) =
+                self.copy_prepare(&sources, &destination, restore.as_deref())?;
             // The digest binds the folders' identities, not their paths: a folder renamed since the preview
             // would lead to a path the owner was never shown.
             let to = plain_path(&plan.destination).join(&fresh.manifest.destination.folder_name);
@@ -2341,6 +2376,14 @@ impl Inner {
                     "resumable_before_cancel": facts.resumable_before_cancel,
                     "resume_possible": facts.resume_possible,
                 });
+            }
+            // While it runs nothing can be said of the end, and looking would read the whole plan each time.
+            if !live && !matches!(outcome.state, OpState::Cancelling) {
+                if let Ok(Some(receipt)) =
+                    loomward_windows::effects::exec::restore::receipt(store, op)
+                {
+                    result["restored"] = crate::restore::receipt_json(&receipt);
+                }
             }
             Ok(Out {
                 result,

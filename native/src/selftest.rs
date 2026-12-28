@@ -178,15 +178,20 @@ pub fn run(log: &mut dyn FnMut(&str)) -> bool {
         (|| {
             for &command in Command::ALL {
                 let r = desktop.call(&envelope(command.as_str(), example_payload(command)))?;
-                // docs/47 C4: every copy command is refused while its effect gate is closed.
-                if command.as_str().starts_with("copy.") {
+                // docs/47 C4, docs/58: every copy and restore command is refused while its gate is closed.
+                let gated = match command.as_str().split_once('.') {
+                    Some(("copy", _)) => Some("copy_effect_gated"),
+                    Some(("restore", _)) => Some("restore_lab_only"),
+                    _ => None,
+                };
+                if let Some(gated) = gated {
                     let ResponseEnvelope::Err(e) = &r else {
                         return Err(format!("{} answered", command.as_str()));
                     };
                     let reason = e.error.detail.as_ref().and_then(|d| d.get("reason"));
                     check(
-                        reason == Some(&json!("copy_effect_gated")),
-                        "copy command gated",
+                        reason == Some(&json!(gated)),
+                        "copy and restore commands gated",
                     )?;
                     continue;
                 }

@@ -57,6 +57,7 @@ pub mod paths;
 mod placement;
 mod projects;
 mod reclaim;
+mod restore;
 mod sink;
 #[cfg(test)]
 mod tests;
@@ -174,6 +175,7 @@ pub(crate) struct Inner {
     preview: Mutex<diagnostics::Held>,
     /// docs/47 C5: copy-and-verify for synthetic sessions on lab roots (copy.rs).
     pub(crate) copies: copy::Copies,
+    pub(crate) restores: restore::Restores,
     reads: Mutex<usize>,
     metadata: Arc<dyn inventory::Provider>,
     metadata_cursors: cursors::Cursors,
@@ -447,6 +449,7 @@ impl Service {
             dialog: Mutex::new(()),
             picker_last: Mutex::new(None),
             preview: Mutex::new(None),
+            restores: restore::Restores::default(),
             copies: copy::Copies::open(
                 &config.state_dir,
                 !client_only && (config.dataset == DatasetClass::Synthetic || owner_trial),
@@ -594,6 +597,8 @@ pub(crate) fn is_mutation(c: Command) -> bool {
             | CopyCancel
             | CopyAbandon
             | CopyTidy
+            | RestoreCheck
+            | RestoreStop
             | AskConfigure
             | AskGrant
             | ClientsGrant
@@ -870,6 +875,10 @@ impl ViewService for Service {
             };
             return ResponseEnvelope::error(Some(id), e, None);
         }
+        // docs/58: a restore is open for invented sessions only, on every adapter and also not in the trial.
+        if let Err(e) = restore::gate(command, self.inner.dataset) {
+            return ResponseEnvelope::error(Some(id), e, None);
+        }
         // q-11 opens local learning only: no teacher path ever sees personal data (q-5 unmet).
         if self.inner.dataset == DatasetClass::Personal
             && matches!(
@@ -917,6 +926,10 @@ impl ViewService for Service {
                     | Command::CopyStatus
                     | Command::CopyLeftover
                     | Command::CopyTidy
+                    | Command::RestoreCheck
+                    | Command::RestoreReport
+                    | Command::RestoreStop
+                    | Command::RestorePreview
                     | Command::AskStatus
                     | Command::AskConfigure
                     | Command::AskGrant

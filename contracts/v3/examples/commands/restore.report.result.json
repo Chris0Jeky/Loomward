@@ -1,0 +1,37 @@
+{
+  "check_id": "rc_7f3a9c",
+  "state": "some",
+  "archive_name": "Album",
+  "record_problem": null,
+  "record_files": [],
+  "record_file_count": 0,
+  "record": {
+    "kept_at": "2026-01-31T12:00:00Z",
+    "entries": 6,
+    "selected": null,
+    "made_for_this_folder": true,
+    "weaker": true
+  },
+  "record_named": false,
+  "reason": null,
+  "files_back": 2,
+  "folders_back": 2,
+  "bytes_back": "5010",
+  "stays_out": [
+    {
+      "name": "2019/IMG_0412.jpg",
+      "why": "changed"
+    },
+    {
+      "name": "2019/IMG_0413.jpg",
+      "why": "missing"
+    }
+  ],
+  "stays_out_count": 2,
+  "files_out": 2,
+  "unrecorded": [
+    "notes.txt"
+  ],
+  "unrecorded_count": 1,
+  "unrecorded_is_whole": true
+}
