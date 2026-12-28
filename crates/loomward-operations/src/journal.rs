@@ -78,6 +78,22 @@ impl Refusal {
         )
     }
 
+    /// Whether a file of the original can fail with it. A failure of the new place is never a reason to go on
+    /// without a file (docs/58).
+    fn is_of_the_original(self) -> bool {
+        matches!(
+            self,
+            Refusal::SourceInUse
+                | Refusal::SourceChanged
+                | Refusal::AccessDenied
+                | Refusal::ReparsePoint
+                | Refusal::CloudPlaceholder
+                | Refusal::SpecialFile
+                | Refusal::UnsupportedAttribute
+                | Refusal::RecordMismatch
+        )
+    }
+
     fn is_item(self) -> bool {
         !matches!(
             self,
@@ -185,6 +201,13 @@ pub enum Record {
         item: u32,
         code: Refusal,
     },
+    /// A restore of what is still good (docs/58) goes on without this file: its archive gave no bytes, or not
+    /// the recorded ones. The item never counts again; what was written of it goes next (`ItemRemoved`), and
+    /// nothing is staged before that.
+    ItemLeftOut {
+        item: u32,
+        code: Refusal,
+    },
     /// Cleanup or redo outcome: the item's journaled object was removed by identity.
     ItemRemoved {
         item: u32,
@@ -285,6 +308,8 @@ pub struct Item {
     pub mismatches: u8,
     /// Creation time journaled by `Record::Planned` for the current identity.
     pub planned_ft: Option<i64>,
+    /// Why a restore of what is still good went on without it.
+    pub left_out: Option<Refusal>,
 }
 
 /// An item as recovery names it: always a journaled identity under a journaled staging-relative name.
@@ -504,6 +529,7 @@ impl Replay {
             | Record::Identities { .. }
             | Record::Verified { .. }
             | Record::ItemFailed { .. }
+            | Record::ItemLeftOut { .. }
             | Record::Planned { .. }
             | Record::PublishIntent { .. } => true,
             Record::Transition { to, .. } => matches!(to, Copying | Staged | Blocked),
@@ -576,6 +602,9 @@ impl Replay {
                     if item.id.is_some() || item.verified {
                         return Err("create intent for an item that exists");
                     }
+                    if item.left_out.is_some() {
+                        return Err("create intent for an item that was left out");
+                    }
                     if item.name.as_ref().is_some_and(|n| *n != name) {
                         return Err("item renamed between attempts");
                     }
@@ -613,8 +642,8 @@ impl Replay {
                 }
                 for i in items {
                     let item = self.item(i)?;
-                    if item.id.is_none() || item.verified {
-                        return Err("verified without identity, or twice");
+                    if item.id.is_none() || item.verified || item.left_out.is_some() {
+                        return Err("verified without identity, twice, or after it was left out");
                     }
                     item.verified = true;
                 }
@@ -628,8 +657,8 @@ impl Replay {
                 // A create that failed inside the open batch leaves the batch; the rest still commit.
                 self.open_batch.retain(|&x| x != i);
                 let item = self.item(i)?;
-                if item.verified {
-                    return Err("failure of a verified item");
+                if item.verified || item.left_out.is_some() {
+                    return Err("failure of an item that is verified or left out");
                 }
                 if code == Refusal::VerificationMismatch {
                     if item.id.is_none() {
@@ -644,6 +673,20 @@ impl Replay {
                 } else {
                     self.go(NeedsAttention)?;
                 }
+            }
+            Record::ItemLeftOut { item: i, code } => {
+                if self.state != Copying
+                    || !code.is_of_the_original()
+                    || !self.open_batch.is_empty()
+                {
+                    return Err("item left out outside copying, or for no reason of its original");
+                }
+                let item = self.item(i)?;
+                if item.id.is_none() || item.verified || item.left_out.is_some() {
+                    return Err("item left out without identity, after verification, or twice");
+                }
+                item.left_out = Some(code);
+                self.remember_refusal(code);
             }
             Record::ItemRemoved { item: i, id } => {
                 let cancelling = self.state == Cancelling;
@@ -673,7 +716,7 @@ impl Replay {
                 }
                 for (i, ft) in items {
                     let item = self.item(i)?;
-                    if item.id.is_none() || item.verified {
+                    if item.id.is_none() || item.verified || item.left_out.is_some() {
                         return Err("planned metadata without identity, or after verification");
                     }
                     item.planned_ft = Some(ft);
@@ -716,9 +759,10 @@ impl Replay {
                         return Err("transition needs its dedicated record")
                     }
                     Staged => {
-                        let done = self.items.iter().all(|i| i.verified);
+                        let gone = |i: &Item| i.left_out.is_some() && i.id.is_none();
+                        let done = self.items.iter().all(|i| i.verified || gone(i));
                         if !done || !self.open_batch.is_empty() {
-                            return Err("staged before every item verified");
+                            return Err("staged before every item verified or left out");
                         }
                     }
                     Blocked if !code.is_some_and(Refusal::resumable) => {

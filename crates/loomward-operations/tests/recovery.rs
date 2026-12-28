@@ -671,6 +671,106 @@ fn verification_mismatch_allows_one_redo_then_needs_attention() {
     );
 }
 
+/// docs/58: a restore of what is still good goes on without a file that failed. What was written of it goes, by
+/// its journaled identity; until then nothing is staged, and the item never counts again.
+#[test]
+fn a_file_left_out_is_removed_first_and_never_counts_again() {
+    let left = |item, code| Record::ItemLeftOut { item, code };
+    let mut j = run()[4].clone();
+    j.push(1, Record::Verified { items: vec![0] });
+    // Not of an item that counts already, that was never created, or for a reason that is not a file's.
+    refused_everywhere(&j, 1, left(0, Refusal::RecordMismatch));
+    refused_everywhere(&j, 1, left(2, Refusal::RecordMismatch));
+    // Or that is one of the new place.
+    for code in [
+        Refusal::GrantRevoked,
+        Refusal::InsufficientSpace,
+        Refusal::StagingInUse,
+        Refusal::StagingNameTaken,
+        Refusal::VerificationMismatch,
+        Refusal::DestinationAclNotInherited,
+    ] {
+        refused_everywhere(&j, 1, left(1, code));
+    }
+    // Not while a batch is open, nor outside copying.
+    let open = Record::CreateBatch {
+        items: items(&[(2, "b")]),
+    };
+    let mut with_open = j.clone();
+    with_open.push(1, open.clone());
+    refused_everywhere(&with_open, 1, left(1, Refusal::RecordMismatch));
+    let mut stopped = j.clone();
+    stopped.push(1, tr(OpState::NeedsAttention));
+    refused_everywhere(&stopped, 1, left(1, Refusal::RecordMismatch));
+
+    j.push(1, left(1, Refusal::RecordMismatch));
+    assert_eq!(j.state(), OpState::Copying);
+    assert_eq!(j.replay.items[1].left_out, Some(Refusal::RecordMismatch));
+    refused_everywhere(&j, 1, left(1, Refusal::RecordMismatch));
+    refused_everywhere(&j, 1, Record::Verified { items: vec![1] });
+    let failed = Record::ItemFailed {
+        item: 1,
+        code: Refusal::SourceChanged,
+    };
+    refused_everywhere(&j, 1, failed.clone());
+    let planned = Record::Planned {
+        items: vec![(1, 5)],
+        staging: None,
+    };
+    refused_everywhere(&j, 1, planned);
+    // A stop in between: the file is still Loomward's to remove, but nothing to verify or to write again.
+    let disk = FakeDisk::default().staging().file("d", 1).file("d/a", 2);
+    let nothing = Decision::Resume(Resume::default());
+    assert_eq!(decide(&j, &disk).decision, nothing);
+    let mut cancelled = j.clone();
+    cancelled.push(1, tr(OpState::Cancelling));
+    let Decision::Cleanup(cleanup) = decide(&cancelled, &disk).decision else {
+        panic!("no cleanup")
+    };
+    assert_eq!(cleanup.remove, [si(0, "d", 1), si(1, "d/a", 2)]);
+
+    // Everything else is verified, and the file still stands: not staged.
+    j.push(1, open).push(
+        1,
+        Record::Identities {
+            items: vec![(2, id(3))],
+        },
+    );
+    j.push(1, Record::Verified { items: vec![2] });
+    refused_everywhere(&j, 1, tr(OpState::Staged));
+    // Another object under the name is not the one that was written.
+    refused_everywhere(&j, 1, Record::ItemRemoved { item: 1, id: id(9) });
+    j.push(1, Record::ItemRemoved { item: 1, id: id(2) });
+    let again = Record::CreateBatch {
+        items: items(&[(1, "d/a")]),
+    };
+    refused_everywhere(&j, 1, again);
+    refused_everywhere(&j, 1, failed);
+    refused_everywhere(&j, 1, Record::Verified { items: vec![1] });
+    // Something else came under its name: never adopted.
+    let disk = FakeDisk::default().staging().file("d", 1).file("b", 3);
+    assert_eq!(decide(&j, &disk).decision, nothing);
+    let strange = Decision::NeedsAttention(Attention::Unjournaled(vec!["d/a".into()]));
+    assert_eq!(decide(&j, &disk.file("d/a", 2)).decision, strange);
+
+    j.push(1, tr(OpState::Staged)).push(
+        1,
+        Record::PublishIntent {
+            final_name: FINAL.into(),
+        },
+    );
+    j.push(1, Record::Committed);
+    assert_eq!(j.state(), OpState::Committed);
+    assert_eq!(j.replay.items[1].left_out, Some(Refusal::RecordMismatch));
+    assert_eq!(j.replay.items.iter().filter(|i| i.verified).count(), 2);
+
+    // An older reader refuses the journal of such a restore. It never takes it for a copy of everything.
+    let row = |row: &&Row| row.body.contains("item_left_out");
+    let body = &j.rows.iter().find(row).unwrap().body;
+    let error = serde_json::from_str::<legacy_terminal_reader::Entry>(body).unwrap_err();
+    assert!(error.to_string().contains("unknown variant"));
+}
+
 #[test]
 fn resumable_refusal_blocks_and_resumes_others_need_attention() {
     let mut j = run()[4].clone();
@@ -1239,7 +1339,10 @@ fn random_run(rng: &mut Rng) -> Vec<(J, FakeDisk)> {
         let renamed = staging.is_some() && disk.parent.get(FINAL).copied() == staging;
         let held: Vec<StagedItem> = r.held().collect();
         let unheld: Vec<u32> = (0..n)
-            .filter(|&i| r.items[i as usize].id.is_none() && !r.items[i as usize].verified)
+            .filter(|&i| {
+                let item = &r.items[i as usize];
+                item.id.is_none() && !item.verified && item.left_out.is_none()
+            })
             .collect();
         let unverified: Vec<StagedItem> = held
             .iter()
@@ -1357,7 +1460,26 @@ fn random_run(rng: &mut Rng) -> Vec<(J, FakeDisk)> {
                     }
                 } else if !unverified.is_empty() {
                     let h = &unverified[rng.below(unverified.len())];
-                    match rng.below(10) {
+                    if r.items[h.item as usize].left_out.is_some() {
+                        // The removal, and perhaps a crash before its record.
+                        disk.staged.remove(&h.name);
+                        if rng.chance(70) {
+                            let (item, id) = (h.item, h.id);
+                            j.push(epoch, ItemRemoved { item, id });
+                        }
+                        out.push((j.clone(), disk.clone()));
+                        continue;
+                    }
+                    match rng.below(11) {
+                        10 => {
+                            j.push(
+                                epoch,
+                                ItemLeftOut {
+                                    item: h.item,
+                                    code: Refusal::RecordMismatch,
+                                },
+                            );
+                        }
                         0 => {
                             let mm = j.replay.items[h.item as usize].mismatches;
                             j.push(
@@ -1653,6 +1775,7 @@ fn check_safety(j: &J, disk: &FakeDisk, rec: &Recovery) {
         Decision::Resume(r) => {
             r.reverify.iter().chain(&r.gone).for_each(staged_ok);
             for s in &r.reverify {
+                assert_eq!(j.replay.items[s.item as usize].left_out, None);
                 assert_eq!(
                     disk.in_staging(j.replay.staging.unwrap(), &s.name),
                     Some(Observed { id: s.id, links: 1 })
@@ -1681,6 +1804,7 @@ fn check_safety(j: &J, disk: &FakeDisk, rec: &Recovery) {
 fn property_recovery_never_targets_unrecorded_identities_or_paths() {
     let mut states = HashSet::new();
     let mut decisions = HashSet::new();
+    let mut partly = 0;
     for seed in 1..=1500u64 {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for (j, disk) in random_run(&mut rng) {
@@ -1701,11 +1825,18 @@ fn property_recovery_never_targets_unrecorded_identities_or_paths() {
                         j.state()
                     );
                 }
+                let staged = matches!(j.state(), OpState::Staged | OpState::Committed);
+                for item in j.replay.items.iter().filter(|_| staged) {
+                    let gone = item.left_out.is_some() && item.id.is_none();
+                    assert!(item.verified != gone, "{item:?}");
+                    partly += usize::from(gone && j.state() == OpState::Committed);
+                }
                 states.insert((j.state(), j.replay.cancelled));
                 decisions.insert(std::mem::discriminant(&rec.decision));
             }
         }
     }
+    assert!(partly > 0, "nothing was committed without a file");
     // The walk must actually reach the interesting places.
     for s in [
         OpState::Preparing,
@@ -2048,6 +2179,7 @@ fn admitted(n: u8) -> Admitted {
         grants_active: true,
         named_streams: false,
         date: "2026-10-17".into(),
+        incomplete: false,
     };
     let entry = SourceEntry {
         name: "a.bin".into(),

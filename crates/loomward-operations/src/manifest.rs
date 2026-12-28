@@ -198,6 +198,8 @@ pub struct Context {
     pub named_streams: bool,
     /// `YYYY-MM-DD`, for the multi-item folder name.
     pub date: String,
+    /// The new folder will not hold everything that it should (docs/58, "what is still good"): its name says so.
+    pub incomplete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,7 +327,8 @@ pub(crate) fn round_up(n: u64, cluster: u64) -> u64 {
     n.div_ceil(cluster).saturating_mul(cluster)
 }
 
-fn propose_name(base: &str, dest: &DestinationFacts) -> String {
+fn propose_name(base: &str, incomplete: bool, dest: &DestinationFacts) -> String {
+    let end = if incomplete { " (incomplete)" } else { "" };
     let keys = |s: &str| -> Vec<String> {
         if dest.case_sensitive {
             vec![s.to_string()]
@@ -337,8 +340,8 @@ fn propose_name(base: &str, dest: &DestinationFacts) -> String {
     // `taken` is finite, so a free suffix exists within a bounded number of tries.
     (1..)
         .map(|n| match n {
-            1 => base.to_string(),
-            n => format!("{base} ({n})"),
+            1 => format!("{base}{end}"),
+            n => format!("{base} ({n}){end}"),
         })
         .find(|name| keys(name).iter().all(|k| !taken.contains(k)))
         .expect("a free name exists")
@@ -391,7 +394,7 @@ pub fn preview(entries: Vec<SourceEntry>, dest: &DestinationFacts, ctx: &Context
     let base = single
         .clone()
         .unwrap_or_else(|| format!("Loomward copy {}", ctx.date));
-    let folder_name = propose_name(&base, dest);
+    let folder_name = propose_name(&base, ctx.incomplete, dest);
     if name_unrepresentable(&folder_name) {
         refuse(Code::NameUnrepresentable, None);
     }

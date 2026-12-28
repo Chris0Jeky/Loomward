@@ -39,8 +39,11 @@ pub struct Resume {
     /// The staging folder was intended but its identity never committed: make a new one with a new token.
     pub new_staging: bool,
     /// Journaled, unverified and still under their names: re-verify by ID; on mismatch remove by identity, redo.
+    /// Not a file that a restore went on without: that one is never verified and never written again. Nothing
+    /// resumes today. Whoever builds that must remove such a file first, or `staged` stays refused.
     pub reverify: Vec<StagedItem>,
-    /// Journaled but gone from disk (removed before its record): journal the removal, then redo.
+    /// Journaled but gone from disk (removed before its record): journal the removal, then redo, unless it was
+    /// left out.
     pub gone: Vec<StagedItem>,
     /// A publish intent is pending and staging is intact: re-read the epoch, then rename again or withdraw.
     pub publish: bool,
@@ -203,7 +206,10 @@ fn decide(r: &Replay, disk: &impl Disk) -> Decision {
     }
     let reverify = present
         .into_iter()
-        .filter(|h| !r.items[h.item as usize].verified)
+        .filter(|h| {
+            let item = &r.items[h.item as usize];
+            !item.verified && item.left_out.is_none()
+        })
         .collect();
     Decision::Resume(Resume {
         new_staging: false,

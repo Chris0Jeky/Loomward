@@ -294,21 +294,8 @@ fn render(
 
 /// Which recorded entries a restore could bring back, and why the others not (docs/58).
 fn render_plan(plan: &Plan) -> serde_json::Value {
-    let reason = |why: Why| match why {
-        Why::Missing => "missing",
-        Why::NotTheSameKind => "not_the_same_kind",
-        Why::Refused(MetadataClass::UnsupportedAttributes) => "attributes_not_copied",
-        Why::Refused(MetadataClass::ExtendedAttributes) => "extended_attributes_not_copied",
-        Why::Refused(MetadataClass::NamedStreams) => "folder_streams_not_copied",
-        Why::Refused(_) => "link",
-        Why::Changed => "changed",
-        Why::Unknown(reason) => reason,
-        Why::SameButForCase => "same_name_but_for_case",
-        Why::Folder => "its_folder_stays_out",
-    };
     let out = plan.out.iter();
-    let out =
-        out.map(|(entry, why)| serde_json::json!({"path": entry.name, "reason": reason(*why)}));
+    let out = out.map(|(entry, why)| serde_json::json!({"path": entry.name, "reason": why.word()}));
     let unrecorded = plan.unrecorded.iter();
     let unrecorded = unrecorded.map(|path| path.to_string_lossy().replace('\\', "/").into());
     serde_json::json!({
@@ -319,7 +306,7 @@ fn render_plan(plan: &Plan) -> serde_json::Value {
         },
         "entries": plan.back.len(),
         "bytes": plan.back.iter().map(|entry| entry.size).fold(0, u64::saturating_add),
-        "archive_folder_reason": plan.folder.map(reason),
+        "archive_folder_reason": plan.folder.map(Why::word),
         "stay_out": list(out.collect()),
         "not_in_the_record": list(unrecorded.collect()),
         "not_in_the_record_is_whole": plan.unrecorded_is_whole,

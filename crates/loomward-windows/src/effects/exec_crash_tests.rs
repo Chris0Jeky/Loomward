@@ -21,12 +21,13 @@
 //! The journal-append fault matrix (#535, bottom of the file) fails a chosen `Store::append` instead of
 //! killing the process: SQLITE_FULL or SQLITE_BUSY, before the row, before the head anchor, or after the
 //! commit (a lost acknowledgement), at every journal record the scenario appends, in this process.
-use super::restore_tests::{record_of, start_whole};
+use super::expected_tests::rot;
+use super::restore_tests::{record_of, start_still_good, start_whole};
 use super::tests::{c1, set_attributes, source_snapshot, DenyCreate, Lab};
 use super::*;
 use loomward_operations::kept_record::KeptRecord;
 use loomward_operations::restore::Answer;
-use loomward_operations::restore_plan::{plan, CanComeBack};
+use loomward_operations::restore_plan::plan;
 use loomward_operations::store::fault::{Hook, Kind as Fail, Stage};
 use loomward_operations::{tree, Entry};
 use std::{
@@ -173,14 +174,26 @@ impl Scenario {
     }
 }
 
+/// What the child does: a plain copy, or a restore from an archive and its record (docs/58).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum What {
+    Copy,
+    Whole,
+    /// One recorded file is gone from the archive, and two fail between the question and the run.
+    StillGood,
+}
+
+/// Of the matrix tree: gone before the question, and damaged after it without a sign of it.
+const GONE: &str = "one.bin";
+const FAILS: [(&str, usize); 2] = [("odd.bin", 4_096), ("sub/leaf.bin", 5)];
+
 #[derive(Debug, Clone, Copy)]
 struct Case {
     scenario: Scenario,
     removal: bool,
     /// None: the fixed matrix tree; Some(seed): a generated tree.
     tree: Option<u64>,
-    /// A restore from an archive and its record (docs/58) in place of a plain copy.
-    restore: bool,
+    what: What,
 }
 
 pub(super) fn pattern(size: usize, salt: u64) -> Vec<u8> {
@@ -297,6 +310,11 @@ pub(super) fn dest_snapshot(root: &Path) -> Snap {
         }
     }
     out
+}
+
+fn sorted(mut names: Vec<&str>) -> Vec<&str> {
+    names.sort_unstable();
+    names
 }
 
 pub(super) const EXISTING: &str = "existing.txt";
@@ -444,21 +462,34 @@ impl Prepared {
             None => fixed_tree(&top),
             Some(seed) => random_tree(&top, seed),
         }
-        let record = case.restore.then(|| record_of(&top));
-        if case.restore {
+        let record = (case.what != What::Copy).then(|| record_of(&top));
+        if record.is_some() {
             // The record does not know it: it stays in the archive and never prevents a whole restore.
             fs::write(top.join(UNRECORDED), b"added since").unwrap();
+        }
+        if case.what == What::StillGood {
+            fs::remove_file(top.join(GONE)).unwrap();
         }
         // A pre-existing entry in the destination parent and a folder outside both lab roots.
         fs::write(lab.dest().join(EXISTING), b"pre-existing").unwrap();
         let outside = lab.tmp.path().join("neighbour");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep.txt"), b"not a lab root").unwrap();
-        let before = source_snapshot(&lab.src());
+        let mut before = source_snapshot(&lab.src());
         let mut before_c1 = c1(&top);
         before_c1.nodes.remove(Path::new(UNRECORDED));
         let neighbour = source_snapshot(&outside);
         let op = match &record {
+            Some(record) if case.what == What::StillGood => {
+                let op = start_still_good(&lab, record);
+                for (name, at) in FAILS {
+                    rot(&top.join(name), at);
+                }
+                before = source_snapshot(&lab.src());
+                before_c1 = c1(&top);
+                before_c1.nodes.remove(Path::new(UNRECORDED));
+                op
+            }
             Some(record) => start_whole(&lab, record),
             None => lab.start(&["top"]),
         };
@@ -593,7 +624,11 @@ impl Prepared {
         );
         if outcome.state == OpState::Committed {
             let copy = c1(&self.lab.dest().join(&self.final_name));
-            let report = tree::compare(&self.before_c1, &copy);
+            let mut want = self.before_c1.clone();
+            for name in self.lost() {
+                want.nodes.remove(Path::new(name));
+            }
+            let report = tree::compare(&want, &copy);
             assert!(report.equal(), "{ctx}: FALSE COMMIT {report:#?}");
         }
         if let Some(record) = &self.record {
@@ -602,19 +637,38 @@ impl Prepared {
         now
     }
 
-    /// docs/58: under the final name there is nothing, or every recorded entry and no other, and the receipt
-    /// says *whole* of a finished restore only.
+    /// The recorded entries that do not come back, in name order.
+    fn lost(&self) -> Vec<&'static str> {
+        match self.case.what {
+            What::StillGood => FAILS
+                .map(|(name, _)| name)
+                .into_iter()
+                .chain([GONE])
+                .collect(),
+            What::Copy | What::Whole => Vec::new(),
+        }
+    }
+
+    /// docs/58: under the final name there is nothing, or every recorded entry and no other but for those lost,
+    /// and the receipt says *whole* or *partly* of a finished restore only.
     fn restore_oracle(&self, ctx: &str, record: &KeptRecord, outcome: &Outcome) {
         let folder = self.lab.dest().join(&self.final_name);
         let there = folder.exists();
         if there {
             let plan = plan(&record.manifest, &c1(&folder)).unwrap();
-            assert_eq!(plan.can_come_back(), CanComeBack::All, "{ctx}: {plan:?}");
+            let out: Vec<_> = plan.out.iter().map(|(e, _)| e.name.as_str()).collect();
+            assert_eq!(out, sorted(self.lost()), "{ctx}: {plan:?}");
             assert!(plan.unrecorded.is_empty(), "{ctx}: {plan:?}");
         }
         let receipt = restore::receipt(&self.lab.store, self.op).unwrap();
-        let answer = receipt.expect("a restore has a receipt").answer;
+        let receipt = receipt.expect("a restore has a receipt");
+        let answer = receipt.answer;
+        if outcome.state == OpState::Committed {
+            let named = receipt.stayed_out.iter().map(|e| e.name.as_str());
+            assert_eq!(named.collect::<Vec<_>>(), sorted(self.lost()), "{ctx}");
+        }
         let want = match (outcome.state == OpState::Committed, there) {
+            (true, true) if self.case.what == What::StillGood => Answer::Partly,
             (true, true) => Answer::Whole,
             (false, true) => Answer::NotConfirmed,
             (false, false) => Answer::NotThere,
@@ -654,7 +708,7 @@ fn disposition_is_durable_before_every_cleanup_crash_boundary() {
         scenario: Scenario::AbandonVerified,
         removal: true,
         tree: None,
-        restore: false,
+        what: What::Copy,
     };
     let Some(clean) = Prepared::new(case) else {
         return;
@@ -700,7 +754,7 @@ fn a_tidy_killed_at_every_boundary_is_finished_by_the_next_one() {
         scenario: Scenario::AbandonVerified,
         removal: false,
         tree: None,
-        restore: false,
+        what: What::Copy,
     };
     let left = || {
         let mut p = Prepared::new(case)?;
@@ -756,7 +810,7 @@ fn a_tidy_killed_at_every_boundary_is_finished_by_the_next_one() {
 
 /// docs/47 section 10's CP-01 to CP-15 (every section 5 journal boundary, mid-write at four offsets,
 /// mid-verify, mid-abandon), extended with section 12's lane C2 items and the C5 records as CP-16 to
-/// CP-23 (explain-first disposition). CP-F marks refusal records reached by the fault scenarios; CP-Fence covers the pending
+/// CP-23 (explain-first disposition), and CP-24 for a file that a restore goes on without (docs/58). CP-F marks refusal records reached by the fault scenarios; CP-Fence covers the pending
 /// annotation before commit (#751). An unknown label fails the matrix.
 fn class(label: &str) -> &'static str {
     match label {
@@ -797,6 +851,7 @@ fn class(label: &str) -> &'static str {
         | "before staging_removed"
         | "after staging_removed" => "CP-19",
         "before staging_disposition" | "after staging_disposition" => "CP-23",
+        "before item_left_out" | "after item_left_out" => "CP-24",
         "before planned" | "after planned" => "CP-20",
         "before staging_left" | "after staging_left" => "CP-21",
         "before transition:refused" | "after transition:refused" => "CP-22",
@@ -818,7 +873,7 @@ fn a_crash_between_pending_fence_and_commit_keeps_confirm_and_annotation() {
         scenario: Scenario::Confirm,
         removal: false,
         tree: None,
-        restore: false,
+        what: What::Copy,
     };
     let Some(clean) = Prepared::new(case) else {
         return;
@@ -878,7 +933,7 @@ fn a_commit_without_a_pending_fence_uses_one_journal_transaction() {
         scenario: Scenario::Confirm,
         removal: false,
         tree: None,
-        restore: false,
+        what: What::Copy,
     }) else {
         return;
     };
@@ -993,17 +1048,25 @@ const GAPS: [&str; 5] = [
 /// `GAPS` label (Run under both Q1 policies). Full: every boundary of every scenario under both.
 #[test]
 fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
-    matrix(false);
+    matrix(What::Copy);
 }
 
 /// The same for a restore (docs/58 section 3, promise 4): the run that brings a folder back, and what follows a
 /// stop, killed at every boundary they reach. Removal off, since a restore ignores it.
 #[test]
 fn a_restore_killed_at_every_point_leaves_nothing_or_all_of_it_under_the_name() {
-    matrix(true);
+    matrix(What::Whole);
 }
 
-fn matrix(restore: bool) {
+/// And for a restore of what is still good, in which two files fail and what was written of them goes: under the
+/// new name there is nothing, or all that is still good and nothing else.
+#[test]
+fn a_restore_of_what_is_still_good_killed_at_every_point_leaves_nothing_or_all_of_that() {
+    matrix(What::StillGood);
+}
+
+fn matrix(what: What) {
+    let restore = what != What::Copy;
     if lab().is_none() {
         return;
     }
@@ -1023,7 +1086,7 @@ fn matrix(restore: bool) {
                 scenario,
                 removal,
                 tree: None,
-                restore,
+                what,
             };
             let labels = enumerate_case(case).unwrap();
             let mut seen = BTreeSet::new();
@@ -1045,21 +1108,31 @@ fn matrix(restore: bool) {
                 kill(case, n, &labels, &mut tally);
             }
             lines.push(format!(
-                "C6 matrix restore={restore} {scenario:?} removal={removal}: {} boundaries, {} kills",
+                "C6 matrix {what:?} {scenario:?} removal={removal}: {} boundaries, {} kills",
                 labels.len(),
                 picks.len()
             ));
         }
     }
     report(
-        ["matrix", "restore matrix"][restore as usize],
+        match what {
+            What::Copy => "matrix",
+            What::Whole => "restore matrix",
+            What::StillGood => "still good matrix",
+        },
         &tally,
         &lines,
     );
-    // CP-19 is the removal of a staging folder, which a restore leaves to the owner.
-    for cp in REQUIRED.into_iter().filter(|cp| !restore || *cp != "CP-19") {
-        assert!(tally.by_class.contains_key(cp), "{cp} never killed");
+    // CP-19 is a removal. A whole restore has none, and one of what is still good only that of a file it goes on
+    // without, which is what CP-24 records.
+    for cp in REQUIRED {
+        let met = tally.by_class.contains_key(cp);
+        assert_eq!(met, cp != "CP-19" || what != What::Whole, "{cp}");
     }
+    assert_eq!(
+        tally.by_class.contains_key("CP-24"),
+        what == What::StillGood
+    );
     assert!(window > 0, "the window before committed was never killed");
 }
 
@@ -1093,7 +1166,7 @@ fn random_kills_on_random_trees_keep_the_oracle() {
             scenario: CHOICES[rng.below(CHOICES.len() as u64) as usize],
             removal: rng.below(2) == 1,
             tree: Some(rng.next()),
-            restore: false,
+            what: What::Copy,
         };
         trees += 1;
         let labels = enumerate_case(case).unwrap();
@@ -1135,7 +1208,7 @@ fn fixed(removal: bool) -> Option<Prepared> {
         scenario: Scenario::Run,
         removal,
         tree: None,
-        restore: false,
+        what: What::Copy,
     })
 }
 
@@ -1261,7 +1334,7 @@ fn a_source_changed_mid_copy_or_before_confirmation_is_never_committed() {
         scenario: Scenario::Confirm,
         removal: true,
         tree: None,
-        restore: false,
+        what: What::Copy,
     }) else {
         return;
     };
@@ -1440,7 +1513,7 @@ fn a_failed_journal_append_stops_the_executor_and_recovers_under_the_oracle() {
                 scenario,
                 removal,
                 tree: None,
-                restore: false,
+                what: What::Copy,
             };
             let labels = enumerate_appends(case).unwrap();
             let before = tally.kills;

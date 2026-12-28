@@ -163,22 +163,46 @@ fn every_fault_in_one_file_keeps_that_file_out_and_no_other() {
 #[test]
 fn what_docs_47_copies_or_only_reports_keeps_nothing_out() {
     for class in MetadataClass::ALL {
-        if REFUSED.contains(&class) {
+        // The streams of a file have a test of their own, as those of a folder.
+        if REFUSED.contains(&class) || class == MetadataClass::NamedStreams {
             continue;
         }
         for value in [Ok(vec![1]), Err("not_seen")] {
             let plan = after(|archive| {
-                let streams = class == MetadataClass::NamedStreams;
-                for name in ["notes.txt", "album"]
-                    .into_iter()
-                    .take(2 - usize::from(streams))
-                {
+                for name in ["notes.txt", "album"] {
                     let node = seen(archive, name).as_mut().unwrap();
                     node.metadata.insert(class, value.clone());
                 }
             });
             assert_eq!(plan.can_come_back(), CanComeBack::All, "{class:?}");
         }
+    }
+}
+
+/// docs/47 copies at most 64 of them, and the native reader says so of a file that has more. Where the reading did
+/// not look, nothing is said.
+#[test]
+fn a_file_whose_named_streams_could_not_be_read_stays_out() {
+    let streams = MetadataClass::NamedStreams;
+    for (seen_as, why) in [
+        (None, None),
+        (Some(Err("not_requested")), None),
+        (Some(Ok(Vec::new())), None),
+        (Some(Ok(vec![1])), None),
+        (Some(Err("too_many_streams")), Some("too_many_streams")),
+        (Some(Err("in_the_way")), Some("in_the_way")),
+    ] {
+        let plan = after(|archive| {
+            let metadata = &mut seen(archive, "notes.txt").as_mut().unwrap().metadata;
+            metadata.remove(&streams);
+            metadata.extend(seen_as.clone().map(|value| (streams, value)));
+        });
+        let said = plan
+            .out
+            .iter()
+            .map(|(e, why)| (e.name.as_str(), why.word()));
+        let want: Vec<_> = why.map(|why| ("notes.txt", why)).into_iter().collect();
+        assert_eq!(said.collect::<Vec<_>>(), want, "{seen_as:?}");
     }
 }
 

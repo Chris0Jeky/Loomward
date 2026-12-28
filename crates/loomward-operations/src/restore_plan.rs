@@ -10,8 +10,9 @@
 //! file's size and SHA-256 are those of the record, every class that docs/47 section 6 refuses was looked at
 //! and is absent, no other recorded name differs from it only in case, and the folder it is in comes back too.
 //!
-//! Not looked at: the named streams of a file, of which docs/47 copies at most 64. A folder's are, since it
-//! copies none.
+//! Of a file's named streams docs/47 copies at most 64, and the native reader gives no more. They speak against
+//! the file only where the reading looked at them: `restore-check` does not, the reading before a restore does.
+//! A folder's always count, since docs/47 copies none.
 use crate::restore_check::{
     recorded_tree, same_but_for_case, ArchiveEntry, ArchiveManifest, ArchiveManifestError,
 };
@@ -36,6 +37,24 @@ pub enum Why {
     SameButForCase,
     /// Nothing is wrong with it, but the folder it is in stays out.
     Folder,
+}
+
+impl Why {
+    /// The word that reports and receipts use.
+    pub fn word(self) -> &'static str {
+        match self {
+            Why::Missing => "missing",
+            Why::NotTheSameKind => "not_the_same_kind",
+            Why::Refused(MetadataClass::UnsupportedAttributes) => "attributes_not_copied",
+            Why::Refused(MetadataClass::ExtendedAttributes) => "extended_attributes_not_copied",
+            Why::Refused(MetadataClass::NamedStreams) => "folder_streams_not_copied",
+            Why::Refused(_) => "link",
+            Why::Changed => "changed",
+            Why::Unknown(reason) => reason,
+            Why::SameButForCase => "same_name_but_for_case",
+            Why::Folder => "its_folder_stays_out",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,6 +134,17 @@ pub fn plan(manifest: &ArchiveManifest, archive: &Tree) -> Result<Plan, ArchiveM
             Some(Ok(_)) => found(path.clone(), Why::Refused(MetadataClass::NamedStreams)),
             Some(Err(reason)) => found(path.clone(), Why::Unknown(reason)),
             None => found(path.clone(), Why::Unknown("metadata_not_observed")),
+        }
+    }
+    for entry in manifest.entries.iter().filter(|e| e.kind == Kind::File) {
+        let path = Path::new(&entry.name);
+        let Some(Ok(seen)) = archive.nodes.get(path) else {
+            continue;
+        };
+        match seen.metadata.get(&MetadataClass::NamedStreams) {
+            None | Some(Ok(_)) | Some(Err("not_requested")) => {}
+            // More than docs/47 copies come as `too_many_streams`.
+            Some(Err(reason)) => found(path.into(), Why::Unknown(reason)),
         }
     }
     for name in same_but_for_case(manifest) {
