@@ -961,5 +961,5 @@ There is no restore yet, and copying personal files stays closed. What a restore
 - The plan of what could come back (#1349) and the copy that compares each file with an expected digest, lab folders
   only (#1350), are built. The order of the rest is in docs/58, section 4.
 
-Not tried: a record on a real second disk, and a power cut while a record is written. The commands as a person runs
-them are tested on Windows without administrator rights only, so hosted runs skip those tests.
+Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
+have), and a power cut while a record is written.
