@@ -619,6 +619,37 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
     assert!(timed_out, "{checked:?}");
 }
 
+/// Whoever chose the record for one folder does not get another one that has taken its name since.
+#[test]
+fn only_the_folder_whose_record_was_chosen_is_read() {
+    let Some(lab) = Lab::new() else { return };
+    let top = lab.src().join("top");
+    small_tree(&top);
+    let record = record_of(&top);
+    let source_root = lab.src();
+    let read = || {
+        let archive = Archive {
+            source_root: &source_root,
+            folder: Path::new("top"),
+            record: &record,
+            id: Some(record.archive),
+            weaker: false,
+        };
+        let limits = Limits {
+            bytes: 1 << 30,
+            time: Duration::from_secs(120),
+            entries: 100,
+        };
+        check(&archive, &limits, Default::default())
+    };
+    assert!(read().is_ok());
+    fs::rename(&top, lab.src().join("was here")).unwrap();
+    small_tree(&top);
+    let other = read();
+    let refused = matches!(other, Err(NoRestore::Unread("archive_changed")));
+    assert!(refused, "{other:?}");
+}
+
 #[test]
 fn every_word_for_a_reading_that_ended_early_is_known_wherever_it_stands() {
     let Some(lab) = Lab::new() else { return };
