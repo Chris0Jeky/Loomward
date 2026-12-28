@@ -444,10 +444,10 @@ copy journal, not backward-readable metadata.
 
 **A file that is left out.** The same holds for the row kind `item_left_out { item, code }`, written only by a lab
 restore of what is still good ([58](58-restore.md) section 4, piece 4). It is legal only in `copying`, outside an open
-batch, for a created item that is not verified, and once. After it the item can neither fail, nor be verified, nor be
+batch, for a created item that is not verified, once, and only with a code that a file of the source can fail with. After it the item can neither fail, nor be verified, nor be
 created again; the one record left for it is `item_removed` with its journaled identity. `staged` needs every item
 either verified, or left out and removed. An older binary refuses the row and so never takes such an operation for a
-copy of everything; a copy never writes one.
+copy of everything. A copy never writes one, and one that has it is never confirmed after a crash.
 
 This retention lasts for the live service; it is not a durable outbox. If the service or process ends
 before any durable fence or annotation, its volatile request, including unknown provenance, remains

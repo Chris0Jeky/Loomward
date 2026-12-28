@@ -11,7 +11,6 @@ use super::tests::{c1, source_snapshot, tree_fixture, Lab};
 use super::*;
 use loomward_operations::kept_record::KeptRecord;
 use loomward_operations::restore::Answer;
-use loomward_operations::restore_plan::Why;
 use loomward_operations::tree;
 use std::fs;
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
@@ -180,10 +179,11 @@ fn a_file_that_fails_while_it_runs_stays_out_and_the_rest_goes_on() {
         let out = run(&lab.store, op, &control).unwrap();
         held.lock().unwrap().take();
         assert_eq!(out.state, OpState::Committed, "{case}: {out:?}");
-        let Some((code, Some(at))) = out.refusal else {
-            panic!("{case}: {out:?}")
-        };
-        assert_eq!(at, item, "{case}");
+        assert_eq!(out.refusal, None, "{case}: nothing stopped it");
+        let items = replay(&lab.store, op).unwrap().items;
+        let left = items.iter().filter_map(|item| item.left_out).count();
+        assert_eq!(left, 1, "{case}");
+        let code = items[item as usize].left_out.unwrap();
         match how {
             Rot => assert_eq!(code, Refusal::RecordMismatch, "{case}"),
             Locked => assert_eq!(code, Refusal::SourceInUse, "{case}"),
@@ -313,26 +313,106 @@ fn when_every_file_fails_nothing_is_published() {
         .all(|node| node.as_ref().unwrap().kind == Kind::Directory));
 }
 
-/// Only the archive's failures are passed over. When the new place gives other bytes than were written, the run
-/// stops as every copy does.
+/// Only the archive's failures are passed over. When the new place gives other bytes than were written, or has no
+/// room, the run stops as every copy does.
 #[test]
 fn a_failure_of_the_new_place_is_no_file_that_stays_out() {
-    let Some(lab) = Lab::new() else { return };
-    let (_, record) = damaged(&lab);
-    let op = start_still_good(&lab, &record);
-    let item = item_of(&lab, op, "a.bin");
-    let dest = lab.dest();
-    let control = Control::new(true).with_hook(move |p, _| {
-        if p == Point::Written(item) {
-            rot(&staging_of(&dest).join("a.bin"), 100);
-        }
-        Flow::Continue
+    for full in [false, true] {
+        let Some(lab) = Lab::new() else { return };
+        let (_, record) = damaged(&lab);
+        let op = start_still_good(&lab, &record);
+        let item = item_of(&lab, op, "a.bin");
+        let dest = lab.dest();
+        let control = Control::new(true).with_hook(move |p, _| {
+            if p == Point::Writing(item) && full {
+                return Flow::Fail(112);
+            }
+            if p == Point::Written(item) {
+                rot(&staging_of(&dest).join("a.bin"), 100);
+            }
+            Flow::Continue
+        });
+        let out = run(&lab.store, op, &control).unwrap();
+        let want = match full {
+            true => (
+                OpState::Blocked,
+                Some((Refusal::InsufficientSpace, Some(item))),
+            ),
+            false => {
+                let code = Refusal::VerificationMismatch;
+                (OpState::NeedsAttention, Some((code, None)))
+            }
+        };
+        assert_eq!((out.state, out.refusal), want);
+        let said = said(&lab, op);
+        assert_eq!((said.answer, said.stayed_out.len()), (Answer::NotThere, 1));
+    }
+    // Inside the writer the two are told apart by the error alone.
+    for code in [5, 23, 32, 33, 39, 55, 112, 1117, 1167] {
+        assert!(
+            !source_gave_out(&io::Error::from_raw_os_error(code)),
+            "{code}"
+        );
+    }
+    for refused in [refused("file too large"), io::Error::other(Stopped)] {
+        assert!(!source_gave_out(&refused), "{refused}");
+    }
+    let ended = io::Error::from(io::ErrorKind::UnexpectedEof);
+    for source in [ended, io::Error::other("source read: Io")] {
+        assert!(source_gave_out(&source), "{source}");
+    }
+}
+
+/// A journal that says of a plain copy that it went on without a file: no such copy is ever confirmed.
+#[test]
+fn a_copy_that_went_on_without_a_file_is_not_confirmed() {
+    let Some(mut lab) = Lab::new() else { return };
+    for name in ["a.bin", "b.bin"] {
+        fs::write(lab.src().join(name), [7; 600]).unwrap();
+    }
+    let op = lab.start(&["a.bin", "b.bin"]);
+    // `a.bin` has its dates, `b.bin` not yet, and nothing is verified.
+    let set = AtomicU32::new(0);
+    let control = Control::new(false).with_hook(move |p, _| {
+        let second = p == Point::CheckedMetadata && set.fetch_add(1, Ordering::SeqCst) == 1;
+        [Flow::Continue, Flow::Crash][usize::from(second)]
     });
-    let out = run(&lab.store, op, &control).unwrap();
+    let ran = run(&lab.store, op, &control);
+    assert!(matches!(ran, Err(Fault::Crashed)));
+    let (staging, name) = (staging_of(&lab.dest()), lab.plan(op).manifest.destination);
+    let new = lab.dest().join(&name.folder_name);
+    fs::remove_file(staging.join("b.bin")).unwrap();
+    fs::rename(&staging, &new).unwrap();
+    let r = replay(&lab.store, op).unwrap();
+    for record in [
+        Record::ItemLeftOut {
+            item: 1,
+            code: Refusal::SourceChanged,
+        },
+        Record::ItemRemoved {
+            item: 1,
+            id: r.items[1].id.unwrap(),
+        },
+        Record::Verified { items: vec![0] },
+        Record::Transition {
+            to: OpState::Staged,
+            code: None,
+        },
+        Record::PublishIntent {
+            final_name: name.folder_name,
+        },
+    ] {
+        lab.store
+            .lock()
+            .unwrap()
+            .append(op, r.epoch, record)
+            .unwrap();
+    }
+    lab.reopen();
+    let out = recover(&lab.store, op, &Control::new(false)).unwrap();
     assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
-    assert_eq!(out.refusal, Some((Refusal::VerificationMismatch, None)));
-    let said = said(&lab, op);
-    assert_eq!((said.answer, said.stayed_out.len()), (Answer::NotThere, 1));
+    assert_eq!(out.refusal, Some((Refusal::ChangedAfterVerification, None)));
+    assert!(new.join("a.bin").exists(), "it is kept");
 }
 
 /// After a crash behind the renaming everything is read again. The file that was left out must still not be
@@ -430,9 +510,9 @@ fn a_file_with_too_many_named_streams_is_named_beforehand() {
                 let out: Vec<_> = plan
                     .out
                     .iter()
-                    .map(|(e, why)| (e.name.as_str(), *why))
+                    .map(|(e, why)| (e.name.as_str(), why.word()))
                     .collect();
-                assert_eq!(out, [("a.bin", Why::TooManyStreams)]);
+                assert_eq!(out, [("a.bin", "too_many_streams")]);
                 (*still_good.unwrap(), Answer::Partly)
             }
             other => panic!("{other:?}"),

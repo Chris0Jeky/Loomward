@@ -78,6 +78,22 @@ impl Refusal {
         )
     }
 
+    /// Whether a file of the original can fail with it. A failure of the new place is never a reason to go on
+    /// without a file (docs/58).
+    fn is_of_the_original(self) -> bool {
+        matches!(
+            self,
+            Refusal::SourceInUse
+                | Refusal::SourceChanged
+                | Refusal::AccessDenied
+                | Refusal::ReparsePoint
+                | Refusal::CloudPlaceholder
+                | Refusal::SpecialFile
+                | Refusal::UnsupportedAttribute
+                | Refusal::RecordMismatch
+        )
+    }
+
     fn is_item(self) -> bool {
         !matches!(
             self,
@@ -659,8 +675,11 @@ impl Replay {
                 }
             }
             Record::ItemLeftOut { item: i, code } => {
-                if self.state != Copying || !code.is_item() || !self.open_batch.is_empty() {
-                    return Err("item left out outside copying");
+                if self.state != Copying
+                    || !code.is_of_the_original()
+                    || !self.open_batch.is_empty()
+                {
+                    return Err("item left out outside copying, or for no reason of its original");
                 }
                 let item = self.item(i)?;
                 if item.id.is_none() || item.verified || item.left_out.is_some() {
@@ -697,7 +716,7 @@ impl Replay {
                 }
                 for (i, ft) in items {
                     let item = self.item(i)?;
-                    if item.id.is_none() || item.verified {
+                    if item.id.is_none() || item.verified || item.left_out.is_some() {
                         return Err("planned metadata without identity, or after verification");
                     }
                     item.planned_ft = Some(ft);

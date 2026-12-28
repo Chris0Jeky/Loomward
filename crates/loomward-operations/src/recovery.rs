@@ -39,7 +39,8 @@ pub struct Resume {
     /// The staging folder was intended but its identity never committed: make a new one with a new token.
     pub new_staging: bool,
     /// Journaled, unverified and still under their names: re-verify by ID; on mismatch remove by identity, redo.
-    /// Not a file that a restore went on without: that one is never verified and never written again.
+    /// Not a file that a restore went on without: that one is never verified and never written again. Nothing
+    /// resumes today. Whoever builds that must remove such a file first, or `staged` stays refused.
     pub reverify: Vec<StagedItem>,
     /// Journaled but gone from disk (removed before its record): journal the removal, then redo, unless it was
     /// left out.

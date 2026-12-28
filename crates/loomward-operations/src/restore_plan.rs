@@ -10,10 +10,9 @@
 //! file's size and SHA-256 are those of the record, every class that docs/47 section 6 refuses was looked at
 //! and is absent, no other recorded name differs from it only in case, and the folder it is in comes back too.
 //!
-//! Of a file's named streams docs/47 copies at most 64. They speak against it only where the reading looked at
-//! them: `restore-check` does not, the reading before a restore does. A folder's always count, since docs/47
-//! copies none.
-use crate::manifest::MAX_STREAMS;
+//! Of a file's named streams docs/47 copies at most 64, and the native reader gives no more. They speak against
+//! the file only where the reading looked at them: `restore-check` does not, the reading before a restore does.
+//! A folder's always count, since docs/47 copies none.
 use crate::restore_check::{
     recorded_tree, same_but_for_case, ArchiveEntry, ArchiveManifest, ArchiveManifestError,
 };
@@ -30,8 +29,6 @@ pub enum Why {
     NotTheSameKind,
     /// A class that docs/47 section 6 refuses, a link among them.
     Refused(MetadataClass),
-    /// A file with more named streams than docs/47 copies.
-    TooManyStreams,
     /// Another size or other content than the record says.
     Changed,
     /// Something that had to be known could not be read, or was never recorded.
@@ -52,7 +49,6 @@ impl Why {
             Why::Refused(MetadataClass::ExtendedAttributes) => "extended_attributes_not_copied",
             Why::Refused(MetadataClass::NamedStreams) => "folder_streams_not_copied",
             Why::Refused(_) => "link",
-            Why::TooManyStreams => "too_many_streams",
             Why::Changed => "changed",
             Why::Unknown(reason) => reason,
             Why::SameButForCase => "same_name_but_for_case",
@@ -91,19 +87,6 @@ impl Plan {
             (false, true) => CanComeBack::All,
         }
     }
-}
-
-/// The number of named streams that the native reader packed into `streams`: for each one the length of its name
-/// in UTF-16 units (four bytes), the name, its size (eight bytes) and its SHA-256. `None` when that does not fit.
-fn stream_count(mut streams: &[u8]) -> Option<usize> {
-    let mut count = 0;
-    while !streams.is_empty() {
-        let (units, _) = streams.split_first_chunk::<4>()?;
-        let units = usize::try_from(u32::from_le_bytes(*units)).ok()?;
-        streams = streams.get(units.checked_mul(2)?.checked_add(4 + 8 + 32)?..)?;
-        count += 1;
-    }
-    Some(count)
 }
 
 pub fn plan(manifest: &ArchiveManifest, archive: &Tree) -> Result<Plan, ArchiveManifestError> {
@@ -159,9 +142,8 @@ pub fn plan(manifest: &ArchiveManifest, archive: &Tree) -> Result<Plan, ArchiveM
             continue;
         };
         match seen.metadata.get(&MetadataClass::NamedStreams) {
-            None | Some(Err("not_requested")) => {}
-            Some(Ok(streams)) if stream_count(streams).is_some_and(|n| n <= MAX_STREAMS) => {}
-            Some(Ok(_)) => found(path.into(), Why::TooManyStreams),
+            None | Some(Ok(_)) | Some(Err("not_requested")) => {}
+            // More than docs/47 copies come as `too_many_streams`.
             Some(Err(reason)) => found(path.into(), Why::Unknown(reason)),
         }
     }

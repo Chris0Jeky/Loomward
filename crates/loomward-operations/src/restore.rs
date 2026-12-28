@@ -231,7 +231,8 @@ pub struct Standing<'a> {
     pub published: Option<bool>,
     /// The item that stopped the run with `record_mismatch`.
     pub not_as_recorded: Option<u32>,
-    /// The items that a restore of what is still good went on without. What was written of them is gone.
+    /// The items that a restore of what is still good went on without. What was written of them is gone before
+    /// the new folder gets its name.
     pub left_out: &'a [(u32, Refusal)],
 }
 
@@ -245,15 +246,12 @@ pub fn receipt(
         return None;
     }
     let items = manifest.items.len() as u64;
-    let left = |at: usize| {
-        let mut left = standing.left_out.iter();
-        left.find(|(item, _)| *item as usize == at)
-    };
+    let left: HashMap<u32, Refusal> = standing.left_out.iter().copied().collect();
     let mut stayed_out = basis.stays_out.clone();
     let mut files = 0;
-    for (at, item) in manifest.items.iter().enumerate() {
-        match left(at) {
-            Some((_, code)) => stayed_out.push(StaysOut {
+    for (item, at) in manifest.items.iter().zip(0..) {
+        match left.get(&at) {
+            Some(code) => stayed_out.push(StaysOut {
                 name: item.name.clone(),
                 why: match code {
                     Refusal::RecordMismatch => "changed",
@@ -296,7 +294,7 @@ pub fn receipt(
     };
     let out = match stayed_out.len() {
         0 => String::new(),
-        out => format!(" Recorded entries that stay out, each named with its reason: {out}. They were left in the archive as they are."),
+        out => format!(" Recorded entries that stay out, each named with its reason: {out}. Nothing of them was changed in the archive."),
     };
     let stayed = match (basis.unrecorded, basis.unrecorded_is_whole) {
         (0, true) => String::new(),

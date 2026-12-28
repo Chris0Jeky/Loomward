@@ -681,7 +681,17 @@ fn a_file_left_out_is_removed_first_and_never_counts_again() {
     // Not of an item that counts already, that was never created, or for a reason that is not a file's.
     refused_everywhere(&j, 1, left(0, Refusal::RecordMismatch));
     refused_everywhere(&j, 1, left(2, Refusal::RecordMismatch));
-    refused_everywhere(&j, 1, left(1, Refusal::GrantRevoked));
+    // Or that is one of the new place.
+    for code in [
+        Refusal::GrantRevoked,
+        Refusal::InsufficientSpace,
+        Refusal::StagingInUse,
+        Refusal::StagingNameTaken,
+        Refusal::VerificationMismatch,
+        Refusal::DestinationAclNotInherited,
+    ] {
+        refused_everywhere(&j, 1, left(1, code));
+    }
     // Not while a batch is open, nor outside copying.
     let open = Record::CreateBatch {
         items: items(&[(2, "b")]),
@@ -703,6 +713,11 @@ fn a_file_left_out_is_removed_first_and_never_counts_again() {
         code: Refusal::SourceChanged,
     };
     refused_everywhere(&j, 1, failed.clone());
+    let planned = Record::Planned {
+        items: vec![(1, 5)],
+        staging: None,
+    };
+    refused_everywhere(&j, 1, planned);
     // A stop in between: the file is still Loomward's to remove, but nothing to verify or to write again.
     let disk = FakeDisk::default().staging().file("d", 1).file("d/a", 2);
     let nothing = Decision::Resume(Resume::default());

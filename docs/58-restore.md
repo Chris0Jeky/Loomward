@@ -170,7 +170,13 @@ These need more than that and are not claimed until they ran:
    folder; a crash behind the renaming, after which the file left out must still not be there; and a kill before and
    after every journal record, removal, created item and chunk of a run in which two files fail, of a cancel and of a
    confirmation.
-   Limits: a file that is lost between the check and the start is not left out; that needs a new check. After a crash
+   Limits: a file that is lost between the check and the start is not left out; that needs a new check. A file that
+   another program holds just when it is its turn stays out too; the archive is as it was, so the owner can ask again.
+   An archive that goes away as a whole after some files gives a new folder with those, every other one named. Folders
+   are made as the first reading saw them and are not looked at again. A path that is too long at the new place stops
+   the question for all of it. When what was written of a file could not be removed and the archive no longer gives that
+   file, Loomward cannot prove that the staging folder is its own, and the owner deletes it by hand. The receipt that
+   every copy has calls a *partly* restore `unverified`, because not every entry was checked. After a crash
    behind the renaming the archive is read once more, as 47 has it: a disk that died meanwhile leaves the new folder
    *not confirmed*. An archive whose name leaves no room for ` (incomplete)` within 255 characters has no such restore.
    Not tested: a disk that really fails or disappears.

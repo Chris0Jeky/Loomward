@@ -744,6 +744,13 @@ fn source_refusal(reason: duplicate_reader::Reason) -> Stop {
     )
 }
 
+/// Whether an error of the writer is one of the source that it reads: a failed read surfaces as an `Other` error
+/// naming the source, a source that ends early as the end of the file. Every other one is of the new place.
+fn source_gave_out(e: &io::Error) -> bool {
+    (e.kind() == io::ErrorKind::Other && e.to_string().starts_with("source"))
+        || e.kind() == io::ErrorKind::UnexpectedEof
+}
+
 fn with_item(stop: Stop, item: u32) -> Stop {
     match stop {
         Stop::Refused(code, _) => Stop::Refused(code, Some(item)),
@@ -1027,9 +1034,7 @@ fn status_observing(store: &Mutex<Store>, op: u64, idle: bool) -> Result<Outcome
     let mut refusal = None;
     for row in &rows {
         match serde_json::from_str::<loomward_operations::Entry>(&row.body).map(|e| e.record) {
-            Ok(Record::ItemFailed { item, code } | Record::ItemLeftOut { item, code }) => {
-                refusal = Some((code, Some(item)))
-            }
+            Ok(Record::ItemFailed { item, code }) => refusal = Some((code, Some(item))),
             Ok(Record::Transition {
                 code: Some(code), ..
             }) => refusal = Some((code, None)),
@@ -1125,6 +1130,12 @@ struct Runner<'a, 'd> {
 fn plan_stands(plan: &Plan, r: &Replay) -> bool {
     plan.manifest.digest() == r.digest
         && loomward_operations::restore::rests_on(&plan.manifest, plan.restore.as_ref())
+}
+
+/// A restore of what is still good: the only operation that goes on without a file (docs/58).
+fn goes_on(plan: &Plan) -> bool {
+    let restore = plan.restore.as_ref();
+    restore.is_some_and(|basis| basis.is_of_what_is_still_good())
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1446,8 +1457,7 @@ impl Runner<'_, '_> {
     /// restore of what is still good goes on without the file, since a failing disk may not give a second
     /// chance (docs/58 section 2).
     fn original_failed(&self, stop: Stop) -> Stop {
-        let restore = self.plan.restore.as_ref();
-        if !restore.is_some_and(|basis| basis.is_of_what_is_still_good()) {
+        if !goes_on(self.plan) {
             return stop;
         }
         match stop {
@@ -1602,10 +1612,7 @@ impl Runner<'_, '_> {
     }
 
     fn write_error(&self, e: &io::Error) -> Stop {
-        // A failed source read inside the writer surfaces as an `Other` error naming the source.
-        if (e.kind() == io::ErrorKind::Other && e.to_string().starts_with("source"))
-            || e.kind() == io::ErrorKind::UnexpectedEof
-        {
+        if source_gave_out(e) {
             self.original_failed(Stop::Refused(Refusal::SourceChanged, None))
         } else {
             io_refusal(e)
@@ -2751,6 +2758,8 @@ fn confirm(
         if !plan_stands(plan, r) {
             return Err(Unconfirmed::Unverifiable(None));
         }
+        // Nothing else may go on without a file, whatever the journal says.
+        check(goes_on(plan) || r.items.iter().all(|item| item.left_out.is_none()))?;
         let dest = Destination::open(&plan.destination, &plan.destination_key)
             .map_err(|e| unverifiable(&e))?;
         check(
