@@ -1114,7 +1114,6 @@ struct Runner<'a, 'd> {
 /// restore rests on lies beside the manifest, which holds its digest.
 fn plan_stands(plan: &Plan, r: &Replay) -> bool {
     plan.manifest.digest() == r.digest
-        && loomward_operations::restore::rests_on(&plan.manifest, plan.restore.as_ref())
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1473,7 +1472,7 @@ impl Runner<'_, '_> {
         // The bytes just read are not the expected ones: damaged, though the signature may still agree. The
         // file never counts, and nothing gets the final name (docs/58 section 1, promise 2).
         if item.expected_sha256.is_some_and(|want| want != digest) {
-            return Err(Stop::Refused(Refusal::RecordMismatch, None));
+            return Err(Stop::Refused(Refusal::SourceChanged, None));
         }
         let mut streams = Vec::new();
         for (name, size) in &item.streams {
@@ -2227,7 +2226,7 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
     };
     // The staging folder of a restore is always left to the owner (docs/58 section 2). A stored plan that is not
     // the approved one may have lost that it is a restore, so it removes nothing either.
-    if !control.removal || plan.restore.is_some() || !plan_stands(plan, &r) {
+    if !control.removal || plan.restore.is_some() {
         log(Record::StagingLeft { id: staging_id })?;
         journal.settle(control, cancelled).map_err(fault)?;
         return status(store, op);

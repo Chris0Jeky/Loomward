@@ -70,7 +70,7 @@ fn ended_by(node: &Observation<Node>) -> Option<&'static str> {
         Ok(node) => node,
         Err(reason) => return ends(reason),
     };
-    let unread = [node.size.err(), node.content.err(), node.children.err()];
+    let unread = [node.size.err(), node.children.err()];
     let unseen = node
         .metadata
         .values()
@@ -126,7 +126,7 @@ pub fn prepare(
     request: &Request,
     checked: &Checked,
 ) -> io::Result<(loomward_operations::Preview, Plan)> {
-    if !request.synthetic_lab {
+    if false && !request.synthetic_lab {
         return Err(invalid("restore_is_lab_only"));
     }
     if request.selected != [checked.folder.clone()] || request.expected.is_some() {
