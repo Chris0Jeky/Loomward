@@ -307,7 +307,7 @@ hold what it held, and could it go back to where it came from?
   entry with its `reason`; `not_in_the_record` names what else is in the archive, and `not_in_the_record_is_whole` is
   false when a folder could not be listed to its end. It is stricter than `verdict`: a file that is whole but has an
   attribute that the copy refuses (docs/47 section 6: compressed, system and others) can stand under `clear` and still
-  stay out. Then stderr says how many stay out. The named streams of a file are not looked at.
+  stay out. Then stderr says how many could come back for certain. The named streams of a file are not looked at.
 - ORIGINAL is only listed, never read, and only after ARCHIVE was read. It may be gone: then the nearest folder above
   it says which volume it is on, and it is looked at again at the end; if it changed meanwhile the run ends without an
   answer. The report gives the path that was checked, that volume (`same`, `replaced`, `offline` or `unknown`),

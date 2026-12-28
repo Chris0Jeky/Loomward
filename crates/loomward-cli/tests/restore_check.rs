@@ -241,6 +241,8 @@ mod native {
         let (code, json) = lab.check(&lab.original(), &["--budget-secs", "0"]);
         assert_ne!(code, Some(0), "{json}");
         assert_ne!(json["unknown"]["count"], 0);
+        assert_eq!(json["can_come_back"]["answer"], "none", "{json}");
+        assert_eq!(json["can_come_back"]["not_in_the_record_is_whole"], false);
         let output = lab.output(&lab.original(), &["--budget-bytes", "1"]);
         assert_eq!(output.status.code(), Some(2), "{output:?}");
         let said = String::from_utf8_lossy(&output.stderr);
@@ -252,7 +254,8 @@ mod native {
         let Some(lab) = Lab::new() else { return };
         std::fs::remove_dir_all(lab.original()).unwrap();
         let system = |path: PathBuf| {
-            let done = Command::new("attrib").arg("+S").arg(path).status();
+            // Without /D it does not find a folder by a resolved path, and says so with exit code 0.
+            let done = Command::new("attrib").args(["/D", "+S"]).arg(path).status();
             assert!(done.unwrap().success());
         };
         system(lab.archive().join("notes.txt"));
@@ -267,7 +270,11 @@ mod native {
             serde_json::json!([{"path": "notes.txt", "reason": "attributes_not_copied"}])
         );
         let said = String::from_utf8_lossy(&output.stderr);
-        assert!(said.contains("of 5 recorded entries 1 could not"), "{said}");
+        assert!(
+            said.contains("recorded; only 4 of 5 recorded entries could come back for certain"),
+            "{said}"
+        );
+        assert!(!said.contains("nothing seen stands"), "{said}");
         system(lab.archive().join("album"));
         let (_, json) = lab.check(&lab.original(), &[]);
         assert_eq!(json["can_come_back"]["answer"], "none", "{json}");

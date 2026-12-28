@@ -145,6 +145,8 @@ These need more than that and are not claimed until they ran:
   as they are, and `restore-check --kept` can already read it.
 - **The place** is a folder `Loomward records (weaker copy)` in the folder that holds the archive, never inside the
   archive. An archive that is a whole drive has no such place: it gets no second copy, and the report says so.
+  If the folder that holds it is an archive too, the next check of that one names the copy as something its record does
+  not know, which prevents nothing.
 - **The writing** comes after the first copy was read back, in the same way: a temporary name, flushed, read back, no
   file replaced. When it fails, the first copy stays good, and the report says that there is only one.
 - **The mark** is where the file lies, not a word inside it: a record on the archive's own volume is the weaker one,

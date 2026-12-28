@@ -29,7 +29,7 @@ pub(super) const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const NOTE: &str = "A dry run at one moment: nothing was restored, and either side may change afterwards. \
 Clear is not permission to delete or copy anything and not proof that a restore works. The manifest records the \
 original's volume and not its path, so check the path above yourself. Not checked: permission to write, the file \
-system's own limits (4 GiB a file on FAT32), synced folders, whether a folder found there is the original one, short (8.3) names, the length of the original folder's own path, and metadata.";
+system's own limits (4 GiB a file on FAT32), synced folders, whether a folder found there is the original one, short (8.3) names, the length of the original folder's own path, and metadata, but for the attributes and links that can_come_back names; the named streams of files are not looked at there either, and a copy refuses more than 64 of them.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Command {
@@ -326,16 +326,15 @@ fn render_plan(plan: &Plan) -> serde_json::Value {
     })
 }
 
-/// The end of the line on stderr, when something would stay out.
-fn plan_sentence(plan: &Plan) -> String {
+/// For the line on stderr, when something would stay out: true of what is damaged and of what was not read.
+fn plan_sentence(plan: &Plan) -> Option<String> {
     let (back, out) = (plan.back.len(), plan.out.len());
-    if out == 0 {
-        return String::new();
-    }
-    format!(
-        "; of {} recorded entries {out} could not come back as they are now (can_come_back says which and why)",
-        back + out
-    )
+    (out > 0).then(|| {
+        format!(
+            "only {back} of {} recorded entries could come back for certain, see can_come_back",
+            back + out
+        )
+    })
 }
 
 fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
@@ -344,7 +343,7 @@ fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
 }
 
 /// One line a person can act on, for stderr.
-fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
+fn sentence(run: &DryRun, back: Option<String>, place: &Path, selected: Option<u64>) -> String {
     let extra = |d: &&Difference| d.kind == DifferenceKind::Extra;
     let added = run.archive.iter().filter(extra).count();
     let damaged = run.archive.len() - added;
@@ -406,8 +405,12 @@ fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
         Verdict::Blocked => "blocked",
         Verdict::Unknown => "unknown",
     };
-    if run.verdict() == Verdict::Clear {
-        parts.push("nothing seen stands in its way".into());
+    match back {
+        Some(back) => parts.push(back),
+        None if run.verdict() == Verdict::Clear => {
+            parts.push("nothing seen stands in its way".into());
+        }
+        None => {}
     }
     format!("{answer} for {}: {}", shown(place), parts.join("; "))
 }
@@ -592,9 +595,8 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         });
     }
     eprintln!(
-        "loomward-native restore-check: {}{}{}{}",
-        sentence(&run, &place, manifest.selected),
-        plan_sentence(&back),
+        "loomward-native restore-check: {}{}{}",
+        sentence(&run, plan_sentence(&back), &place, manifest.selected),
         limits_reached(&folders, unread.into_iter()),
         chosen.as_ref().map_or("", |chosen| chosen.volume_note)
     );
@@ -853,7 +855,7 @@ mod tests {
         let look = |change: fn(&mut Tree, &mut Original)| {
             let run = checked(There::Nothing, change);
             let place = Path::new(r"\\?\D:\Photos");
-            let line = sentence(&run, place, None);
+            let line = sentence(&run, None, place, None);
             (line, render(&run, place, There::Nothing, &manifest))
         };
         let (line, json) = look(|_, _| {});
@@ -944,7 +946,7 @@ mod tests {
         let kept = stored_manifest::write(&manifest).unwrap();
         let manifest = stored_manifest::read(kept).unwrap();
         let run = checked(There::Nothing, |_, _| {});
-        let line = sentence(&run, Path::new("place"), manifest.selected);
+        let line = sentence(&run, None, Path::new("place"), manifest.selected);
         assert_eq!(
             line,
             "clear for place: the archive still holds everything recorded; this record covers only 2 chosen path(s) \

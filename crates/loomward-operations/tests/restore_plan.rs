@@ -256,10 +256,14 @@ fn an_unfinished_listing_never_says_that_something_is_missing() {
 
 #[test]
 fn what_the_record_does_not_know_is_named_and_stops_nothing() {
+    let extra = || Ok(node(Kind::File, 1, 1));
     let plan = after(|archive| {
-        archive
-            .nodes
-            .insert("album/new.raw".into(), Ok(node(Kind::File, 1, 1)));
+        archive.nodes.insert("new.raw".into(), extra());
+    });
+    assert_eq!(plan.unrecorded, [PathBuf::from("new.raw")]);
+    assert!(plan.unrecorded_is_whole);
+    let plan = after(|archive| {
+        archive.nodes.insert("album/new.raw".into(), extra());
         archive.nodes.insert("z".into(), Err("locked"));
     });
     assert_eq!(plan.can_come_back(), CanComeBack::All);
@@ -349,7 +353,7 @@ fn random_trees_split_into_what_was_left_alone_and_the_rest() {
             if !archive.nodes.contains_key(Path::new(name)) {
                 continue;
             }
-            match rng.below(6) {
+            match rng.below(9) {
                 0 => {
                     let gone = |path: &Path| path.starts_with(name);
                     archive.nodes.retain(|path, _| !gone(path));
@@ -375,6 +379,34 @@ fn random_trees_split_into_what_was_left_alone_and_the_rest() {
                         continue;
                     };
                     node.content = [Ok([255; 32]), Err("locked")][rng.below(2)];
+                }
+                // A listing that ended early says nothing against the folder, but against each entry it hides.
+                5 if *kind == Kind::Directory => {
+                    let hidden = kinds.keys().find(|child| {
+                        !child.is_empty() && Path::new(child).parent() == Some(Path::new(name))
+                    });
+                    let Ok(node) = seen(&mut archive, name) else {
+                        continue;
+                    };
+                    node.children = Err("budget");
+                    if let Some(hidden) = hidden {
+                        archive.nodes.retain(|path, _| !path.starts_with(hidden));
+                        touched.insert(hidden.clone());
+                    }
+                    continue;
+                }
+                6 if *kind == Kind::Directory => {
+                    let Ok(node) = seen(&mut archive, name) else {
+                        continue;
+                    };
+                    let streams = MetadataClass::NamedStreams;
+                    node.metadata.insert(streams, Ok(vec![1]));
+                }
+                7 if *kind == Kind::File => {
+                    let Ok(node) = seen(&mut archive, name) else {
+                        continue;
+                    };
+                    node.size = [Ok(99), Err("no_size")][rng.below(2)];
                 }
                 _ => {
                     let extra = Path::new(name).join("extra");
@@ -407,6 +439,12 @@ fn random_trees_split_into_what_was_left_alone_and_the_rest() {
             plan.unrecorded.iter().eq(added.iter()),
             "seed {seed}: {added:?}"
         );
+        let hides = |node: &Observation<Node>| match node {
+            Ok(node) => node.kind == Kind::Directory && node.children.is_err(),
+            Err(_) => true,
+        };
+        let hidden = archive.nodes.values().any(hides);
+        assert_eq!(plan.unrecorded_is_whole, !hidden, "seed {seed}");
         for (entry, why) in &plan.out {
             // The folder is the reason only for an entry that was itself left alone.
             if *why == Why::Folder {
