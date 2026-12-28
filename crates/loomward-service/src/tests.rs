@@ -4655,10 +4655,11 @@ impl Gate {
 /// `top.bin` (100), `a/{1,2,3}.bin` (10, 20, 30), `a/deep/x.bin` (5), and an empty `b`.
 #[cfg(windows)]
 pub(crate) struct Lab {
-    _tmp: tempfile::TempDir,
     pub(crate) path: std::path::PathBuf,
     pub(crate) svc: Service,
     pub(crate) root: String,
+    /// Last, so the folder goes after what holds files open in it.
+    _tmp: tempfile::TempDir,
 }
 
 #[cfg(windows)]

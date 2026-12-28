@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const MB: u64 = 1_000_000;
 
 struct Lab {
-    temp: tempfile::TempDir,
     catalog: Catalog,
     next: Cell<u64>,
+    /// Last, so the folder goes after what holds files open in it.
+    temp: tempfile::TempDir,
 }
 
 /// Path below the root, size, and the number of the file when it is one of several names.

@@ -602,11 +602,12 @@ mod tests {
         }
     }
     struct Fixture {
-        _temp: tempfile::TempDir,
         grants: rusqlite::Connection,
         engine: Engine,
         paths: [std::path::PathBuf; 2],
         roots: Vec<GrantedRoot>,
+        /// Last, so the folder goes after what holds files open in it.
+        _temp: tempfile::TempDir,
     }
     /// Two granted folders, or nothing when this process is elevated (it may not read content).
     fn fixture() -> Option<Fixture> {

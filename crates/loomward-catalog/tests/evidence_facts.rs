@@ -2,11 +2,12 @@ use loomward_catalog::*;
 use rusqlite::{params, Connection};
 
 struct Lab {
-    _temp: tempfile::TempDir,
     catalog: Catalog,
     db: Connection,
     root: i64,
     dir: i64,
+    /// Last, so the folder goes after what holds files open in it.
+    _temp: tempfile::TempDir,
 }
 
 impl Lab {

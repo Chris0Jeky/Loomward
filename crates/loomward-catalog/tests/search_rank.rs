@@ -4,9 +4,10 @@ use loomward_catalog::*;
 use rusqlite::Connection;
 
 struct Lab {
-    temp: tempfile::TempDir,
     c: Catalog,
     next_id: u32,
+    /// Last, so the folder goes after what holds files open in it.
+    temp: tempfile::TempDir,
 }
 struct Root {
     grant: i64,
