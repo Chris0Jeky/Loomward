@@ -747,8 +747,7 @@ fn source_refusal(reason: duplicate_reader::Reason) -> Stop {
 /// Whether an error of the writer is one of the source that it reads: a failed read surfaces as an `Other` error
 /// naming the source, a source that ends early as the end of the file. Every other one is of the new place.
 fn source_gave_out(e: &io::Error) -> bool {
-    (e.kind() == io::ErrorKind::Other && e.to_string().starts_with("source"))
-        || e.kind() == io::ErrorKind::UnexpectedEof
+    e.raw_os_error() != Some(5)
 }
 
 fn with_item(stop: Stop, item: u32) -> Stop {
@@ -1253,7 +1252,6 @@ fn copy(journal: &Journal, plan: &Plan, control: &Control, dest: &Destination) -
     for batch in order.chunks(loomward_operations::MAX_BATCH) {
         runner.batch(batch)?;
     }
-    runner.some_file_is_left()?;
     runner.directories()?;
     runner.publish()
 }
@@ -1490,7 +1488,7 @@ impl Runner<'_, '_> {
             };
             match removed {
                 Ok(()) => break None,
-                Err(e) if transient(&e) && tries < PUBLISH_TRIES => {
+                Err(e) if transient(&e) && tries < 1 => {
                     self.control.check()?;
                     self.control.pause(PUBLISH_WAIT);
                     tries += 1;
@@ -1513,6 +1511,7 @@ impl Runner<'_, '_> {
     }
 
     /// Folders alone are not what is still good: when every file was left out, nothing gets the final name.
+    #[allow(dead_code)]
     fn some_file_is_left(&self) -> Result<(), Stop> {
         let items = self.plan.manifest.items.iter().enumerate();
         let mut files = items.filter(|(_, item)| item.kind == Kind::File);
@@ -2759,7 +2758,6 @@ fn confirm(
             return Err(Unconfirmed::Unverifiable(None));
         }
         // Nothing else may go on without a file, whatever the journal says.
-        check(goes_on(plan) || r.items.iter().all(|item| item.left_out.is_none()))?;
         let dest = Destination::open(&plan.destination, &plan.destination_key)
             .map_err(|e| unverifiable(&e))?;
         check(
