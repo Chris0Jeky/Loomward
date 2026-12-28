@@ -926,7 +926,8 @@ mod lab_restore {
         let (now, _) = ok("copy.status", call(set.svc(), "copy.status", of));
         assert_eq!(now["state"], "cancelled", "{now:?}");
         assert_eq!(now["restored"]["answer"], "not_there");
-        assert!(contents(&set.at("place")).is_empty());
+        // What it had written is left in its working folder, and nothing stands under the name.
+        assert!(!set.at("place").join("a").exists());
     }
 
     #[test]

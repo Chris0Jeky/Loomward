@@ -97,6 +97,7 @@ const PROBLEMS: Record<string, string> = {
   copy_already_started: 'This restore has already begun.',
   copy_fence_pending: 'Loomward is still stopping something else. Try again in a moment.',
   grant_revoked: 'Loomward no longer has access to one of the folders.',
+  grant_not_active: 'Loomward no longer has access to one of the folders.',
   pending_in_flight_step: 'It is still finishing the step it was on. It stops after that.',
 };
 /** After these the last check says nothing about the archive as it is now. */
@@ -117,7 +118,7 @@ export type Picked = CopyItem & { inside?: string[] };
 const reasonOf = (error: unknown): string => error instanceof LoomwardError ? String(error.detail?.reason ?? '') : '';
 const isGone = (error: unknown): boolean => error instanceof LoomwardError && error.code === 'not_found';
 function words(error: unknown): string {
-  const known = PROBLEMS[reasonOf(error)];
+  const known = PROBLEMS[reasonOf(error)] ?? (error instanceof Error ? PROBLEMS[error.message] : undefined);
   if (known) return known;
   if (error instanceof LoomwardError && error.code === 'deadline_exceeded') return 'Loomward did not answer in time. Try again.';
   return error instanceof Error ? error.message : 'Unexpected answer.';
@@ -215,7 +216,7 @@ export class RestoreFlow {
       const { result } = await client.call('restore.report', { check_id: id });
       if (result.state !== 'reading') { this.problem = said; return; }
       this.check = result; this.archive = null; this.records = null;
-      this.notice = 'Loomward was already reading this archive. Wait for it, or stop it to check another one.';
+      this.notice = 'Loomward is already reading an archive. Wait for it, or stop it to check the one you chose.';
     });
   }
   /** One look at how it stands. Never starts or repeats anything, and never overlaps an action. */
@@ -229,7 +230,9 @@ export class RestoreFlow {
     const round = this.round;
     try {
       const { result } = await client.call('restore.report', { check_id: this.check!.check_id });
-      if (round === this.round) { this.check = result; this.seen(); }
+      if (round !== this.round) return;
+      this.check = result; this.seen();
+      if (!this.reading) { this.notice = ''; this.problem = ''; }
     } catch (error) {
       if (round !== this.round) return;
       // It only read, so nothing is left behind.
@@ -243,13 +246,16 @@ export class RestoreFlow {
       const { result } = await client.call('copy.status', { operation_id: this.begun!.preview.operation_id });
       if (round !== this.round) return;
       this.accept(result); this.seen();
+      if (!this.running) this.problem = ''; // What was said of a press on the way no longer holds.
     } catch (error) {
       if (round !== this.round) return;
-      if (isGone(error)) { this.lost = true; this.starting = false; this.uncertain = false; this.seen(); }
+      // It was cancelled before the engine wrote it down: then there was no effect either.
+      if (isGone(error) && this.status?.state === 'cancelled' && !this.status.restored) { this.forget(); this.notice = 'It was cancelled before it began. Nothing was written.'; }
+      else if (isGone(error)) { this.lost = true; this.starting = false; this.uncertain = false; this.seen(); }
       else this.unseen(error);
     }
   }
-  private seen(): void { if (this.blind) { this.blind = false; this.problem = ''; this.error = null; } }
+  private seen(): void { if (this.blind) this.problem = ''; this.blind = false; this.error = null; }
   private unseen(error: unknown): void { this.blind = true; this.error = error; this.problem = words(error); }
   /** The owner asks for a look after the page stopped looking by itself. */
   async again(client: Client): Promise<void> {
@@ -274,8 +280,14 @@ export class RestoreFlow {
       if (round === this.round) this.preview = result;
     });
     if (round !== this.round) return;
-    if (isGone(this.error)) this.outdated('Loomward no longer knows this check. Check the archive again.');
+    if (isGone(this.error)) await this.whatIsGone(client);
     else if (OUTDATED.has(reasonOf(this.error))) this.outdated(this.problem);
+  }
+  /** Either the check or a folder: only the check can be asked about, and a long reading is not thrown away for a folder. */
+  private async whatIsGone(client: Client): Promise<void> {
+    await this.run(async () => { await client.call('restore.report', { check_id: this.check!.check_id }); });
+    if (isGone(this.error)) this.outdated('Loomward no longer knows this check. Check the archive again.');
+    else if (!this.error) { this.destination = null; this.notice = 'Loomward no longer knows that place. Choose it again. If it says this again, check the archive again.'; }
   }
   /** Cancel, Escape and a closed question all come here. */
   no(): void {
@@ -327,7 +339,11 @@ export class RestoreFlow {
   /** Closes a restore that stopped. Nothing is removed. */
   async end(client: Client): Promise<void> {
     if (!this.canEnd) return;
-    if (await this.run(async () => { this.waited = 0; this.accept((await client.call('copy.abandon', { operation_id: this.begun!.preview.operation_id }, WAIT)).result); })) this.ended = true;
+    await this.run(async () => {
+      if (!this.canEnd) return;
+      const { result } = await client.call('copy.abandon', { operation_id: this.begun!.preview.operation_id }, WAIT);
+      this.waited = 0; this.accept(result); this.ended = true;
+    });
   }
 }
 
