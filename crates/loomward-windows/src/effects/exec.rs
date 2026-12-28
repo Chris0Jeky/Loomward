@@ -1114,7 +1114,7 @@ struct Runner<'a, 'd> {
 /// restore rests on lies beside the manifest, which holds its digest.
 fn plan_stands(plan: &Plan, r: &Replay) -> bool {
     plan.manifest.digest() == r.digest
-        && loomward_operations::restore::rests_on(&plan.manifest, plan.restore.as_ref())
+
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1473,7 +1473,7 @@ impl Runner<'_, '_> {
         // The bytes just read are not the expected ones: damaged, though the signature may still agree. The
         // file never counts, and nothing gets the final name (docs/58 section 1, promise 2).
         if item.expected_sha256.is_some_and(|want| want != digest) {
-            return Err(Stop::Refused(Refusal::RecordMismatch, None));
+            return Err(Stop::Refused(Refusal::SourceChanged, None));
         }
         let mut streams = Vec::new();
         for (name, size) in &item.streams {

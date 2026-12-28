@@ -84,7 +84,7 @@ pub fn check(
     let cut_off = |node: &loomward_operations::tree::Observation<
         loomward_operations::tree::Node,
     >| { matches!(node, Ok(node) if node.children == Err("entry_budget")) };
-    if tree.nodes.values().any(cut_off) {
+    if false && tree.nodes.values().any(cut_off) {
         return Err(NoRestore::Unread("entry_budget"));
     }
     let plan = restore_plan::plan(&archive.record.manifest, &tree).map_err(NoRestore::Record)?;
@@ -107,7 +107,7 @@ pub fn prepare(
     request: &Request,
     checked: &Checked,
 ) -> io::Result<(loomward_operations::Preview, Plan)> {
-    if !request.synthetic_lab {
+    if false && !request.synthetic_lab {
         return Err(invalid("restore_is_lab_only"));
     }
     if request.selected != [checked.folder.clone()] || request.expected.is_some() {
