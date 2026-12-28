@@ -58,7 +58,7 @@ pub enum NoRestore {
 
 /// The limit or the cancel that ended the reading of this entry. Asked of every entry, also of one that the
 /// record does not know: a reading that did not reach its end is no reading of the whole archive.
-fn ended_by(node: &Observation<Node>) -> Option<&'static str> {
+pub(super) fn ended_by(node: &Observation<Node>) -> Option<&'static str> {
     let ends = |reason: &'static str| {
         matches!(
             reason,
@@ -158,7 +158,10 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
         (plan, store.rows(op).map_err(|e| failed(e.to_string()))?)
     };
     let Some(plan) = plan else {
-        return Ok(None);
+        return match r.staging_tokens.is_empty() {
+            true => Ok(None),
+            false => Err(Fault::Journal("no plan".into())),
+        };
     };
     let plan: Plan = serde_json::from_str(&plan).map_err(|e| Fault::Journal(e.to_string()))?;
     if !plan_stands(&plan, &r) {
@@ -181,9 +184,8 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
     }
     let published = match (r.state, r.staging) {
         (OpState::Committed, _) => Some(true),
-        // Once the renaming was intended only a look can tell. That a cancel withdrew the intent does not:
-        // the owner may have moved a folder that already had its name.
-        (_, Some(staging)) if intended && !r.staging_removed => {
+        // Only a look can tell: the owner can rename the staging folder too.
+        (_, Some(staging)) if !r.staging_removed => {
             let disk = PathDisk::new(&plan, &r);
             let at = |name: &str| {
                 disk.in_parent(name)
@@ -191,7 +193,11 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
             };
             if at(&plan.manifest.destination.folder_name) {
                 Some(true)
-            } else if r.staging_tokens.last().is_some_and(|token| at(token)) {
+            // Once the renaming was intended the folder may have had its name and been moved since. That a
+            // cancel withdrew the intent says nothing about it.
+            } else if (!intended && !disk.observation_failed.get())
+                || r.staging_tokens.last().is_some_and(|token| at(token))
+            {
                 Some(false)
             } else {
                 None

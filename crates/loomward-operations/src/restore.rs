@@ -32,7 +32,7 @@ pub struct Basis {
     pub weaker: bool,
     /// Entries of the archive that the record does not know. They stay where they are.
     pub unrecorded: u64,
-    /// False when some folder of the archive was not listed to its end, so that there may be more of them.
+    /// False when something in the archive could not be read or followed, so that there may be more of them.
     pub unrecorded_is_whole: bool,
 }
 
@@ -205,7 +205,7 @@ pub fn receipt(manifest: &Manifest, basis: &Basis, standing: Standing) -> Option
     let stayed = match (basis.unrecorded, basis.unrecorded_is_whole) {
         (0, true) => String::new(),
         (names, true) => format!(" The record does not know {names} name(s) in the archive; they stayed there."),
-        (names, false) => format!(" The record does not know at least {names} name(s) in the archive, which was not listed to its end; they stayed there."),
+        (names, false) => format!(" The record does not know {names} name(s) in the archive; they stayed there. Something in the archive could not be read or followed, so there may be more."),
     };
     let item = standing.not_as_recorded;
     let item = item.and_then(|item| manifest.items.get(item as usize));

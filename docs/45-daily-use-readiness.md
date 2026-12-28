@@ -389,7 +389,7 @@ save can replace a file that you pick, after a second question; nothing brings t
   test restic and Loomward's reader of its reports, not a restore by Loomward.
 
 - The restore of a whole archive from its kept record ([58](58-restore.md), piece 3), lab folders only: tested on Windows
-  with one damaged entry at a time and with a kill at every journal step.
+  with one damaged entry at a time and with a kill at every step of a run, a cancel and a confirmation.
 
 **Gap.** Loomward has no restore command, and nothing but invented files was ever copied back. The restic drills have not
 run on Windows, and one of them changed on 27 December and has not run since. Backups are evidence import only

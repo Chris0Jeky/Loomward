@@ -2,7 +2,7 @@
 //! nothing under its name. The kills at every journal step are in `exec_crash_tests.rs`. Disposable temp
 //! directories only.
 use super::expected_tests::rot;
-use super::restore::{check, prepare, receipt, Archive, Checked, Limits, NoRestore};
+use super::restore::{check, ended_by, prepare, receipt, Archive, Checked, Limits, NoRestore};
 use super::tests::{c1, set_attributes, source_snapshot, tree_fixture, Lab};
 use super::*;
 use loomward_operations::kept_record::{self, ArchiveId, KeptRecord};
@@ -541,14 +541,87 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
             entries,
         };
         let checked = check(&archive, &limits, Default::default());
-        assert_eq!(checked.is_ok(), sound, "{bytes} {entries}: {checked:?}");
+        let case = format!("{bytes} {entries}: {checked:?}");
+        match checked {
+            Ok(_) => assert!(sound, "{case}"),
+            Err(NoRestore::Unread(why)) => {
+                assert!(!sound && why.ends_with("_budget"), "{case}")
+            }
+            Err(_) => panic!("{case}"),
+        }
     }
     let limits = Limits {
         bytes: 1 << 30,
         time: Duration::ZERO,
         entries: 28,
     };
-    assert!(check(&archive, &limits, Default::default()).is_err());
+    let checked = check(&archive, &limits, Default::default());
+    let timed_out = matches!(checked, Err(NoRestore::Unread("time_budget")));
+    assert!(timed_out, "{checked:?}");
+}
+
+#[test]
+fn every_word_for_a_reading_that_ended_early_is_known_wherever_it_stands() {
+    let Some(lab) = Lab::new() else { return };
+    small_tree(&lab.src().join("top"));
+    let sound = c1(&lab.src().join("top")).nodes[Path::new("a.bin")].clone();
+    assert_eq!(ended_by(&sound), None);
+    let sound = sound.unwrap();
+    let spoiled = |word: &'static str| {
+        let mut nodes = [(); 4].map(|()| sound.clone());
+        nodes[0].size = Err(word);
+        nodes[1].content = Err(word);
+        nodes[2].children = Err(word);
+        let class = tree::MetadataClass::NamedStreams;
+        nodes[3].metadata.insert(class, Err(word));
+        nodes.map(Ok).into_iter().chain([Err(word)])
+    };
+    use duplicate_reader::Reason::*;
+    for reason in [ByteBudget, TimeBudget, EntryBudget, Cancelled] {
+        for node in spoiled(reason.as_str()) {
+            assert_eq!(ended_by(&node), Some(reason.as_str()), "{node:?}");
+        }
+    }
+    for node in spoiled(SharingViolation.as_str()) {
+        assert_eq!(ended_by(&node), None, "{node:?}");
+    }
+}
+
+/// The run stopped before any renaming, and the owner gave the staging folder the name themselves.
+#[test]
+fn a_staging_folder_that_the_owner_named_is_not_denied() {
+    let Some(lab) = Lab::new() else { return };
+    small_tree(&lab.src().join("top"));
+    let op = start_whole(&lab, &record_of(&lab.src().join("top")));
+    let ran = run(&lab.store, op, &stop_at(Point::Verified(0)));
+    assert!(matches!(ran, Err(Fault::Crashed)));
+    assert_eq!(said(&lab, op).answer, Answer::NotThere);
+    let staging = lab.dest().join(&lab.dest_names()[0]);
+    fs::rename(staging, lab.dest().join("top")).unwrap();
+    assert_eq!(said(&lab, op).answer, Answer::NotConfirmed);
+}
+
+/// Before its plan is stored an operation has written nothing and has no receipt. After that, a plan that is
+/// gone is damage.
+#[test]
+fn a_restore_without_its_plan_is_no_copy() {
+    for ran in [false, true] {
+        let Some(lab) = Lab::new() else { return };
+        small_tree(&lab.src().join("top"));
+        let op = start_whole(&lab, &record_of(&lab.src().join("top")));
+        if ran {
+            run(&lab.store, op, &Control::new(false)).unwrap();
+            assert_eq!(said(&lab, op).answer, Answer::Whole);
+        }
+        let state = lab.tmp.path().join("state/state.db");
+        let connection = rusqlite::Connection::open(state).unwrap();
+        connection.execute("DELETE FROM op_plan", []).unwrap();
+        match receipt(&lab.store, op) {
+            Ok(None) => assert!(!ran),
+            Err(Fault::Journal(_)) => assert!(ran),
+            said => panic!("{said:?}"),
+        }
+    }
 }
 
 /// Promise 3: a name that is taken stays what it is. What is in the way is held so that nobody else can read,
