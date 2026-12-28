@@ -1,8 +1,9 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; pieces 1 to 4 of section 4 are built, the restore itself for lab folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
-There is no restore command and no button. Personal copying, daily use and personal restore stay closed; opening any of them is the
-owner's decision.
+Status: **design; pieces 1 to 4 of section 4 are built, and of piece 5 what the page needs; the restore itself for lab
+folders only**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036). There is no restore command and no
+button, and only a session with invented files gets an answer when it asks for one. Personal copying, daily use and
+personal restore stay closed; opening any of them is the owner's decision.
 
 A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
 thing added: every file must equal the **record** of the archive ([48](48-external-disk-and-agent-storage.md) section
@@ -131,7 +132,7 @@ These need more than that and are not claimed until they ran:
    `record_mismatch`, a word of its own (47, section 7). After a crash behind the renaming, the new folder already has its name. It is compared with them once
    more; when it differs it is kept but not confirmed, with `changed_after_verification` and no file named. Compared is
    the content of a file, not its named streams or dates. A copy without expected digests reads, writes and approves
-   what it did before, and the service asks for no other, so no command, page or session can start one with them. For
+   what it did before, and only a restore has them, which the service starts for a session with invented files alone. For
    every copy, a stored plan that no longer matches the approved digest is now refused: a plan that lost all its
    expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
    while size and times stay: a plain copy takes the same damage over unseen.
@@ -145,7 +146,7 @@ These need more than that and are not claimed until they ran:
    made for this folder, whether it is the weaker one, how many paths were chosen, and how many names stay behind.
    `run`, `recover` and `cancel` are those of the copy. The receipt has four answers: *whole*, *not confirmed*,
    *not there* and, when the new folder cannot be seen, *unknown*; and it names a file whose bytes were not the recorded
-   ones. No command, page or session starts one, and it refuses any session but a synthetic one.
+   ones. It refuses any session but a synthetic one.
    Of section 3 its own tests cover: the originals and the state lost; one damaged entry at a time; damage between the
    first reading and the copy; a byte changed in the new folder; a taken name; a place inside or around the archive; a
    kill before and after every journal record of a run, a cancel and a confirmation, at every created item, every chunk
@@ -180,7 +181,16 @@ These need more than that and are not claimed until they ran:
    behind the renaming the archive is read once more, as 47 has it: a disk that died meanwhile leaves the new folder
    *not confirmed*. An archive whose name leaves no room for ` (incomplete)` within 255 characters has no such restore.
    Not tested: a disk that really fails or disappears.
-5. The page and the question, on synthetic sessions.
+5. The page and the question, on synthetic sessions. What they need from the service: **built**
+   (`crates/loomward-service/src/restore.rs`, `contracts/v3/semantics.md`, "Restore of an archived folder"). It finds
+   the record by the rules of `restore-check --kept`, reads the archive in the background, says what can come back and
+   what stays out, and gives one preview for *whole* or one for *what is still good*. The approval, the run and the
+   receipt are those of the copy and of pieces 3 and 4. Every session but a synthetic one is refused, the owner's
+   trial desktop too. Its tests run on Windows through the service: both kinds of restore, a taken name, a place in
+   or around the archive, records that disagree, a stopped reading, and an access that ends during or after it.
+   Limits: a check is kept for the session only, and only the last one; nothing says how far a reading is; the owner
+   names a folder that Loomward has read, not a file; and it is not asked in a Windows question, because a synthetic
+   session is not (47).
 6. Power cuts. Then the owner's decision on a trial of their own.
 
 ## 5. Weak places, known now

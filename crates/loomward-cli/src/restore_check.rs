@@ -17,6 +17,7 @@ use loomward_operations::tree::{
 use loomward_operations::{
     dry_run, ArchiveManifest, DryRun, Original, OriginalSpace, Space, Verdict, Volume,
 };
+use loomward_service::kept_records::{shown, within, MANIFEST_BYTES};
 use loomward_service::paths;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -25,7 +26,6 @@ use std::time::Duration;
 /// Most entries each list carries; the counts always cover everything.
 const LIST_CAP: usize = 1_000;
 /// Far above the text of the 200,000 entries a run can read.
-pub(super) const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const NOTE: &str = "A dry run at one moment: nothing was restored, and either side may change afterwards. \
 Clear is not permission to delete or copy anything and not proof that a restore works. The manifest records the \
 original's volume and not its path, so check the path above yourself. Not checked: permission to write, the file \
@@ -192,15 +192,6 @@ fn space_of(folder: &Path) -> (Observation<OriginalSpace>, Observation<bool>) {
     (seen(), space.read_only.ok_or("read_only_not_observed"))
 }
 
-/// Whether `inner` is `outer` or below it, as Windows compares names closely enough for a refusal.
-pub(super) fn within(inner: &Path, outer: &Path) -> bool {
-    let plain = |path: &Path| {
-        let text = path.to_string_lossy().to_lowercase();
-        PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
-    };
-    plain(inner).starts_with(plain(outer))
-}
-
 fn list(items: Vec<serde_json::Value>) -> serde_json::Value {
     let count = items.len();
     let shown: Vec<_> = items.into_iter().take(LIST_CAP).collect();
@@ -209,12 +200,6 @@ fn list(items: Vec<serde_json::Value>) -> serde_json::Value {
 
 fn names(names: &[String]) -> serde_json::Value {
     list(names.iter().map(|name| name.as_str().into()).collect())
-}
-
-/// A path as a person writes it, without the prefix Windows puts before a resolved one.
-pub(super) fn shown(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    text.strip_prefix(r"\\?\").unwrap_or(&text).into()
 }
 
 fn render(

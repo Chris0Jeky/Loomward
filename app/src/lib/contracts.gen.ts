@@ -2689,6 +2689,117 @@ export interface CopyStatus {
   /** Total observed, including names beyond the bounded list. */
   unjournaled_item_count: Count;
   receipt?: CopyReceipt;
+  /** Only of a restore, and only when nothing of it runs any more. Show it instead of receipt. */
+  restored?: RestoreReceipt;
+}
+
+/** One reading of an archive before a restore (docs/58), held in memory for this session only. */
+export type RestoreCheckId = string;
+
+/** A file that the last check for the same two folders found; its name or path is never sent. */
+export type RestoreRecordId = string;
+
+/** record_id null: every record of this archive, in the picked folder and beside the archive, must say the same (docs/58 section 5). */
+export interface RestoreCheckRequest {
+  archive_node_id: NodeId;
+  record_folder_node_id: NodeId;
+  record_id: RestoreRecordId | null;
+}
+
+export interface RestoreCheckRef {
+  check_id: RestoreCheckId;
+}
+
+/** all, some, none: what can come back. No word here says that anything is back. */
+export type RestoreCheckState = "reading" | "stopped" | "record_needed" | "not_read" | "all" | "some" | "none";
+
+export type RestoreRecordProblem = "no_record" | "disagree" | "unusable" | "folder_not_read" | "weaker_copy_not_seen";
+
+/** kept_at null: not read, or not usable. A record of another archive is not read before the owner names it. */
+export interface RestoreRecordFile {
+  record_id: RestoreRecordId;
+  file: string;
+  beside_archive: boolean;
+  kept_at: Timestamp | null;
+  for_this_archive: boolean;
+  usable: boolean;
+}
+
+/** It proves names, sizes and content as they were on that day, not that they were good then. weaker: on the archive's own drive, or that could not be told. */
+export interface RestoreRecord {
+  kept_at: Timestamp;
+  entries: Count;
+  selected: Count | null;
+  made_for_this_folder: boolean;
+  weaker: boolean;
+}
+
+export interface RestoreStaysOut {
+  name: string;
+  why: UnknownReason;
+}
+
+/** The counts and lists are those of a finished reading; before that they are zero and empty, and state says so. */
+export interface RestoreCheck {
+  check_id: RestoreCheckId;
+  state: RestoreCheckState;
+  archive_name: string;
+  record_problem: RestoreRecordProblem | null;
+  record_files: RestoreRecordFile[];
+  record_file_count: Count;
+  record: RestoreRecord | null;
+  record_named: boolean;
+  reason: UnknownReason | null;
+  files_back: Count;
+  folders_back: Count;
+  bytes_back: ByteCount;
+  stays_out: RestoreStaysOut[];
+  stays_out_count: Count;
+  files_out: Count;
+  unrecorded: string[];
+  unrecorded_count: Count;
+  unrecorded_is_whole: boolean;
+}
+
+/** Two questions with two digests. still_good brings back a folder whose name ends in (incomplete). */
+export type RestoreWhat = "whole" | "still_good";
+
+export interface RestorePreviewRequest {
+  check_id: RestoreCheckId;
+  destination_node_id: NodeId;
+  what: RestoreWhat;
+}
+
+/** Whether the destination is on the drive that held the original, as the record says. */
+export type RestoreOriginalDrive = "same" | "other" | "unknown";
+
+/** What the question says. The digest of preview covers the record, every expected SHA-256 and the names that stay out; it is approved and started with copy.approve and copy.start. */
+export interface RestorePreview {
+  check_id: RestoreCheckId;
+  what: RestoreWhat;
+  preview: CopyPreview;
+  archive_name: string;
+  record: RestoreRecord;
+  record_named: boolean;
+  stays_out_count: Count;
+  files_out: Count;
+  name_taken: boolean;
+  original_drive: RestoreOriginalDrive;
+}
+
+export type RestoreAnswer = "whole" | "partly" | "not_confirmed" | "not_there" | "unknown";
+
+/** docs/58. whole only when every recorded entry is back and was read back equal to the record. */
+export interface RestoreReceipt {
+  answer: RestoreAnswer;
+  folder_name: string;
+  files: Count;
+  folders: Count;
+  record: RestoreRecord;
+  stayed_out: RestoreStaysOut[];
+  stayed_out_count: Count;
+  not_as_recorded: string | null;
+  explanation: string;
 }
 
 /** An Ask turn (LW-118), held in memory for this session only. */
@@ -3219,6 +3330,10 @@ export interface CommandMap {
   "copy.status": { request: CopyOperationRequest; result: CopyStatus };
   "copy.leftover": { request: CopyLeftoverRequest; result: CopyLeftover };
   "copy.tidy": { request: CopyConsentRequest; result: CopyTidied };
+  "restore.check": { request: RestoreCheckRequest; result: RestoreCheck };
+  "restore.report": { request: RestoreCheckRef; result: RestoreCheck };
+  "restore.stop": { request: RestoreCheckRef; result: RestoreCheck };
+  "restore.preview": { request: RestorePreviewRequest; result: RestorePreview };
   "ask.status": { request: EmptyRequest; result: AskStatus };
   "ask.configure": { request: AskConfigureRequest; result: AskStatus };
   "clients.grant": { request: ClientGrantRequest; result: ClientGrantResult };
@@ -3330,6 +3445,10 @@ export const COMMANDS = {
   "copy.status": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "copy.leftover": { adapters: ["tauri"], wave: 3, events: [] },
   "copy.tidy": { adapters: ["tauri"], wave: 3, events: [] },
+  "restore.check": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "restore.report": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "restore.stop": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "restore.preview": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.status": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.configure": { adapters: ["tauri"], wave: 3, events: [] },
   "clients.grant": { adapters: ["tauri"], wave: 3, events: [] },

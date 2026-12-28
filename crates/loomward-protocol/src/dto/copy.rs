@@ -295,4 +295,8 @@ pub struct CopyStatus {
     pub unjournaled_item_count: Count,
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub refusal: Option<CopyRefusal>,
+    /// Only of a restore (docs/58), and only when nothing of it is running any more: show it instead of
+    /// `receipt`, which calls a restore that left something out unverified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<RestoreReceipt>,
 }

@@ -2,46 +2,16 @@
 //! again (`restore-check --kept DIR`), docs/48. A second copy goes beside the archive (docs/58 section 5). The only
 //! things written are the record in both places, the folder for the second one, and on the way to each record one
 //! temporary file of this run's own: nothing that is already there is replaced or removed.
-use super::restore_check::{shown, within, MANIFEST_BYTES};
 use loomward_operations::kept_record::{self, ArchiveId, KeptRecord};
 use loomward_operations::ArchiveManifest;
-use loomward_service::paths;
-use std::io::{Read, Write};
+pub(super) use loomward_service::kept_records::archive_id;
+use loomward_service::kept_records::{
+    apart_from, beside, decide, identify, on_its_volume, read_record, search, shown, standing,
+    within, Decision, Found, Record, FOLDER_ENTRIES, MANIFEST_BYTES,
+};
+use loomward_service::{kept_records, paths};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-
-/// The most entries a record folder may hold. One with more is refused and never looked through in part.
-const FOLDER_ENTRIES: usize = 10_000;
-
-/// The folder for second copies, in the folder that holds the archive. That place is what marks a copy as the
-/// weaker one: it is on the archive's own volume, so one failure can take both.
-pub(super) const WEAKER_FOLDER: &str = "Loomward records (weaker copy)";
-
-/// The volume GUID and the 128-bit file ID of a folder, from one read-only open. Each is `None` when the system
-/// does not give it.
-#[cfg(windows)]
-fn identify(folder: &Path) -> Result<(Option<u128>, Option<[u8; 16]>), String> {
-    use loomward_windows::enumerate::{DirSource, FileIdObs, NativeSource};
-    let (_, opened) = NativeSource::default()
-        .open_root(folder)
-        .map_err(|error| format!("the folder could not be identified: {error:?}"))?;
-    let id = match opened.id {
-        Some(FileIdObs::Id128(id)) => Some(id),
-        _ => None,
-    };
-    Ok((opened.volume_guid, id))
-}
-#[cfg(not(windows))]
-fn identify(_: &Path) -> Result<(Option<u128>, Option<[u8; 16]>), String> {
-    Err("the folder could not be identified on this system".into())
-}
-
-/// Which archive a folder is, before it is granted.
-pub(super) fn archive_id(folder: &Path) -> Result<ArchiveId, String> {
-    match identify(folder)? {
-        (Some(volume), Some(folder)) => Ok(ArchiveId { volume, folder }),
-        _ => Err("the folder could not be identified".into()),
-    }
-}
 
 /// A record kept on the archive's own volume would be lost together with it. Two volumes can still be on one
 /// disk, so passing this says nothing about disks.
@@ -118,50 +88,6 @@ impl RecordFolder {
     }
 }
 
-/// Where the second copy of the record of `archive`, a resolved folder, belongs. `None` when it has no such place:
-/// it is a whole drive, or the folder for second copies itself.
-fn beside(archive: &Path, id: ArchiveId) -> Result<Option<PathBuf>, String> {
-    let Some(parent) = archive.parent() else {
-        return Ok(None);
-    };
-    let volume = identify(parent)
-        .map_err(|why| format!("{}: {why}", shown(parent)))?
-        .0;
-    place_beside(archive, parent, volume, id.volume)
-}
-
-/// `volume` is the one that holds `parent`. A drive that is mounted in a folder has its parent on another volume,
-/// and nothing there is lost together with the archive.
-fn place_beside(
-    archive: &Path,
-    parent: &Path,
-    volume: Option<u128>,
-    archive_volume: u128,
-) -> Result<Option<PathBuf>, String> {
-    let place = parent.join(WEAKER_FOLDER);
-    match volume {
-        None => Err(format!(
-            "the volume of {} could not be identified",
-            shown(parent)
-        )),
-        Some(volume) if volume != archive_volume || within(&place, archive) => Ok(None),
-        Some(_) => Ok(Some(place)),
-    }
-}
-
-/// The folder for second copies when it is there. A link, a file or anything else under its name is refused and
-/// never followed.
-fn standing(place: &Path) -> Result<Option<PathBuf>, String> {
-    match std::fs::symlink_metadata(place) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("{} could not be looked at: {e}", shown(place))),
-        Ok(_) => match paths::prospective_dir(place) {
-            Ok(folder) => Ok(Some(folder)),
-            Err(why) => Err(format!("{} is not a plain folder: {why}", shown(place))),
-        },
-    }
-}
-
 /// Whether a second copy may go to `place`: like the first, never into the source, around it or into the state
 /// folder, which is scratch.
 fn apart(place: &Path, source: &Path, state: &Path) -> Result<(), String> {
@@ -193,24 +119,10 @@ fn made(place: &Path) -> Result<(PathBuf, bool), String> {
     Ok((folder, true))
 }
 
-/// The folder beside `archive` that holds the second copies, when there is one. When that cannot be told, a copy
-/// that disagrees could be there, so this is refused and not passed over.
+/// The folder beside `archive` that holds the second copies, when there is one.
 pub(super) fn weaker_folder(archive: &Path, id: ArchiveId) -> Result<Option<PathBuf>, String> {
-    let look = || -> Result<Option<PathBuf>, String> {
-        // Whether it is there first: that needs no right to list the folder around the archive.
-        let Some(place) = archive.parent().map(|parent| parent.join(WEAKER_FOLDER)) else {
-            return Ok(None);
-        };
-        match standing(&place)? {
-            Some(folder) if beside(archive, id)?.is_some() => Ok(Some(folder)),
-            _ => Ok(None),
-        }
-    };
-    look().map_err(|why| {
-        format!(
-            "--kept: whether a second copy of the record beside the archive says something else could not be told: \
-             {why}\n  look at it, and pass the record to go by with --manifest FILE"
-        )
+    kept_records::weaker_folder(archive, id).map_err(|why| {
+        format!("--kept: {why}\n  look at it, and pass the record to go by with --manifest FILE")
     })
 }
 
@@ -345,21 +257,6 @@ fn reached(step: &str) {
 #[cfg(not(test))]
 fn reached(_: &str) {}
 
-/// The text of a whole record and what it says.
-fn read_record(file: &Path, key: &str) -> Result<(Vec<u8>, KeptRecord), String> {
-    let open = |e: std::io::Error| e.to_string();
-    let mut bytes = Vec::new();
-    let file = std::fs::File::open(file).map_err(open)?;
-    let mut limited = file.take(MANIFEST_BYTES + 1);
-    limited.read_to_end(&mut bytes).map_err(open)?;
-    if bytes.len() as u64 > MANIFEST_BYTES {
-        return Err("larger than 256 MiB".into());
-    }
-    let value = serde_json::from_slice(&bytes).map_err(|e| format!("not JSON: {e}"))?;
-    let record = kept_record::read(value, Some(key)).map_err(|e| e.to_string())?;
-    Ok((bytes, record))
-}
-
 type Named = Result<(PathBuf, bool), String>;
 
 /// Writes the record under a temporary name of its own, reads it back and only then names it. Says which file
@@ -438,75 +335,6 @@ fn give_name(
     ))
 }
 
-/// A whole record of the archive that was asked about.
-#[derive(Debug)]
-struct Record {
-    file: PathBuf,
-    kept_at: String,
-    content: String,
-}
-
-/// What a record folder holds for one archive.
-#[derive(Debug, Default)]
-struct Found {
-    /// In the order of their names, which is the order of their times.
-    records: Vec<Record>,
-    /// The manifest of the first of them.
-    manifest: Option<ArchiveManifest>,
-    /// Files named for this archive that are not whole records of it, each with why.
-    unusable: Vec<(PathBuf, String)>,
-    /// Files named as records of other archives.
-    other_archives: usize,
-    /// `.json` files with another kind of name, and `.tmp` files that were left.
-    unclassified: usize,
-}
-
-fn search(folder: &Path, archive: ArchiveId, most: usize) -> Result<Found, String> {
-    let listing = |e: std::io::Error| format!("the record folder could not be listed whole: {e}");
-    let key = archive.key();
-    let mut found = Found::default();
-    let mut candidates = Vec::new();
-    for (seen, entry) in std::fs::read_dir(folder).map_err(listing)?.enumerate() {
-        if seen >= most {
-            return Err(format!("the record folder holds more than {most} entries"));
-        }
-        let entry = entry.map_err(listing)?;
-        let is_folder = entry.file_type().map_err(listing)?.is_dir();
-        let name = entry.file_name();
-        match name.to_str().and_then(kept_record::name_key) {
-            Some(named) if named == key => candidates.push(entry.path()),
-            Some(_) if !is_folder => found.other_archives += 1,
-            None if !is_folder => {
-                let extension = Path::new(&name).extension();
-                if extension.is_some_and(|e| {
-                    e.eq_ignore_ascii_case("json") || e.eq_ignore_ascii_case("tmp")
-                }) {
-                    found.unclassified += 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    candidates.sort();
-    for file in candidates {
-        match read_record(&file, &key) {
-            Ok((_, record)) if record.archive == archive => {
-                found.records.push(Record {
-                    file,
-                    kept_at: record.kept_at,
-                    content: record.content,
-                });
-                found.manifest.get_or_insert(record.manifest);
-            }
-            Ok(_) => found
-                .unusable
-                .push((file, "it is about another archive".into())),
-            Err(why) => found.unusable.push((file, why)),
-        }
-    }
-    Ok(found)
-}
-
 /// The record `restore-check --kept` goes by.
 #[derive(Debug)]
 pub(super) struct Chosen {
@@ -551,70 +379,55 @@ pub(super) fn choose(
         )));
     };
     // DIR may be the folder of the second copies itself.
-    let weaker = weaker.filter(|weaker| !(within(weaker, &folder) && within(&folder, weaker)));
+    let weaker = apart_from(&folder, weaker);
     let first = search(&folder, archive, FOLDER_ENTRIES).map_err(refused)?;
     let second = match weaker {
         Some(weaker) => search(weaker, archive, FOLDER_ENTRIES)
             .map_err(|why| refused(format!("{}: {why}", shown(weaker))))?,
         None => Found::default(),
     };
-    let unusable: String = first
-        .unusable
-        .iter()
-        .chain(&second.unusable)
-        .map(|(file, why)| format!("\n  {}: {why}", shown(file)))
-        .collect();
-    if !unusable.is_empty() {
-        return Err(refused(format!(
-            "a kept record of this archive cannot be used, so none is; look at it, and pass the record to go by with \
-             --manifest FILE:{unusable}"
-        )));
-    }
-    let mut records = first.records.iter().chain(&second.records);
-    let Some(chosen) = records.next() else {
-        let beside = weaker.map_or(
-            "there is no folder of second copies beside the archive".into(),
-            |weaker| format!("none is in {} either", shown(weaker)),
-        );
-        return Err(refused(format!(
-            "no record of this archive is in {}\n  records of other archives there: {}; files that could not be \
-             classified: {}\n  {beside}\n  an archive copied to a new disk is another archive: pass its record with \
-             --manifest FILE",
-            shown(&folder),
-            first.other_archives,
-            first.unclassified
-        )));
-    };
-    if records.any(|r| r.content != chosen.content) {
-        let line = |r: &Record| format!("\n  kept {}: {}", r.kept_at, shown(&r.file));
-        let records: String = first
-            .records
-            .iter()
-            .map(line)
-            .chain(
-                second
-                    .records
-                    .iter()
-                    .map(|r| line(r) + " (the weaker copy, beside the archive)"),
-            )
-            .collect();
-        return Err(refused(format!(
-            "the kept records of this archive disagree, so none is chosen; look at them and pass one with \
-             --manifest FILE:{records}"
-        )));
-    }
-    let from_first = !first.records.is_empty();
-    const BOTH: &str = "is on the same volume as the archive: losing that volume loses both";
-    let (weaker, note) = if from_first {
-        match identify(&folder) {
-            Ok((Some(volume), _)) if volume != archive.volume => (Some(false), String::new()),
-            Ok((Some(_), _)) => (Some(true), format!("\n  the record folder {BOTH}")),
-            _ => (
-                None,
-                "\n  whether the record folder is on another volume than the archive could not be told".into(),
-            ),
+    let (chosen, by_weaker) = match decide(&first, &second) {
+        Decision::One { record, weaker } => (record, weaker),
+        Decision::Unusable => {
+            let unusable: String = first
+                .unusable
+                .iter()
+                .chain(&second.unusable)
+                .map(|(file, why)| format!("\n  {}: {why}", shown(file)))
+                .collect();
+            return Err(refused(format!(
+                "a kept record of this archive cannot be used, so none is; look at it, and pass the record to go by \
+                 with --manifest FILE:{unusable}"
+            )));
         }
-    } else {
+        Decision::NoRecord => {
+            let beside = weaker.map_or(
+                "there is no folder of second copies beside the archive".into(),
+                |weaker| format!("none is in {} either", shown(weaker)),
+            );
+            return Err(refused(format!(
+                "no record of this archive is in {}\n  records of other archives there: {}; files that could not be \
+                 classified: {}\n  {beside}\n  an archive copied to a new disk is another archive: pass its record \
+                 with --manifest FILE",
+                shown(&folder),
+                first.other_archives.len(),
+                first.unclassified
+            )));
+        }
+        Decision::Disagree => {
+            let line = |r: &Record| format!("\n  kept {}: {}", r.kept_at, shown(&r.file));
+            let own = first.records.iter().map(line);
+            let beside = second.records.iter();
+            let beside = beside.map(|r| line(r) + " (the weaker copy, beside the archive)");
+            let records: String = own.chain(beside).collect();
+            return Err(refused(format!(
+                "the kept records of this archive disagree, so none is chosen; look at them and pass one with \
+                 --manifest FILE:{records}"
+            )));
+        }
+    };
+    const BOTH: &str = "is on the same volume as the archive: losing that volume loses both";
+    let (weaker, note) = if by_weaker {
         let note = format!(
             "\n  no record of this archive is in {}, so this went by the weaker copy beside the archive: {}\n  it is \
              weaker because it {BOTH}",
@@ -622,18 +435,29 @@ pub(super) fn choose(
             shown(&chosen.file)
         );
         (Some(true), note)
+    } else {
+        match on_its_volume(&folder, archive) {
+            Some(false) => (Some(false), String::new()),
+            Some(true) => (Some(true), format!("\n  the record folder {BOTH}")),
+            None => (
+                None,
+                "\n  whether the record folder is on another volume than the archive could not be told".into(),
+            ),
+        }
     };
-    let same_content = if from_first { &first } else { &second }.records.len();
-    let copy = second.records.first().filter(|_| from_first);
+    let (file, kept_at) = (chosen.file.clone(), chosen.kept_at.clone());
+    let same_content = if by_weaker { &second } else { &first }.records.len();
+    let copy = second.records.first().filter(|_| !by_weaker);
+    let copy = copy.map(|copy| copy.file.clone());
     let manifest = first.manifest.or(second.manifest);
     Ok(Chosen {
         archive,
-        file: chosen.file.clone(),
-        kept_at: chosen.kept_at.clone(),
+        file,
+        kept_at,
         same_content,
         manifest: manifest.ok_or_else(|| refused("the record was not read".into()))?,
         weaker,
-        second: copy.map(|copy| copy.file.clone()),
+        second: copy,
         note,
     })
 }
@@ -652,6 +476,7 @@ mod tests {
     use super::*;
     use loomward_operations::tree::Kind;
     use loomward_operations::ArchiveEntry;
+    use loomward_service::kept_records::{place_beside, WEAKER_FOLDER};
 
     const ARCHIVE: ArchiveId = ArchiveId {
         volume: 1,

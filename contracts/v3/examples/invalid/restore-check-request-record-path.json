@@ -1,0 +1,10 @@
+{
+  "def": "RestoreCheckRequest",
+  "reason": "a record is named by the ID that a check gave it, never by a path",
+  "value": {
+    "archive_node_id": "nd_1",
+    "record_folder_node_id": "nd_2",
+    "record_path": "C:\\\\records\\\\r.json",
+    "record_id": null
+  }
+}

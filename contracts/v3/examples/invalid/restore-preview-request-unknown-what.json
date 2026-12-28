@@ -1,0 +1,9 @@
+{
+  "def": "RestorePreviewRequest",
+  "reason": "there are exactly two questions",
+  "value": {
+    "check_id": "rc_1",
+    "destination_node_id": "nd_2",
+    "what": "everything"
+  }
+}

@@ -443,6 +443,11 @@ impl Inner {
             CopyStatus => self.copy_status(req),
             CopyLeftover => self.copy_leftover(req, ctx, work),
             CopyTidy => self.copy_tidy(req, ctx, work),
+            // docs/58: synthetic sessions only (others are refused in `call`).
+            RestoreCheck => self.restore_check(req),
+            RestoreReport => self.restore_report(req),
+            RestoreStop => self.restore_stop(req),
+            RestorePreview => self.restore_preview(req),
             AlertsList => self.alerts_list(work),
             AlertsConfigure => self.alerts_configure(req.decode_payload()?),
             AskStatus => self.ask_status(),

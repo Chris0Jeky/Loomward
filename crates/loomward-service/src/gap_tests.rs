@@ -235,6 +235,9 @@ fn only_the_listed_commands_change_state() {
         CopyCancel,
         CopyAbandon,
         CopyTidy,
+        // docs/58: refused before dispatch outside synthetic sessions.
+        RestoreCheck,
+        RestoreStop,
         AskConfigure,
         AskGrant,
         ClientsGrant,
