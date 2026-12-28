@@ -997,7 +997,7 @@ fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
 }
 
 /// The same for a restore (docs/58 section 3, promise 4): the run that brings a folder back, and what follows a
-/// stop, killed at the same boundaries, once per class by default. Removal off, since a restore ignores it.
+/// stop, killed at every boundary they reach. Removal off, since a restore ignores it.
 #[test]
 fn a_restore_killed_at_every_point_leaves_nothing_or_all_of_it_under_the_name() {
     matrix(true);
@@ -1036,7 +1036,9 @@ fn matrix(restore: bool) {
             // Run under removal on adds only the gap kills; its classes are already swept under off.
             let classes = !(scenario == Scenario::Run && removal);
             let picks: Vec<usize> = (1..=labels.len())
-                .filter(|&n| full() || gap(n) || (classes && seen.insert(class(&labels[n - 1]))))
+                .filter(|&n| {
+                    restore || full() || gap(n) || (classes && seen.insert(class(&labels[n - 1])))
+                })
                 .collect();
             for &n in &picks {
                 window += usize::from(labels[n - 1] == "before committed");
