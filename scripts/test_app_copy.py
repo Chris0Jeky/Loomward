@@ -27,6 +27,7 @@ class CopyEngine(FakeEngine):
         self.refused = True
         self.personal = False
         self.trial = False
+        self.doubt = True  # the leftover folder holds something that may be the only copy
         self.answer_status = threading.Event()  # cleared: the next status read stays unanswered
         self.answer_status.set()
 
@@ -59,6 +60,13 @@ class CopyEngine(FakeEngine):
                     'explicit_acl_items': 1, 'hard_link_names': 0,
                     'refusal_count': 2 if self.refused else 0,
                     'refusals': [{'code': code, 'node_id': 'nd_item-000.txt'} for code in ('cloud_placeholder', 'extended_attributes')] if self.refused else []}
+        if command == 'copy.leftover':
+            kept = [{'name': HOSTILE, 'bytes': '4', 'why': 'not_ours'}] if self.doubt else []
+            return {'operation_id': 'cp_scripted', 'folder_name': '~lw-staging-scripted', 'blocked': None,
+                    'files': 2, 'folders': 1, 'bytes': '1004', 'kept': kept, 'kept_count': len(kept),
+                    'may_go': not kept, 'digest': DIGEST}
+        if command == 'copy.tidy':
+            return {'operation_id': 'cp_scripted', 'outcome': 'removed'}
         if command == 'copy.approve':
             return {'operation_id': 'cp_scripted', 'digest': DIGEST,
                     'approved_at': '2026-10-17T00:00:00Z', 'expires_at': '2099-10-17T00:30:00Z'}
@@ -196,6 +204,25 @@ def run_copy(page: Page, base: str, shots: Path | None = None):
             ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), f'copy: the trial note fits at {width}px')
             if shots:
                 page.screenshot(path=str(shots / f'copy-trial-{width}.png'), full_page=True)
+        engine.state = 'cancelled'
+        folder = page.get_by_role('region', name='Leftover folder')
+        folder.get_by_role('button', name='Look for a leftover folder').click()
+        expect(folder).to_contain_text('One entry may hold something you have nowhere else')
+        expect(folder).to_contain_text('U+202E')
+        expect(folder.get_by_role('button', name='Remove this folder…')).to_have_count(0)
+        ok(True, 'copy: a leftover folder with an entry in doubt offers no removal and names the entry')
+        engine.doubt = False
+        folder.get_by_role('button', name='Look again').click()
+        expect(folder).to_contain_text('Everything in it is also in your originals')
+        ok([h.inner_text() for h in folder.get_by_role('heading', level=3).all()]
+           == ['What happened', 'What is there', 'What could still be saved', 'What would go'],
+           'copy: the leftover report says what happened before what would go')
+        ok(page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'copy: the leftover report fits at 390px')
+        if shots:
+            page.screenshot(path=str(shots / 'copy-leftover-390.png'), full_page=True)
+        folder.get_by_role('button', name='Remove this folder…').click()
+        expect(folder.get_by_role('status')).to_contain_text('was removed')
+        ok([r['command'] for r in engine.calls].count('copy.tidy') == 1, 'copy: one press asks once')
     finally:
         engine.stop(page)
         page.set_viewport_size({'width': 1360, 'height': 900})

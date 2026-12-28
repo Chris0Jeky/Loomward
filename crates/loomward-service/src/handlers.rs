@@ -441,6 +441,8 @@ impl Inner {
             CopyStart => self.copy_start(req, work),
             CopyCancel | CopyAbandon => self.copy_cancel(req),
             CopyStatus => self.copy_status(req),
+            CopyLeftover => self.copy_leftover(req, ctx, work),
+            CopyTidy => self.copy_tidy(req, ctx, work),
             AlertsList => self.alerts_list(work),
             AlertsConfigure => self.alerts_configure(req.decode_payload()?),
             AskStatus => self.ask_status(),

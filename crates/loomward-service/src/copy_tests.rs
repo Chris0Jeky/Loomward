@@ -31,7 +31,7 @@ fn personal_copy_is_gated_on_every_adapter_and_synthetic_is_served() {
         .copied()
         .filter(|c| c.as_str().starts_with("copy."))
         .collect();
-    assert_eq!(copy.len(), 6);
+    assert_eq!(copy.len(), 8);
     for dataset in [DatasetClass::Synthetic, DatasetClass::Personal] {
         let tmp = temp_root();
         let svc = open(tmp.path(), dataset);
@@ -45,6 +45,14 @@ fn personal_copy_is_gated_on_every_adapter_and_synthetic_is_served() {
             assert!(effects.values().all(|v| v == &json!(false)), "{effects:?}");
             for &c in &copy {
                 let e = err(svc.call(request(c.as_str(), example(c)), &ctx));
+                // Only the owner's trial desktop looks at a leftover folder or removes it.
+                if matches!(c, Command::CopyLeftover | Command::CopyTidy) {
+                    assert_eq!(e.code, ErrorCode::CapabilityUnavailable, "{}", c.as_str());
+                    if ctx.adapter == loomward_protocol::Adapter::Tauri {
+                        assert_eq!(reason(&e), Some("copy_effect_gated"), "{}", c.as_str());
+                    }
+                    continue;
+                }
                 if dataset == DatasetClass::Synthetic {
                     // Served: the example node and operation IDs are simply unknown here.
                     if cfg!(windows) {
@@ -2092,7 +2100,7 @@ fn every_effectful_command_is_a_mutation() {
             );
         }
     }
-    assert_eq!(effectful, 4);
+    assert_eq!(effectful, 5);
 }
 
 /// docs/47 G7: the owner's trial desktop. Invented folders only.
@@ -2106,6 +2114,9 @@ mod owner_trial {
         /// How long the owner thinks before answering.
         after: Duration,
         asked: Mutex<Vec<CopyConfirmation>>,
+        tidy_asked: Mutex<Vec<CopyTidyConfirmation>>,
+        /// What happens while the question about a leftover folder stands.
+        meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
     impl NativeDialogs for Owner {
         fn pick_folder(&self) -> Option<PathBuf> {
@@ -2119,6 +2130,14 @@ mod owner_trial {
             std::thread::sleep(self.after);
             self.accept
         }
+        fn confirm_tidy(&self, tidy: &CopyTidyConfirmation) -> bool {
+            self.tidy_asked.lock().unwrap().push(tidy.clone());
+            if let Some(meanwhile) = self.meanwhile.lock().unwrap().take() {
+                meanwhile();
+            }
+            std::thread::sleep(self.after);
+            self.accept
+        }
     }
     fn owner(accept: bool) -> (Arc<Owner>, CallContext) {
         owner_after(accept, Duration::ZERO)
@@ -2128,6 +2147,8 @@ mod owner_trial {
             accept,
             after,
             asked: Mutex::default(),
+            tidy_asked: Mutex::default(),
+            meanwhile: Mutex::default(),
         });
         (owner.clone(), CallContext::tauri(owner))
     }
@@ -2393,6 +2414,347 @@ mod owner_trial {
         Some(json!({"operation_id": p["operation_id"], "digest": p["digest"]}))
     }
 
+    /// A copy of `holiday` that stopped at `at`, and its operation. `None` where copying is refused here.
+    fn stopped(
+        svc: &Service,
+        (holiday, target): (&str, &str),
+        at: fn(crate::copy::Point) -> bool,
+    ) -> Option<Value> {
+        use crate::copy::Flow;
+        let (_, yes) = owner(true);
+        let consent = draft(svc, holiday, target, &yes)?;
+        ok(
+            "copy.approve",
+            svc.call(request("copy.approve", consent.clone()), &yes),
+        );
+        *svc.inner.copies.hook.lock().unwrap() =
+            Some(Arc::new(
+                move |p, _| {
+                    if at(p) {
+                        Flow::Crash
+                    } else {
+                        Flow::Continue
+                    }
+                },
+            ));
+        ok(
+            "copy.start",
+            svc.call(request("copy.start", consent.clone()), &yes),
+        );
+        let op = json!({"operation_id": consent["operation_id"]});
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (s, _) = ok(
+                "copy.status",
+                svc.call(request("copy.status", op.clone()), &yes),
+            );
+            if s["state"] == "blocked" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{s:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        *svc.inner.copies.hook.lock().unwrap() = None;
+        Some(op)
+    }
+    fn left(svc: &Service, op: Value, ctx: &CallContext) -> Payload {
+        let mut look = request("copy.leftover", op);
+        look.deadline_ms = Some(serde_json::from_value(json!(60_000)).unwrap());
+        ok("copy.leftover", svc.call(look, ctx)).0
+    }
+    fn tidy(svc: &Service, seen: &Payload, ctx: &CallContext) -> ResponseEnvelope {
+        // One native dialog in two seconds, as for the folder picker.
+        std::thread::sleep(Duration::from_millis(2100));
+        let consent = json!({"operation_id": seen["operation_id"], "digest": seen["digest"]});
+        let mut tidy = request("copy.tidy", consent);
+        tidy.deadline_ms = Some(serde_json::from_value(json!(60_000)).unwrap());
+        svc.call(tidy, ctx)
+    }
+    fn staging(to: &Path) -> Option<PathBuf> {
+        std::fs::read_dir(to)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("~lw-staging-")
+            })
+    }
+
+    /// Owner decision `loomward-copy-staging-removal`: stop, look, ask, and only then remove that one folder.
+    #[test]
+    fn a_leftover_folder_goes_only_after_a_look_and_a_yes() {
+        let tmp = temp_root();
+        let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let any = json!({"operation_id": null});
+        let (declining, no) = owner(false);
+        let (accepting, yes) = owner(true);
+        let nothing = |svc: &Service| err(svc.call(request("copy.leftover", any.clone()), &yes));
+        assert_eq!(reason(&nothing(&svc)), Some("copy_no_leftover"));
+        let written = |p| matches!(p, crate::copy::Point::Written(_));
+        let Some(op) = stopped(&svc, (&holiday, &target), written) else {
+            return;
+        };
+        let folder = staging(&to).unwrap();
+        // Found again after a restart, without its operation's name. It must be abandoned first.
+        drop(svc);
+        let svc = Service::open_owner_trial(config(tmp.path(), vec![])).unwrap();
+        let seen = left(&svc, any.clone(), &yes);
+        assert_eq!(seen["operation_id"], op["operation_id"]);
+        assert_eq!(
+            (&seen["blocked"], &seen["may_go"]),
+            (&json!("not_stopped"), &json!(false))
+        );
+        ok(
+            "copy.abandon",
+            svc.call(request("copy.abandon", op.clone()), &yes),
+        );
+        assert!(folder.exists(), "abandon removes nothing");
+
+        // Look. The page gets the folder's name, never its path.
+        let seen = left(&svc, any.clone(), &yes);
+        assert_eq!(
+            (&seen["blocked"], &seen["may_go"]),
+            (&Value::Null, &json!(true)),
+            "{seen:?}"
+        );
+        assert_eq!(
+            seen["folder_name"],
+            json!(folder.file_name().unwrap().to_str().unwrap())
+        );
+        assert!(!serde_json::to_string(&seen).unwrap().contains(":\\"));
+
+        // Another report, no, the same report again, and a late yes: nothing goes.
+        let mut other = seen.clone();
+        other.insert("digest".into(), json!(format!("sha256:{}", "0".repeat(64))));
+        assert_eq!(
+            reason(&err(tidy(&svc, &other, &yes))),
+            Some("copy_tidy_not_shown")
+        );
+        assert!(accepting.tidy_asked.lock().unwrap().is_empty());
+        let seen = left(&svc, op.clone(), &yes);
+        assert_eq!(
+            reason(&err(tidy(&svc, &seen, &no))),
+            Some("copy_not_confirmed")
+        );
+        assert_eq!(
+            reason(&err(tidy(&svc, &seen, &yes))),
+            Some("copy_tidy_not_shown")
+        );
+        assert!(accepting.tidy_asked.lock().unwrap().is_empty());
+        let seen = left(&svc, op.clone(), &yes);
+        let (_, late) = owner_after(true, Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(2100));
+        let mut slow = request(
+            "copy.tidy",
+            json!({"operation_id": seen["operation_id"], "digest": seen["digest"]}),
+        );
+        slow.deadline_ms = Some(serde_json::from_value(json!(1200)).unwrap());
+        assert_eq!(
+            err(svc.call(slow.clone(), &late)).code,
+            ErrorCode::DeadlineExceeded
+        );
+        slow.deadline_ms = Some(serde_json::from_value(json!(30_000)).unwrap());
+        assert_eq!(
+            reason(&err(svc.call(slow, &late))),
+            Some("copy_answer_too_late")
+        );
+        assert!(folder.exists());
+
+        // Yes: that folder goes, the original stands.
+        let seen = left(&svc, op.clone(), &yes);
+        let (done, _) = ok("copy.tidy", tidy(&svc, &seen, &yes));
+        assert_eq!(done["outcome"], "removed");
+        assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+        assert_eq!(std::fs::read(from.join("holiday/a.txt")).unwrap(), b"first");
+        assert_eq!(
+            std::fs::read(from.join("holiday/day one/b.txt")).unwrap(),
+            b"second!"
+        );
+        let asked = accepting.tidy_asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(*asked, *declining.tidy_asked.lock().unwrap());
+        assert_eq!(asked[0].folder, drive(&folder));
+        assert_eq!(json!(asked[0].files), seen["files"]);
+        assert_eq!(json!(asked[0].bytes.to_string()), seen["bytes"]);
+        assert!(asked[0].items_verified < asked[0].items_total);
+        assert_eq!(left(&svc, op, &yes)["blocked"], "gone");
+        assert_eq!(reason(&nothing(&svc)), Some("copy_no_leftover"));
+    }
+
+    /// What the owner was shown is what the yes counts for; and what may be the only copy is never asked about.
+    /// A folder nobody can look into does not hide an older one that can go.
+    #[test]
+    fn an_unreachable_leftover_does_not_hide_an_older_one() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let stop = || {
+            let before: Vec<_> = std::fs::read_dir(&to)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .collect();
+            let op = stopped(&svc, (&holiday, &target), |p| {
+                matches!(p, crate::copy::Point::Written(_))
+            })?;
+            ok(
+                "copy.abandon",
+                svc.call(request("copy.abandon", op.clone()), &yes),
+            );
+            let made = std::fs::read_dir(&to)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| !before.contains(p));
+            std::thread::sleep(Duration::from_millis(2100));
+            Some((op, made.unwrap()))
+        };
+        let Some((older, _)) = stop() else { return };
+        let (newer, folder) = stop().unwrap();
+        // Something else has the newer folder's name now.
+        std::fs::rename(&folder, to.join("moved away")).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let seen = left(&svc, newer, &yes);
+        assert_eq!(seen["blocked"], "unreachable");
+        let seen = left(&svc, json!({"operation_id": null}), &yes);
+        assert_eq!(seen["operation_id"], older["operation_id"]);
+        assert_eq!(seen["may_go"], true);
+    }
+
+    #[test]
+    fn a_look_that_runs_out_of_time_does_not_say_the_access_ended() {
+        let tmp = temp_root();
+        let Some((svc, _, _, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let (_, yes) = owner(true);
+        let Some(op) = stopped(&svc, (&holiday, &target), |p| {
+            matches!(p, crate::copy::Point::Written(_))
+        }) else {
+            return;
+        };
+        ok(
+            "copy.abandon",
+            svc.call(request("copy.abandon", op.clone()), &yes),
+        );
+        let work = crate::ReadWork {
+            deadline: std::time::Instant::now(),
+            interrupt: std::sync::Mutex::new(None),
+            repair_on_read: true,
+        };
+        for op in [op, json!({"operation_id": null})] {
+            let late = svc
+                .inner
+                .copy_leftover(&request("copy.leftover", op), &yes, Some(&work));
+            assert_eq!(late.err().unwrap().code, ErrorCode::DeadlineExceeded);
+        }
+    }
+
+    #[test]
+    fn a_leftover_folder_that_changed_since_the_look_stays() {
+        let tmp = temp_root();
+        let Some((svc, from, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let checked = |p| matches!(p, crate::copy::Point::Verified(_));
+        let Some(op) = stopped(&svc, (&holiday, &target), checked) else {
+            return;
+        };
+        let (owner, yes) = owner(true);
+        ok(
+            "copy.abandon",
+            svc.call(request("copy.abandon", op.clone()), &yes),
+        );
+        let folder = staging(&to).unwrap();
+        let svc = Arc::new(svc);
+
+        // The original changes while the question stands: the staged file may be the only copy.
+        let seen = left(&svc, op.clone(), &yes);
+        assert_eq!(seen["may_go"], true, "{seen:?}");
+        let original = from.join("holiday/a.txt");
+        *owner.meanwhile.lock().unwrap() = Some(Box::new({
+            let original = original.clone();
+            move || std::fs::write(original, b"FIRST").unwrap()
+        }));
+        let (done, _) = ok("copy.tidy", tidy(&svc, &seen, &yes));
+        assert_eq!(done["outcome"], "nothing");
+        let seen = left(&svc, op.clone(), &yes);
+        assert_eq!(seen["may_go"], false);
+        assert!(
+            seen["kept"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|k| k["why"] == "original"),
+            "{seen:?}"
+        );
+        assert_eq!(
+            reason(&err(tidy(&svc, &seen, &yes))),
+            Some("copy_tidy_not_shown")
+        );
+        assert_eq!(owner.tidy_asked.lock().unwrap().len(), 1);
+
+        // A yes for one folder does not reach a report taken since, and an ended access ends the look.
+        let grant: i64 = svc
+            .inner
+            .db()
+            .query_row(
+                "SELECT id FROM st.root_grant WHERE display_path LIKE '%from'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        svc.inner.revoke(grant).unwrap();
+        let seen = left(&svc, op, &yes);
+        assert_eq!(seen["blocked"], "access_ended");
+        assert_eq!(seen["files"], 0);
+        assert!(folder.exists());
+    }
+
+    /// The access ends while the question stands, or between two removals: what still stands then stays.
+    #[test]
+    fn an_access_that_ends_during_the_question_keeps_the_leftover_folder() {
+        let tmp = temp_root();
+        let Some((svc, _, to, holiday, target)) = session(tmp.path()) else {
+            return;
+        };
+        let checked = |p| matches!(p, crate::copy::Point::Verified(_));
+        let Some(op) = stopped(&svc, (&holiday, &target), checked) else {
+            return;
+        };
+        let (owner, yes) = owner(true);
+        ok(
+            "copy.abandon",
+            svc.call(request("copy.abandon", op.clone()), &yes),
+        );
+        let svc = Arc::new(svc);
+        let seen = left(&svc, op, &yes);
+        assert_eq!(seen["may_go"], true, "{seen:?}");
+        *owner.meanwhile.lock().unwrap() = Some(Box::new({
+            let svc = svc.clone();
+            move || {
+                let grant: i64 = svc
+                    .inner
+                    .db()
+                    .query_row(
+                        "SELECT id FROM st.root_grant WHERE display_path LIKE '%from'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                svc.inner.revoke(grant).unwrap();
+            }
+        }));
+        let (done, _) = ok("copy.tidy", tidy(&svc, &seen, &yes));
+        assert_eq!(done["outcome"], "nothing");
+        assert_eq!(owner.tidy_asked.lock().unwrap().len(), 1);
+        assert!(staging(&to).is_some());
+    }
+
     #[test]
     fn a_later_no_takes_back_an_earlier_yes() {
         let tmp = temp_root();
@@ -2637,12 +2999,14 @@ mod owner_trial {
             .filter(|c| c.as_str().starts_with("copy."))
         {
             let e = err(svc.call(request(c.as_str(), example(c)), &CallContext::http()));
-            let want = if c == Command::CopyApprove {
-                "copy_personal_approval_http"
-            } else {
-                "copy_effect_gated"
+            let want = match c {
+                Command::CopyApprove => Some("copy_personal_approval_http"),
+                // Not offered over HTTP at all.
+                Command::CopyLeftover | Command::CopyTidy => None,
+                _ => Some("copy_effect_gated"),
             };
-            assert_eq!(reason(&e), Some(want), "{} over HTTP", c.as_str());
+            assert_eq!(e.code, ErrorCode::CapabilityUnavailable, "{}", c.as_str());
+            assert_eq!(reason(&e), want, "{} over HTTP", c.as_str());
             let e = err(svc.call(request(c.as_str(), example(c)), &client));
             assert_eq!(e.code, ErrorCode::PermissionDenied, "{} client", c.as_str());
             let e = err(svc.call(request(c.as_str(), example(c)), &desktop));

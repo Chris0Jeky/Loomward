@@ -15,7 +15,7 @@ macro_rules! commands {
     ($($var:ident = $wire:literal, $req:ident, $res:ident, [$($ad:ident),*], $wave:literal, [$($ev:ident),*];)*) => {
         /// A command the service understands. Every command has `effects: none` except
         /// `diagnostics.save` (`owner_picked_export`, docs/42 ADR-V3-24) and the gated
-        /// `copy.start`, `copy.cancel` and `copy.abandon` (`copy_and_verify`, docs/47), which answer
+        /// `copy.start`, `copy.cancel`, `copy.abandon` and `copy.tidy` (`copy_and_verify`, docs/47), which answer
         /// `capability_unavailable` until the docs/47 C8 gate opens.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
         pub enum Command {
@@ -155,6 +155,8 @@ commands! {
     CopyCancel = "copy.cancel", CopyOperationRequest, CopyStatus, [Tauri, Http], 3, [];
     CopyAbandon = "copy.abandon", CopyOperationRequest, CopyStatus, [Tauri, Http], 3, [];
     CopyStatus = "copy.status", CopyOperationRequest, CopyStatus, [Tauri, Http], 3, [];
+    CopyLeftover = "copy.leftover", CopyLeftoverRequest, CopyLeftover, [Tauri], 3, [];
+    CopyTidy = "copy.tidy", CopyConsentRequest, CopyTidied, [Tauri], 3, [];
     AskStatus = "ask.status", EmptyRequest, AskStatus, [Tauri, Http], 3, [];
     AskConfigure = "ask.configure", AskConfigureRequest, AskStatus, [Tauri], 3, [];
     AskGrant = "ask.grant", AskGrantRequest, AskStatus, [Tauri, Http], 3, [];

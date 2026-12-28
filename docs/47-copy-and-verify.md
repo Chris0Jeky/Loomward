@@ -196,6 +196,18 @@ mapped view also blocks deletion [W14]: cleanup then stops with that entry kept,
 `needs_attention`. Anything without a journaled identity, or whose checks fail, is left alone and reported. A file
 someone created after a crash under a manifest name is therefore never deleted.
 
+**The separate step (Q1).** Cancel, abandon and a start leave the folder. `exec_tidy.rs` removes it only afterwards.
+`look` reads the folder and compares each file with its original: a verified file must be the whole original, streams
+included, with the dates and attributes it was checked with; an unverified one must be the beginning of it and then only zeros. The journal has no digest of the bytes, so
+the original itself is the reference and must still stand, unchanged, under an active grant (asked again before every
+block). One entry that does not fit
+(foreign, changed, linked, with an added stream or extended attribute, in use, or without its original) keeps the whole
+folder. `remove` repeats the look, acts only when it equals the report the owner saw, and removes bottom-up. Each file is
+compared again on the handle that removes it, held against writers, together with its original. Before a folder goes, its
+original is looked up again and held against renaming and removal; a folder's dates are not compared, because they are set
+only at the end of a copy. In both cases a stream or attribute that appears
+after that takes the deletion mark back. After a stop in the middle the next look starts from what stands.
+
 **Checks.** Cloud sync root: `CfGetSyncRootInfoByHandle` needs only read-attributes access and fails when the item
 is not under a sync root [W9]; success on the destination parent refuses the copy (writing there would upload,
 invariant 2). Placeholder and offline attributes [W10] reuse `refused_attributes`
@@ -754,8 +766,8 @@ Defaults are 50,000 entries per tree,
 
 **C5 implementation seam.** `loomward-windows::effects::exec` wires C2, C3 and C4; `loomward-service`
 serves the copy commands to synthetic sessions on registered lab roots, and personal sessions keep
-`copy_effect_gated` (the owner's trial below is the one exception). Q1 stays open: by default (`loomward-copy-staging-removal` off) cancel and abandon
-journal `staging_left` and report the staging folder's name; identity-bound removal is the opt-in.
+`copy_effect_gated` (the owner's trial below is the one exception). Cancel and abandon
+journal `staging_left` and report the staging folder's name; they remove nothing.
 Creation times are journaled (`planned`) before they are set, and recovery attaches only by journaled
 file ID with the original or planned creation time. C5 originally measured a held named stream blocking the
 ancestor rename; the later host observations differ (section 4, H2 note). Stream holds are always released
@@ -785,7 +797,9 @@ than 5 items, or paths over 1,000 characters together (as the question writes th
 (`copy_question_too_long`), because a Windows message box cannot scroll. A trial desktop also runs recovery for its own journal
 when it opens, except that it does not read a source again whose grant has ended meanwhile: that copy stays unconfirmed
 (an ordinary session has no journal to fence when a folder is revoked in it). *Forget* does not reach the journal:
-it keeps the paths and names of a trial copy. Staging is left in place after a cancel (Q1 default), a stopped copy does not resume, and its exit is
+it keeps the paths and names of a trial copy. Staging is left in place after a cancel; `copy.leftover` reports what is
+in it, also after a restart, and `copy.tidy` removes it after a yes to one Windows question about that report. One report allows one
+question, and a yes counts within the request's minute. A stopped copy does not resume, and its exit is
 Abandon. A preview that was never started has a status too (`draft`, `approved`, `expired`, `refused`, and `preparing`
 while `copy.start` reads the sources again), and Cancel or Abandon drops it with its unused approval. An operation
 with no worker reports `blocked` where its journal still says `preparing`, `copying`, `staged` or `publishing` (`needs_attention`
@@ -818,6 +832,8 @@ the open gate: daily use waits for G7, G8 and the doc 45 bar.
 - **Q1 Staging removal.** Cancel and abandon delete Loomward's own unpublished staging files, matched by recorded
   identity and only inside its own staging folder. This is the first delete code path in Loomward. Recommended:
   allow it. Alternative: never delete anything, and leave the staging folder for you to remove in Explorer.
+  Answered: allowed, after Loomward has said what happened and what could be saved. Built as the separate step of
+  section 4; cancel and abandon themselves still remove nothing.
 - **Q2 Power-cut proof method.** A process kill does not lose the OS cache, so it cannot prove durability after a
   power cut. Your readiness bar (q-39) makes a real power-cut proof mandatory before the gate opens. Options:
   - (a) A Hyper-V VM hard-stopped during lab copies. You enable Hyper-V once, which needs elevation; agents then run

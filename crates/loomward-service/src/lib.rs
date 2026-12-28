@@ -592,6 +592,7 @@ pub(crate) fn is_mutation(c: Command) -> bool {
             | CopyStart
             | CopyCancel
             | CopyAbandon
+            | CopyTidy
             | AskConfigure
             | AskGrant
             | ClientsGrant
@@ -682,6 +683,7 @@ fn is_ticketed(c: Command) -> bool {
                 | Command::BackupsImport
                 | Command::DiagnosticsSave
                 | Command::CopyApprove
+                | Command::CopyTidy
         )
 }
 
@@ -912,6 +914,8 @@ impl ViewService for Service {
                     | Command::CopyCancel
                     | Command::CopyAbandon
                     | Command::CopyStatus
+                    | Command::CopyLeftover
+                    | Command::CopyTidy
                     | Command::AskStatus
                     | Command::AskConfigure
                     | Command::AskGrant
@@ -1167,6 +1171,7 @@ impl Service {
                                     | Command::DuplicatesInspect
                                     | Command::CopyApprove
                                     | Command::CopyStart
+                                    | Command::CopyTidy
                             );
                             settle.outcome = Some(inner.respond(
                                 &request,
@@ -1319,6 +1324,7 @@ impl Inner {
                     | Command::DuplicatesInspect
                     | Command::CopyApprove
                     | Command::CopyStart
+                    | Command::CopyTidy
             )
             && !(command == Command::PlacementSimulate
                 && request.payload.get("save").and_then(Value::as_bool) == Some(true))

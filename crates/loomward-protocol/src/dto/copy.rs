@@ -126,6 +126,83 @@ pub struct CopyOperationRequest {
     pub operation_id: CopyOperationId,
 }
 
+/// `null` asks about the newest stopped or interrupted copy whose folder still stands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyLeftoverRequest {
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub operation_id: Option<CopyOperationId>,
+}
+
+/// Why nothing in the folder was looked at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyLeftoverBlock {
+    NotStopped,
+    Gone,
+    AccessEnded,
+    Unreachable,
+}
+
+/// Why an entry may hold something that exists nowhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyKeptReason {
+    NotOurs,
+    Changed,
+    Original,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyKeptEntry {
+    /// Relative to the folder; `.` is the folder itself.
+    pub name: BoundedStr<1, 32768>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub bytes: Option<Bytes>,
+    pub why: CopyKeptReason,
+}
+
+/// What stands in the temporary folder of a stopped copy. Read only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyLeftover {
+    pub operation_id: CopyOperationId,
+    /// The name, never a path; the native question shows the path.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub folder_name: Option<BoundedStr<1, 255>>,
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub blocked: Option<CopyLeftoverBlock>,
+    pub files: Count,
+    pub folders: Count,
+    pub bytes: Bytes,
+    /// What could still be saved: the first entries not proven to be in the original.
+    pub kept: BoundedVec<CopyKeptEntry, 0, 20>,
+    pub kept_count: Count,
+    /// Everything there is also in the original, so `copy.tidy` may ask.
+    pub may_go: bool,
+    /// Binds `copy.tidy` to this report.
+    pub digest: Digest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyTidyOutcome {
+    Removed,
+    /// Something changed since the report: nothing was removed.
+    Nothing,
+    /// Something changed on the way: what was not yet removed stands.
+    Part,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CopyTidied {
+    pub operation_id: CopyOperationId,
+    pub outcome: CopyTidyOutcome,
+}
+
 /// What ended a stopped run when it is not a refusal code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

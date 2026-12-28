@@ -1,4 +1,4 @@
-import type { CopyApproval, CopyPreview, CopyRefusalCode, CopyStatus, NodeId } from '../contracts.gen';
+import type { CopyApproval, CopyKeptReason, CopyLeftover, CopyLeftoverBlock, CopyPreview, CopyRefusalCode, CopyStatus, NodeId } from '../contracts.gen';
 import { Client, LoomwardError } from '../transport/client';
 import { session } from './session.svelte';
 
@@ -243,6 +243,82 @@ export class CopyFlow {
 
 // Kept for view navigation only; reload never silently resumes an operation.
 export const copy = new CopyFlow();
+
+const KEPT: Record<CopyKeptReason, string> = {
+  not_ours: 'Loomward has no record of making it',
+  changed: 'it is not the same as your original, or it was changed after the copy stopped',
+  original: 'your original is gone or changed, so this may be the only copy',
+  unreadable: 'it cannot be read now, for example because a program has it open',
+};
+export const keptReason = (why: CopyKeptReason): string => KEPT[why] ?? 'it could not be checked';
+const BLOCKED: Record<CopyLeftoverBlock, string> = {
+  not_stopped: 'This copy was interrupted and has not been ended. End it first; that removes nothing.',
+  gone: 'The temporary folder is no longer there. There is nothing to remove.',
+  access_ended: 'Loomward no longer has access to the originals or the destination, so it did not look inside. The folder stays.',
+  unreachable: 'The folder cannot be opened, or something else has its name now. Loomward leaves it alone.',
+};
+export const blockedReason = (why: CopyLeftoverBlock): string => BLOCKED[why] ?? 'Loomward cannot look inside. The folder stays.';
+/** One sentence for a person: how far the copy came and why it ended there. */
+export function whatHappened(status: CopyStatus): string {
+  const cause = status.disposition?.stop_cause ?? status.refusal?.code;
+  const why = !cause || cause === 'cancelled' ? '' : cause === 'emergency_stop' ? ' It was stopped by an emergency stop.' : ` It stopped for this reason: ${refusalReason(cause)}`;
+  return `The copy ended before it was finished. ${status.items_verified} of ${status.items_total} items had been checked.${why}`;
+}
+
+/** The folder a stopped copy left (docs/47 section 4): look, say what is there, and only then ask Windows. */
+export class LeftoverFlow {
+  seen = $state<CopyLeftover | null>(null);
+  status = $state<CopyStatus | null>(null);
+  busy = $state(false);
+  notice = $state('');
+  problem = $state('');
+  error = $state<unknown>(null);
+
+  private async run(task: () => Promise<void>, late: string): Promise<void> {
+    if (this.busy) return;
+    this.busy = true; this.problem = ''; this.notice = ''; this.error = null;
+    try { await task(); }
+    catch (error) {
+      // One report allows one question: whatever went wrong, the next step is a new look.
+      this.seen = null; this.error = error;
+      const reason = error instanceof LoomwardError ? error.detail?.reason : null;
+      if (reason === 'copy_no_leftover') { this.status = null; this.notice = 'No stopped copy has left a folder that Loomward can find.'; }
+      else if (reason === 'copy_not_confirmed') this.notice = 'You chose Cancel. Nothing was removed.';
+      else if (error instanceof LoomwardError && error.code === 'deadline_exceeded') this.problem = late;
+      else this.problem = error instanceof Error ? error.message : 'Unexpected answer. Look again.';
+    } finally { this.busy = false; }
+  }
+  private async read(client: Client, operation_id: string | null): Promise<void> {
+    this.seen = null; this.status = null;
+    const { result } = await client.call('copy.leftover', { operation_id }, COPY_WAIT);
+    this.status = (await client.call('copy.status', { operation_id: result.operation_id })).result;
+    this.seen = result;
+  }
+  /** `null` looks for the newest stopped copy whose folder still stands. */
+  look(client: Client, operation_id: string | null = null): Promise<void> {
+    return this.run(() => this.read(client, operation_id), 'Looking took longer than a minute, so there is no answer. Nothing was removed.');
+  }
+  end(client: Client): Promise<void> {
+    const id = this.seen?.blocked === 'not_stopped' ? this.seen.operation_id : null;
+    if (!id) return Promise.resolve();
+    return this.run(async () => {
+      await client.call('copy.abandon', { operation_id: id }, COPY_WAIT);
+      await this.read(client, id);
+    }, 'No answer came within a minute. Nothing was removed. Look again.');
+  }
+  tidy(client: Client): Promise<void> {
+    const seen = this.seen;
+    if (!seen?.may_go) return Promise.resolve();
+    return this.run(async () => {
+      const { result } = await client.call('copy.tidy', { operation_id: seen.operation_id, digest: seen.digest }, COPY_WAIT);
+      this.seen = null;
+      this.notice = result.outcome === 'removed' ? 'The temporary folder was removed. Your originals were not touched.'
+        : result.outcome === 'nothing' ? 'Something changed since you looked. Nothing was removed. Look again to see what.'
+          : 'Something changed while the folder was being removed, so Loomward stopped. What it had not removed yet is still there. Look again to see what.';
+    }, 'No answer came within a minute. If you said yes just before, the removal may still be going on. Look again to see what is there.');
+  }
+}
+export const leftover = new LeftoverFlow();
 
 /** Older counts cannot establish an evidence label. */
 export function receiptText(status: CopyStatus): string {

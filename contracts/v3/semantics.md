@@ -883,6 +883,8 @@ up to 60,000: the call waits on the owner. It is the only open command whose `ef
 | `copy.start` | `operation_id`, `digest` | `CopyStatus` | `copy_and_verify` |
 | `copy.cancel`, `copy.abandon` | `operation_id` | `CopyStatus` | `copy_and_verify` (own staging only) |
 | `copy.status` | `operation_id` | `CopyStatus` | none |
+| `copy.leftover` | `operation_id` or null | `CopyLeftover` | none |
+| `copy.tidy` | `operation_id`, `digest` (of the report) | `CopyTidied` | `copy_and_verify` (that one folder) |
 
 Synthetic sessions are served on registered lab roots only (docs/47 lane C5): every source and the destination
 must sit under a lab-root grant. A personal session answers every copy command with `capability_unavailable`,
@@ -898,9 +900,12 @@ previewed (`copy_paths_changed`).
 `capabilities.effects` has no flag that can say "synthetic only" or "this trial only", so it stays all false. A
 personal session's `copy.approve` over HTTP is refused by its own rule, `copy_personal_approval_http` (docs/47
 G6): personal approvals come only from the desktop's native confirmation. MCP has no copy command. `copy.cancel`
-and `copy.abandon` stop the run; by default (docs/47 Q1 open, setting `loomward-copy-staging-removal` off) they
-leave the staging folder in the destination parent and return its name in `staging_folder`; with the setting on,
-Loomward removes only its own journaled staging, by identity. In C5 a `blocked`, `needs_attention` or interrupted
+and `copy.abandon` stop the run, leave the staging folder in the destination parent and return its name in
+`staging_folder`. Two more commands deal with that folder, in the owner's `--copy-trial` desktop only.
+`copy.leftover` compares every file in it with the original and reports; an entry not proven to be in the original
+is `kept`, and one such entry keeps the whole folder. `copy.tidy` asks one native question about the last report
+(single use; another digest is `copy_tidy_not_shown`, a no `copy_not_confirmed`, a yes after the request's deadline
+`copy_answer_too_late`), looks again, and removes the folder only when nothing differs. In C5 a `blocked`, `needs_attention` or interrupted
 operation's only exit is `copy.abandon` (no resume yet); `copy.start` on a started operation is refused. The rules
 for the lab path are these. A node ID only selects what the engine observes afresh; the manifest records the native
 identities, sizes and metadata observed, and its `digest` (SHA-256 over the destination grant, parent identity and

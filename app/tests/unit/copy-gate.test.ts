@@ -6,7 +6,7 @@ import { COMMANDS } from '../../src/lib/contracts.gen';
 it('refuses every copy command like the engine: no effect is reachable (docs/47 C4)', async () => {
   const c = new Client(createMockTransport());
   const copy = Object.keys(COMMANDS).filter((name) => name.startsWith('copy.'));
-  expect(copy.sort()).toEqual(['copy.abandon', 'copy.approve', 'copy.cancel', 'copy.preview', 'copy.start', 'copy.status']);
+  expect(copy.sort()).toEqual(['copy.abandon', 'copy.approve', 'copy.cancel', 'copy.leftover', 'copy.preview', 'copy.start', 'copy.status', 'copy.tidy']);
   const effects = (await c.call('session.hello', {})).result.capabilities.effects;
   expect(Object.values(effects).every((v) => v === false)).toBe(true);
   const digest = `sha256:${'a'.repeat(64)}`;

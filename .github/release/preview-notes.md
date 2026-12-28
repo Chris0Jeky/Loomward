@@ -41,9 +41,10 @@ early testers, built from commit `{{SHA}}`.
   results stay visible as such; missing data is never replaced with zero.
 - **Read-only, simulation-only.** Loomward never moves, deletes, renames or writes your files (one
   exception: a desktop you start with `--copy-trial` copies what you choose into one new folder, after
-  a Windows question for each copy), and never kills, suspends, reprioritises or trims your processes. While a scan or a duplicate
-  inspection runs, renaming a scanned folder or writing a file being compared may be refused
-  briefly ("in use"); this ends when it finishes. Apart from such a trial copy and its
+  a Windows question for each copy; what a stopped copy left it can remove after another question, if
+  your originals still hold every byte), and never kills, suspends, reprioritises or trims your
+  processes. While a scan or a duplicate inspection runs, renaming a scanned folder or writing a file
+  being compared may be refused briefly ("in use"); this ends when it finishes. Apart from such a trial copy and its
   temporary folder (`~lw-staging-`), the only files it writes are its
   own: its state under `%LOCALAPPDATA%\Loomward Data\v3\` and the WebView2 browser data under
   `%LOCALAPPDATA%\dev.loomward.desktop\`. *Revoke* stops it reading a folder; *Forget* on a revoked

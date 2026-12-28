@@ -339,7 +339,7 @@ SQLite, automatic deletion of anything, an elevated product service.
 | LW-146 | #889 | Explain interrupted staging before its removal | P1 | LW-040, LW-041 |
 
 Bodies: `backlog/issues/LW-131.md` to `LW-146.md`. LW-146 came from the peer analysis (section 13): the owner's q-47 Q1
-answer needs its own item before `LOOMWARD_COPY_STAGING_REMOVAL` can turn on.
+answer needed its own item; `LOOMWARD_COPY_STAGING_REMOVAL` turned on with it.
 
 ## 8. Cheap advances shipped with this programme
 

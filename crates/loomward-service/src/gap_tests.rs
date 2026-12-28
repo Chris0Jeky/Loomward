@@ -234,6 +234,7 @@ fn only_the_listed_commands_change_state() {
         CopyStart,
         CopyCancel,
         CopyAbandon,
+        CopyTidy,
         AskConfigure,
         AskGrant,
         ClientsGrant,

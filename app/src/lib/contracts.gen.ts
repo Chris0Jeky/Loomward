@@ -2601,6 +2601,46 @@ export interface CopyOperationRequest {
   operation_id: CopyOperationId;
 }
 
+/** null: the newest stopped or interrupted copy whose folder still stands. */
+export interface CopyLeftoverRequest {
+  operation_id: CopyOperationId | null;
+}
+
+/** Why nothing was looked at: the copy was not stopped (abandon it first), no folder of it stands, the access to the original or the destination ended, or something else has the name or the folder cannot be opened. */
+export type CopyLeftoverBlock = "not_stopped" | "gone" | "access_ended" | "unreachable";
+
+/** Why an entry may hold something that exists nowhere else: this copy has no record of making it; it was changed, replaced or linked since; its original is missing or changed; it could not be read. */
+export type CopyKeptReason = "not_ours" | "changed" | "original" | "unreadable";
+
+/** name is relative to the folder; "." is the folder itself. */
+export interface CopyKeptEntry {
+  name: string;
+  bytes: ByteCount | null;
+  why: CopyKeptReason;
+}
+
+/** What stands in the temporary folder of a stopped copy; read only. kept lists at most 20 of kept_count entries. One kept entry keeps the whole folder. digest binds copy.tidy to this report. */
+export interface CopyLeftover {
+  operation_id: CopyOperationId;
+  folder_name: string | null;
+  blocked: CopyLeftoverBlock | null;
+  files: Count;
+  folders: Count;
+  bytes: ByteCount;
+  kept: CopyKeptEntry[];
+  kept_count: Count;
+  may_go: boolean;
+  digest: Digest;
+}
+
+/** nothing: something changed since the report, so nothing was removed. part: something changed on the way, and what was not yet removed stands; look again. */
+export type CopyTidyOutcome = "removed" | "nothing" | "part";
+
+export interface CopyTidied {
+  operation_id: CopyOperationId;
+  outcome: CopyTidyOutcome;
+}
+
 /** LW-146: the refusal or fence active when the run was cancelled: a refusal code (grant_revoked for a revoked-grant fence), emergency_stop, or cancelled when none was active. */
 export type CopyStopCause = CopyRefusalCode | "emergency_stop" | "cancelled";
 
@@ -3177,6 +3217,8 @@ export interface CommandMap {
   "copy.cancel": { request: CopyOperationRequest; result: CopyStatus };
   "copy.abandon": { request: CopyOperationRequest; result: CopyStatus };
   "copy.status": { request: CopyOperationRequest; result: CopyStatus };
+  "copy.leftover": { request: CopyLeftoverRequest; result: CopyLeftover };
+  "copy.tidy": { request: CopyConsentRequest; result: CopyTidied };
   "ask.status": { request: EmptyRequest; result: AskStatus };
   "ask.configure": { request: AskConfigureRequest; result: AskStatus };
   "clients.grant": { request: ClientGrantRequest; result: ClientGrantResult };
@@ -3286,6 +3328,8 @@ export const COMMANDS = {
   "copy.cancel": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "copy.abandon": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "copy.status": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "copy.leftover": { adapters: ["tauri"], wave: 3, events: [] },
+  "copy.tidy": { adapters: ["tauri"], wave: 3, events: [] },
   "ask.status": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.configure": { adapters: ["tauri"], wave: 3, events: [] },
   "clients.grant": { adapters: ["tauri"], wave: 3, events: [] },

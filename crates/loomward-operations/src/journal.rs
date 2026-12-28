@@ -228,7 +228,8 @@ pub enum Record {
     },
     /// Cleanup outcome under the docs/47 Q1 default (`loomward-copy-staging-removal` off): nothing was
     /// removed; the journaled staging folder, with whatever it holds, is left for the owner. `-> cancelled`
-    /// may follow. Loomward keeps no cleanup authority over it afterwards.
+    /// may follow. No cancel, abandon or recovery removes it afterwards; only the separate step the owner
+    /// confirms may, once `cancelled`: `StagingDisposition` before its first removal, `StagingRemoved` last.
     StagingLeft {
         id: ObjectId,
     },
@@ -689,9 +690,13 @@ impl Replay {
                 self.staging_left = true;
             }
             Record::StagingDisposition { facts } => {
-                if self.state != Cancelling
+                let open = match self.state {
+                    Cancelling => !self.staging_left,
+                    Cancelled => self.staging_left,
+                    _ => false,
+                };
+                if !open
                     || self.publish.is_some()
-                    || self.staging_left
                     || self.staging_removed
                     || self.disposition.is_some()
                     || self.staging_disposition().as_ref() != Some(&facts)
@@ -760,6 +765,15 @@ impl Replay {
                     return Err("committed outside publishing");
                 }
                 self.go(Committed)?;
+            }
+            // A folder left for the owner, removed later with his yes. Its items keep their journaled
+            // identities: each was proven again on disk, none is recorded one by one.
+            Record::StagingRemoved { id } if self.state == Cancelled && self.staging_left => {
+                if self.staging != Some(id) || self.disposition.is_none() {
+                    return Err("staging removal without its disposition");
+                }
+                self.staging_removed = true;
+                self.staging_left = false;
             }
             Record::StagingRemoved { id } => {
                 if self.state != Cancelling || self.publish.is_some() {

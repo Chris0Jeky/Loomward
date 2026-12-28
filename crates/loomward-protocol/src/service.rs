@@ -5,7 +5,7 @@ use crate::envelope::{RequestEnvelope, ResponseEnvelope};
 use crate::event::EventEnvelope;
 pub use crate::types::Adapter;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,18 +26,33 @@ pub struct CopyConfirmation {
     pub digest_suffix: String,
 }
 
-impl CopyConfirmation {
-    /// Every selected item is named in full; a selection the question cannot name is not asked about.
-    pub const MAX_ITEMS: usize = 5;
-    /// All paths together: longer ones could push the destination or the buttons off a small screen. Six
-    /// paths of this length in all never need more than the 18 lines the desktop's question leaves them.
-    pub const MAX_PATH_CHARS: usize = 1000;
+/// What the owner is asked before the temporary folder of one stopped copy goes: exactly what the last
+/// look reported, with every byte found in the originals (docs/47 section 4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyTidyConfirmation {
+    pub folder: PathBuf,
+    pub files: u64,
+    pub folders: u64,
+    pub bytes: u64,
+    /// How far the copy came: items checked, of all.
+    pub items_verified: u64,
+    pub items_total: u64,
+}
 
-    /// Whether one native question can show every path of this copy. The question writes a sign that is
-    /// neither a letter nor plain ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to
-    /// ten characters long, and doubles a backslash that could be read as the start of one.
+impl CopyTidyConfirmation {
+    /// Whether one native question can show the whole path.
     pub fn fits(&self) -> bool {
-        let shown = |c: char| {
+        shown_chars(&self.folder) <= CopyConfirmation::MAX_PATH_CHARS
+    }
+}
+
+/// The characters a native question needs for `path`. It writes a sign that is neither a letter nor plain
+/// ASCII (and the Hangul fillers, letters that draw nothing) as its code, up to ten characters long, and
+/// doubles a backslash that could be read as the start of one.
+fn shown_chars(path: &Path) -> usize {
+    path.to_string_lossy()
+        .chars()
+        .map(|c| {
             let filler = matches!(c, '\u{115F}' | '\u{1160}' | '\u{3164}' | '\u{FFA0}');
             if c == '\\' {
                 2
@@ -46,13 +61,25 @@ impl CopyConfirmation {
             } else {
                 10
             }
-        };
+        })
+        .sum()
+}
+
+impl CopyConfirmation {
+    /// Every selected item is named in full; a selection the question cannot name is not asked about.
+    pub const MAX_ITEMS: usize = 5;
+    /// All paths together: longer ones could push the destination or the buttons off a small screen. Six
+    /// paths of this length in all never need more than the 18 lines the desktop's question leaves them.
+    pub const MAX_PATH_CHARS: usize = 1000;
+
+    /// Whether one native question can show every path of this copy.
+    pub fn fits(&self) -> bool {
         self.from.len() <= Self::MAX_ITEMS
             && self
                 .from
                 .iter()
                 .chain([&self.to])
-                .map(|p| p.to_string_lossy().chars().map(shown).sum::<usize>())
+                .map(|p| shown_chars(p))
                 .sum::<usize>()
                 <= Self::MAX_PATH_CHARS
     }
@@ -114,6 +141,11 @@ pub trait NativeDialogs: Send + Sync {
     /// Cancel is the default, and an adapter without it refuses.
     fn confirm_copy(&self, copy: &CopyConfirmation) -> bool {
         let _ = copy;
+        false
+    }
+    /// The owner's question before the leftover folder of one stopped copy goes. As `confirm_copy`.
+    fn confirm_tidy(&self, tidy: &CopyTidyConfirmation) -> bool {
+        let _ = tidy;
         false
     }
 }

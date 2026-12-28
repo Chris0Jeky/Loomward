@@ -247,8 +247,15 @@ pub struct Destination {
     volume: File,
     sector: usize,
 }
+#[cfg(test)]
+std::thread_local! {
+    /// Openings of a destination, and of an entry in it for its size, by this thread.
+    static DESTINATION_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 impl Destination {
     pub fn open(path: &Path, expected: &ObjectKey) -> io::Result<Self> {
+        #[cfg(test)]
+        DESTINATION_OPENS.with(|n| n.set(n.get() + 1));
         let pins = enumerate::root_handles(
             path,
             FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
@@ -904,6 +911,32 @@ impl Staging<'_> {
         recorded: &ObjectKey,
         is_directory: bool,
     ) -> io::Result<()> {
+        let (pins, named) = self.entry(
+            path,
+            name,
+            recorded,
+            is_directory,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            FILE_SHARE_READ,
+        )?;
+        // POSIX unlink needs a name-opened handle on this NTFS host; the by-ID
+        // pin alone returns ERROR_INVALID_PARAMETER. Both handles must match.
+        remove(&named)?;
+        // The name goes when this handle closes.
+        drop(named);
+        save_folder(pins.last().unwrap())
+    }
+    /// The entry under its journaled name, with every folder above it pinned: the recorded object, of the
+    /// recorded kind, with one link when it is a file.
+    fn entry(
+        &self,
+        path: &[(&str, ObjectKey)],
+        name: &str,
+        recorded: &ObjectKey,
+        is_directory: bool,
+        access: u32,
+        share: u32,
+    ) -> io::Result<(Vec<File>, File)> {
         let pins = self.parents(path)?;
         let _identity_pin = by_id(
             &self.destination.volume,
@@ -919,8 +952,8 @@ impl Staging<'_> {
         let named = relative(
             pins.last().unwrap(),
             &component(name)?,
-            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
-            FILE_SHARE_READ,
+            access,
+            share,
             false,
             if is_directory {
                 0
@@ -937,12 +970,7 @@ impl Staging<'_> {
                 "cleanup requires one link to a staged regular file",
             ));
         }
-        // POSIX unlink needs a name-opened handle on this NTFS host; the by-ID
-        // pin alone returns ERROR_INVALID_PARAMETER. Both handles must match.
-        remove(&named)?;
-        // The name goes when this handle closes.
-        drop(named);
-        save_folder(pins.last().unwrap())
+        Ok((pins, named))
     }
     /// Force a removal found already done in the folder `path` to the disk: whoever did it may have
     /// stopped before its flush.
@@ -952,21 +980,23 @@ impl Staging<'_> {
     /// Remove only this original staging name, and only when the OS finds it empty.
     /// Pending publish intent must already have been withdrawn by the journal owner.
     pub fn cleanup(self) -> io::Result<()> {
+        self.cleanup_if(|_| Ok(()))
+    }
+    fn cleanup_if(self, still: impl Fn(&File) -> io::Result<()>) -> io::Result<()> {
         if self.published {
             return Err(refused("published staging is never cleaned"));
         }
         let file = relative(
             self.destination.parent(),
             &self.name,
-            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_READ_EA,
             FILE_SHARE_READ,
             false,
             0,
         )?;
         same(&file, &self.recorded)?;
         directory(&file)?;
-        remove(&file)?;
-        drop(file);
+        remove_if(file, still)?;
         save_folder(self.destination.parent())
     }
     /// Set child directory metadata bottom-up after writing and verifying its children.
@@ -1029,6 +1059,18 @@ fn remove(file: &File) -> io::Result<()> {
         }
         Err(error) => Err(error),
     }
+}
+/// Remove an entry through the handle that holds it, unless `still` finds it changed. Once it is marked the
+/// name cannot be opened any more, so what `still` reads then is what goes; a difference takes the mark back.
+/// Asked before as well: a process killed while the mark stands must not take a change with it.
+fn remove_if(file: File, still: impl Fn(&File) -> io::Result<()>) -> io::Result<()> {
+    still(&file)?;
+    remove(&file)?;
+    if let Err(changed) = still(&file) {
+        disposition(&file, FILE_DISPOSITION_FLAG_DO_NOT_DELETE)?;
+        return Err(changed);
+    }
+    Ok(())
 }
 
 fn by_id(
@@ -1318,6 +1360,22 @@ impl Source {
         self.streams
             .iter()
             .map(|(name, _, size, _)| (name.clone(), *size))
+            .collect()
+    }
+    /// Keep the source and its named streams from being written, renamed or deleted while these live.
+    fn hold(&self) -> io::Result<Vec<File>> {
+        std::iter::once("")
+            .chain(self.streams.iter().map(|(name, ..)| name.as_str()))
+            .map(|name| {
+                relative(
+                    self.source.file(),
+                    &name.encode_utf16().collect::<Vec<_>>(),
+                    FILE_READ_DATA | FILE_READ_ATTRIBUTES,
+                    FILE_SHARE_READ,
+                    false,
+                    FILE_NON_DIRECTORY_FILE,
+                )
+            })
             .collect()
     }
     /// Stream names are exactly the enumerated `:<name>:$DATA` values.
