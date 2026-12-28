@@ -23,8 +23,8 @@ archive.
    there is only a `~lw-staging-` folder, which is never presented as a result.
 5. **The archive is only read.** Loomward opens it without write or delete access and removes nothing from it, whatever
    the outcome (Windows may note the time of the last reading). A restore is no reason to delete an archive.
-6. **It needs only the archive and the record.** Not the old journal, the old catalogue or the old PC. The record does
-   not know the old place either, so the owner always picks the folder that will hold the new one.
+6. **It needs only the archive and the record.** Not the old journal, the old catalogue or the old PC. The record knows
+   the original's volume but not its path, so the owner always picks the folder that will hold the new one.
 
 It does **not** promise more than the record knows. The record holds names, sizes and content. Creation and last-write
 times, the attributes that 47 keeps and named streams come back as the archive has them now, unproven; other dates are
@@ -43,13 +43,13 @@ time or size limit ends that reading, there is no question and no restore.
 | A file is damaged, missing, unreadable, or a folder or link stands in its place | No whole restore. The page names every such entry. The owner may choose **Bring back what is still good**, a separate question with the number of files that stay out |
 | A class that 47 refuses (compressed, encrypted, a system file, ...), even with equal content | The same: no whole restore, each named beforehand as not coming back |
 | Something is there that the record does not know | It stays in the archive, is named, and does not come back. It does not prevent *whole* |
-| Records disagree, or one of them is damaged | No restore until the owner names one, as `restore-check --kept` does |
+| Records disagree, or one of them is damaged | No restore until the owner names one record as a file, as with `restore-check --manifest`; `--kept` refuses meanwhile |
 | The owner names a record | The question shows its day, whether it was made for this very folder, and that other records were not compared with it |
 | Names that cannot stand together or are too long at the new place, as `a.txt` and `A.txt` | Named before the question; no whole restore there |
 
 "What is still good" gives a new folder whose name ends in ` (incomplete)`, after a number if one is needed. Its receipt
-says *partly* and lists every entry that stayed out, with the reason. The damaged file itself stays in the archive,
-where the owner can still open it.
+says *partly* and lists every entry that stayed out, with the reason. The restore removes and changes nothing in the
+archive, damaged files included.
 
 | The place it goes to | Restore |
 |---|---|
@@ -69,8 +69,9 @@ disk may not give a second chance. That departs from 47, which stops. What was a
 from the staging folder by its recorded identity, which the question says beforehand; if it cannot be removed, nothing
 is published.
 
-**After the last step** the new folder is read once more, as in 47. If anything differs then, the folder stays, because
-it may hold the owner's work already, and the receipt says *not confirmed*, never *whole* or *partly*.
+**After the last step** the new folder is checked once more, as in 47: a hold keeps the content from being changed until
+then, and after a crash everything is read again. If anything differs then, the folder stays, because it may hold the
+owner's work already, and the receipt says *not confirmed*, never *whole* or *partly*.
 
 **Stopped in the middle** (Cancel, an ended access, a crash, power loss). The archive is unchanged. Before the new
 folder got its name, nothing stands under that name; the restore does not go on, and a new one starts from the archive.
@@ -90,9 +91,9 @@ With invented files on one PC, no administrator rights:
 
 | Promise | Test that must fail when the rule is removed |
 |---|---|
-| 1, 6 | Copy, keep the record, lose the originals **and** the state folder, restore: equal to what was seen before the loss |
-| 1, 2 | For every entry of a tree, one at a time: a flipped byte at the start, middle and end, a shorter and a longer file, gone, locked, replaced by a folder or a link. Never *whole*; exactly that entry named |
-| 1 | A byte flipped in the destination after it was written, before it is read back, and again after publishing: never *whole* |
+| 1, 6 | Copy, keep the record, lose the originals **and** the state folder, restore: names, sizes and content equal the record; times, attributes and streams equal the archive as it is now |
+| 1, 2 | For every entry of a tree, one at a time: a flipped byte at the start, middle and end, a shorter and a longer file, gone, locked, replaced by a folder or a link. Never *whole*; exactly that entry named, and for a folder also every recorded entry under it |
+| 1 | A byte flipped in the destination after it was written, before it is read back, and again between the renaming and the final check: the hold of 47 refuses it, or the result is never *whole* |
 | 2 | The same damage between the first reading and the copy of that file, by a hook |
 | 3 | Every row of the second table, with a picture of the surroundings before and after and a list of what was opened: nothing under a taken name; the name taken in the instant before publishing |
 | 4 | A kill at every journal step and every effect, as in the copy matrix: under the final name there is nothing or all of it, and the page never shows the staging folder as a result |
