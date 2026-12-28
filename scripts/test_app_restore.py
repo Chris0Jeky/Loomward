@@ -28,6 +28,7 @@ class RestoreEngine(FakeEngine):
         self.outcome: dict = {}  # what the next finished reading says, over the example
         self.reading = 1  # how many reports still say `reading`
         self.preview: dict = {}
+        self.receipt: dict = {}
         self.answer = 'partly'
         self.state = 'draft'
 
@@ -70,7 +71,7 @@ class RestoreEngine(FakeEngine):
         whole = {'folder_name': 'Album (2)', 'stayed_out': [], 'stayed_out_count': 0, 'files': 4} if self.answer == 'whole' else {}
         return {**ids, 'state': self.state, 'items_total': 5, 'items_verified': 5 if ended else 2, 'leftover_staging_folders': [], 'unjournaled_items': [],
                 'unjournaled_item_count': 0, 'refusal': None, 'staging_folder': '~lw-staging-scripted' if self.state == 'cancelled' else None,
-                **({'restored': {**RECEIPT, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole}} if ended else {})}
+                **({'restored': {**RECEIPT, **self.receipt, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole}} if ended else {})}
 
     def names(self) -> list[str]:
         return [c['command'] for c in self.calls]
@@ -146,7 +147,10 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         ok(page.get_by_role('region', name='The new folder').count() == 0, 'restore: nothing can be asked for while the archive is read')
         expect(found.get_by_role('heading', name='Which record should Loomward go by?')).to_be_visible()
         fits(page, 'the choice of a record', shots, 'restore-records')
-        engine.outcome = {'stays_out': [*CHECK['stays_out'], {'name': HOSTILE, 'why': 'link'}], 'stays_out_count': 3, 'files_out': 3, 'record_named': True}
+        three = [*CHECK['stays_out'], {'name': HOSTILE, 'why': 'link'}]
+        engine.outcome = {'stays_out': three, 'stays_out_count': 3, 'files_out': 3, 'record_named': True}
+        engine.preview = {'stays_out_count': 3, 'files_out': 3, 'record_named': True}
+        engine.receipt = {'stayed_out': three, 'stayed_out_count': 3}
         found.get_by_role('button', name='Go by record 2, kept on 14 February 2026').click()
         ok(engine.calls[-1]['payload']['record_id'] == NEEDED['record_files'][1]['record_id'], 'restore: the record that was pressed is the one that is sent')
 
@@ -169,7 +173,7 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         expect(question).to_be_visible()
         expect(question.get_by_role('button', name='Cancel')).to_be_focused()
         ok(question.get_by_role('button').all_inner_texts() == ['Cancel', 'Bring back 2 files'], 'restore: Cancel comes first in the question')
-        for said in ('31 January 2026', 'New disk', 'Album (incomplete)', '2 files in 3 folders', 'weaker copy', 'may have had another name', 'removed from the working folder'):
+        for said in ('31 January 2026', 'New disk', 'Album (incomplete)', '2 files in 3 folders', '3 files, listed on the page', 'You chose this record', 'weaker copy', 'may have had another name', 'removed from the working folder'):
             expect(question).to_contain_text(said)
         fits(page, 'the question', shots, 'restore-question')
         page.keyboard.press('Escape')
@@ -196,7 +200,7 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
 
         # A whole one, whose name is taken, and a cancel.
         engine.outcome = {'state': 'all', 'stays_out': [], 'stays_out_count': 0, 'files_out': 0, 'files_back': 4, 'unrecorded': [], 'unrecorded_count': 0}
-        engine.answer, engine.state = 'whole', 'draft'
+        engine.answer, engine.state, engine.preview = 'whole', 'draft', {}
         check.click()
         expect(found.get_by_role('heading', name='Everything can come back')).to_be_visible(timeout=8000)
         ok(place.get_by_role('heading', name='Bring back what is still good').count() == 0, 'restore: a whole archive offers no partial restore')
@@ -211,6 +215,7 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         expect(running).to_contain_text('It is not your restored folder')
         whole.click()
         question.get_by_role('button', name='Bring it all back').click()
+        expect(running.get_by_role('heading', name='Bringing it back…')).to_be_visible()
         engine.state = 'committed'
         expect(running.get_by_role('heading', name='Everything is back')).to_be_visible(timeout=8000)
         fits(page, 'a whole restore', shots, 'restore-whole')

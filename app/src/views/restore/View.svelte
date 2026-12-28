@@ -1,5 +1,5 @@
 <script module lang="ts">
-  export const meta = { title: 'Restore', order: 36, group: 'decisions', hint: 'An archive back into one new folder' };
+  export const meta = { title: 'Restore', order: 35, group: 'decisions', hint: 'An archive back into one new folder' };
 </script>
 
 <script lang="ts">
@@ -273,12 +273,13 @@
   summary { cursor: pointer; min-height: 24px; }
   .note { margin: var(--sp-3) 0 0; }
   dialog { width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow-y: auto; padding: var(--sp-5); border: 1px solid var(--line-strong); border-radius: var(--radius); color: var(--text); background: var(--surface); }
+  dialog .facts > div, dialog .facts > :global(div) { grid-template-columns: 11rem 1fr; }
   dialog::backdrop { background: rgb(0 0 0 / 0.6); }
   .notes { padding-left: 20px; margin: 0; }
   .notes li { margin-block: 6px; }
   .live { margin-top: var(--sp-4); }
   @media (max-width: 600px) {
-    .facts > div { grid-template-columns: 1fr; }
+    .facts > div, .facts > :global(div), dialog .facts > div, dialog .facts > :global(div) { grid-template-columns: 1fr; }
     .facts dt:empty { display: none; }
     dialog { padding: var(--sp-4); }
   }
