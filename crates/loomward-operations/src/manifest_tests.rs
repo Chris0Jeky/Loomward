@@ -468,14 +468,14 @@ fn expected_digests_have_a_canonical_form_of_their_own_and_a_plain_copy_keeps_th
     let stored = serde_json::to_string(&plain).unwrap();
     assert!(!stored.contains("expected"), "{stored}");
     assert_eq!(serde_json::from_str::<Manifest>(&stored).unwrap(), plain);
-    assert!(!plain.expects() && !plain.expects_every_file());
+    assert!(!plain.expects());
 
     let digests = HashMap::from([
         ("a.bin".to_string(), [0xaa; 32]),
         ("sub/b.bin".to_string(), [0xbb; 32]),
     ]);
     assert!(manifest.expect(&digests));
-    assert!(manifest.expects() && manifest.expects_every_file());
+    assert!(manifest.expects());
     assert_eq!(
         hex(manifest.digest()),
         "b94757fceb25646e74fa29d3e6efbe2df148fc74234ba9c433414f040e745464"

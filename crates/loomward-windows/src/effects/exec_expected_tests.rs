@@ -27,7 +27,17 @@ fn recorded(top: &Path) -> Digests {
 
 /// Preview, approve and start `top` with these expected digests. `edit` changes only the stored plan.
 fn start(lab: &Lab, expected: Option<&Digests>, edit: impl FnOnce(&mut Plan)) -> u64 {
-    let (src, dest, selected) = (lab.src(), lab.dest(), [PathBuf::from("top")]);
+    start_all(lab, &["top"], expected, edit)
+}
+
+fn start_all(
+    lab: &Lab,
+    selected: &[&str],
+    expected: Option<&Digests>,
+    edit: impl FnOnce(&mut Plan),
+) -> u64 {
+    let selected: Vec<PathBuf> = selected.iter().map(PathBuf::from).collect();
+    let (src, dest) = (lab.src(), lab.dest());
     let mut request = lab.request(&src, &dest, &selected);
     request.expected = expected;
     let (preview, _) = prepare(&request).unwrap();
@@ -42,6 +52,25 @@ fn start(lab: &Lab, expected: Option<&Digests>, edit: impl FnOnce(&mut Plan)) ->
         .set_plan(op, &serde_json::to_string(&plan).unwrap())
         .unwrap();
     op
+}
+
+/// What storage can do to the digests of a plan: one lost, one altered, or every one lost, which leaves a plan
+/// that reads as that of a plain copy.
+const SPOILED: [(Option<&str>, Option<[u8; 32]>); 3] = [
+    (Some("odd.bin"), None),
+    (Some("odd.bin"), Some([9; 32])),
+    (None, None),
+];
+
+fn spoil(plan: &mut Plan, (name, digest): (Option<&str>, Option<[u8; 32]>)) {
+    let mut spoiled = 0;
+    for item in &mut plan.manifest.items {
+        if item.expected_sha256.is_some() && name.is_none_or(|name| name == item.name) {
+            item.expected_sha256 = digest;
+            spoiled += 1;
+        }
+    }
+    assert!(spoiled > 0);
 }
 
 /// Flip one byte as a failing disk does: identity, size and every time stay as they were, so the signature
@@ -153,11 +182,82 @@ fn a_file_damaged_before_the_copy_was_prepared_never_counts() {
     }
 }
 
+/// A staged file that does not verify is written once more, from a second reading of the source. That one is
+/// compared too: damaged between the two, the source and the copy would agree with each other.
+#[test]
+fn a_file_that_is_copied_again_is_compared_again() {
+    for expects in [true, false] {
+        let Some(lab) = Lab::new() else { return };
+        let top = lab.src().join("top");
+        fs::create_dir(&top).unwrap();
+        fs::write(top.join("a.bin"), vec![7u8; 9000]).unwrap();
+        let expected = recorded(&top);
+        let op = start(&lab, expects.then_some(&expected), |_| {});
+        let (source, dest) = (top.join("a.bin"), lab.dest());
+        let opened = std::sync::atomic::AtomicU32::new(0);
+        let control = Control::new(true).with_hook(move |p, _| {
+            match p {
+                Point::OpeningSource(0) => {
+                    if opened.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                        rot(&source, 4000);
+                    }
+                }
+                Point::Written(0) if opened.load(std::sync::atomic::Ordering::SeqCst) == 1 => {
+                    let staging = fs::read_dir(&dest).unwrap().next().unwrap().unwrap();
+                    rot(&staging.path().join("a.bin"), 0);
+                }
+                _ => {}
+            }
+            Flow::Continue
+        });
+        let out = run(&lab.store, op, &control).unwrap();
+        assert_ne!(recorded(&top), expected, "read twice");
+        if !expects {
+            assert_eq!(out.state, OpState::Committed, "{out:?}");
+            continue;
+        }
+        assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
+        assert_eq!(out.items_verified, 0, "{out:?}");
+        assert!(!lab.dest().join("top").exists());
+    }
+}
+
+/// Several selected items go into one new folder; their files are named by their place in it.
+#[test]
+fn several_selected_items_are_compared_by_their_names_in_the_new_folder() {
+    for damage in [false, true] {
+        let Some(lab) = Lab::new() else { return };
+        tree_fixture(&lab.src());
+        fs::write(lab.src().join("odd.bin"), b"not the odd.bin in top").unwrap();
+        let expected = recorded(&lab.src());
+        if damage {
+            rot(&lab.src().join("top/odd.bin"), 4000);
+        }
+        let op = start_all(&lab, &["top", "odd.bin"], Some(&expected), |_| {});
+        let out = run(&lab.store, op, &Control::new(false)).unwrap();
+        if !damage {
+            assert_eq!(out.state, OpState::Committed, "{out:?}");
+            continue;
+        }
+        let items = lab.plan(op).manifest.items;
+        let item = items.iter().position(|i| i.name == "top/odd.bin").unwrap();
+        assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
+        let want = Some((Refusal::SourceChanged, Some(item as u32)));
+        assert_eq!(out.refusal, want);
+    }
+}
+
 /// After a crash behind the rename the source is read again. When it and the copy are damaged alike they still
 /// agree with each other; only the expected digest tells.
 #[test]
 fn a_recovered_copy_is_confirmed_against_the_expected_digests() {
-    for (expects, damage) in [(true, false), (true, true), (false, true)] {
+    for (expects, damage, abandon) in [
+        (true, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
         let Some(mut lab) = Lab::new() else { return };
         tree_fixture(&lab.src());
         let top = lab.src().join("top");
@@ -174,7 +274,12 @@ fn a_recovered_copy_is_confirmed_against_the_expected_digests() {
             rot(&top.join("odd.bin"), 4000);
             rot(&copy.join("odd.bin"), 4000);
         }
-        let out = recover(&lab.store, op, &Control::new(false)).unwrap();
+        let control = Control::new(false);
+        let out = match abandon {
+            true => cancel(&lab.store, op, &lab.plan(op), &control),
+            false => recover(&lab.store, op, &control),
+        };
+        let out = out.unwrap();
         if expects && damage {
             assert_eq!(out.state, OpState::NeedsAttention, "{out:?}");
             let want = Some((Refusal::ChangedAfterVerification, None));
@@ -205,19 +310,13 @@ fn expected_digests_that_do_not_name_exactly_the_files_are_refused_at_the_previe
     assert!(lab.dest_names().is_empty());
 }
 
-/// The stored plan lost one digest, or holds another than the approved one.
 #[test]
 fn a_plan_whose_expected_digests_are_not_the_approved_ones_has_no_effect() {
-    for lost in [None, Some([9; 32])] {
+    for how in SPOILED {
         let Some(mut lab) = Lab::new() else { return };
         tree_fixture(&lab.src());
         let expected = recorded(&lab.src().join("top"));
-        let spoil = |plan: &mut Plan| {
-            let mut items = plan.manifest.items.iter_mut();
-            let item = items.find(|i| i.name == "odd.bin").unwrap();
-            item.expected_sha256 = lost;
-        };
-        let op = start(&lab, Some(&expected), spoil);
+        let op = start(&lab, Some(&expected), |plan| spoil(plan, how));
         let ran = run(&lab.store, op, &Control::new(false));
         assert!(matches!(ran, Err(Fault::Journal(_))), "{ran:?}");
         assert!(lab.dest_names().is_empty());
@@ -231,7 +330,7 @@ fn a_plan_whose_expected_digests_are_not_the_approved_ones_has_no_effect() {
 /// The same after a crash behind the rename: nothing is confirmed, and an abandon settles it without a cause.
 #[test]
 fn a_published_copy_is_not_confirmed_from_a_plan_that_lost_an_expected_digest() {
-    for lost in [None, Some([9; 32])] {
+    for how in SPOILED {
         for settle in [false, true] {
             let Some(lab) = Lab::new() else { return };
             tree_fixture(&lab.src());
@@ -244,9 +343,7 @@ fn a_published_copy_is_not_confirmed_from_a_plan_that_lost_an_expected_digest() 
             let ran = run(&lab.store, op, &control);
             assert!(matches!(ran, Err(Fault::Crashed)));
             let mut plan = lab.plan(op);
-            let mut items = plan.manifest.items.iter_mut();
-            let item = items.find(|i| i.name == "odd.bin").unwrap();
-            item.expected_sha256 = lost;
+            spoil(&mut plan, how);
             let (r, control) = (replay(&lab.store, op).unwrap(), Control::new(false));
             let staging = r.staging.unwrap();
             let out = confirm(&lab.store, op, &plan, &control, &r, staging, "top", settle);

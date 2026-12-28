@@ -127,10 +127,13 @@ These need more than that and are not claimed until they ran:
    The digests must name exactly the files of the copy, or there is no preview; the approval is bound to them. When one
    differs, the run stops in `needs_attention`, names the file, and nothing gets the final name. The code is
    `source_changed`, as for a file whose size or times changed; piece 3 gives damage a word of its own when it writes
-   the receipt. After a crash behind the renaming, the new folder is compared with them once more. Compared is the
-   content of a file, not its named streams or dates. A copy without expected digests is what it was, and the service
-   asks for no other, so no command, page or session can start one with them. Tested with a byte that a hook flips
-   between the first reading and the copy while size and times stay: a plain copy takes the same damage over unseen.
+   the receipt. After a crash behind the renaming, the new folder already has its name. It is compared with them once
+   more; when it differs it is kept but not confirmed, with `changed_after_verification` and no file named. Compared is
+   the content of a file, not its named streams or dates. A copy without expected digests reads, writes and approves
+   what it did before, and the service asks for no other, so no command, page or session can start one with them. For
+   every copy, a stored plan that no longer matches the approved digest is now refused: a plan that lost all its
+   expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
+   while size and times stay: a plain copy takes the same damage over unseen.
 3. The second copy of the record (section 5), then the restore operation for *whole*, lab only, with the kill matrix.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.

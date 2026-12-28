@@ -559,7 +559,8 @@ impl Manifest {
     #[must_use]
     pub fn expect(&mut self, digests: &HashMap<String, [u8; 32]>) -> bool {
         let is_file = |it: &&mut ManifestItem| it.kind == Kind::File;
-        let mut files: Vec<_> = self.items.iter_mut().filter(is_file).collect();
+        let all = self.root.iter_mut().chain(&mut self.items);
+        let mut files: Vec<_> = all.filter(is_file).collect();
         if files.len() != digests.len() || files.iter().any(|it| !digests.contains_key(&it.name)) {
             return false;
         }
@@ -573,12 +574,6 @@ impl Manifest {
     pub fn expects(&self) -> bool {
         let mut all = self.root.iter().chain(&self.items);
         all.any(|it| it.expected_sha256.is_some())
-    }
-
-    /// Every file carries one, and nothing else does.
-    pub fn expects_every_file(&self) -> bool {
-        let mut all = self.root.iter().chain(&self.items);
-        all.all(|it| it.expected_sha256.is_some() == (it.kind == Kind::File))
     }
 
     fn hash(&self, full: bool) -> [u8; 32] {

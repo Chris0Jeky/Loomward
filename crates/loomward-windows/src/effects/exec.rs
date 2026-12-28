@@ -1086,11 +1086,11 @@ struct Runner<'a, 'd> {
     name_hold: Option<File>,
 }
 
-/// The plan's expected digests, where it has any, cover every file and are the ones that were approved. The
-/// plan is stored beside the journal: a digest lost or altered there must not become a file copied unproven.
-fn expectations_stand(plan: &Plan, r: &Replay) -> bool {
-    let manifest = &plan.manifest;
-    !manifest.expects() || (manifest.expects_every_file() && manifest.digest() == r.digest)
+/// The stored plan still holds the manifest that was approved. The plan lies beside the journal, and the
+/// expected digests lie in it: one that is altered there, or all of them lost, must not become a copy that
+/// proves nothing. Asked of a plain copy too, because a plan that lost every digest looks like one.
+fn plan_stands(plan: &Plan, r: &Replay) -> bool {
+    plan.manifest.digest() == r.digest
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1109,8 +1109,8 @@ pub fn run(store: &Mutex<Store>, op: u64, control: &Control) -> Result<Outcome, 
     if r.state != OpState::Preparing || r.staging.is_some() || !r.staging_tokens.is_empty() {
         return Err(Fault::Journal("run starts only a fresh operation".into()));
     }
-    if !expectations_stand(&plan, &r) {
-        return Err(Fault::Journal("not the approved expected digests".into()));
+    if !plan_stands(&plan, &r) {
+        return Err(Fault::Journal("not the approved plan".into()));
     }
     let journal = Journal {
         store,
@@ -2577,8 +2577,7 @@ fn source_unverifiable(reason: duplicate_reader::Reason) -> Unconfirmed {
 
 /// Crash between the rename and `committed`: attach to the published folder by journaled ID, re-hash
 /// every file by ID against a fresh read of the unchanged source (and its expected digest, where the plan
-/// has them), check shape, metadata, the full
-/// stream lists and EAs, then `committed`. A real difference is `needs_attention`
+/// has them), check shape, metadata, the full stream lists and EAs, then `committed`. A real difference is `needs_attention`
 /// (`changed_after_verification`, outcome published_unverified). An unverifiable read journals nothing
 /// unless `settle` (owner abandon): then `needs_attention` with that cause. Never cleanup.
 /// Where one of the plan's grants has ended (`Control::active`), or a resident run is fenced, nothing is read
@@ -2612,7 +2611,7 @@ fn confirm(
     use Unconfirmed::Changed;
     let check = |ok: bool| if ok { Ok(()) } else { Err(Changed) };
     let confirmed = (|| -> Result<(Vec<VerifiedFile>, File), Unconfirmed> {
-        if !expectations_stand(plan, r) {
+        if !plan_stands(plan, r) {
             return Err(Unconfirmed::Unverifiable(None));
         }
         let dest = Destination::open(&plan.destination, &plan.destination_key)
