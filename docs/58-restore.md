@@ -194,8 +194,11 @@ These need more than that and are not claimed until they ran:
    that stays out before anything can be asked for, and then asks for a place. The question is a dialog of the page:
    Cancel first and focused, Escape is a no, and one yes approves and starts exactly what it showed, once. It says what
    section 2 asks of it, with the names of the folders and not their paths, which no page is given; the Windows question
-   for real files will have to show those. The page never calls the staging folder a result, and what it cannot tell it
-   calls not known. In every other session it says that restoring is closed, and has nothing to press. Its tests
+   for real files will have to show those. Of what stays out it names the first 256 entries and counts the rest, and what
+   a place refuses it says once for each reason, without the names of the entries. The page never calls the staging
+   folder a result. A run that ended is asked for its receipt for half a minute before the page says that its end is not
+   known, and one that the engine no longer knows is never called one that wrote nothing. In every other session it says
+   that restoring is closed, and has nothing to press. Its tests
    (`scripts/test_app_restore.py`, `app/tests/unit/restore-flow.test.ts`) run against a scripted engine.
 6. Power cuts. Then the owner's decision on a trial of their own.
 

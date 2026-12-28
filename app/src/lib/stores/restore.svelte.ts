@@ -1,6 +1,6 @@
-import type { CopyStatus, RestoreAnswer, RestoreCheck, RestorePreview, RestoreRecordId, RestoreRecordProblem, RestoreWhat } from '../contracts.gen';
+import type { CopyRefusal, CopyRefusalCode, CopyStatus, RestoreAnswer, RestoreCheck, RestoreCheckId, RestorePreview, RestoreRecordId, RestoreRecordProblem, RestoreWhat } from '../contracts.gen';
 import { Client, LoomwardError } from '../transport/client';
-import type { CopyItem } from './copy.svelte';
+import { refusalReason, type CopyItem } from './copy.svelte';
 
 const OUT: Record<string, string> = {
   missing: 'It is no longer in the archive.',
@@ -46,110 +46,236 @@ export const ANSWERS: Record<RestoreAnswer, { title: string; text: string; tone:
   unknown: { title: 'Not known', text: 'Loomward could not see whether the new folder is there. Look at the place yourself, and do not rely on it.', tone: 'bad' },
 };
 
+/** Refusals of the shared writer whose words for a copy do not fit a restore. */
+const REFUSED: Partial<Record<CopyRefusalCode, string>> = {
+  source_changed: 'The archive changed after it was checked. Check it again.',
+  staging_name_taken: 'Something that Loomward did not make has a name that this restore needs. It was left alone: keep it. Ask again, and Loomward uses another name.',
+  staging_in_use: 'Another program had one of the new files open. Close it and ask again.',
+  changed_after_verification: 'Something in the new folder changed after it was checked. The folder is kept, but do not rely on it.',
+  source_in_use: 'Another program is writing to the archive. Close it and check the archive again.',
+  access_denied: 'The archive could not be read, or the new place could not be written to. Check who may use them, then ask again.',
+  insufficient_space: 'There is not enough room in the new place. Make room there or choose another place, then ask again.',
+  destination_inside_source: 'That place is inside the archive.',
+  destination_changed: 'The new place was moved, replaced or removed after your yes. Choose it again.',
+  destination_cloud_synced: 'That place is synced to the cloud. Choose a folder that stays on this PC.',
+  destination_unsupported_volume: 'That place is on a removable or network drive, or on one that is not NTFS or ReFS.',
+  destination_protected: 'That place is protected, or it belongs to Loomward.',
+  destination_acl_not_inherited: 'The new place gives files permissions of their own. Choose a folder that passes its permissions on.',
+  case_collision: 'Two names differ only in upper and lower case, and cannot stand side by side there.',
+  name_unrepresentable: 'A name in the archive cannot be made there.',
+  path_too_long: 'A name would be too long there. Choose a place with a shorter path.',
+  publish_in_use: 'Another program held the new folder open. Close it and ask again.',
+  verification_mismatch: 'What was written did not equal what was read, so it is not used.',
+  grant_revoked: 'Loomward no longer has access to one of the folders, or an emergency stop was asked for.',
+  elevated: 'Loomward runs as administrator. Restoring is refused then.',
+  approval_expired: 'Too much time passed after your yes. Ask again.',
+  digest_mismatch: 'Something changed after the question. Ask again.',
+  manifest_limit: 'It holds more than 200,000 entries, more than one restore can bring back.',
+};
+export const whyRefused = (code: CopyRefusalCode): string => REFUSED[code] ?? refusalReason(code);
+/** Each reason once, with how many entries it is about. */
+export function refusalLines(refusals: CopyRefusal[], total: number): { text: string; count: number }[] {
+  const by = new Map<CopyRefusalCode, number>();
+  for (const { code } of refusals) by.set(code, (by.get(code) ?? 0) + 1);
+  const lines = [...by].map(([code, count]) => ({ text: whyRefused(code), count }));
+  return total > refusals.length ? [...lines, { text: 'And more that are not listed here.', count: total - refusals.length }] : lines;
+}
+
 const PROBLEMS: Record<string, string> = {
   destination_around_the_archive: 'The archive is somewhere inside that folder. Choose a folder that does not hold it.',
   not_the_checked_archive: 'The archive is not the folder that was checked any more. Check it again.',
   record_does_not_fit: 'The archive changed after it was checked. Check it again.',
   source_changed: 'The archive changed after it was checked. Check it again.',
   restore_archive_is_a_root: 'Loomward cannot restore a whole folder that you gave it access to. Choose a folder inside it.',
-  restore_check_running: 'Loomward is already reading an archive. Stop that first.',
+  restore_check_running: 'The last reading is still coming to its end. Try again in a moment.',
   restore_not_possible: 'The last check does not allow this. Check the archive again.',
   copy_paths_changed: 'A folder was renamed or moved after the question. Nothing was written.',
   digest_mismatch: 'Something changed after the question. Nothing was written. Ask again.',
+  preview_expired: 'The question was open for too long. Nothing was written. Ask again.',
+  approval_expired: 'Too much time passed after your yes. Nothing was written. Ask again.',
+  copy_start_too_late: 'Loomward was busy for too long after your yes, so it did not start. Nothing was written. Ask again.',
+  copy_already_started: 'This restore has already begun.',
+  copy_fence_pending: 'Loomward is still stopping something else. Try again in a moment.',
+  grant_revoked: 'Loomward no longer has access to one of the folders.',
+  pending_in_flight_step: 'It is still finishing the step it was on. It stops after that.',
 };
+/** After these the last check says nothing about the archive as it is now. */
+const OUTDATED = new Set(['not_the_checked_archive', 'record_does_not_fit', 'source_changed', 'grant_revoked', 'restore_not_possible']);
 
 /** Finding the record and looking at a large folder again can take a while; no file's content is read in either. */
 const WAIT = { deadlineMs: 60_000 };
+/** A start that got no answer may still wait for its turn this long. */
+const START_MS = 70_000;
 const RUNNING = new Set(['preparing', 'copying', 'staged', 'publishing', 'cancelling']);
+const NOT_STARTED = new Set(['draft', 'approved', 'expired']);
+/** The receipt comes once nothing runs any more, a little after the last step. So many looks wait for it. */
+const LOOKS_FOR_RECEIPT = 20;
 export type Place = 'archive' | 'records' | 'destination';
+/** A folder out of the catalogue, with the names of the folders it is in. */
+export type Picked = CopyItem & { inside?: string[] };
+
+const reasonOf = (error: unknown): string => error instanceof LoomwardError ? String(error.detail?.reason ?? '') : '';
+const isGone = (error: unknown): boolean => error instanceof LoomwardError && error.code === 'not_found';
+function words(error: unknown): string {
+  const known = PROBLEMS[reasonOf(error)];
+  if (known) return known;
+  if (error instanceof LoomwardError && error.code === 'deadline_exceeded') return 'Loomward did not answer in time. Try again.';
+  return error instanceof Error ? error.message : 'Unexpected answer.';
+}
 
 /** The page's own state. What may be restored, and every effect, is the engine's to say. */
 export class RestoreFlow {
-  archive = $state<CopyItem | null>(null);
-  records = $state<CopyItem | null>(null);
-  destination = $state<CopyItem | null>(null);
+  archive = $state<Picked | null>(null);
+  records = $state<Picked | null>(null);
+  destination = $state<Picked | null>(null);
   check = $state<RestoreCheck | null>(null);
   /** The question that is open, or the preview that cannot be asked about because it is refused. */
   preview = $state<RestorePreview | null>(null);
   /** What the owner said yes to. */
   begun = $state<RestorePreview | null>(null);
   status = $state<CopyStatus | null>(null);
+  /** An action of the owner is under way. A look at how it stands is not one: it takes no press away. */
   busy = $state(false);
   problem = $state('');
   notice = $state('');
   error = $state<unknown>(null);
-  /** A yes was sent and no answer came back: only a look at the status can tell. */
+  /** The yes is on its way, and nothing is wrong. */
+  starting = $state(false);
+  /** The yes was sent and no answer came back: only a look at the status can tell. */
   uncertain = $state(false);
+  /** The engine knows nothing of what was begun. */
+  lost = $state(false);
+  /** A look at how it stands failed. The page stops looking by itself until the owner asks. */
+  blind = $state(false);
+  private waited = $state(0);
+  private ended = $state(false);
+  private startedAt = 0;
+  private looking: Promise<void> | null = null;
   private round = 0;
 
   get reading(): boolean { return this.check?.state === 'reading'; }
   get asking(): boolean { return !!this.preview && this.preview.preview.state === 'draft'; }
-  get running(): boolean { return !!this.begun && (this.uncertain || !this.status || (RUNNING.has(this.status.state) && !this.status.restored)); }
+  /** It ended, and its receipt is on the way. */
+  get settling(): boolean { return !!this.status && !RUNNING.has(this.status.state) && !this.status.restored && this.status.state !== 'refused' && this.waited < LOOKS_FOR_RECEIPT; }
+  get running(): boolean { return !!this.begun && !this.lost && (this.starting || this.uncertain || !this.status || (RUNNING.has(this.status.state) && !this.status.restored) || this.settling); }
+  get stopping(): boolean { return this.status?.state === 'cancelling'; }
   /** Nothing else can be chosen while one is read or written. */
   get locked(): boolean { return this.reading || this.running; }
   get canCheck(): boolean { return !this.busy && !this.locked && !!this.archive && !!this.records; }
-  get canCancel(): boolean { return this.running && !this.uncertain && ['preparing', 'copying', 'staged'].includes(this.status?.state ?? ''); }
+  get canCancel(): boolean { return this.running && !this.starting && !this.uncertain && ['preparing', 'copying', 'staged'].includes(this.status?.state ?? ''); }
   /** It stopped by itself and the engine still counts it as open. */
-  get canEnd(): boolean { return !!this.begun && !this.running && ['blocked', 'needs_attention'].includes(this.status?.state ?? '') && !this.ended; }
-  private ended = $state(false);
+  get canEnd(): boolean { return !!this.begun && !this.starting && !this.uncertain && !this.lost && !this.ended && ['blocked', 'needs_attention', 'cancelling'].includes(this.status?.state ?? ''); }
 
   private forget(): void {
-    this.round++; this.preview = null; this.begun = null; this.status = null; this.ended = false;
-    this.problem = ''; this.notice = ''; this.error = null;
+    this.round++; this.preview = null; this.begun = null; this.status = null;
+    this.starting = false; this.uncertain = false; this.lost = false; this.ended = false; this.waited = 0;
+    this.clear();
   }
-  choose(place: Place, item: CopyItem): boolean {
+  private clear(): void { this.problem = ''; this.notice = ''; this.error = null; this.blind = false; }
+  choose(place: Place, item: Picked): boolean {
     if (this.locked || this.busy) return false;
     this.forget();
     this[place] = item;
     if (place !== 'destination') this.check = null;
     return true;
   }
+  /** One action at a time. A look that is under way is waited for, so that no press is lost. */
   private async run(task: () => Promise<void>): Promise<boolean> {
     if (this.busy) return false;
-    this.busy = true; this.problem = ''; this.error = null;
-    try { await task(); return true; }
-    catch (error) {
-      this.error = error;
-      const reason = error instanceof LoomwardError ? String(error.detail?.reason ?? '') : '';
-      this.problem = PROBLEMS[reason] ?? (error instanceof Error ? error.message : 'Unexpected answer.');
-      return false;
-    } finally { this.busy = false; }
+    this.busy = true;
+    try {
+      await this.looking;
+      this.problem = ''; this.error = null; this.blind = false;
+      await task();
+      return true;
+    } catch (error) { this.error = error; this.problem = words(error); return false; }
+    finally { this.busy = false; }
   }
+  private outdated(why: string): void { this.check = null; this.preview = null; this.problem = ''; this.notice = why; }
 
   /** Starts reading. `record` names the one record to go by, from the list that the last check gave. */
   async look(client: Client, record: RestoreRecordId | null = null): Promise<void> {
     if (!this.canCheck) return;
     this.forget();
-    await this.run(async () => {
+    const before = this.check;
+    const sent = await this.run(async () => {
       const { result } = await client.call('restore.check', { archive_node_id: this.archive!.node_id, record_folder_node_id: this.records!.node_id, record_id: record }, WAIT);
       this.check = result;
     });
+    if (sent) return;
+    // Whatever it said before, nobody checked it again. A list of records to choose from stays.
+    this.check = before?.state === 'record_needed' ? before : null;
+    const other = this.error instanceof LoomwardError ? this.error.detail?.check_id : null;
+    if (reasonOf(this.error) === 'restore_check_running' && typeof other === 'string') await this.follow(client, other as RestoreCheckId);
   }
-  /** One read of how it stands. Never starts or repeats anything. */
-  async poll(client: Client): Promise<void> {
-    if (this.busy) return;
+  /** A reading that this page did not begin, for example from before it was loaded again. */
+  private async follow(client: Client, id: RestoreCheckId): Promise<void> {
+    const said = this.problem;
+    await this.run(async () => {
+      const { result } = await client.call('restore.report', { check_id: id });
+      if (result.state !== 'reading') { this.problem = said; return; }
+      this.check = result; this.archive = null; this.records = null;
+      this.notice = 'Loomward was already reading this archive. Wait for it, or stop it to check another one.';
+    });
+  }
+  /** One look at how it stands. Never starts or repeats anything, and never overlaps an action. */
+  poll(client: Client): Promise<void> {
+    if (this.busy || this.looking || !this.locked) return this.looking ?? Promise.resolve();
+    const task = this.reading ? this.lookAtCheck(client) : this.lookAtRestore(client);
+    this.looking = task.finally(() => { this.looking = null; });
+    return this.looking;
+  }
+  private async lookAtCheck(client: Client): Promise<void> {
     const round = this.round;
-    if (this.reading) {
-      await this.run(async () => {
-        const { result } = await client.call('restore.report', { check_id: this.check!.check_id });
-        if (round === this.round) this.check = result;
-      });
-      // A restarted engine knows nothing of the reading, which only read.
-      if (this.error instanceof LoomwardError && this.error.code === 'not_found') { this.check = null; this.problem = ''; this.notice = 'Loomward restarted, so the reading ended. Check the archive again.'; }
-    } else if (this.running) await this.refresh(client);
+    try {
+      const { result } = await client.call('restore.report', { check_id: this.check!.check_id });
+      if (round === this.round) { this.check = result; this.seen(); }
+    } catch (error) {
+      if (round !== this.round) return;
+      // It only read, so nothing is left behind.
+      if (isGone(error)) this.outdated('Loomward no longer knows this reading. Check the archive again.');
+      else this.unseen(error);
+    }
+  }
+  private async lookAtRestore(client: Client): Promise<void> {
+    const round = this.round;
+    try {
+      const { result } = await client.call('copy.status', { operation_id: this.begun!.preview.operation_id });
+      if (round !== this.round) return;
+      this.accept(result); this.seen();
+    } catch (error) {
+      if (round !== this.round) return;
+      if (isGone(error)) { this.lost = true; this.starting = false; this.uncertain = false; this.seen(); }
+      else this.unseen(error);
+    }
+  }
+  private seen(): void { if (this.blind) { this.blind = false; this.problem = ''; this.error = null; } }
+  private unseen(error: unknown): void { this.blind = true; this.error = error; this.problem = words(error); }
+  /** The owner asks for a look after the page stopped looking by itself. */
+  async again(client: Client): Promise<void> {
+    if (this.busy) return;
+    this.waited = Math.min(this.waited, LOOKS_FOR_RECEIPT - 1);
+    this.lost = false;
+    await this.poll(client);
   }
   async stop(client: Client): Promise<void> {
     if (!this.reading) return;
-    await this.run(async () => { this.check = (await client.call('restore.stop', { check_id: this.check!.check_id })).result; });
+    await this.run(async () => { if (this.reading) this.check = (await client.call('restore.stop', { check_id: this.check!.check_id })).result; });
+    if (isGone(this.error)) this.outdated('Loomward no longer knows this reading. Check the archive again.');
   }
 
   /** Builds the question. Asking changes nothing. */
   async ask(client: Client, what: RestoreWhat): Promise<void> {
-    if (this.locked || !this.check || !this.destination) return;
+    if (this.busy || this.locked || !this.check || !this.destination) return;
     this.forget();
+    const round = this.round;
     await this.run(async () => {
-      this.preview = (await client.call('restore.preview', { check_id: this.check!.check_id, destination_node_id: this.destination!.node_id, what }, WAIT)).result;
+      const { result } = await client.call('restore.preview', { check_id: this.check!.check_id, destination_node_id: this.destination!.node_id, what }, WAIT);
+      if (round === this.round) this.preview = result;
     });
+    if (round !== this.round) return;
+    if (isGone(this.error)) this.outdated('Loomward no longer knows this check. Check the archive again.');
+    else if (OUTDATED.has(reasonOf(this.error))) this.outdated(this.problem);
   }
   /** Cancel, Escape and a closed question all come here. */
   no(): void {
@@ -157,41 +283,51 @@ export class RestoreFlow {
     this.preview = null;
     this.notice = 'You chose Cancel. Nothing was written.';
   }
+  /** The page was left: a question that is open, or on its way, does not come up later by itself. */
+  leave(): void { if (this.begun) return; this.round++; if (this.asking) this.preview = null; }
   /** The owner's yes to exactly what the question showed: it is used once. */
   async yes(client: Client): Promise<void> {
     if (!this.asking || this.busy) return;
     const asked = this.preview!;
     const consent = { operation_id: asked.preview.operation_id, digest: asked.preview.digest };
     await this.run(async () => {
-      this.preview = null; this.notice = '';
-      await client.call('copy.approve', consent, WAIT);
-      this.begun = asked; this.uncertain = true;
-      try { this.accept((await client.call('copy.start', consent, WAIT)).result); }
-      catch (error) {
-        // A refusal says that nothing started; anything else says nothing.
-        if (error instanceof LoomwardError && !['deadline_exceeded', 'internal_error'].includes(error.code)) { this.uncertain = false; this.begun = null; }
-        throw error;
-      }
+      this.preview = null; this.notice = ''; this.begun = asked; this.starting = true;
+      try {
+        try { await client.call('copy.approve', consent, WAIT); }
+        catch (error) {
+          this.begun = null; // An approval alone writes nothing.
+          if (error instanceof LoomwardError && error.code !== 'deadline_exceeded') throw error;
+          throw new Error('No answer came to your yes, so it was not used. Nothing was written. Ask again.');
+        }
+        this.startedAt = Date.now();
+        try { this.accept((await client.call('copy.start', consent, WAIT)).result); }
+        catch (error) {
+          // A refusal says that nothing started; anything else says nothing.
+          if (error instanceof LoomwardError && !['deadline_exceeded', 'internal_error'].includes(error.code)) { this.begun = null; throw error; }
+          this.uncertain = true; this.error = error;
+        }
+      } finally { this.starting = false; }
     });
   }
   private accept(status: CopyStatus): void {
     if (status.operation_id !== this.begun?.preview.operation_id || status.digest !== this.begun.preview.digest) throw new Error('This answer is about something else. Look again.');
-    // Never started: the yes was not used, and nothing was written.
-    if (['draft', 'approved', 'expired', 'refused'].includes(status.state)) { this.begun = null; this.status = null; this.uncertain = false; this.notice = 'The restore did not start. Nothing was written.'; return; }
+    if (NOT_STARTED.has(status.state)) {
+      // The yes may still wait for its turn.
+      if (this.uncertain && Date.now() - this.startedAt < START_MS) return;
+      this.forget(); this.notice = 'The restore did not start. Nothing was written.'; return;
+    }
+    const final = !RUNNING.has(status.state) && !status.restored;
+    this.waited = final ? this.waited + 1 : 0;
     this.status = status; this.uncertain = false;
-  }
-  async refresh(client: Client): Promise<void> {
-    if (!this.begun) return;
-    await this.run(async () => this.accept((await client.call('copy.status', { operation_id: this.begun!.preview.operation_id })).result));
   }
   async cancel(client: Client): Promise<void> {
     if (!this.canCancel) return;
-    await this.run(async () => this.accept((await client.call('copy.cancel', { operation_id: this.begun!.preview.operation_id }, WAIT)).result));
+    await this.run(async () => { if (this.canCancel) this.accept((await client.call('copy.cancel', { operation_id: this.begun!.preview.operation_id }, WAIT)).result); });
   }
   /** Closes a restore that stopped. Nothing is removed. */
   async end(client: Client): Promise<void> {
     if (!this.canEnd) return;
-    if (await this.run(async () => this.accept((await client.call('copy.abandon', { operation_id: this.begun!.preview.operation_id }, WAIT)).result))) this.ended = true;
+    if (await this.run(async () => { this.waited = 0; this.accept((await client.call('copy.abandon', { operation_id: this.begun!.preview.operation_id }, WAIT)).result); })) this.ended = true;
   }
 }
 
