@@ -972,6 +972,45 @@ specified by LW-132. App, CLI and agent consumers display the service's `receipt
 `loomward-native receipt` reads a CopyStatus JSON object from stdin, never initiates copying
 and refuses to infer a receipt from older counts. MCP gains no command or effect.
 
+## Restore of an archived folder (docs/58, invented sessions only)
+
+| Command | Request | Result | Effects |
+|---|---|---|---|
+| `restore.check` | `archive_node_id`, `record_folder_node_id`, `record_id` or null | `RestoreCheck` | none |
+| `restore.report` | `check_id` | `RestoreCheck` | none |
+| `restore.stop` | `check_id` | `RestoreCheck` | none |
+| `restore.preview` | `check_id`, `destination_node_id`, `what` (`whole` or `still_good`) | `RestorePreview` | none |
+
+Synthetic sessions on registered lab roots only. Every other session answers all four with `capability_unavailable`,
+`detail.reason` `restore_lab_only`, on both adapters, and so does the owner's `--copy-trial` desktop. MCP has no restore
+command.
+
+`restore.check` answers at once with `state` `reading` and compares the archive with its kept record in the background;
+`restore.report` says how it stands. One archive is read at a time (`restore_check_running`). The last check of the
+session is kept in memory, a new one replaces it, and any other `check_id` is `not_found`. A check whose access to the
+archive or to the record's folder ended says `stopped` and may not be used any more. Both nodes are folders under an
+active lab grant, neither is reached through a link, and a granted folder itself is no archive
+(`restore_archive_is_a_root`).
+
+The record is looked for in the folder of `record_folder_node_id`, then in `Loomward records (weaker copy)` beside the
+archive, by the rules of `restore-check --kept` (docs/48 section 4.5). When they cannot decide it, `state` is
+`record_needed`, `record_problem` says why, and `record_files` lists what the owner can name: the next `restore.check` for
+the same two folders gives one of their `record_id`s. That record is then not compared with any other (`record_named`).
+A name or a path is never sent. `weaker` is also true where Windows did not say which drive the record is on.
+
+After a whole reading `state` is `all`, `some` or `none`: what can come back, never that anything is back. `stays_out`,
+`unrecorded` and `record_files` list the first 256, 256 and 64; the counts are whole. `not_read` means that the archive
+was not read to its end, and `reason` says why; there is no restore then.
+
+`restore.preview` looks at the archive again without reading content and returns a `CopyPreview` with what the question
+must say. `whole` is there only after `all`, and `still_good` only after `some`; anything else is
+`restore_not_possible`. A place that holds the archive is `destination_around_the_archive`, one inside it the refusal
+`destination_inside_source`. The digest covers the record, every expected SHA-256 and every name that stays out, so
+the yes to one question is never the yes to the other. From there `copy.approve`, `copy.start`, `copy.cancel`,
+`copy.abandon` and `copy.status` apply as they do to a copy. `CopyStatus.restored` holds the receipt once nothing of the
+restore runs any more. Show it instead of `receipt`, which knows nothing of the record and calls a restore that left
+something out `unverified`; when a finished restore has no `restored`, its outcome is unknown.
+
 ## Lazy meaning threads
 
 | Command | Revisions | Retry | Effects |
