@@ -566,7 +566,12 @@ impl Lab {
     pub(super) fn dest(&self) -> PathBuf {
         fs::canonicalize(self.tmp.path()).unwrap().join("dest")
     }
-    fn request<'a>(&'a self, root: &'a Path, dest: &'a Path, sel: &'a [PathBuf]) -> Request<'a> {
+    pub(super) fn request<'a>(
+        &'a self,
+        root: &'a Path,
+        dest: &'a Path,
+        sel: &'a [PathBuf],
+    ) -> Request<'a> {
         Request {
             source_root: root,
             selected: sel,
@@ -578,6 +583,7 @@ impl Lab {
             date: DATE,
             destination_root: self.grant(),
             destination_root_guid: self.grant_guid(),
+            expected: None,
         }
     }
     /// The volume GUID of that grant root, from its pinned handle (as scan admission records it).
@@ -601,7 +607,7 @@ impl Lab {
     pub(super) fn start(&self, selected: &[&str]) -> u64 {
         self.start_with(selected, |_| {})
     }
-    fn start_with(&self, selected: &[&str], edit: impl FnOnce(&mut Plan)) -> u64 {
+    pub(super) fn start_with(&self, selected: &[&str], edit: impl FnOnce(&mut Plan)) -> u64 {
         self.start_between(&self.src(), &self.dest(), selected, edit)
     }
     /// `start` between any two folders of this lab: a restore copies out of the old destination.
@@ -645,7 +651,7 @@ impl Lab {
 
 /// Synthetic tree: sizes around sector and chunk edges, a named stream, read-only and hidden files,
 /// Unicode, a 200-unit name and a deep chain whose full path passes 260 units.
-fn tree_fixture(root: &Path) {
+pub(super) fn tree_fixture(root: &Path) {
     let top = root.join("top");
     fs::create_dir(&top).unwrap();
     for (name, size) in [

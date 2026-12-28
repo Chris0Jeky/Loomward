@@ -450,3 +450,69 @@ fn case_collisions_are_refused_conservatively_at_preview() {
     );
     assert_eq!(p.manifest.destination.folder_name, "\u{1fbc} (2)");
 }
+
+fn hex(digest: [u8; 32]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Both digests were computed outside this crate from the described encoding, the first one as it was before
+/// expected digests existed.
+#[test]
+fn expected_digests_have_a_canonical_form_of_their_own_and_a_plain_copy_keeps_the_old_one() {
+    let mut manifest = preview(sample(), &dest(), &ctx()).manifest;
+    let plain = manifest.clone();
+    assert_eq!(
+        hex(plain.digest()),
+        "5ce0591058a0177bddc74b27b2c9112cb19f70fbf8cc335841231638aec983c8"
+    );
+    let stored = serde_json::to_string(&plain).unwrap();
+    assert!(!stored.contains("expected"), "{stored}");
+    assert_eq!(serde_json::from_str::<Manifest>(&stored).unwrap(), plain);
+    assert!(!plain.expects() && !plain.expects_every_file());
+
+    let digests = HashMap::from([
+        ("a.bin".to_string(), [0xaa; 32]),
+        ("sub/b.bin".to_string(), [0xbb; 32]),
+    ]);
+    assert!(manifest.expect(&digests));
+    assert!(manifest.expects() && manifest.expects_every_file());
+    assert_eq!(
+        hex(manifest.digest()),
+        "b94757fceb25646e74fa29d3e6efbe2df148fc74234ba9c433414f040e745464"
+    );
+    let stored = serde_json::to_string(&manifest).unwrap();
+    assert_eq!(serde_json::from_str::<Manifest>(&stored).unwrap(), manifest);
+
+    // An approval is bound to them: neither other digests nor none pass for the approved ones.
+    let with = |manifest: &Manifest| Preview {
+        manifest: manifest.clone(),
+        ..preview(sample(), &dest(), &ctx())
+    };
+    let mut other = manifest.clone();
+    other.items[0].expected_sha256 = Some([0xab; 32]);
+    for fresh in [&other, &plain] {
+        let approval = approve(&with(&manifest), manifest.digest(), 1, 0).unwrap();
+        let admitted = approval.admit(&with(fresh), 1, 1);
+        assert_eq!(admitted, Err(Code::SourceChanged));
+    }
+    let approval = approve(&with(&manifest), manifest.digest(), 1, 0).unwrap();
+    assert!(approval.admit(&with(&manifest), 1, 1).is_ok());
+}
+
+#[test]
+fn expected_digests_must_name_exactly_the_files() {
+    let plain = preview(sample(), &dest(), &ctx()).manifest;
+    for names in [
+        &["a.bin"][..],
+        &["a.bin", "sub/b.bin", "gone.bin"],
+        &["a.bin", "gone.bin"],
+        &["a.bin", "sub"],
+        &["a.bin", "sub/B.bin"],
+        &[],
+    ] {
+        let digests = names.iter().map(|n| (n.to_string(), [1; 32])).collect();
+        let mut manifest = plain.clone();
+        assert!(!manifest.expect(&digests), "{names:?}");
+        assert_eq!(manifest, plain, "{names:?}");
+    }
+}
