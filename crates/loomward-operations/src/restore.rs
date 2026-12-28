@@ -7,7 +7,7 @@
 //! *whole* only of a restore that finished with every entry of that record.
 use crate::kept_record::KeptRecord;
 use crate::manifest::Manifest;
-use crate::restore_plan::{CanComeBack, Plan};
+use crate::restore_plan::Plan;
 use crate::state::OpState;
 use crate::tree::Kind;
 use serde::{Deserialize, Serialize};
@@ -72,7 +72,7 @@ pub fn wanted(
     weaker: bool,
 ) -> Option<Wanted> {
     let recorded = record.manifest.entries.len();
-    if plan.can_come_back() != CanComeBack::All || plan.back.len() != recorded {
+    if plan.back.len() != recorded {
         return None;
     }
     let mut digests = HashMap::new();

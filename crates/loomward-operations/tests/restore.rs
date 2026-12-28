@@ -229,7 +229,7 @@ fn only_a_finished_restore_of_every_entry_is_called_whole() {
     let (preview, basis) = bound(&record(None));
     for state in OpState::ALL {
         for published in [Some(true), Some(false), None] {
-            for (total, verified) in [(4, 4), (4, 3), (3, 3), (0, 0), (5, 5)] {
+            for (total, verified) in [(4, 4), (4, 3), (3, 3), (0, 0), (5, 5), (5, 4)] {
                 let standing = Standing {
                     state,
                     items_total: total,
@@ -274,6 +274,18 @@ fn the_receipt_repeats_the_record_and_names_the_file_that_was_not_as_recorded() 
     assert!(!said.explanation.contains("own volume"));
     let said = receipt(&preview.manifest, &basis, standing(None)).unwrap();
     assert_eq!(said.not_as_recorded, None);
+    // One entry fewer than the record has, all of them finished: not whole.
+    let mut fewer = preview.manifest.clone();
+    fewer.items.pop();
+    let finished = Standing {
+        state: OpState::Committed,
+        items_total: 3,
+        items_verified: 3,
+        published: Some(true),
+        not_as_recorded: None,
+    };
+    let answer = receipt(&fewer, &basis, finished).unwrap().answer;
+    assert_eq!(answer, Answer::NotConfirmed);
     // Not the basis that was approved: no receipt at all.
     let other = Basis {
         weaker: true,
