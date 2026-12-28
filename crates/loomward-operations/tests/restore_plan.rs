@@ -275,14 +275,18 @@ fn what_the_record_does_not_know_is_named_and_stops_nothing() {
 
 #[test]
 fn names_that_differ_only_in_case_all_stay_out() {
-    let (manifest, archive) = lab(&["A/", "A/x", "a/", "b"]);
+    let (manifest, archive) = lab(&["A/", "A/x", "a/", "b", "N", "n", "\u{e9}", "\u{c9}/"]);
     let plan = plan(&manifest, &archive).unwrap();
     assert_eq!(
         out(&plan),
         [
             ("A", Why::SameButForCase),
             ("A/x", Why::Folder),
-            ("a", Why::SameButForCase)
+            ("N", Why::SameButForCase),
+            ("a", Why::SameButForCase),
+            ("n", Why::SameButForCase),
+            ("\u{c9}", Why::SameButForCase),
+            ("\u{e9}", Why::SameButForCase),
         ]
     );
 }
@@ -371,8 +375,10 @@ fn random_trees_split_into_what_was_left_alone_and_the_rest() {
                         continue;
                     };
                     let class = REFUSED[rng.below(3)];
-                    let value = [Ok(vec![1]), Err("not_seen")][rng.below(2)].clone();
-                    node.metadata.insert(class, value);
+                    node.metadata.remove(&class);
+                    let value =
+                        [Some(Ok(vec![1])), Some(Err("not_seen")), None][rng.below(3)].clone();
+                    node.metadata.extend(value.map(|value| (class, value)));
                 }
                 4 if *kind == Kind::File => {
                     let Ok(node) = seen(&mut archive, name) else {
@@ -443,7 +449,8 @@ fn random_trees_split_into_what_was_left_alone_and_the_rest() {
             Ok(node) => node.kind == Kind::Directory && node.children.is_err(),
             Err(_) => true,
         };
-        let hidden = archive.nodes.values().any(hides);
+        let root_seen = archive.nodes.contains_key(Path::new(""));
+        let hidden = !root_seen || archive.nodes.values().any(hides);
         assert_eq!(plan.unrecorded_is_whole, !hidden, "seed {seed}");
         for (entry, why) in &plan.out {
             // The folder is the reason only for an entry that was itself left alone.

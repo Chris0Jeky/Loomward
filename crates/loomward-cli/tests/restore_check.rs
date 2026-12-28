@@ -271,7 +271,7 @@ mod native {
         );
         let said = String::from_utf8_lossy(&output.stderr);
         assert!(
-            said.contains("recorded; only 4 of 5 recorded entries could come back for certain"),
+            said.contains("recorded; only 4 of 5 recorded entries were found fit to come back"),
             "{said}"
         );
         assert!(!said.contains("nothing seen stands"), "{said}");

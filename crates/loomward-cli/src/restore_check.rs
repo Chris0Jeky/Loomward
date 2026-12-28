@@ -331,7 +331,7 @@ fn plan_sentence(plan: &Plan) -> Option<String> {
     let (back, out) = (plan.back.len(), plan.out.len());
     (out > 0).then(|| {
         format!(
-            "only {back} of {} recorded entries could come back for certain, see can_come_back",
+            "only {back} of {} recorded entries were found fit to come back, see can_come_back",
             back + out
         )
     })
@@ -826,6 +826,45 @@ mod tests {
         };
         change(&mut archive, &mut original);
         dry_run(&manifest, &archive, &original).unwrap()
+    }
+
+    #[test]
+    fn every_reason_to_stay_out_has_its_own_word() {
+        let words = [
+            (Why::Missing, "missing"),
+            (Why::NotTheSameKind, "not_the_same_kind"),
+            (
+                Why::Refused(MetadataClass::UnsupportedAttributes),
+                "attributes_not_copied",
+            ),
+            (
+                Why::Refused(MetadataClass::ExtendedAttributes),
+                "extended_attributes_not_copied",
+            ),
+            (
+                Why::Refused(MetadataClass::NamedStreams),
+                "folder_streams_not_copied",
+            ),
+            (Why::Refused(MetadataClass::ReparsePoint), "link"),
+            (Why::Changed, "changed"),
+            (Why::Unknown("locked"), "locked"),
+            (Why::SameButForCase, "same_name_but_for_case"),
+            (Why::Folder, "its_folder_stays_out"),
+        ];
+        let entry = stored_manifest::read(kept()).unwrap().entries.remove(0);
+        for (why, word) in words {
+            let json = render_plan(&Plan {
+                back: Vec::new(),
+                out: vec![(entry.clone(), why)],
+                folder: Some(why),
+                unrecorded: Vec::new(),
+                unrecorded_is_whole: true,
+            });
+            assert_eq!(json["answer"], "none");
+            assert_eq!(json["archive_folder_reason"], word);
+            assert_eq!(json["stay_out"]["items"][0]["reason"], word);
+            assert_eq!(json["stay_out"]["items"][0]["path"], entry.name);
+        }
     }
 
     #[test]
