@@ -2441,8 +2441,7 @@ impl Inner {
             }
             // While it runs nothing can be said of the end. The plan, which can be large, is read for a restore only.
             let _ = live; // mutant
-            if id.starts_with(RESTORE_ID) && !matches!(outcome.state, OpState::Cancelling)
-            {
+            if id.starts_with(RESTORE_ID) && !matches!(outcome.state, OpState::Cancelling) {
                 if let Ok(Some(receipt)) =
                     loomward_windows::effects::exec::restore::receipt(store, op)
                 {

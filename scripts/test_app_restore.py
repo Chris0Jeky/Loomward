@@ -135,8 +135,9 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
             page.evaluate('''() => {
               const lede = document.querySelector('main .lede');
               const bar = document.createElement('div');
-              bar.style.cssText = 'display:flex;gap:8px;margin:0 0 16px';
-              bar.innerHTML = '<button class="btn" style="background:#e3bf67;color:#17130a">Copy</button><button class="btn">Restore</button>';
+              Object.assign(bar.style, { display: 'flex', gap: '8px', margin: '0 0 16px' });
+              for (const text of ['Copy', 'Restore']) { const b = document.createElement('button'); b.className = 'btn'; b.textContent = text; bar.append(b); }
+              Object.assign(bar.firstChild.style, { background: '#e3bf67', color: '#17130a' });
               lede.after(bar); document.activeElement.blur();
             }''')
             page.wait_for_timeout(500)
