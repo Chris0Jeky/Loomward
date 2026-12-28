@@ -645,10 +645,14 @@ impl Inner {
                 let said = before.said.lock().unwrap_or_else(|e| e.into_inner());
                 // A stopped one may still be on its last file.
                 if said.state == RestoreCheckState::Reading || !before.ended(Duration::ZERO) {
-                    return Err(with_reason(
-                        fail(ErrorCode::Busy, "an archive is being read; stop that first"),
-                        "restore_check_running",
-                    ));
+                    // Its ID as well: a page that was loaded again can follow it, or stop it.
+                    let mut e = fail(ErrorCode::Busy, "an archive is being read; stop that first");
+                    e.detail = Detail::new(std::collections::BTreeMap::from([
+                        ("reason".to_string(), json!("restore_check_running")),
+                        ("check_id".to_string(), json!(before.id)),
+                    ]))
+                    .ok();
+                    return Err(e);
                 }
                 if let Some(id) = &request.record_id {
                     if before.archive_node == archive_node && before.folder_node == folder_node {

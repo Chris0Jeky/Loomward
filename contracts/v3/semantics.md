@@ -986,7 +986,8 @@ Synthetic sessions on registered lab roots only. Every other session answers all
 command.
 
 `restore.check` answers at once with `state` `reading` and compares the archive with its kept record in the background;
-`restore.report` says how it stands. One archive is read at a time (`restore_check_running`). The last check of the
+`restore.report` says how it stands. One archive is read at a time (`restore_check_running`, with the `check_id` of the
+one that is read, so that a page that was loaded again can follow or stop it). The last check of the
 session is kept in memory, a new one replaces it, and any other `check_id` is `not_found`. A check whose access to the
 archive or to the record's folder ended says `stopped` and may not be used any more. Both nodes are folders under an
 active lab grant, neither is reached through a link, and a granted folder itself is no archive
