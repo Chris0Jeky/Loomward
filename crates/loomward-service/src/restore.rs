@@ -81,7 +81,7 @@ struct Said {
 }
 
 #[cfg(windows)]
-pub(crate) use loomward_windows::effects::exec::restore::Checked;
+use crate::copy::Checked;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
 struct Counts {
@@ -487,7 +487,7 @@ impl Root {
 
 #[cfg(windows)]
 fn read(places: &Places, named: Option<&Candidate>, cancel: Arc<AtomicBool>) -> Said {
-    use loomward_windows::effects::exec::restore::{check, Archive, Limits, NoRestore};
+    use crate::copy::{read_archive, Archive, Limits, NoRestore};
     if !places.archive_root.stands() || !places.folder_root.stands() {
         return Said::unread("root_identity_changed");
     }
@@ -520,7 +520,7 @@ fn read(places: &Places, named: Option<&Candidate>, cancel: Arc<AtomicBool>) -> 
         time: LONGEST,
         entries: MOST_ENTRIES,
     };
-    let (plan, whole, still_good) = match check(&archive, &limits, cancel) {
+    let (plan, whole, still_good) = match read_archive(&archive, &limits, cancel) {
         Ok(checked) => (None, Some(Arc::new(checked)), None),
         Err(NoRestore::NotWhole { plan, still_good }) => (
             Some(plan),

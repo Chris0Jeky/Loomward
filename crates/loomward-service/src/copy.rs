@@ -41,7 +41,7 @@ pub(crate) struct Pending {
     pub(crate) question: CopyConfirmation,
     /// What a restore was checked for (docs/58); none for a plain copy.
     #[cfg(windows)]
-    restore: Option<Arc<crate::restore::Checked>>,
+    restore: Option<Arc<Checked>>,
 }
 
 #[cfg(all(test, windows))]
@@ -116,6 +116,13 @@ pub(crate) type RunHook = Arc<
         + Send
         + Sync,
 >;
+
+/// What a restore reads before it asks for anything (docs/58). The effects stay in this module: restore.rs gets
+/// the reading and what it came to, and never `prepare`, `run` or a journal.
+#[cfg(windows)]
+pub(crate) use loomward_windows::effects::exec::restore::{
+    check as read_archive, Archive, Checked, Limits, NoRestore,
+};
 
 #[cfg(windows)]
 pub(crate) struct Run {
@@ -1220,7 +1227,7 @@ impl Inner {
         &self,
         sources: &[String],
         destination: &str,
-        restore: Option<&crate::restore::Checked>,
+        restore: Option<&Checked>,
     ) -> Result<
         (
             loomward_operations::Preview,
@@ -1492,7 +1499,7 @@ impl Inner {
         &self,
         sources: Vec<String>,
         destination: String,
-        restore: Option<Arc<crate::restore::Checked>>,
+        restore: Option<Arc<Checked>>,
     ) -> Result<(Value, Option<u128>), ErrorBody> {
         {
             let (preview, plan, from) =
