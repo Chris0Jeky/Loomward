@@ -49,6 +49,7 @@ mod idem;
 mod ids;
 mod insight;
 mod inventory;
+pub mod kept_records;
 pub mod lab;
 mod learning;
 mod meaning;

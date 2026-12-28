@@ -436,7 +436,7 @@ fn kept_report(kept: &Result<Copies, String>) -> (serde_json::Value, String) {
 
 /// One copy of the record. `[new, old]` is what is said before its file.
 fn copy_report(kept: &keep_record::Kept, [new, old]: [&str; 2]) -> (serde_json::Value, String) {
-    let file = super::restore_check::shown(&kept.file);
+    let file = loomward_service::kept_records::shown(&kept.file);
     let mut said = format!("\n  {} {file}", if kept.already_kept { old } else { new });
     if kept.other_records > 0 {
         said += &format!(
@@ -456,13 +456,13 @@ fn copy_report(kept: &keep_record::Kept, [new, old]: [&str; 2]) -> (serde_json::
         said += &format!(
             "\n  the folder {} was made for it; when the folder that holds it is compared as an archive too, \
              verify-tree finds it there as an extra entry and keeps no record of that one",
-            super::restore_check::shown(folder)
+            loomward_service::kept_records::shown(folder)
         );
     }
     if let Some(left) = &kept.temporary {
         said += &format!(
             "\n  Windows did not let this run remove its temporary file, which holds the same record: {}",
-            super::restore_check::shown(left)
+            loomward_service::kept_records::shown(left)
         );
     }
     let json = serde_json::json!({
