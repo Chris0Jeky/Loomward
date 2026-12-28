@@ -9,6 +9,7 @@ use super::*;
 use loomward_operations::kept_record::KeptRecord;
 use loomward_operations::restore::{self, RestoreReceipt, Standing, Wanted};
 use loomward_operations::restore_plan::{self, Plan as WhatComesBack};
+use loomward_operations::tree::{Node, Observation};
 use loomward_operations::ArchiveManifestError;
 use std::sync::Arc;
 
@@ -55,6 +56,28 @@ pub enum NoRestore {
     NotWhole(Box<WhatComesBack>),
 }
 
+/// The limit or the cancel that ended the reading of this entry. Asked of every entry, also of one that the
+/// record does not know: a reading that did not reach its end is no reading of the whole archive.
+fn ended_by(node: &Observation<Node>) -> Option<&'static str> {
+    let ends = |reason: &'static str| {
+        matches!(
+            reason,
+            "byte_budget" | "time_budget" | "entry_budget" | "cancelled"
+        )
+        .then_some(reason)
+    };
+    let node = match node {
+        Ok(node) => node,
+        Err(reason) => return ends(reason),
+    };
+    let unread = [node.size.err(), node.content.err(), node.children.err()];
+    let unseen = node
+        .metadata
+        .values()
+        .map(|seen| seen.as_ref().err().copied());
+    unread.into_iter().chain(unseen).flatten().find_map(ends)
+}
+
 /// Read the whole archive and compare it with its record. Read-only.
 pub fn check(
     archive: &Archive,
@@ -80,12 +103,8 @@ pub fn check(
     };
     let (tree, _) = duplicate_reader::read_tree(&path, &opened, budget, limits.entries, cancel)
         .map_err(|reason| NoRestore::Unread(reason.as_str()))?;
-    // What a cut-off listing hides is not known to the record either, but how much of it there is must be said.
-    let cut_off = |node: &loomward_operations::tree::Observation<
-        loomward_operations::tree::Node,
-    >| { matches!(node, Ok(node) if node.children == Err("entry_budget")) };
-    if tree.nodes.values().any(cut_off) {
-        return Err(NoRestore::Unread("entry_budget"));
+    if let Some(limit) = tree.nodes.values().find_map(ended_by) {
+        return Err(NoRestore::Unread(limit));
     }
     let plan = restore_plan::plan(&archive.record.manifest, &tree).map_err(NoRestore::Record)?;
     let recorded = archive.record.archive;

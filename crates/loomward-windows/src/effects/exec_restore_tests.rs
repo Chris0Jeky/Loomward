@@ -469,6 +469,25 @@ fn a_restore_is_confirmed_only_while_the_archive_and_the_new_folder_can_be_read(
     assert_eq!(said(&lab, op).answer, Answer::Whole);
 }
 
+/// A stored plan that lost that it is a restore looks like that of a copy, whose staging folder a cancel may
+/// remove. It is not the approved plan, so nothing is removed.
+#[test]
+fn a_plan_that_lost_what_it_rests_on_removes_nothing() {
+    let Some(lab) = Lab::new() else { return };
+    small_tree(&lab.src().join("top"));
+    let op = start_whole(&lab, &record_of(&lab.src().join("top")));
+    let ran = run(&lab.store, op, &stop_at(Point::Verified(0)));
+    assert!(matches!(ran, Err(Fault::Crashed)));
+    let before = lab.dest_names();
+    let mut plan = lab.plan(op);
+    plan.restore = None;
+    plan.manifest.restores = None;
+    let out = cancel(&lab.store, op, &plan, &Control::new(true)).unwrap();
+    assert_eq!(out.state, OpState::Cancelled, "{out:?}");
+    assert_eq!(out.staging_left.as_ref(), before.first());
+    assert_eq!(lab.dest_names(), before);
+}
+
 /// The new folder got its name, and the owner moved it before the crash was looked into. A cancel then finds
 /// neither it nor the staging folder: the receipt never says that nothing has the name.
 #[test]
@@ -502,6 +521,7 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
     for n in 0..20 {
         fs::write(top.join(format!("0 added/{n}")), b"").unwrap();
     }
+    fs::write(top.join("0 added/19"), vec![1u8; 1 << 16]).unwrap();
     let source_root = lab.src();
     let archive = Archive {
         source_root: &source_root,
@@ -510,7 +530,8 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
         weaker: false,
     };
     // The archive's own folder, six recorded entries, one added folder and the twenty files in it.
-    for (bytes, entries, sound) in [(1 << 30, 28, true), (9_000, 28, false)]
+    // 20,000 bytes are enough for what is recorded and not for what was added.
+    for (bytes, entries, sound) in [(1 << 30, 28, true), (20_000, 28, false), (9_000, 28, false)]
         .into_iter()
         .chain((1..28).map(|entries| (1 << 30, entries, false)))
     {

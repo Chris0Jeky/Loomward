@@ -2225,8 +2225,9 @@ fn clean(store: &Mutex<Store>, op: u64, plan: &Plan, control: &Control) -> Resul
         journal.settle(control, cancelled).map_err(fault)?;
         return status(store, op);
     };
-    // The staging folder of a restore is always left to the owner (docs/58 section 2).
-    if !control.removal || plan.restore.is_some() {
+    // The staging folder of a restore is always left to the owner (docs/58 section 2). A stored plan that is not
+    // the approved one may have lost that it is a restore, so it removes nothing either.
+    if !control.removal || plan.restore.is_some() || !plan_stands(plan, &r) {
         log(Record::StagingLeft { id: staging_id })?;
         journal.settle(control, cancelled).map_err(fault)?;
         return status(store, op);
