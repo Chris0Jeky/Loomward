@@ -83,6 +83,10 @@ pub struct Request<'a> {
     pub destination_root: (u64, [u8; 16]),
     /// The destination grant's volume GUID, as at scan admission (#657, #669).
     pub destination_root_guid: Option<u128>,
+    /// The SHA-256 that each file's bytes must have, by its name in the new folder (docs/58, piece 2):
+    /// exactly the files of the selection, or `prepare` fails. `None` is a plain copy, the only kind that
+    /// the service asks for.
+    pub expected: Option<&'a HashMap<String, [u8; 32]>>,
 }
 
 /// The pinned destination lies under the given root object (by identity, never by path), and the
@@ -290,7 +294,12 @@ fn prepare_with_limit(
         named_streams: true,
         date: request.date.to_string(),
     };
-    let preview = loomward_operations::preview(entries, &facts, &ctx);
+    let mut preview = loomward_operations::preview(entries, &facts, &ctx);
+    if let Some(expected) = request.expected {
+        if !preview.manifest.expect(expected) {
+            return Err(invalid("expected_digests_do_not_fit"));
+        }
+    }
     let top = preview.manifest.root.as_ref().map(|r| r.name.clone());
     let full = |name: &str| match &top {
         Some(top) => format!("{top}/{name}"),
@@ -1077,6 +1086,13 @@ struct Runner<'a, 'd> {
     name_hold: Option<File>,
 }
 
+/// The plan's expected digests, where it has any, cover every file and are the ones that were approved. The
+/// plan is stored beside the journal: a digest lost or altered there must not become a file copied unproven.
+fn expectations_stand(plan: &Plan, r: &Replay) -> bool {
+    let manifest = &plan.manifest;
+    !manifest.expects() || (manifest.expects_every_file() && manifest.digest() == r.digest)
+}
+
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
 /// journal stops it. The caller has journaled `started` (consuming the approval) and the plan.
 pub fn run(store: &Mutex<Store>, op: u64, control: &Control) -> Result<Outcome, Fault> {
@@ -1092,6 +1108,9 @@ pub fn run(store: &Mutex<Store>, op: u64, control: &Control) -> Result<Outcome, 
     let r = replay(store, op)?;
     if r.state != OpState::Preparing || r.staging.is_some() || !r.staging_tokens.is_empty() {
         return Err(Fault::Journal("run starts only a fresh operation".into()));
+    }
+    if !expectations_stand(&plan, &r) {
+        return Err(Fault::Journal("not the approved expected digests".into()));
     }
     let journal = Journal {
         store,
@@ -1427,6 +1446,11 @@ impl Runner<'_, '_> {
             file.write_and_flush(&mut reader, item.size)
                 .map_err(|e| reader.stop(&e, |e| self.write_error(e)))?
         };
+        // The bytes just read are not the expected ones: damaged, though the signature may still agree. The
+        // file never counts, and nothing gets the final name (docs/58 section 1, promise 2).
+        if item.expected_sha256.is_some_and(|want| want != digest) {
+            return Err(Stop::Refused(Refusal::SourceChanged, None));
+        }
         let mut streams = Vec::new();
         for (name, size) in &item.streams {
             self.control.at(Point::CreatingStream(i as u32))?;
@@ -2552,7 +2576,8 @@ fn source_unverifiable(reason: duplicate_reader::Reason) -> Unconfirmed {
 }
 
 /// Crash between the rename and `committed`: attach to the published folder by journaled ID, re-hash
-/// every file by ID against a fresh read of the unchanged source, check shape, metadata, the full
+/// every file by ID against a fresh read of the unchanged source (and its expected digest, where the plan
+/// has them), check shape, metadata, the full
 /// stream lists and EAs, then `committed`. A real difference is `needs_attention`
 /// (`changed_after_verification`, outcome published_unverified). An unverifiable read journals nothing
 /// unless `settle` (owner abandon): then `needs_attention` with that cause. Never cleanup.
@@ -2587,6 +2612,9 @@ fn confirm(
     use Unconfirmed::Changed;
     let check = |ok: bool| if ok { Ok(()) } else { Err(Changed) };
     let confirmed = (|| -> Result<(Vec<VerifiedFile>, File), Unconfirmed> {
+        if !expectations_stand(plan, r) {
+            return Err(Unconfirmed::Unverifiable(None));
+        }
         let dest = Destination::open(&plan.destination, &plan.destination_key)
             .map_err(|e| unverifiable(&e))?;
         check(
@@ -2628,6 +2656,7 @@ fn confirm(
                     .verify(&path, name, &key)
                     .map_err(|e| unverifiable(&e))?;
                 check(exact_streams(&held, &item.streams).map_err(|e| unverifiable(&e))?)?;
+                check(item.expected_sha256.is_none_or(|want| want == held.digest))?;
                 let (relative, expected) = &plan.sources[i];
                 let mut source = Source::open(
                     &plan.source_root,
@@ -2718,6 +2747,10 @@ mod tests;
 #[cfg(test)]
 #[path = "exec_tidy_tests.rs"]
 mod tidy_tests;
+
+#[cfg(test)]
+#[path = "exec_expected_tests.rs"]
+mod expected_tests;
 
 #[cfg(test)]
 #[path = "exec_crash_tests.rs"]
