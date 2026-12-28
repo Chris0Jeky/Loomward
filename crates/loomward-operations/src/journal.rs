@@ -64,6 +64,8 @@ pub enum Refusal {
     DestinationChanged,
     /// Staged destination permissions are protected or contain explicit entries before publication.
     DestinationAclNotInherited,
+    /// The bytes just read from a file are not those that its expected digest names (docs/58).
+    RecordMismatch,
 }
 
 impl Refusal {

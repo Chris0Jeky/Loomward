@@ -47,6 +47,9 @@ pub struct Plan {
     #[serde(default)]
     pub grants: Vec<i64>,
     pub manifest: Manifest,
+    /// What a restore rests on (docs/58, piece 3). `None` for a copy, and then not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore: Option<loomward_operations::restore::Basis>,
     /// Per manifest item, in order: the path relative to `source_root` and the observed identity whose
     /// signature `Source::open` re-checks through pinned handles.
     pub sources: Vec<(PathBuf, identity::ObservedIdentity)>,
@@ -151,12 +154,14 @@ fn filesystem(path: &Path) -> io::Result<String> {
 /// handle with write access, no content read. Called at `copy.preview` and again at `copy.start`,
 /// whose digest must equal the approved one.
 pub fn prepare(request: &Request) -> io::Result<(loomward_operations::Preview, Plan)> {
-    prepare_with_limit(request, loomward_operations::MAX_ITEMS as usize)
+    prepare_with_limit(request, loomward_operations::MAX_ITEMS as usize, None)
 }
 
 fn prepare_with_limit(
     request: &Request,
     limit: usize,
+    // For a restore: the only entries of the one selected folder that are looked at and copied.
+    wanted: Option<&loomward_operations::restore::Wanted>,
 ) -> io::Result<(loomward_operations::Preview, Plan)> {
     use loomward_operations::{DestinationFacts, Identity, SourceEntry};
     let (_, root) = <enumerate::NativeSource as enumerate::DirSource>::open_root(
@@ -212,11 +217,22 @@ fn prepare_with_limit(
         let reparse = o.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
         if directory && !reparse {
             for child in std::fs::read_dir(&path)? {
+                let child = child?.file_name();
+                if let Some(wanted) = wanted {
+                    let inside = name.split_once('/').map(|(_, inside)| inside);
+                    let named = child.to_str().map(|child| match inside {
+                        Some(folder) => format!("{folder}/{child}"),
+                        None => child.to_string(),
+                    });
+                    // Not in the record: it stays where it is, whatever it is.
+                    if !named.is_some_and(|name| wanted.has(&name)) {
+                        continue;
+                    }
+                }
                 // Include the current directory, which has not entered `entries` yet.
                 if entries.len() + pending.len() + 1 >= limit {
                     return Err(invalid("manifest_limit"));
                 }
-                let child = child?.file_name();
                 let child = child
                     .to_str()
                     .ok_or_else(|| invalid("name_unrepresentable"))?;
@@ -300,6 +316,11 @@ fn prepare_with_limit(
             return Err(invalid("expected_digests_do_not_fit"));
         }
     }
+    if let Some(wanted) = wanted {
+        if !wanted.bind(&mut preview.manifest) {
+            return Err(invalid("record_does_not_fit"));
+        }
+    }
     let top = preview.manifest.root.as_ref().map(|r| r.name.clone());
     let full = |name: &str| match &top {
         Some(top) => format!("{top}/{name}"),
@@ -327,6 +348,7 @@ fn prepare_with_limit(
         destination_root_guid: request.destination_root_guid,
         grants: Vec::new(),
         manifest: preview.manifest.clone(),
+        restore: wanted.map(|wanted| wanted.basis.clone()),
         sources,
     };
     Ok((preview, plan))
@@ -1088,9 +1110,11 @@ struct Runner<'a, 'd> {
 
 /// The stored plan still holds the manifest that was approved. The plan lies beside the journal, and the
 /// expected digests lie in it: one that is altered there, or all of them lost, must not become a copy that
-/// proves nothing. Asked of a plain copy too, because a plan that lost every digest looks like one.
+/// proves nothing. Asked of a plain copy too, because a plan that lost every digest looks like one. What a
+/// restore rests on lies beside the manifest, which holds its digest.
 fn plan_stands(plan: &Plan, r: &Replay) -> bool {
     plan.manifest.digest() == r.digest
+        && loomward_operations::restore::rests_on(&plan.manifest, plan.restore.as_ref())
 }
 
 /// Run a started operation from `preparing` to `committed`, or to where a refusal, a cancel or the
@@ -1449,7 +1473,7 @@ impl Runner<'_, '_> {
         // The bytes just read are not the expected ones: damaged, though the signature may still agree. The
         // file never counts, and nothing gets the final name (docs/58 section 1, promise 2).
         if item.expected_sha256.is_some_and(|want| want != digest) {
-            return Err(Stop::Refused(Refusal::SourceChanged, None));
+            return Err(Stop::Refused(Refusal::RecordMismatch, None));
         }
         let mut streams = Vec::new();
         for (name, size) in &item.streams {
@@ -2739,6 +2763,9 @@ impl Write for DigestWriter<'_> {
 #[path = "exec_tidy.rs"]
 pub mod tidy;
 
+#[path = "exec_restore.rs"]
+pub mod restore;
+
 #[cfg(test)]
 #[path = "exec_tests.rs"]
 mod tests;
@@ -2750,6 +2777,10 @@ mod tidy_tests;
 #[cfg(test)]
 #[path = "exec_expected_tests.rs"]
 mod expected_tests;
+
+#[cfg(test)]
+#[path = "exec_restore_tests.rs"]
+mod restore_tests;
 
 #[cfg(test)]
 #[path = "exec_crash_tests.rs"]

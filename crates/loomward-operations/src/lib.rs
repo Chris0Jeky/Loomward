@@ -20,6 +20,7 @@ pub mod kept_record;
 pub mod manifest;
 pub mod receipt;
 pub mod recovery;
+pub mod restore;
 pub mod restore_check;
 pub mod restore_plan;
 pub mod state;

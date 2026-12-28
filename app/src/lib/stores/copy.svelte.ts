@@ -36,6 +36,7 @@ const REASONS: Record<CopyRefusalCode, string> = {
   approval_expired: 'Approval expired. Make a new preview and confirm it again.',
   digest_mismatch: 'The manifest no longer matches the approved digest. Make a new preview.',
   manifest_limit: 'The selection exceeds the limit of 200,000 entries. Select fewer items.',
+  record_mismatch: 'What was read from this file is not what the record of the archive says. The new folder did not get its name. Keep the archive as it is and compare it with its record.',
 };
 export const refusalReason = (code: CopyRefusalCode): string => REASONS[code] ?? 'The engine refused this operation. No verified result is available.';
 const EDITABLE = new Set(['draft', 'approved', 'committed', 'cancelled', 'refused', 'expired']);

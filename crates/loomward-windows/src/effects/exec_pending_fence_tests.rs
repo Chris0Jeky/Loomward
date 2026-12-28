@@ -808,7 +808,9 @@ fn a_worker_observing_a_fence_already_has_a_retained_request() {
             },
             root: None,
             items: vec![],
+            restores: None,
         },
+        restore: None,
         sources: vec![],
     };
     let (published, publication) = mpsc::sync_channel(1);
@@ -933,7 +935,9 @@ fn a_late_fence_is_journaled_before_worker_cancel_settlement() {
             },
             root: None,
             items: vec![],
+            restores: None,
         },
+        restore: None,
         sources: vec![],
     };
     let (settling, settlement) = mpsc::sync_channel(1);

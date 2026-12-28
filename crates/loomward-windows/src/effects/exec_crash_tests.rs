@@ -21,8 +21,12 @@
 //! The journal-append fault matrix (#535, bottom of the file) fails a chosen `Store::append` instead of
 //! killing the process: SQLITE_FULL or SQLITE_BUSY, before the row, before the head anchor, or after the
 //! commit (a lost acknowledgement), at every journal record the scenario appends, in this process.
+use super::restore_tests::{record_of, start_whole};
 use super::tests::{c1, set_attributes, source_snapshot, DenyCreate, Lab};
 use super::*;
+use loomward_operations::kept_record::KeptRecord;
+use loomward_operations::restore::Answer;
+use loomward_operations::restore_plan::{plan, CanComeBack};
 use loomward_operations::store::fault::{Hook, Kind as Fail, Stage};
 use loomward_operations::{tree, Entry};
 use std::{
@@ -175,6 +179,8 @@ struct Case {
     removal: bool,
     /// None: the fixed matrix tree; Some(seed): a generated tree.
     tree: Option<u64>,
+    /// A restore from an archive and its record (docs/58) in place of a plain copy.
+    restore: bool,
 }
 
 pub(super) fn pattern(size: usize, salt: u64) -> Vec<u8> {
@@ -294,6 +300,7 @@ pub(super) fn dest_snapshot(root: &Path) -> Snap {
 }
 
 pub(super) const EXISTING: &str = "existing.txt";
+const UNRECORDED: &str = "unrecorded.txt";
 
 /// File IDs the journal ever recorded as Loomward's: the staging folder and every created item.
 fn journaled(lab: &Lab, op: u64) -> BTreeSet<[u8; 16]> {
@@ -421,6 +428,7 @@ struct Prepared {
     neighbour: Vec<(PathBuf, identity::ObservedIdentity, Vec<u8>)>,
     final_name: String,
     deny: Option<DenyCreate>,
+    record: Option<KeptRecord>,
 }
 
 impl Prepared {
@@ -436,15 +444,24 @@ impl Prepared {
             None => fixed_tree(&top),
             Some(seed) => random_tree(&top, seed),
         }
+        let record = case.restore.then(|| record_of(&top));
+        if case.restore {
+            // The record does not know it: it stays in the archive and never prevents a whole restore.
+            fs::write(top.join(UNRECORDED), b"added since").unwrap();
+        }
         // A pre-existing entry in the destination parent and a folder outside both lab roots.
         fs::write(lab.dest().join(EXISTING), b"pre-existing").unwrap();
         let outside = lab.tmp.path().join("neighbour");
         fs::create_dir(&outside).unwrap();
         fs::write(outside.join("keep.txt"), b"not a lab root").unwrap();
         let before = source_snapshot(&lab.src());
-        let before_c1 = c1(&top);
+        let mut before_c1 = c1(&top);
+        before_c1.nodes.remove(Path::new(UNRECORDED));
         let neighbour = source_snapshot(&outside);
-        let op = lab.start(&["top"]);
+        let op = match &record {
+            Some(record) => start_whole(&lab, record),
+            None => lab.start(&["top"]),
+        };
         let final_name = lab.plan(op).manifest.destination.folder_name;
         if let Some(at) = case.scenario.stop() {
             let stop = Control::new(case.removal).with_hook(move |p, _| {
@@ -466,6 +483,7 @@ impl Prepared {
             neighbour,
             final_name,
             deny,
+            record,
         })
     }
 
@@ -550,7 +568,9 @@ impl Prepared {
             self.before,
             "{ctx}: the source changed"
         );
-        let report = tree::compare(&self.before_c1, &c1(&self.lab.src().join("top")));
+        let mut source = c1(&self.lab.src().join("top"));
+        source.nodes.remove(Path::new(UNRECORDED));
+        let report = tree::compare(&self.before_c1, &source);
         assert!(report.equal(), "{ctx}: C1 finds the source changed");
         let outside = self.lab.tmp.path().join("neighbour");
         assert_eq!(
@@ -576,7 +596,31 @@ impl Prepared {
             let report = tree::compare(&self.before_c1, &copy);
             assert!(report.equal(), "{ctx}: FALSE COMMIT {report:#?}");
         }
+        if let Some(record) = &self.record {
+            self.restore_oracle(ctx, record, outcome);
+        }
         now
+    }
+
+    /// docs/58: under the final name there is nothing, or every recorded entry and no other, and the receipt
+    /// says *whole* of a finished restore only.
+    fn restore_oracle(&self, ctx: &str, record: &KeptRecord, outcome: &Outcome) {
+        let folder = self.lab.dest().join(&self.final_name);
+        let there = folder.exists();
+        if there {
+            let plan = plan(&record.manifest, &c1(&folder)).unwrap();
+            assert_eq!(plan.can_come_back(), CanComeBack::All, "{ctx}: {plan:?}");
+            assert!(plan.unrecorded.is_empty(), "{ctx}: {plan:?}");
+        }
+        let receipt = restore::receipt(&self.lab.store, self.op).unwrap();
+        let answer = receipt.expect("a restore has a receipt").answer;
+        let want = match (outcome.state == OpState::Committed, there) {
+            (true, true) => Answer::Whole,
+            (false, true) => Answer::NotConfirmed,
+            (false, false) => Answer::NotThere,
+            (true, false) => panic!("{ctx}: committed and not there"),
+        };
+        assert_eq!(answer, want, "{ctx}: {outcome:?}");
     }
 
     /// After the kill (or a fault): recovery on open, then the owner's Abandon when it is still open.
@@ -610,6 +654,7 @@ fn disposition_is_durable_before_every_cleanup_crash_boundary() {
         scenario: Scenario::AbandonVerified,
         removal: true,
         tree: None,
+        restore: false,
     };
     let Some(clean) = Prepared::new(case) else {
         return;
@@ -655,6 +700,7 @@ fn a_tidy_killed_at_every_boundary_is_finished_by_the_next_one() {
         scenario: Scenario::AbandonVerified,
         removal: false,
         tree: None,
+        restore: false,
     };
     let left = || {
         let mut p = Prepared::new(case)?;
@@ -772,6 +818,7 @@ fn a_crash_between_pending_fence_and_commit_keeps_confirm_and_annotation() {
         scenario: Scenario::Confirm,
         removal: false,
         tree: None,
+        restore: false,
     };
     let Some(clean) = Prepared::new(case) else {
         return;
@@ -831,6 +878,7 @@ fn a_commit_without_a_pending_fence_uses_one_journal_transaction() {
         scenario: Scenario::Confirm,
         removal: false,
         tree: None,
+        restore: false,
     }) else {
         return;
     };
@@ -945,6 +993,17 @@ const GAPS: [&str; 5] = [
 /// `GAPS` label (Run under both Q1 policies). Full: every boundary of every scenario under both.
 #[test]
 fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
+    matrix(false);
+}
+
+/// The same for a restore (docs/58 section 3, promise 4): the run that brings a folder back, and what follows a
+/// stop, killed at the same boundaries. Removal off, as a restore always leaves its staging folder.
+#[test]
+fn a_restore_killed_at_every_point_leaves_nothing_or_all_of_it_under_the_name() {
+    matrix(true);
+}
+
+fn matrix(restore: bool) {
     if lab().is_none() {
         return;
     }
@@ -953,6 +1012,7 @@ fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
     let mut window = 0;
     for scenario in Scenario::ALL {
         let policies: &[bool] = match (full(), scenario) {
+            _ if restore => &[false],
             (true, _) => &[false, true],
             (false, Scenario::Run | Scenario::AbandonVerified) => &[false, true],
             (false, Scenario::AbandonPublish) => &[true],
@@ -963,6 +1023,7 @@ fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
                 scenario,
                 removal,
                 tree: None,
+                restore,
             };
             let labels = enumerate_case(case).unwrap();
             let mut seen = BTreeSet::new();
@@ -982,14 +1043,19 @@ fn crash_matrix_every_point_recovers_and_abandons_under_the_oracle() {
                 kill(case, n, &labels, &mut tally);
             }
             lines.push(format!(
-                "C6 matrix {scenario:?} removal={removal}: {} boundaries, {} kills",
+                "C6 matrix restore={restore} {scenario:?} removal={removal}: {} boundaries, {} kills",
                 labels.len(),
                 picks.len()
             ));
         }
     }
-    report("matrix", &tally, &lines);
-    for cp in REQUIRED {
+    report(
+        ["matrix", "restore matrix"][restore as usize],
+        &tally,
+        &lines,
+    );
+    // CP-19 is the removal of a staging folder, which a restore leaves to the owner.
+    for cp in REQUIRED.into_iter().filter(|cp| !restore || *cp != "CP-19") {
         assert!(tally.by_class.contains_key(cp), "{cp} never killed");
     }
     assert!(window > 0, "the window before committed was never killed");
@@ -1025,6 +1091,7 @@ fn random_kills_on_random_trees_keep_the_oracle() {
             scenario: CHOICES[rng.below(CHOICES.len() as u64) as usize],
             removal: rng.below(2) == 1,
             tree: Some(rng.next()),
+            restore: false,
         };
         trees += 1;
         let labels = enumerate_case(case).unwrap();
@@ -1066,6 +1133,7 @@ fn fixed(removal: bool) -> Option<Prepared> {
         scenario: Scenario::Run,
         removal,
         tree: None,
+        restore: false,
     })
 }
 
@@ -1191,6 +1259,7 @@ fn a_source_changed_mid_copy_or_before_confirmation_is_never_committed() {
         scenario: Scenario::Confirm,
         removal: true,
         tree: None,
+        restore: false,
     }) else {
         return;
     };
@@ -1369,6 +1438,7 @@ fn a_failed_journal_append_stops_the_executor_and_recovers_under_the_oracle() {
                 scenario,
                 removal,
                 tree: None,
+                restore: false,
             };
             let labels = enumerate_appends(case).unwrap();
             let before = tally.kills;

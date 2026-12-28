@@ -952,14 +952,15 @@ is refused as before (`copy_effect_gated`, or `copy_personal_approval_http` for 
 
 ## The record of an archive, 28 December 2026
 
-There is no restore yet, and copying personal files stays closed. What a restore will compare with is kept now:
+There is no restore of your files, and copying personal files stays closed. What a restore will compare with is kept now:
 
 - `loomward-native verify-tree --keep-record DIR` keeps the record of an archive in DIR, on another volume (#1338), and
   a second copy beside the archive, in `Loomward records (weaker copy)`. That one is weaker because one failure can
   take it and the archive. Both are new files; nothing that is there is replaced or removed.
 - `restore-check --kept DIR` looks in both places. Copies that disagree, or a damaged one, stop it until one is named.
 - The plan of what could come back (#1349) and the copy that compares each file with an expected digest, lab folders
-  only (#1350), are built. The order of the rest is in docs/58, section 4.
+  only (#1350), are built. So is the restore of a whole archive, lab folders only: no command, page or session starts it.
+  The order of the rest is in docs/58, section 4.
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
