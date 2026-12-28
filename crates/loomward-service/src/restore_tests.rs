@@ -145,7 +145,7 @@ mod the_record {
         ) -> Result<(String, bool, bool), (RestoreRecordProblem, Vec<Candidate>)> {
             let beside = self.beside();
             let beside = Ok(beside.is_dir().then_some(beside));
-            choose(&self.own(), beside, ARCHIVE, named)
+            choose(&self.own(), beside, ARCHIVE, named, &|| false)
                 .map(|c| (c.record.kept_at, c.weaker, c.named))
         }
     }
@@ -230,18 +230,47 @@ mod the_record {
     }
 
     #[test]
+    fn a_named_record_is_the_one_that_was_listed() {
+        let two = Two::new();
+        keep(&two.own(), ARCHIVE, DAY, &manifest(1));
+        let weaker = keep(&two.beside(), ARCHIVE, LATER, &manifest(2));
+        let (_, files) = two.choose(None).unwrap_err();
+        let named = files.iter().find(|f| f.beside_archive).unwrap();
+        // Another whole record of the same archive takes its name.
+        let other = keep(&two.temp.path().join("aside"), ARCHIVE, LATER, &manifest(3));
+        std::fs::copy(other, &weaker).unwrap();
+        assert_eq!(two.choose(Some(named)).unwrap_err().0, Unusable);
+        // The folder beside the archive can no longer be told: nothing in it is read, named or not.
+        let unseen = Err("a link stands there".to_owned());
+        let (why, _) = choose(&two.own(), unseen, ARCHIVE, Some(named), &|| false)
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!(why, Unusable);
+    }
+
+    #[test]
+    fn a_search_for_records_can_be_stopped() {
+        let two = Two::new();
+        keep(&two.own(), ARCHIVE, DAY, &manifest(1));
+        let (why, files) = choose(&two.own(), Ok(None), ARCHIVE, None, &|| true)
+            .map(|_| ())
+            .unwrap_err();
+        assert_eq!((why, files.len()), (FolderNotRead, 0));
+    }
+
+    #[test]
     fn what_cannot_be_told_is_no_yes() {
         let two = Two::new();
         keep(&two.own(), ARCHIVE, DAY, &manifest(1));
         let own = two.own();
         let unseen = || Err("a link stands there".to_owned());
-        let (why, files) = choose(&own, unseen(), ARCHIVE, None)
+        let (why, files) = choose(&own, unseen(), ARCHIVE, None, &|| false)
             .map(|_| ())
             .unwrap_err();
         assert_eq!(why, WeakerCopyNotSeen);
         // The owner can still name the one that is there.
-        assert!(choose(&own, unseen(), ARCHIVE, Some(&files[0])).is_ok());
-        let (why, _) = choose(&own.join("gone"), Ok(None), ARCHIVE, None)
+        assert!(choose(&own, unseen(), ARCHIVE, Some(&files[0]), &|| false).is_ok());
+        let (why, _) = choose(&own.join("gone"), Ok(None), ARCHIVE, None, &|| false)
             .map(|_| ())
             .unwrap_err();
         assert_eq!(why, FolderNotRead);
@@ -376,6 +405,27 @@ mod lab_restore {
                 place,
                 root,
             })
+        }
+
+        /// The record lies in a second granted folder. Also the grant of that folder.
+        fn elsewhere() -> Option<(Set, i64)> {
+            let mut set = Self::new()?;
+            let tmp = set.lab.path.parent().unwrap().to_path_buf();
+            let other = tmp.join("lab-records");
+            let seed = format!("sha256:{}", "0".repeat(64));
+            crate::lab::register(&tmp.join("state"), &other, "seed-records", "S", &seed).unwrap();
+            let other = other.canonicalize().unwrap();
+            let archive = set.at("a");
+            let id = records::archive_id(&archive).unwrap();
+            keep(&other.join("kept"), id, DAY, &recorded(&archive));
+            let (row, _) = set.svc().inner.grant(&other, "cli_flag", false).unwrap();
+            let wire = set.svc().inner.root_id(row);
+            let job = start(set.svc(), &wire, "full");
+            assert_eq!(settle(set.svc(), &job)["state"], "completed");
+            f3_wait_live(set.svc());
+            set.records = child_named(&lab_slice(set.svc(), &wire), "kept").unwrap();
+            let grant = crate::db::roots(&set.svc().inner.db(), Some(row)).unwrap()[0].grant;
+            Some((set, grant))
         }
 
         fn svc(&self) -> &Service {
@@ -771,5 +821,98 @@ mod lab_restore {
         let done = set.run(&seen);
         assert_eq!(done["restored"]["answer"], "not_there", "{done:?}");
         assert!(!set.at("place").join("a").exists());
+    }
+
+    #[test]
+    fn nothing_final_is_said_while_a_cancelled_restore_may_still_write() {
+        let Some(set) = Set::new() else { return };
+        let check = set.check();
+        let Some(seen) = set.preview(&check, "whole") else {
+            return;
+        };
+        let (reached, at) = std::sync::mpsc::channel::<()>();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let gate = Mutex::new(Some((reached, wait)));
+        *set.svc().inner.copies.hook.lock().unwrap() = Some(Arc::new(move |_, _| {
+            if let Some((reached, wait)) = gate.lock().unwrap().take() {
+                reached.send(()).unwrap();
+                let _ = wait.recv_timeout(Duration::from_secs(20));
+            }
+            crate::copy::Flow::Continue
+        }));
+        let consent = json!({
+            "operation_id": seen["preview"]["operation_id"],
+            "digest": seen["preview"]["digest"],
+        });
+        ok(
+            "copy.approve",
+            call(set.svc(), "copy.approve", consent.clone()),
+        );
+        ok("copy.start", call(set.svc(), "copy.start", consent));
+        at.recv_timeout(Duration::from_secs(20)).unwrap();
+        let of = json!({"operation_id": seen["preview"]["operation_id"]});
+        std::thread::scope(|scope| {
+            let cancel =
+                scope.spawn(|| ok("copy.cancel", call(set.svc(), "copy.cancel", of.clone())).0);
+            // The worker is out of `running` and still held at a step.
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !set.svc().inner.copies.running.lock().unwrap().is_empty() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (now, _) = ok("copy.status", call(set.svc(), "copy.status", of.clone()));
+            assert!(!now.contains_key("restored"), "{now:?}");
+            assert_ne!(now["state"], "blocked");
+            drop(go);
+            let done = cancel.join().unwrap();
+            assert_eq!(done["state"], "cancelled", "{done:?}");
+            assert_eq!(done["restored"]["answer"], "not_there");
+        });
+    }
+
+    #[test]
+    fn a_granted_folder_itself_is_no_archive() {
+        let Some(set) = Set::new() else { return };
+        let ask = json!({
+            "archive_node_id": set.root, "record_folder_node_id": set.records, "record_id": null,
+        });
+        let e = err(call(set.svc(), "restore.check", ask));
+        assert_eq!(reason(&e), Some("restore_archive_is_a_root"));
+    }
+
+    /// The record lies in a second granted folder, whose access ends after the preview: the archive's own access
+    /// and the destination's still stand, and that is not enough.
+    #[test]
+    fn an_ended_access_to_the_record_stops_the_question_and_the_start() {
+        for approved in [false, true] {
+            let Some((set, grant)) = Set::elsewhere() else {
+                return;
+            };
+            let check = set.check();
+            assert_eq!(check["state"], "all", "{check:?}");
+            let Some(seen) = set.preview(&check, "whole") else {
+                return;
+            };
+            let consent = json!({
+                "operation_id": seen["preview"]["operation_id"],
+                "digest": seen["preview"]["digest"],
+            });
+            if approved {
+                ok(
+                    "copy.approve",
+                    call(set.svc(), "copy.approve", consent.clone()),
+                );
+            }
+            set.svc().inner.revoke(grant).unwrap();
+            assert_eq!(set.report(&check["check_id"])["state"], "stopped");
+            let command = if approved {
+                "copy.start"
+            } else {
+                "copy.approve"
+            };
+            let e = err(call(set.svc(), command, consent));
+            assert_eq!(reason(&e), Some("grant_revoked"), "{command}: {e:?}");
+            assert!(contents(&set.at("place")).is_empty());
+        }
     }
 }

@@ -55,6 +55,8 @@ pub(crate) struct Candidate {
     pub(crate) path: PathBuf,
     pub(crate) beside_archive: bool,
     pub(crate) kept_at: Option<String>,
+    /// The checksum of what it says, when it was read and is whole.
+    pub(crate) content: Option<String>,
     pub(crate) for_this_archive: bool,
     pub(crate) usable: bool,
 }
@@ -179,6 +181,15 @@ impl Check {
         *said = Said::new(RestoreCheckState::Stopped);
     }
 
+    /// The owner's stop: a finished reading keeps its answer, because there is nothing to stop.
+    fn stop_reading(&self) {
+        let mut said = self.said.lock().unwrap_or_else(|e| e.into_inner());
+        if said.state == RestoreCheckState::Reading {
+            self.cancel.store(true, SeqCst);
+            *said = Said::new(RestoreCheckState::Stopped);
+        }
+    }
+
     /// Whether the thread ended in time. Its sender goes with it.
     fn ended(&self, wait: Duration) -> bool {
         let done = self.done.lock().unwrap_or_else(|e| e.into_inner());
@@ -255,13 +266,29 @@ impl Restores {
         same.ok_or_else(|| fail(ErrorCode::NotFound, "this check is not the last one"))
     }
 
-    /// The access to an archive or to its record ended: what was read of it is dropped.
-    pub(crate) fn fence(&self, grant: i64) {
+    /// The access to an archive or to its record ended: what was read of it is dropped, and the reading, when
+    /// there is one, ends at its next step. [`Restores::ended`] waits for that.
+    pub(crate) fn stop_for(&self, grant: i64) -> Option<Arc<Check>> {
         let last = self.last.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        if let Some(check) = last.filter(|check| check.grants.contains(&grant)) {
-            check.stop();
-            check.ended(STOP_WAIT);
+        let check = last.filter(|check| check.grants.contains(&grant))?;
+        check.stop();
+        Some(check)
+    }
+
+    /// An error when the folder may still be read: ending the access can be asked for again.
+    pub(crate) fn ended(check: Option<Arc<Check>>) -> Result<(), ErrorBody> {
+        if check.is_none_or(|check| check.ended(STOP_WAIT)) {
+            return Ok(());
         }
+        let mut error = with_reason(
+            fail(
+                ErrorCode::Busy,
+                "the access ended, but an archive is still being read; try again",
+            ),
+            "restore_check_running",
+        );
+        error.retryable = true;
+        Err(error)
     }
 }
 
@@ -270,7 +297,7 @@ impl Drop for Restores {
         let last = self.last.get_mut().unwrap_or_else(|e| e.into_inner());
         if let Some(check) = last.take() {
             check.stop();
-            check.ended(STOP_WAIT);
+            let _ = check.ended(STOP_WAIT);
         }
     }
 }
@@ -282,6 +309,7 @@ fn candidates(first: &Found, weaker: &Found) -> Vec<Candidate> {
             path: path.clone(),
             beside_archive,
             kept_at: None,
+            content: None,
             for_this_archive: true,
             usable: true,
         };
@@ -296,6 +324,7 @@ fn candidates(first: &Found, weaker: &Found) -> Vec<Candidate> {
         }
         let whole = found.records.iter().map(|record| Candidate {
             kept_at: Some(record.kept_at.clone()),
+            content: Some(record.content.clone()),
             ..candidate(&record.file)
         });
         let unusable = found.unusable.iter().map(|(file, _)| Candidate {
@@ -330,9 +359,11 @@ pub(crate) fn choose(
     beside: Result<Option<PathBuf>, String>,
     archive: ArchiveId,
     named: Option<&Candidate>,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Chosen, NoRecordYet> {
     use RestoreRecordProblem::*;
-    let search = |folder: &Path| records::search(folder, archive, records::FOLDER_ENTRIES);
+    let search =
+        |folder: &Path| records::search_until(folder, archive, records::FOLDER_ENTRIES, stop);
     let first = search(folder);
     let not_seen = beside.is_err();
     let beside = beside.ok().flatten();
@@ -346,7 +377,11 @@ pub(crate) fn choose(
     // One failure can take both also where that could not be told.
     let on_the_archives_drive = || records::on_its_volume(folder, archive) != Some(false);
     if let Some(named) = named {
-        return match read_named(&named.path) {
+        // Listed again in the same place, and it says what it said when the owner chose it.
+        let same = |c: &&Candidate| c.path == named.path && c.content == named.content;
+        let read = known.iter().find(same).and_then(|c| read_named(&c.path));
+        let same = |r: &KeptRecord| named.content.as_ref().is_none_or(|c| *c == r.content);
+        return match read.filter(same) {
             Some(record) => Ok(Chosen {
                 record,
                 weaker: named.beside_archive || on_the_archives_drive(),
@@ -504,7 +539,13 @@ fn read(places: &Places, named: Option<&Candidate>, cancel: Arc<AtomicBool>) -> 
     let Ok(id) = records::archive_id(&path) else {
         return Said::unread("identity_unverified");
     };
-    let chosen = match choose(&folder, records::weaker_folder(&path, id), id, named) {
+    let chosen = match choose(
+        &folder,
+        records::weaker_folder(&path, id),
+        id,
+        named,
+        &|| cancel.load(SeqCst),
+    ) {
         Ok(chosen) => chosen,
         Err((problem, candidates)) => return Said::needed(problem, candidates),
     };
@@ -513,6 +554,7 @@ fn read(places: &Places, named: Option<&Candidate>, cancel: Arc<AtomicBool>) -> 
         source_root: &places.archive_root.path,
         folder: &places.archive,
         record,
+        id: Some(id),
         weaker: chosen.weaker,
     };
     let limits = Limits {
@@ -601,7 +643,8 @@ impl Inner {
             let mut named = None;
             if let Some(before) = last.as_ref() {
                 let said = before.said.lock().unwrap_or_else(|e| e.into_inner());
-                if said.state == RestoreCheckState::Reading {
+                // A stopped one may still be on its last file.
+                if said.state == RestoreCheckState::Reading || !before.ended(Duration::ZERO) {
                     return Err(with_reason(
                         fail(ErrorCode::Busy, "an archive is being read; stop that first"),
                         "restore_check_running",
@@ -665,10 +708,10 @@ impl Inner {
                 })
                 .map_err(|_| fail(ErrorCode::ResourceBudget, "no worker"))?;
             let out = check.report();
-            *last = Some(check);
+            *last = Some(check.clone());
             drop(last);
             // An access that ended since the nodes were resolved found no check to stop.
-            self.restore_grants_stand()?;
+            self.restore_grants_stand(&check)?;
             Ok(out)
         }
         #[cfg(not(windows))]
@@ -678,14 +721,9 @@ impl Inner {
         }
     }
 
-    /// Stops the last check when an access that it rests on has ended.
+    /// Stops a check when an access that it rests on has ended.
     #[cfg(windows)]
-    fn restore_grants_stand(&self) -> Result<(), ErrorBody> {
-        let last = self.restores.last.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(check) = last.clone() else {
-            return Ok(());
-        };
-        drop(last);
+    fn restore_grants_stand(&self, check: &Check) -> Result<(), ErrorBody> {
         let active = crate::db::active_grant_ids(&self.db()).unwrap_or_default();
         if check.grants.iter().all(|grant| active.contains(grant)) {
             return Ok(());
@@ -707,14 +745,7 @@ impl Inner {
         let request: RestoreCheckRef = req.decode_payload()?;
         self.restores_here()?;
         let check = self.restores.current(request.check_id.as_str())?;
-        let reading = {
-            let said = check.said.lock().unwrap_or_else(|e| e.into_inner());
-            said.state == RestoreCheckState::Reading
-        };
-        // A finished reading keeps its answer: there is nothing to stop.
-        if reading {
-            check.stop();
-        }
+        check.stop_reading();
         Ok(check.report())
     }
 
@@ -724,7 +755,7 @@ impl Inner {
         let check = self.restores.current(request.check_id.as_str())?;
         #[cfg(windows)]
         {
-            self.restore_grants_stand()?;
+            self.restore_grants_stand(&check)?;
             let (checked, facts) = {
                 let said = check.said.lock().unwrap_or_else(|e| e.into_inner());
                 let checked = match request.what {
@@ -751,7 +782,8 @@ impl Inner {
             };
             let sources = vec![check.archive_node.clone()];
             let destination = request.destination_node_id.to_string();
-            let (preview, drive) = self.preview_of(sources, destination, Some(checked))?;
+            let (preview, drive) =
+                self.preview_of(sources, destination, Some((checked, check.grants[1])))?;
             let suffix = match request.what {
                 RestoreWhat::Whole => "",
                 RestoreWhat::StillGood => " (incomplete)",
