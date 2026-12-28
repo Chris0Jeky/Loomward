@@ -600,7 +600,7 @@ fn read(places: &Places, named: Option<&Candidate>, cancel: Arc<AtomicBool>) -> 
 }
 
 impl Inner {
-    fn restores_here(&self) -> Result<(), ErrorBody> {
+    pub(crate) fn restores_here(&self) -> Result<(), ErrorBody> {
         // Again, whatever dispatched this: no real file is ever read for a restore here.
         if self.dataset != DatasetClass::Synthetic {
             return Err(restore_lab_only());
