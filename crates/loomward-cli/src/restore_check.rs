@@ -9,6 +9,7 @@ use super::verify_tree::{
 use loomward_engine::scan::TreeBudget as Budget;
 use loomward_operations::kept_record;
 use loomward_operations::restore_check::Unknown;
+use loomward_operations::restore_plan::{plan, CanComeBack, Plan, Why};
 use loomward_operations::stored_manifest;
 use loomward_operations::tree::{
     Difference, DifferenceKind, Kind, MetadataClass, Node, Observation, Tree,
@@ -28,7 +29,7 @@ pub(super) const MANIFEST_BYTES: u64 = 256 * 1024 * 1024;
 const NOTE: &str = "A dry run at one moment: nothing was restored, and either side may change afterwards. \
 Clear is not permission to delete or copy anything and not proof that a restore works. The manifest records the \
 original's volume and not its path, so check the path above yourself. Not checked: permission to write, the file \
-system's own limits (4 GiB a file on FAT32), synced folders, whether a folder found there is the original one, short (8.3) names, the length of the original folder's own path, and metadata.";
+system's own limits (4 GiB a file on FAT32), synced folders, whether a folder found there is the original one, short (8.3) names, the length of the original folder's own path, and metadata, but for the attributes and links that can_come_back names; the named streams of files are not looked at there either, and a copy refuses more than 64 of them.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Command {
@@ -291,13 +292,58 @@ fn render(
     })
 }
 
+/// Which recorded entries a restore could bring back, and why the others not (docs/58).
+fn render_plan(plan: &Plan) -> serde_json::Value {
+    let reason = |why: Why| match why {
+        Why::Missing => "missing",
+        Why::NotTheSameKind => "not_the_same_kind",
+        Why::Refused(MetadataClass::UnsupportedAttributes) => "attributes_not_copied",
+        Why::Refused(MetadataClass::ExtendedAttributes) => "extended_attributes_not_copied",
+        Why::Refused(MetadataClass::NamedStreams) => "folder_streams_not_copied",
+        Why::Refused(_) => "link",
+        Why::Changed => "changed",
+        Why::Unknown(reason) => reason,
+        Why::SameButForCase => "same_name_but_for_case",
+        Why::Folder => "its_folder_stays_out",
+    };
+    let out = plan.out.iter();
+    let out =
+        out.map(|(entry, why)| serde_json::json!({"path": entry.name, "reason": reason(*why)}));
+    let unrecorded = plan.unrecorded.iter();
+    let unrecorded = unrecorded.map(|path| path.to_string_lossy().replace('\\', "/").into());
+    serde_json::json!({
+        "answer": match plan.can_come_back() {
+            CanComeBack::All => "all",
+            CanComeBack::Some => "some",
+            CanComeBack::None => "none",
+        },
+        "entries": plan.back.len(),
+        "bytes": plan.back.iter().map(|entry| entry.size).fold(0, u64::saturating_add),
+        "archive_folder_reason": plan.folder.map(reason),
+        "stay_out": list(out.collect()),
+        "not_in_the_record": list(unrecorded.collect()),
+        "not_in_the_record_is_whole": plan.unrecorded_is_whole,
+    })
+}
+
+/// For the line on stderr, when something would stay out: true of what is damaged and of what was not read.
+fn plan_sentence(plan: &Plan) -> Option<String> {
+    let (back, out) = (plan.back.len(), plan.out.len());
+    (out > 0).then(|| {
+        format!(
+            "only {back} of {} recorded entries were found fit to come back, see can_come_back",
+            back + out
+        )
+    })
+}
+
 fn recorded_bytes(manifest: &ArchiveManifest) -> u64 {
     let sizes = manifest.entries.iter().map(|entry| entry.size);
     sizes.fold(0, u64::saturating_add)
 }
 
 /// One line a person can act on, for stderr.
-fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
+fn sentence(run: &DryRun, back: Option<String>, place: &Path, selected: Option<u64>) -> String {
     let extra = |d: &&Difference| d.kind == DifferenceKind::Extra;
     let added = run.archive.iter().filter(extra).count();
     let damaged = run.archive.len() - added;
@@ -359,8 +405,12 @@ fn sentence(run: &DryRun, place: &Path, selected: Option<u64>) -> String {
         Verdict::Blocked => "blocked",
         Verdict::Unknown => "unknown",
     };
-    if run.verdict() == Verdict::Clear {
-        parts.push("nothing seen stands in its way".into());
+    match back {
+        Some(back) => parts.push(back),
+        None if run.verdict() == Verdict::Clear => {
+            parts.push("nothing seen stands in its way".into());
+        }
+        None => {}
     }
     format!("{answer} for {}: {}", shown(place), parts.join("; "))
 }
@@ -530,7 +580,9 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
         tree: listed.unwrap_or_else(|| there.tree()),
     };
     let run = dry_run(&manifest, &archive, &original).map_err(|e| format!("--manifest: {e:?}"))?;
+    let back = plan(&manifest, &archive).map_err(|e| format!("--manifest: {e:?}"))?;
     let mut json = render(&run, &place, there, &manifest);
+    json["can_come_back"] = render_plan(&back);
     json["roots"] = serde_json::json!({
         "archive": root_identity(&granted[0])?,
         "original": granted.get(1).map(root_identity).transpose()?,
@@ -544,7 +596,7 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     }
     eprintln!(
         "loomward-native restore-check: {}{}{}",
-        sentence(&run, &place, manifest.selected),
+        sentence(&run, plan_sentence(&back), &place, manifest.selected),
         limits_reached(&folders, unread.into_iter()),
         chosen.as_ref().map_or("", |chosen| chosen.volume_note)
     );
@@ -777,6 +829,45 @@ mod tests {
     }
 
     #[test]
+    fn every_reason_to_stay_out_has_its_own_word() {
+        let words = [
+            (Why::Missing, "missing"),
+            (Why::NotTheSameKind, "not_the_same_kind"),
+            (
+                Why::Refused(MetadataClass::UnsupportedAttributes),
+                "attributes_not_copied",
+            ),
+            (
+                Why::Refused(MetadataClass::ExtendedAttributes),
+                "extended_attributes_not_copied",
+            ),
+            (
+                Why::Refused(MetadataClass::NamedStreams),
+                "folder_streams_not_copied",
+            ),
+            (Why::Refused(MetadataClass::ReparsePoint), "link"),
+            (Why::Changed, "changed"),
+            (Why::Unknown("locked"), "locked"),
+            (Why::SameButForCase, "same_name_but_for_case"),
+            (Why::Folder, "its_folder_stays_out"),
+        ];
+        let entry = stored_manifest::read(kept()).unwrap().entries.remove(0);
+        for (why, word) in words {
+            let json = render_plan(&Plan {
+                back: Vec::new(),
+                out: vec![(entry.clone(), why)],
+                folder: Some(why),
+                unrecorded: Vec::new(),
+                unrecorded_is_whole: true,
+            });
+            assert_eq!(json["answer"], "none");
+            assert_eq!(json["archive_folder_reason"], word);
+            assert_eq!(json["stay_out"]["items"][0]["reason"], word);
+            assert_eq!(json["stay_out"]["items"][0]["path"], entry.name);
+        }
+    }
+
+    #[test]
     fn what_stands_at_the_original_place_decides_and_the_report_says_it() {
         for (there, verdict, found, taken) in [
             (There::Nothing, "clear", "nothing", 0),
@@ -803,7 +894,7 @@ mod tests {
         let look = |change: fn(&mut Tree, &mut Original)| {
             let run = checked(There::Nothing, change);
             let place = Path::new(r"\\?\D:\Photos");
-            let line = sentence(&run, place, None);
+            let line = sentence(&run, None, place, None);
             (line, render(&run, place, There::Nothing, &manifest))
         };
         let (line, json) = look(|_, _| {});
@@ -894,7 +985,7 @@ mod tests {
         let kept = stored_manifest::write(&manifest).unwrap();
         let manifest = stored_manifest::read(kept).unwrap();
         let run = checked(There::Nothing, |_, _| {});
-        let line = sentence(&run, Path::new("place"), manifest.selected);
+        let line = sentence(&run, None, Path::new("place"), manifest.selected);
         assert_eq!(
             line,
             "clear for place: the archive still holds everything recorded; this record covers only 2 chosen path(s) \

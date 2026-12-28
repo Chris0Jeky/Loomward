@@ -1,7 +1,8 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design, nothing built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036). Personal copying,
-daily use and personal restore stay closed; opening any of them is the owner's decision.
+Status: **design; only piece 1 of section 4 is built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
+There is no restore command. Personal copying, daily use and personal restore stay closed; opening any of them is the
+owner's decision.
 
 A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
 thing added: every file must equal the **record** of the archive ([48](48-external-disk-and-agent-storage.md) section
@@ -111,15 +112,18 @@ These need more than that and are not claimed until they ran:
 
 ## 4. In which order it is built
 
-1. **The plan, without any effect (first piece).** A pure function in `loomward-operations`: from a record and the
-   result of reading the archive to the list of what comes back, files with their expected digest, the list of what does
-   not, with its reason, a third list of what the record does not know, and *all*, *some* or *none can come back*. It
-   never says *whole*: that word belongs to a finished restore. Every recorded entry is in exactly one of the first two
-   lists; what lies under a folder that does not come back is out with it. It takes what was read of the archive whole,
-   with the attributes, because the result of today's `restore-check` no longer says what 47 refuses; that command is
-   extended to show the plan. Tested on every platform, also with random trees.
+1. **The plan, without any effect: built** (`loomward_operations::restore_plan`, shown as `can_come_back` by
+   `restore-check`, [48](48-external-disk-and-agent-storage.md) section 4.5). A pure function in `loomward-operations`:
+   from a record and the result of reading the archive to the list of what comes back, files with their expected digest,
+   the list of what does not, with its reason, a third list of what the record does not know, and *all*, *some* or *none
+   can come back*. It never says *whole*: that word belongs to a finished restore. Every recorded entry is in exactly
+   one of the first two lists; what lies under a folder that does not come back is out with it. It takes what was read
+   of the archive whole, with the attributes, because the result of today's `restore-check` no longer says what 47
+   refuses; that command now shows the plan. The named streams of a file are not looked at yet:
+   47 refuses more than 64 of them, and only the copy itself would find that. Tested on every platform, also with random
+   trees.
 2. The executor takes an expected digest for each file and compares it before the file counts. Lab folders only.
-3. The restore operation for *whole*, lab only, with the kill matrix.
+3. The second copy of the record (section 5), then the restore operation for *whole*, lab only, with the kill matrix.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.
 6. Power cuts. Then the owner's decision on a trial of their own.
@@ -127,11 +131,27 @@ These need more than that and are not claimed until they ran:
 ## 5. Weak places, known now
 
 - **The record can be lost with the originals.** It may not lie on the archive's volume, so it often lies on the disk
-  that held the originals. If that disk dies, there is an archive and no record, and so no restore. Proposed: keep a
-  second copy of the record beside the archive and say which one was used. That one is weaker, because one failure can
-  hit both, but its checksum shows damage. To be settled before piece 3.
-- **Another PC.** The record is found by the archive's volume GUID, which another PC may give differently (not
-  measured). The owner then passes the record as a file.
+  that held the originals. If that disk dies, there is an archive and no record, and so no restore. Decided on
+  2026-12-28: a second copy beside the archive, marked as the weaker one (below).
+- **Another PC.** The record is found by the archive's volume GUID and top folder. Another PC may give the volume
+  another GUID (not measured). The owner then passes the record as a file.
 - **Everything is read twice**, once for the check and once for the copy. A dying disk may not survive that. Piece 4
   could leave out the first reading; it is not in this design.
 - **Dates and named streams are unproven** until the record holds them (a version 2 of the record).
+
+**The second copy of the record** (format settled, built before the restore operation in piece 3):
+
+- **The file** is the kept record itself, byte for byte and under the same name. Its version, checksum and reader stay
+  as they are, and `restore-check --kept` can already read it.
+- **The place** is a folder `Loomward records (weaker copy)` in the folder that holds the archive, never inside the
+  archive. An archive that is a whole drive has no such place: it gets no second copy, and the report says so.
+  If the folder that holds it is an archive too, the next check of that one names the copy as something its record does
+  not know, which prevents nothing.
+- **The writing** comes after the first copy was read back, in the same way: a temporary name, flushed, read back, no
+  file replaced. When it fails, the first copy stays good, and the report says that there is only one.
+- **The mark** is where the file lies, not a word inside it: a record on the archive's own volume is the weaker one,
+  because one failure can take both. Its checksum shows damage, not a missing file.
+- **The use.** A restore looks in the folder of the first copy, then beside the archive. Two copies that say the same
+  count as one, and the first is used. Two that differ, or a damaged one, stop the restore until the owner names one.
+  When only the weaker one is there, it is enough; the question and the receipt say that it was used and why it is
+  weaker.

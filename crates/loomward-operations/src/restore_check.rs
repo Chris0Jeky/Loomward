@@ -316,7 +316,7 @@ fn fold(name: &str) -> String {
 }
 
 /// Every entry that shares its name with another one once case is ignored, in name order.
-fn same_but_for_case(manifest: &ArchiveManifest) -> Vec<String> {
+pub(crate) fn same_but_for_case(manifest: &ArchiveManifest) -> Vec<String> {
     let mut by_key: HashMap<String, Vec<&str>> = HashMap::new();
     for entry in &manifest.entries {
         let names = by_key.entry(fold(&entry.name)).or_default();
