@@ -89,8 +89,8 @@ use loomward_operations::StagedItem;
 /// Read-only: no handle here has delete or write access.
 pub fn look(store: &Mutex<Store>, op: u64, plan: &Plan, stands: Stands<'_>) -> Result<Look, Fault> {
     let r = replay(store, op)?;
-    let dest = Destination::open(&plan.destination, &plan.destination_key);
-    Ok(match attach(&r, plan, stands, dest.as_ref().ok()) {
+    let mut dest = None;
+    Ok(match attach(&r, plan, stands, &mut dest) {
         Ok(staging) => examine(&staging, &r, plan, stands).0,
         Err(blocked) => report(&r, plan, Some(blocked)),
     })
@@ -106,8 +106,8 @@ pub fn remove(
     shown: [u8; 32],
 ) -> Result<Tidied, Fault> {
     let r = replay(store, op)?;
-    let dest = Destination::open(&plan.destination, &plan.destination_key);
-    let Ok(staging) = attach(&r, plan, stands, dest.as_ref().ok()) else {
+    let mut dest = None;
+    let Ok(staging) = attach(&r, plan, stands, &mut dest) else {
         return Ok(Tidied::Nothing);
     };
     let (look, standing, keys) = examine(&staging, &r, plan, stands);
@@ -231,12 +231,13 @@ fn creations(id: ObjectId, planned: Option<i64>) -> Vec<i64> {
     std::iter::once(id.creation_ft).chain(planned).collect()
 }
 
-/// The folder a stopped copy left, by its journaled identity under its journaled name.
+/// The folder a stopped copy left, by its journaled identity under its journaled name. The destination is
+/// opened here, into `dest`, and only after the access was found to stand.
 fn attach<'d>(
     r: &Replay,
     plan: &Plan,
     stands: Stands<'_>,
-    dest: Option<&'d Destination>,
+    dest: &'d mut Option<Destination>,
 ) -> Result<Staging<'d>, Blocked> {
     if r.state != OpState::Cancelled || r.publish.is_some() {
         return Err(Blocked::NotStopped);
@@ -248,9 +249,13 @@ fn attach<'d>(
     if plan.grants.is_empty() || !stands(&plan.grants) {
         return Err(Blocked::AccessEnded);
     }
-    let dest = dest
-        .filter(|d| within(d, plan.destination_root, plan.destination_root_guid).unwrap_or(false))
-        .ok_or(Blocked::Unreachable)?;
+    let dest = &*dest.insert(
+        Destination::open(&plan.destination, &plan.destination_key)
+            .map_err(|_| Blocked::Unreachable)?,
+    );
+    if !within(dest, plan.destination_root, plan.destination_root_guid).unwrap_or(false) {
+        return Err(Blocked::Unreachable);
+    }
     Staging::attach(dest, token, id.file_id, &creations(id, r.staging_planned)).map_err(|_| {
         let disk = PathDisk::new(plan, r);
         if disk.in_parent(token).is_none() && !disk.observation_failed.get() {
@@ -281,6 +286,7 @@ fn examine(
     stands: Stands<'_>,
 ) -> (Look, Vec<Standing>, HashMap<String, ObjectKey>) {
     let mut look = report(r, plan, None);
+    let at = look.folder.clone();
     let mut seen = Sha256::new();
     let mut keys = HashMap::new();
     let mut found: HashMap<String, Standing> = HashMap::new();
@@ -320,6 +326,14 @@ fn examine(
     for name in found.keys().filter(|name| !listed.contains(*name)) {
         keep(name, None, Why::Changed);
     }
+    // An access that ended inside a comparison opens nothing more; the next question ends the look.
+    let size_of = |name: &str| {
+        if stands(&plan.grants) {
+            size_of_entry(&at, name)
+        } else {
+            (false, None)
+        }
+    };
     let mut standing = Vec::new();
     for full in &listed {
         if !stands(&plan.grants) {
@@ -345,7 +359,7 @@ fn examine(
                 };
                 let result = match checked {
                     Ok(bytes) => (s.is_dir, Some(bytes), None),
-                    Err(why) => (s.is_dir, size_of_entry(&look.folder, full).1, Some(why)),
+                    Err(why) => (s.is_dir, size_of(full).1, Some(why)),
                 };
                 seen.update(s.key.file_id);
                 seen.update(s.key.creation_time.as_bytes());
@@ -354,7 +368,7 @@ fn examine(
             }
             None => {
                 let journaled = r.held().any(|h| h.name == *full);
-                let (dir, bytes) = size_of_entry(&look.folder, full);
+                let (dir, bytes) = size_of(full);
                 let why = if journaled {
                     Why::Changed
                 } else {
@@ -391,6 +405,8 @@ fn examine(
 
 /// Kind and size for the report only; no decision rests on them.
 fn size_of_entry(folder: &Option<PathBuf>, name: &str) -> (bool, Option<u64>) {
+    #[cfg(test)]
+    DESTINATION_OPENS.with(|n| n.set(n.get() + 1));
     let path = name
         .split('/')
         .fold(folder.clone().unwrap_or_default(), |p, c| p.join(c));

@@ -247,8 +247,15 @@ pub struct Destination {
     volume: File,
     sector: usize,
 }
+#[cfg(test)]
+std::thread_local! {
+    /// Openings of a destination, and of an entry in it for its size, by this thread.
+    static DESTINATION_OPENS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 impl Destination {
     pub fn open(path: &Path, expected: &ObjectKey) -> io::Result<Self> {
+        #[cfg(test)]
+        DESTINATION_OPENS.with(|n| n.set(n.get() + 1));
         let pins = enumerate::root_handles(
             path,
             FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,

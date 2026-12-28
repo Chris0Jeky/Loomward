@@ -417,6 +417,47 @@ fn an_access_that_ends_anywhere_in_a_look_gives_no_report() {
     }
 }
 
+/// Wherever the access ends, neither step opens the destination or an entry in it for its size after that.
+#[test]
+fn nothing_in_the_destination_is_opened_after_the_access_ended() {
+    let Some(left) = Left::new(false) else { return };
+    let before = dest_snapshot(&left.lab.dest());
+    let shown = left.look().digest;
+    let opens = || DESTINATION_OPENS.with(|n| n.get());
+    // The number of questions, and of openings before and after the first "no".
+    let until = |last: u32, removal: bool| {
+        let (asked, at_end) = (AtomicU32::new(0), std::cell::Cell::new(None));
+        let ends: Stands = &|_| {
+            let stands = asked.fetch_add(1, Ordering::SeqCst) < last;
+            if !stands && at_end.get().is_none() {
+                at_end.set(Some(opens()));
+            }
+            stands
+        };
+        let start = opens();
+        if removal {
+            let control = Control::new(false);
+            let done = remove(&left.lab.store, left.op, &left.plan, &control, ends, shown);
+            assert_eq!(done.unwrap(), Tidied::Nothing);
+        } else {
+            look(&left.lab.store, left.op, &left.plan, ends).unwrap();
+        }
+        let ended = at_end.get().unwrap_or_else(opens);
+        (asked.into_inner(), ended - start, opens() - ended)
+    };
+    let (all, opened, _) = until(u32::MAX, false);
+    assert!(opened > 0);
+    for last in 0..all {
+        for removal in [false, true] {
+            let (_, before_end, after_end) = until(last, removal);
+            assert_eq!(after_end, 0, "{last}, removal {removal}");
+            // Ended before the call: not one opening, the first question comes before any.
+            assert!(last > 0 || before_end == 0, "removal {removal}");
+        }
+    }
+    assert_eq!(dest_snapshot(&left.lab.dest()), before);
+}
+
 #[test]
 fn an_entry_in_use_keeps_the_folder() {
     let Some(left) = Left::new(false) else { return };
