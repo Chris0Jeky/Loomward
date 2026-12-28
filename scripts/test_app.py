@@ -1165,6 +1165,19 @@ def main() -> None:
     ap.add_argument('--a11y', action='store_true', help='run the WCAG 2.2 AA leg alone (scripts/test_app_a11y.py, lane L18)')
     ap.add_argument('--live-serve', action='store_true', help='run the http leg against the real loomward-serve binary')
     a = ap.parse_args()
+    # Throwaway branch: pictures of the restore page in three browser engines, and nothing else.
+    if a.live_serve:
+        return
+    subprocess.run([sys.executable, '-m', 'playwright', 'install', '--with-deps', 'firefox', 'webkit'], check=True)
+    out, failed = ROOT / '.loomward', []
+    for engine in ('chromium', 'firefox', 'webkit'):
+        shots = out / f'shots-{engine}'
+        print('=====', engine, flush=True)
+        if subprocess.run([sys.executable, str(ROOT / 'scripts/test_app_restore.py'), '--browser', engine, '--screenshots', str(shots)]).returncode:
+            failed.append(engine)
+        for picture in shots.glob('*.png'):
+            picture.replace(out / f'search-root-{engine}-{picture.name}')
+    sys.exit(f'failed: {failed}' if failed else 0)
     if a.live_serve:
         # The live legs serve app/dist, which is gitignored and goes stale (e.g. after a merge): rebuild it first.
         print('live serve: rebuilding app/dist before the live legs', flush=True)
