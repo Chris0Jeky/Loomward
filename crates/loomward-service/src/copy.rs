@@ -292,6 +292,7 @@ mod pending_fence_tests {
                     attributes: 0,
                     link_count: 1,
                     streams: vec![],
+                    expected_sha256: None,
                 }],
             };
             let digest = manifest.digest();
@@ -1270,6 +1271,7 @@ impl Inner {
             // The pinned destination must sit under its own grant's verified root (review of #522).
             destination_root: dest.root_id,
             destination_root_guid: dest.root_guid,
+            expected: None,
         };
         #[cfg(test)]
         if let Some(probe) = probe {

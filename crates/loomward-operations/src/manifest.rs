@@ -10,7 +10,7 @@ use crate::journal::{component_ok, MAX_ITEMS};
 use crate::tree::Kind;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Single-use approval lifetime (doc 47 section 9; assumption).
 pub const APPROVAL_TTL_MS: i64 = 30 * 60 * 1000;
@@ -210,6 +210,10 @@ pub struct ManifestItem {
     pub attributes: u32,
     pub link_count: u32,
     pub streams: Vec<(String, u64)>,
+    /// The SHA-256 that the file's bytes must have (docs/58, piece 2), set by [`Manifest::expect`] for every
+    /// file or for none. A plain copy has none, and is written and digested as before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha256: Option<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +461,7 @@ pub fn preview(entries: Vec<SourceEntry>, dest: &DestinationFacts, ctx: &Context
             attributes: e.attributes,
             link_count: e.link_count,
             streams: e.streams,
+            expected_sha256: None,
         };
         match name {
             Some(_) => items.push(item),
@@ -522,7 +527,7 @@ impl Canon {
         self.u64(id.volume);
         self.0.update(id.file_id);
     }
-    fn item(&mut self, it: &ManifestItem, full: bool) {
+    fn item(&mut self, it: &ManifestItem, full: bool, expects: bool) {
         self.str(&it.name);
         self.0.update([matches!(it.kind, Kind::Directory) as u8]);
         if !full {
@@ -540,16 +545,44 @@ impl Canon {
             self.str(name);
             self.u64(*size);
         }
+        if expects {
+            self.0.update([it.expected_sha256.is_some() as u8]);
+            self.0.update(it.expected_sha256.unwrap_or_default());
+        }
     }
 }
 
 impl Manifest {
+    /// Give every file the SHA-256 its bytes must have, by its name in the new folder. False, with nothing
+    /// changed, unless `digests` names exactly the files of this manifest: a file without one would be copied
+    /// unproven, and a name without a file would not come back unnoticed.
+    #[must_use]
+    pub fn expect(&mut self, digests: &HashMap<String, [u8; 32]>) -> bool {
+        let is_file = |it: &&mut ManifestItem| it.kind == Kind::File;
+        let all = self.root.iter_mut().chain(&mut self.items);
+        let mut files: Vec<_> = all.filter(is_file).collect();
+        if files.len() != digests.len() || files.iter().any(|it| !digests.contains_key(&it.name)) {
+            return false;
+        }
+        for it in &mut files {
+            it.expected_sha256 = digests.get(&it.name).copied();
+        }
+        true
+    }
+
+    /// Whether any entry carries an expected digest.
+    pub fn expects(&self) -> bool {
+        let mut all = self.root.iter().chain(&self.items);
+        all.any(|it| it.expected_sha256.is_some())
+    }
+
     fn hash(&self, full: bool) -> [u8; 32] {
         let mut c = Canon(Sha256::new());
-        c.0.update(if full {
-            b"loomward/copy-manifest/1\0".as_slice()
-        } else {
-            b"loomward/copy-shape/1\0".as_slice()
+        let expects = full && self.expects();
+        c.0.update(match (full, expects) {
+            (true, true) => b"loomward/copy-manifest/2\0".as_slice(),
+            (true, false) => b"loomward/copy-manifest/1\0".as_slice(),
+            (false, _) => b"loomward/copy-shape/1\0".as_slice(),
         });
         c.u64(self.destination.grant);
         c.id(self.destination.parent);
@@ -557,20 +590,21 @@ impl Manifest {
         match &self.root {
             Some(r) => {
                 c.0.update([1]);
-                c.item(r, full);
+                c.item(r, full, expects);
             }
             None => c.0.update([0]),
         }
         c.u64(self.items.len() as u64);
         for it in &self.items {
-            c.item(it, full);
+            c.item(it, full, expects);
         }
         c.0.finalize().into()
     }
 
     /// Canonical SHA-256 over destination (grant, parent identity, new folder name), membership (exact
     /// names, never normalised, in sorted order), bytes, identities and the preserved metadata the
-    /// executor will compare. Integers little-endian, strings length-prefixed UTF-8.
+    /// executor will compare. Integers little-endian, strings length-prefixed UTF-8. Expected digests are
+    /// in it too, under a version of their own, so an approval is bound to them.
     pub fn digest(&self) -> [u8; 32] {
         self.hash(true)
     }

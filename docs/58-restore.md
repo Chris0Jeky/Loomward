@@ -1,6 +1,6 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; only piece 1 of section 4 is built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
+Status: **design; only pieces 1 and 2 of section 4 are built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
 There is no restore command. Personal copying, daily use and personal restore stay closed; opening any of them is the
 owner's decision.
 
@@ -122,7 +122,18 @@ These need more than that and are not claimed until they ran:
    refuses; that command now shows the plan. The named streams of a file are not looked at yet:
    47 refuses more than 64 of them, and only the copy itself would find that. Tested on every platform, also with random
    trees.
-2. The executor takes an expected digest for each file and compares it before the file counts. Lab folders only.
+2. **The expected digests: built**, lab folders only (`Request::expected` in `loomward_windows::effects::exec`). The
+   executor takes the SHA-256 of every file and compares it with the bytes it has just read, before the file counts.
+   The digests must name exactly the files of the copy, or there is no preview; the approval is bound to them. When one
+   differs, the run stops in `needs_attention`, names the file, and nothing gets the final name. The code is
+   `source_changed`, as for a file whose size or times changed; piece 3 gives damage a word of its own when it writes
+   the receipt. After a crash behind the renaming, the new folder already has its name. It is compared with them once
+   more; when it differs it is kept but not confirmed, with `changed_after_verification` and no file named. Compared is
+   the content of a file, not its named streams or dates. A copy without expected digests reads, writes and approves
+   what it did before, and the service asks for no other, so no command, page or session can start one with them. For
+   every copy, a stored plan that no longer matches the approved digest is now refused: a plan that lost all its
+   expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
+   while size and times stay: a plain copy takes the same damage over unseen.
 3. The second copy of the record (section 5), then the restore operation for *whole*, lab only, with the kill matrix.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.
