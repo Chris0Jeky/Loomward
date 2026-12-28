@@ -110,6 +110,29 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         page.evaluate("location.hash = '#/restore'")
         check = page.get_by_role('button', name='Check the archive')
         expect(check).to_be_disabled()
+        # Throwaway: the two places where this page could live.
+        if shots:
+            shots.mkdir(parents=True, exist_ok=True)
+            page.set_viewport_size({'width': 1280, 'height': 640})
+            nav = page.get_by_role('navigation', name='Views')
+            nav.get_by_role('button', name='Decisions', exact=True).click()
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(shots / 'place-own.png'))
+            page.keyboard.press('Escape')
+            page.evaluate("location.hash = '#/copy'")
+            expect(page.get_by_role('heading', name='Copy & verify', level=1)).to_be_visible()
+            page.evaluate('''() => {
+              const lede = document.querySelector('main .lede');
+              const bar = document.createElement('div');
+              bar.style.cssText = 'display:flex;gap:8px;margin:0 0 16px';
+              bar.innerHTML = '<button class="btn primary" aria-pressed="true">Copy</button><button class="btn">Restore</button>';
+              lede.after(bar);
+            }''')
+            page.wait_for_timeout(500)
+            page.screenshot(path=str(shots / 'place-inside.png'))
+            page.evaluate("location.hash = '#/restore'")
+            expect(check).to_be_disabled()
+            page.set_viewport_size({'width': 1360, 'height': 900})
         pick(page, 'Archive to bring back', 'Test folders', 'Album')
         expect(check).to_be_disabled()
         pick(page, 'Folder with its record', 'Test folders', 'Records')
