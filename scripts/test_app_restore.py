@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 from playwright.sync_api import Page, expect
@@ -29,6 +30,9 @@ class RestoreEngine(FakeEngine):
         self.reading = 1  # how many reports still say `reading`
         self.preview: dict = {}
         self.receipt: dict = {}
+        self.late = 0  # how many looks at an ended one come before its receipt
+        self.start_takes = 0.0  # seconds
+        self.lost = False  # it no longer knows what was begun
         self.answer = 'partly'
         self.state = 'draft'
 
@@ -66,12 +70,18 @@ class RestoreEngine(FakeEngine):
         ids = {'operation_id': PREVIEW['preview']['operation_id'], 'digest': PREVIEW['preview']['digest']}
         if command == 'copy.approve':
             return {**ids, 'approved_at': '2026-12-28T00:00:00Z', 'expires_at': '2099-01-01T00:00:00Z'}
+        if self.lost:
+            return ('not_found', 'unknown copy operation')
+        if command == 'copy.start':
+            time.sleep(self.start_takes)
         self.state = {'copy.start': 'copying', 'copy.cancel': 'cancelled'}.get(command, self.state)
-        ended = self.state not in ('copying', 'publishing')
+        ended = self.state not in ('copying', 'publishing', 'cancelling')
+        receipt = ended and self.late <= 0
+        self.late -= ended
         whole = {'folder_name': 'Album (2)', 'stayed_out': [], 'stayed_out_count': 0, 'files': 4} if self.answer == 'whole' else {}
         return {**ids, 'state': self.state, 'items_total': 5, 'items_verified': 5 if ended else 2, 'leftover_staging_folders': [], 'unjournaled_items': [],
-                'unjournaled_item_count': 0, 'refusal': None, 'staging_folder': '~lw-staging-scripted' if self.state == 'cancelled' else None,
-                **({'restored': {**RECEIPT, **self.receipt, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole}} if ended else {})}
+                'unjournaled_item_count': 0, 'refusal': None, 'staging_folder': None if self.state == 'committed' else '~lw-staging-scripted',
+                **({'restored': {**RECEIPT, **self.receipt, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole}} if receipt else {})}
 
     def names(self) -> list[str]:
         return [c['command'] for c in self.calls]
@@ -144,6 +154,15 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         pick(page, 'Where it goes', 'Test folders', 'New disk')
         fits(page, 'a damaged archive', shots, 'restore-damaged')
 
+        # Leaving the page is no answer, and the question does not come back by itself.
+        part.click()
+        expect(page.get_by_role('dialog')).to_be_visible()
+        page.evaluate("location.hash = '#/today'")
+        expect(page.get_by_role('heading', name='Today', level=1)).to_be_visible()
+        page.evaluate("location.hash = '#/restore'")
+        expect(part).to_be_enabled()
+        ok(page.locator('dialog[open]').count() == 0, 'restore: a question that was left does not open again by itself')
+
         # The question: Cancel first, Escape is a no, and a no sends nothing.
         part.click()
         question = page.get_by_role('dialog', name='Bring back only what is still good of Album?')
@@ -163,12 +182,17 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
 
         # A yes starts exactly that, once.
         part.click()
+        engine.start_takes = 1.5
         question.get_by_role('button', name='Bring back 2 files').click()
         running = page.get_by_role('region', name='The restore')
-        expect(running.get_by_role('heading', name='Bringing it back…')).to_be_focused()
+        expect(running.get_by_role('heading', name='Starting…')).to_be_visible()
+        expect(running.get_by_role('heading', name='Bringing it back…')).to_be_focused(timeout=8000)
+        engine.start_takes = 0.0
+        ok(page.get_by_text('No answer yet').count() == 0, 'restore: a start that takes its time is no lost answer')
         expect(part).to_be_disabled()
         ok(page.get_by_text('~lw-staging').count() == 0, 'restore: the working folder is not shown as a result')
-        engine.state = 'committed'
+        engine.late, engine.state = 1, 'committed'
+        expect(running.get_by_role('heading', name='Finishing…')).to_be_visible(timeout=8000)
         expect(running.get_by_role('heading', name='What was still good is back')).to_be_visible(timeout=8000)
         expect(running).to_contain_text('no reason to delete the archive')
         expect(running.get_by_role('list', name='What stayed out')).to_contain_text('2019/IMG_0413.jpg It is no longer in the archive.')
@@ -196,6 +220,22 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         engine.state = 'committed'
         expect(running.get_by_role('heading', name='Everything is back')).to_be_visible(timeout=8000)
         fits(page, 'a whole restore', shots, 'restore-whole')
+
+        # The engine lost it: the page says so, claims nothing, and is free again.
+        engine.outcome = {}
+        check.click()
+        expect(part).to_be_enabled(timeout=8000)
+        engine.state = 'draft'
+        part.click()
+        question = page.get_by_role('dialog', name='Bring back only what is still good of Album?')
+        question.get_by_role('button', name='Bring back 2 files').click()
+        expect(running.get_by_role('heading', name='Bringing it back…')).to_be_visible()
+        engine.lost = True
+        expect(running.get_by_role('heading', name='What became of it is not known')).to_be_visible(timeout=8000)
+        ok('othing was written' not in running.inner_text(), 'restore: a lost restore is not called one that wrote nothing')
+        expect(check).to_be_enabled()
+        fits(page, 'a lost restore', shots, 'restore-lost')
+        engine.lost = False
 
         # The owner's own files: the page offers nothing, whatever the engine might answer.
         engine.personal = True

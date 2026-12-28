@@ -1,12 +1,13 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import type { CopyItem } from '../stores/copy.svelte';
+  import type { Picked } from '../stores/restore.svelte';
   import { session } from '../stores/session.svelte';
   import { escapedName } from '../format/names';
   import VisibleName from './VisibleName.svelte';
 
   /** One folder out of the catalogue. `what` names it in every control, so that several of these can share a page. */
-  let { what, hint, roots, picked, disabled = false, onpick }: { what: string; hint: string; roots: CopyItem[]; picked: CopyItem | null; disabled?: boolean; onpick: (item: CopyItem) => void } = $props();
+  let { what, hint, roots, picked, disabled = false, onpick }: { what: string; hint: string; roots: CopyItem[]; picked: Picked | null; disabled?: boolean; onpick: (item: Picked) => void } = $props();
   const uid = $props.id();
   let open = $state(false);
   let trail = $state<CopyItem[]>([]);
@@ -36,9 +37,12 @@
     finally { if (mine === generation) busy = false; }
     if (!more && mine === generation) { await tick(); use?.focus(); }
   }
+  /** Back to the list of folders; an answer that is still on its way is not for this list. */
+  function close(): void { generation++; trail = []; folders = []; cursor = null; budgetHit = false; problem = ''; busy = false; }
   async function choose(): Promise<void> {
     if (!here) return;
-    onpick(here); open = false; trail = []; folders = [];
+    onpick({ node_id: here.node_id, name: here.name, inside: trail.slice(0, -1).map((part) => part.name) });
+    close(); open = false;
     await tick(); toggle?.focus();
   }
 </script>
@@ -47,14 +51,14 @@
   <h3 id={`${uid}-l`}>{what}</h3>
   <p class="muted small">{hint}</p>
   <div class="row">
-    {#if picked}<strong><VisibleName name={picked.name} /></strong>{:else}<span class="unknown">Nothing chosen yet</span>{/if}
-    <button class="btn" type="button" bind:this={toggle} {disabled} aria-expanded={open && !disabled} aria-label={`${picked ? 'Change' : 'Choose'}: ${what}`} onclick={() => { open = !open; trail = []; folders = []; }}>{picked ? 'Change' : 'Choose…'}</button>
+    {#if picked}<span><strong><VisibleName name={picked.name} /></strong>{#if picked.inside?.length}{' '}<span class="muted">in {#each picked.inside as part, i (i)}{#if i}{' › '}{/if}<VisibleName name={part} />{/each}</span>{/if}</span>{:else}<span class="unknown">Nothing chosen yet</span>{/if}
+    <button class="btn" type="button" bind:this={toggle} {disabled} aria-expanded={open && !disabled} aria-label={`${picked ? 'Change' : 'Choose'}: ${what}`} onclick={() => { open = !open; close(); }}>{picked ? 'Change' : 'Choose…'}</button>
   </div>
   {#if open && !disabled}
     <div class="box">
       {#if here}
         <nav class="row" aria-label={`Path: ${what}`}>
-          <button class="btn" type="button" disabled={busy} aria-label={`All folders: ${what}`} onclick={() => { generation++; trail = []; folders = []; busy = false; }}>All</button>
+          <button class="btn" type="button" disabled={busy} aria-label={`All folders: ${what}`} onclick={close}>All</button>
           {#each trail as part, i (part.node_id)}<span aria-hidden="true">›</span><button class="btn" type="button" disabled={busy} aria-current={i === trail.length - 1 ? 'location' : undefined} aria-label={`Back to ${escapedName(part.name)}: ${what}`} onclick={() => void browse(trail.slice(0, i + 1))}><VisibleName name={part.name} /></button>{/each}
         </nav>
         <ul aria-label={`Folders in it: ${what}`} aria-busy={busy}>
