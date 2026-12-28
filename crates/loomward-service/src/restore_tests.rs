@@ -768,6 +768,8 @@ mod lab_restore {
         assert_eq!(begun["state"], "reading");
         let e = err(set.ask(Value::Null));
         assert_eq!(reason(&e), Some("restore_check_running"));
+        let detail = serde_json::to_value(&e.detail).unwrap();
+        assert_eq!(detail["check_id"], begun["check_id"]);
         let e = err(set.ask_preview(&begun, "whole", &set.place));
         assert_eq!(reason(&e), Some("restore_not_possible"));
         let of = json!({"check_id": begun["check_id"]});
