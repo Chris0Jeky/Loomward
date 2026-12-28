@@ -67,6 +67,16 @@ fn no_restore_command_is_open_to_the_owners_own_files() {
     })
     .unwrap();
     refused_to_all(&svc);
+    // Two gates say so, and each of them alone.
+    assert_eq!(
+        reason(&svc.inner.restores_here().unwrap_err()),
+        Some("restore_lab_only")
+    );
+    for command in Command::ALL {
+        let of = crate::restore::gate(*command, DatasetClass::Personal);
+        assert_eq!(of.is_err(), COMMANDS.contains(&command.as_str()));
+        assert!(crate::restore::gate(*command, DatasetClass::Synthetic).is_ok());
+    }
 }
 
 #[test]
