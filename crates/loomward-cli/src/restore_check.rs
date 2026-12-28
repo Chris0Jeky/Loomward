@@ -489,7 +489,8 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
     let (manifest, chosen) = match (&record, given) {
         (RecordFrom::Folder(dir), _) => {
             let id = keep_record::archive_id(archive).map_err(|e| format!("--kept: {e}"))?;
-            let chosen = keep_record::choose(dir, id)?;
+            let weaker = keep_record::weaker_folder(archive, id)?;
+            let chosen = keep_record::choose(dir, weaker.as_deref(), id)?;
             enough_budget(&chosen.manifest, &folders)?;
             (chosen.manifest.clone(), Some(chosen))
         }
@@ -592,13 +593,15 @@ pub(super) fn run(command: Command) -> Result<(serde_json::Value, u8), String> {
             "file": shown(&chosen.file),
             "kept_at": chosen.kept_at,
             "same_content": chosen.same_content,
+            "weaker": chosen.weaker,
+            "second_copy": chosen.second.as_deref().map(shown),
         });
     }
     eprintln!(
         "loomward-native restore-check: {}{}{}",
         sentence(&run, plan_sentence(&back), &place, manifest.selected),
         limits_reached(&folders, unread.into_iter()),
-        chosen.as_ref().map_or("", |chosen| chosen.volume_note)
+        chosen.as_ref().map_or("", |chosen| &chosen.note)
     );
     let status = match run.verdict() {
         Verdict::Clear => 0,

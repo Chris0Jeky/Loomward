@@ -1,6 +1,6 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; only pieces 1 and 2 of section 4 are built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
+Status: **design; only pieces 1 and 2 of section 4 and the second copy of the record (section 5) are built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036).
 There is no restore command. Personal copying, daily use and personal restore stay closed; opening any of them is the
 owner's decision.
 
@@ -134,7 +134,8 @@ These need more than that and are not claimed until they ran:
    every copy, a stored plan that no longer matches the approved digest is now refused: a plan that lost all its
    expected digests looks like a plain one. Tested with a byte that a hook flips between the first reading and the copy
    while size and times stay: a plain copy takes the same damage over unseen.
-3. The second copy of the record (section 5), then the restore operation for *whole*, lab only, with the kill matrix.
+3. The second copy of the record (section 5): **built**, written by `verify-tree --keep-record` and read by
+   `restore-check --kept`. Then the restore operation for *whole*, lab only, with the kill matrix.
 4. "What is still good", with files that drop out while it runs.
 5. The page and the question, on synthetic sessions.
 6. Power cuts. Then the owner's decision on a trial of their own.
@@ -150,19 +151,24 @@ These need more than that and are not claimed until they ran:
   could leave out the first reading; it is not in this design.
 - **Dates and named streams are unproven** until the record holds them (a version 2 of the record).
 
-**The second copy of the record** (format settled, built before the restore operation in piece 3):
+**The second copy of the record** (built; what the commands do is in [48](48-external-disk-and-agent-storage.md)
+section 4.5):
 
 - **The file** is the kept record itself, byte for byte and under the same name. Its version, checksum and reader stay
-  as they are, and `restore-check --kept` can already read it.
+  as they are, and `restore-check --kept` reads it.
 - **The place** is a folder `Loomward records (weaker copy)` in the folder that holds the archive, never inside the
   archive. An archive that is a whole drive has no such place: it gets no second copy, and the report says so.
-  If the folder that holds it is an archive too, the next check of that one names the copy as something its record does
-  not know, which prevents nothing.
+  So does one that already has that name, because its copy would lie inside it.
+  If the folder that holds it is an archive too, the next `restore-check` of that one names the copy as something its
+  record does not know, which prevents nothing. But `verify-tree` finds an extra entry in it then and keeps no new
+  record of it; it says so when it makes the folder.
 - **The writing** comes after the first copy was read back, in the same way: a temporary name, flushed, read back, no
-  file replaced. When it fails, the first copy stays good, and the report says that there is only one.
+  file replaced. When it fails, the first copy stays good, and the report says why there may be only one.
 - **The mark** is where the file lies, not a word inside it: a record on the archive's own volume is the weaker one,
   because one failure can take both. Its checksum shows damage, not a missing file.
 - **The use.** A restore looks in the folder of the first copy, then beside the archive. Two copies that say the same
   count as one, and the first is used. Two that differ, or a damaged one, stop the restore until the owner names one.
   When only the weaker one is there, it is enough; the question and the receipt say that it was used and why it is
-  weaker.
+  weaker. When the folder of the first copy is itself not there, the owner names the folder beside the archive: a
+  mistyped path would otherwise hide a first copy that says something else. When it cannot be told whether a second
+  copy is there, that stops the restore too.

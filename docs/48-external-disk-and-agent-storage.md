@@ -227,16 +227,32 @@ The plan is JSON the agent shows to the owner. It writes nothing: no draft in `s
   neither be inside SOURCE or ARCHIVE nor hold them, nor be inside the state folder; links are resolved first, and all of this is checked before any
   file or listing inside the trees is read. A good place is `%LOCALAPPDATA%\Loomward Data\v3\archive-records`,
   which you make yourself; if that drive is lost, the record is lost with it.
-  - The report gets `kept`: `{"file", "already_kept", "other_records", "unusable"}`, or `{"file": null, "reason"}`. A record with
+  - A second copy then goes beside the archive: the same file under the same name, in the folder
+    `Loomward records (weaker copy)` next to ARCHIVE, which Loomward makes when it is not there. It is the weaker one
+    because it is on the archive's own volume, where one failure can take both; the folder's name says so, the file
+    does not. It is written only after the first copy was read back, in the same way. When an older second copy
+    already says the same, nothing is written. None is written when a link or a file stands under the folder's name,
+    when that folder is inside SOURCE or the state folder or holds SOURCE, or when another file has the record's name
+    there. Then the first copy is as good as before, the report and stderr say why there may be only one, and the exit
+    code does not change.
+  - The new folder counts as an entry of the folder around it. When you compare that one as an archive too,
+    `verify-tree` finds an extra entry and keeps no record of it, so keep the record of the outer folder first, or
+    choose one of the two. stderr says so when the folder is made.
+  - When the archive changed and is recorded again, the older second copy stays, and `restore-check --kept` refuses
+    until you look at both and move one away or pass one with `--manifest`, also when DIR is a new folder.
+  - The report gets `kept`: `{"file", "already_kept", "other_records", "unusable", "second_copy"}`, the last with the
+    same four fields for the second copy or `{"file": null, "reason"}`; or `{"file": null, "reason"}`. A record with
     the same content is not written twice. `other_records` counts whole records of this archive that say something
     else, and `unusable` files named for it that cannot be read; with either, `restore-check --kept` refuses. When both sides are equal and the record could not be kept, the comparison stays in the report, stderr says
     why and the exit code is not 0. A folder of more than 10,000 entries takes no record.
   - The file is `<key>-<UTC time>-<8 hex>.json`, with no path or name in it: the key stands for the archive's volume
     and top folder. Inside are those two identities, the time, the manifest and a checksum over them
     (`loomward_operations::kept_record`, version 1). It guards against damage and is no signature.
-  - It is written under a temporary name, flushed, read back and only then given its name; no file that is there is
-    replaced or removed. The record holds the archive's file names and stays until you delete it. **Forget** in the
-    app does not know about it.
+  - Each copy is written under a temporary name, flushed, read back and only then given its name; no file that is
+    there is replaced or removed. A run that is stopped can leave a `.tmp` file, which is never taken for a record, and
+    the next run keeps what is missing. The record holds the archive's file names and both copies stay until you
+    delete them, so the one beside the archive goes where that disk goes. **Forget** in the app does not know about
+    them.
 - Its result is **observation-time evidence** (docs/47 section 11, C1): it says the two trees matched when read. It
   is not a durable read-back receipt and not by itself permission to retire a source (section 6).
 
@@ -293,9 +309,15 @@ hold what it held, and could it go back to where it came from?
   its records disagree (it lists them with their times; look at them and pass one with `--manifest`, since a later
   record can have been made after both sides were damaged alike); when there is none (it counts the records of other
   archives and the `.json` and `.tmp` files it cannot classify); and when DIR cannot be listed whole or holds more
-  than 10,000 entries. The newest record is never picked by itself. The report gets `record`:
-  `{"file", "kept_at", "same_content"}`, the last being how many records say the same. A DIR on the archive's own
-  volume is read, and stderr says so. A copy of an archive, on a new disk or beside the old one, is another archive:
+  than 10,000 entries. The newest record is never picked by itself. It also looks in `Loomward records (weaker copy)`
+  beside ARCHIVE, by the same rules: a damaged copy there, one that says something else, or a link under that name
+  stops it like one in DIR. Copies that say the same count as one, and the one in DIR is used. When DIR holds none, the
+  one beside ARCHIVE is enough, and stderr says that it was used and why it is weaker. A DIR that is not there is
+  refused even then, because a mistyped one would hide a first copy that says something else; the refusal names the
+  folder beside ARCHIVE, which can be passed as DIR. With `--manifest` nothing beside ARCHIVE is looked at. The report
+  gets `record`: `{"file", "kept_at", "same_content", "weaker", "second_copy"}`: how many records in that folder say
+  the same, whether the file is on the archive's own volume (`null` when that could not be told), and the copy beside
+  ARCHIVE when it is not the file used. A DIR on the archive's own volume is read, and stderr says so. A copy of an archive, on a new disk or beside the old one, is another archive:
   pass the old record with `--manifest`.
 - ARCHIVE is read in full and compared by name, kind, size and SHA-256. Each `finding` is `missing`, `changed`,
   `extra` or `not_the_same_kind`. An entry that became a link is not followed: it stands under `unknown` with the reason

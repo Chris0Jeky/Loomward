@@ -1,6 +1,6 @@
 //! Native CLI: metadata scans, tier simulation, admitted Windows tree verification and cross-root content
 //! containment. It changes nothing that it reads; beside its scratch state it writes only the record that
-//! `verify-tree --keep-record` is asked to keep.
+//! `verify-tree --keep-record` is asked to keep, and its second copy beside the archive.
 #![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 use std::path::Path;
