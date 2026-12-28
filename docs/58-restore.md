@@ -1,0 +1,137 @@
+# 58. The way back: restoring an archived folder
+
+Status: **design, nothing built**, 2026-12-28 (gap 2 of [45](45-daily-use-readiness.md), LW-036). Personal copying,
+daily use and personal restore stay closed; opening any of them is the owner's decision.
+
+A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
+thing added: every file must equal the **record** of the archive ([48](48-external-disk-and-agent-storage.md) section
+4.5), not just the archive as it is today. Staging folder, journal, grants, refusals, read-back and publish are those of
+47, except where this page says so. Without a record there is no restore, only a plain copy, and it is never called one.
+The record must be a kept one (`--keep-record`): a plain report of `verify-tree` has no day and does not name its
+archive.
+
+## 1. What it promises
+
+1. **"Whole" means whole.** It says *whole* only when every entry of the record is back and every file's SHA-256, read
+   back from the destination, equals the digest in the record. The number of files that Loomward tried is never the
+   measure.
+2. **A damaged file never comes back as a good one.** The digest of the bytes just read from the archive is compared
+   with the record before the file counts, also when an earlier check of the archive was fine.
+3. **Nothing that is there is touched.** It writes one new folder. It never writes into, over or instead of a file or
+   folder that exists, and does not open one that already has the name.
+4. **All at once or not at all.** The new folder gets its name in one step, after the last file was checked. Before that
+   there is only a `~lw-staging-` folder, which is never presented as a result.
+5. **The archive is only read.** Loomward opens it without write or delete access and removes nothing from it, whatever
+   the outcome (Windows may note the time of the last reading). A restore is no reason to delete an archive.
+6. **It needs only the archive and the record.** Not the old journal, the old catalogue or the old PC. The record knows
+   the original's volume but not its path, so the owner always picks the folder that will hold the new one.
+
+It does **not** promise more than the record knows. The record holds names, sizes and content. Creation and last-write
+times, the attributes that 47 keeps and named streams come back as the archive has them now, unproven; other dates are
+not kept, access rights come from the new place, and the receipt says which is which. A record made of chosen paths
+(`--only`) can give "whole" for those paths only, and says how many they were. The record proves equality on the day it
+was kept, not that the files were good then; that day is shown. Its checksum finds damage and is no signature.
+
+## 2. What it does in each case
+
+**Before the question.** Loomward reads the whole archive and compares it with the record, as `restore-check` does. If a
+time or size limit ends that reading, there is no question and no restore.
+
+| The archive | Restore |
+|---|---|
+| Everything equals the record, and 47 accepts every entry | The question is asked; the only good outcome is *whole* |
+| A file is damaged, missing, unreadable, or a folder or link stands in its place | No whole restore. The page names every such entry. The owner may choose **Bring back what is still good**, a separate question with the number of files that stay out |
+| A class that 47 refuses (compressed, encrypted, a system file, ...), even with equal content | The same: no whole restore, each named beforehand as not coming back |
+| Something is there that the record does not know | It stays in the archive, is named, and does not come back. It does not prevent *whole* |
+| Records disagree, or one of them is damaged | No restore until the owner names one record as a file, as with `restore-check --manifest`; `--kept` refuses meanwhile |
+| The owner names a record | The question shows its day, whether it was made for this very folder, and that other records were not compared with it |
+| Names that cannot stand together or are too long at the new place, as `a.txt` and `A.txt` | Named before the question; no whole restore there |
+
+"What is still good" gives a new folder whose name ends in ` (incomplete)`, after a number if one is needed. Its receipt
+says *partly* and lists every entry that stayed out, with the reason. The restore removes and changes nothing in the
+archive, damaged files included.
+
+| The place it goes to | Restore |
+|---|---|
+| The folder that held the original is gone | Loomward does not make it again. The owner picks a folder that exists |
+| The archive folder's name is free there | The new folder takes it. The owner is told that this may not be the original's name |
+| That name is taken, by any folder or file, equal or not | The new folder gets the next free name, ` (2)`, and the question shows it. Loomward does not compare, merge or replace; `verify-tree` can compare the two afterwards |
+| The name is taken between the question and the end | Nothing is replaced. The run stops with the complete staging folder, and the owner decides |
+| Inside the archive, or around it | Refused |
+| Another disk than the original's, for instance a new one after the old one died | Allowed; the question says so when the record shows it |
+| The archive's own drive | Allowed unless 47 refuses that drive, as it does a USB disk today; the question says that both are lost if it fails |
+| After the question, another disk stands under the letter it named | Refused |
+| A synced folder, a read-only or full disk, a file system without file identities | Refused before anything is written |
+
+**While it runs.** A file that passed the first reading and fails now stops a whole restore: nothing gets the final
+name. In "what is still good" that file moves to the list of what stayed out, and the rest goes on, because a failing
+disk may not give a second chance. That departs from 47, which stops. What was already written of the file is removed
+from the staging folder by its recorded identity, which the question says beforehand; if it cannot be removed, nothing
+is published.
+
+**After the last step** the new folder is checked once more, as in 47: a hold keeps the content from being changed until
+then, and after a crash everything is read again. If anything differs then, the folder stays, because it may hold the
+owner's work already, and the receipt says *not confirmed*, never *whole* or *partly*.
+
+**Stopped in the middle** (Cancel, an ended access, a crash, power loss). The archive is unchanged. Before the new
+folder got its name, nothing stands under that name; the restore does not go on, and a new one starts from the archive.
+The staging folder stays, is named, and goes only when the owner has it looked at and removed (47, "Staging removal").
+After the new folder got its name, 47 holds: Cancel comes too late, the next start reads the folder in full, and the
+receipt says *whole*, *partly* or *not confirmed*. That folder is never removed, and the restore is not done again by
+itself.
+
+**The question.** One Windows question per restore, Cancel first: which archive, the day of the record, from, to, the
+exact new name, how many files come back, how many do not, and what the tables above say it must say. It is bound to
+exactly that plan and used once. No restore over MCP, and none of real files over HTTP; invented sessions follow the
+rule that 47 has for copies.
+
+## 3. How it is proven
+
+With invented files on one PC, no administrator rights:
+
+| Promise | Test that must fail when the rule is removed |
+|---|---|
+| 1, 6 | Copy, keep the record, lose the originals **and** the state folder, restore: names, sizes and content equal the record; times, attributes and streams equal the archive as it is now |
+| 1, 2 | For every entry of a tree, one at a time: a flipped byte at the start, middle and end, a shorter and a longer file, gone, locked, replaced by a folder or a link. Never *whole*; exactly that entry named, and for a folder also every recorded entry under it |
+| 1 | A byte flipped in the destination after it was written, before it is read back, and again between the renaming and the final check: the hold of 47 refuses it, or the result is never *whole* |
+| 2 | The same damage between the first reading and the copy of that file, by a hook |
+| 3 | Every row of the second table, with a picture of the surroundings before and after and a list of what was opened: nothing under a taken name; the name taken in the instant before publishing |
+| 4 | A kill at every journal step and every effect, as in the copy matrix: under the final name there is nothing or all of it, and the page never shows the staging folder as a result |
+| 5 | Every access that is asked for on the archive is recorded: no write, no delete; a picture of the archive before and after |
+| 6, records | Passed as a file, for an archive that now has another volume and folder identity; damaged, cut off, two that disagree, of another archive, made with `--only`, a plain report |
+
+These need more than that and are not claimed until they ran:
+
+- **Power cuts**, on a PC with Hyper-V: the campaign of [53](53-hyperv-crash-campaign.md), adapted: the archive on a
+  virtual disk of its own, and a check that compares the result with the record. At least 20 cuts during restores, in
+  the create, write and publish windows, and in the confirm window once 53 has that scenario.
+- **A second disk that disappears** in the middle: a virtual disk taken away in that virtual machine; a real one only
+  with the owner.
+- **Real files**: only the owner, after opening it, as with the trial copy.
+
+## 4. In which order it is built
+
+1. **The plan, without any effect (first piece).** A pure function in `loomward-operations`: from a record and the
+   result of reading the archive to the list of what comes back, files with their expected digest, the list of what does
+   not, with its reason, a third list of what the record does not know, and *all*, *some* or *none can come back*. It
+   never says *whole*: that word belongs to a finished restore. Every recorded entry is in exactly one of the first two
+   lists; what lies under a folder that does not come back is out with it. It takes what was read of the archive whole,
+   with the attributes, because the result of today's `restore-check` no longer says what 47 refuses; that command is
+   extended to show the plan. Tested on every platform, also with random trees.
+2. The executor takes an expected digest for each file and compares it before the file counts. Lab folders only.
+3. The restore operation for *whole*, lab only, with the kill matrix.
+4. "What is still good", with files that drop out while it runs.
+5. The page and the question, on synthetic sessions.
+6. Power cuts. Then the owner's decision on a trial of their own.
+
+## 5. Weak places, known now
+
+- **The record can be lost with the originals.** It may not lie on the archive's volume, so it often lies on the disk
+  that held the originals. If that disk dies, there is an archive and no record, and so no restore. Proposed: keep a
+  second copy of the record beside the archive and say which one was used. That one is weaker, because one failure can
+  hit both, but its checksum shows damage. To be settled before piece 3.
+- **Another PC.** The record is found by the archive's volume GUID, which another PC may give differently (not
+  measured). The owner then passes the record as a file.
+- **Everything is read twice**, once for the check and once for the copy. A dying disk may not survive that. Piece 4
+  could leave out the first reading; it is not in this design.
+- **Dates and named streams are unproven** until the record holds them (a version 2 of the record).
