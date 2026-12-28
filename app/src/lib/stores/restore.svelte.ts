@@ -20,6 +20,7 @@ export const outReason = (why: string): string => OUT[why] ?? `It could not be r
 
 const UNREAD: Record<string, string> = {
   archive_not_opened: 'The archive folder cannot be opened now, or a link leads to it.',
+  archive_changed: 'Another folder took its place while Loomward was looking. Check it again.',
   time_budget: 'Reading it took longer than a day.',
   entry_budget: 'It holds more than 200,000 entries, more than one restore can bring back.',
   root_identity_changed: 'A folder you gave Loomward access to is not the same folder any more. Add it again.',

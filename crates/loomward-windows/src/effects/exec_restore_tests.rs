@@ -56,6 +56,7 @@ pub(super) fn checked(root: &Path, record: &KeptRecord) -> Result<Checked, NoRes
         source_root: root,
         folder: Path::new("top"),
         record,
+        id: None,
         weaker: false,
     };
     let limits = Limits {
@@ -584,6 +585,7 @@ fn a_reading_that_a_limit_ends_gives_no_restore() {
         source_root: &source_root,
         folder: Path::new("top"),
         record: &record,
+        id: None,
         weaker: false,
     };
     // The archive's own folder, six recorded entries, one added folder and the twenty files in it.
