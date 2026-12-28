@@ -1175,6 +1175,8 @@ def main() -> None:
         print('=====', engine, flush=True)
         if subprocess.run([sys.executable, str(ROOT / 'scripts/test_app_restore.py'), '--browser', engine, '--screenshots', str(shots)]).returncode:
             failed.append(engine)
+        if engine == 'webkit':  # Playwright's own pictures put a style into the page, which the page refuses
+            print('===== webkit without pictures', subprocess.run([sys.executable, str(ROOT / 'scripts/test_app_restore.py'), '--browser', engine]).returncode, flush=True)
         for picture in shots.glob('*.png'):
             import base64
             text = base64.b64encode(picture.read_bytes()).decode()
