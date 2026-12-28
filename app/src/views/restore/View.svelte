@@ -63,7 +63,7 @@
 {/snippet}
 
 {#snippet stayed(list: { name: string; why: string }[], count: number, label: string)}
-  <ul class="names" aria-label={label}>{#each list as entry (entry.name)}<li><VisibleName name={entry.name} /><span class="muted"> {outReason(entry.why)}</span></li>{/each}</ul>
+  <ul class="names" aria-label={label}>{#each list as entry (entry.name)}<li><VisibleName name={entry.name} />{' '}<span class="muted">{outReason(entry.why)}</span></li>{/each}</ul>
   {#if count > list.length}<p class="muted">{formatCount(count - list.length)} more are not listed here.</p>{/if}
 {/snippet}
 
