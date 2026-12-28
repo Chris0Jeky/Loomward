@@ -58,6 +58,8 @@ impl Pending {
     }
 }
 
+/// How the wire ID of a restore begins, so that asking for the status of a plain copy never reads its plan.
+const RESTORE_ID: &str = "cp_restore_";
 /// A yes this close to the request's deadline may reach a page that has already given up on it.
 const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an unapproved preview is kept: as long as an approval lives.
@@ -1509,7 +1511,8 @@ impl Inner {
             let mut id = [0u8; 9];
             getrandom::fill(&mut id)
                 .map_err(|_| fail(ErrorCode::InternalError, "no randomness"))?;
-            let operation_id = format!("cp_{}", hex(&id));
+            let family = restore.as_ref().map_or("cp_", |_| RESTORE_ID);
+            let operation_id = format!("{family}{}", hex(&id));
             // Item refusals name a manifest entry by its name below the selection's parent, except the
             // two checks made on names inside the new folder (case collision, path length).
             let mut entries = None;
@@ -2384,8 +2387,9 @@ impl Inner {
                     "resume_possible": facts.resume_possible,
                 });
             }
-            // While it runs nothing can be said of the end, and looking would read the whole plan each time.
-            if !live && !matches!(outcome.state, OpState::Cancelling) {
+            // While it runs nothing can be said of the end. The plan, which can be large, is read for a restore only.
+            if id.starts_with(RESTORE_ID) && !live && !matches!(outcome.state, OpState::Cancelling)
+            {
                 if let Ok(Some(receipt)) =
                     loomward_windows::effects::exec::restore::receipt(store, op)
                 {

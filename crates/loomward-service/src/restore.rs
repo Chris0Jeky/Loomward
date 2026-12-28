@@ -27,7 +27,7 @@ const FILES_LISTED: usize = 64;
 #[cfg(windows)]
 const LONGEST: Duration = Duration::from_secs(24 * 60 * 60);
 #[cfg(windows)]
-const MOST_ENTRIES: usize = 1_000_000;
+const MOST_ENTRIES: usize = loomward_operations::MAX_ITEMS as usize;
 /// How long the end of an access and the end of the session wait for a reading to notice that it was stopped.
 const STOP_WAIT: Duration = Duration::from_secs(5);
 
