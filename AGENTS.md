@@ -54,7 +54,8 @@ blocked by execution policy).
    Agents never start that trial on personal folders and never open personal copying: gate C8 needs C6, G5, G7, G9,
    the owner's Q1-Q3 answers and the owner's own decision. The record of an archive (LW-136, #875, `docs/48` section
    4.5) is one new file that only the command line's `verify-tree --keep-record DIR` writes, in a folder the caller
-   names, never over or instead of a file that is there.
+   names, and once more beside the archive in the folder `Loomward records (weaker copy)`, which it makes (`docs/58`
+   section 5); never over or instead of a file that is there.
 2. **No silent reach.** No automatic cloud requests, model downloads, installers, global config changes, elevation
    or whole-disk scans. Real-disk scans take an explicit root, non-elevated, metadata only, state outside it; a path
    seen in a doc is not a grant. Owner grant (q-4): an agent may pick a big real folder for a read-only stress test

@@ -68,14 +68,13 @@ impl Lab {
             .arg(records);
         command
     }
+    /// Where the second copy goes: beside the archive.
+    fn second_place(&self) -> PathBuf {
+        self.temp.path().join("Loomward records (weaker copy)")
+    }
     /// The names in the record folder.
     fn kept(&self) -> Vec<String> {
-        let mut names: Vec<_> = std::fs::read_dir(self.records())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
+        names(&self.records())
     }
     /// A run of `restore-check` and the state folder it was given.
     fn check(&self, from: &str, path: &Path) -> (Output, PathBuf) {
@@ -91,6 +90,15 @@ impl Lab {
             .unwrap();
         (output, state)
     }
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
 
 /// A resolved path without its prefix, for the Windows tools that do not take it.
@@ -158,6 +166,7 @@ fn a_folder_that_cannot_hold_the_record_is_refused_before_anything_is_read_or_ma
         "--keep-record: it is on the same volume as the archive",
     );
     assert!(lab.kept().is_empty());
+    assert!(!lab.second_place().exists());
     let file = lab.temp.path().join("file");
     std::fs::write(&file, b"not a folder").unwrap();
     for (records, reason) in [
@@ -390,5 +399,135 @@ mod keeping {
         assert!(reason.contains("more than 10000 entries"), "{reason}");
         assert!(said(&output).contains(reason), "{output:?}");
         assert_eq!(lab.kept().len(), 10_001);
+    }
+
+    /// The second copy as the report names it, and that it is the first one byte for byte.
+    fn second_file(lab: &Lab, json: &Value) -> PathBuf {
+        let first = kept_file(json);
+        let second: PathBuf = json["kept"]["second_copy"]["file"].as_str().unwrap().into();
+        assert_eq!(second.file_name(), first.file_name());
+        assert_eq!(
+            std::fs::read(&second).unwrap(),
+            std::fs::read(&first).unwrap()
+        );
+        assert!(lab
+            .second_place()
+            .join(second.file_name().unwrap())
+            .is_file());
+        second
+    }
+
+    #[test]
+    fn a_second_copy_beside_the_archive_is_enough_when_the_first_is_lost() {
+        let Some(lab) = Lab::new() else { return };
+        let (output, json) = keep(&lab);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(
+            said(&output).contains("a second copy, the weaker one"),
+            "{output:?}"
+        );
+        assert_eq!(json["kept"]["second_copy"]["already_kept"], false);
+        let second = second_file(&lab, &json);
+        assert_eq!(names(&lab.second_place()).len(), 1);
+        assert_eq!(names(&lab.archive()), ["album", "notes.txt"]);
+
+        // Both there: the first is used and the other one named.
+        let (output, _) = lab.check("--kept", &lab.records());
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let record = &report(&output)["record"];
+        assert_eq!(record["file"], json["kept"]["file"]);
+        assert_eq!(record["second_copy"], json["kept"]["second_copy"]["file"]);
+
+        // The first is lost, and with it the originals.
+        std::fs::remove_file(kept_file(&json)).unwrap();
+        std::fs::remove_dir_all(lab.original()).unwrap();
+        let (output, _) = lab.check("--kept", &lab.records());
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let checked = report(&output);
+        assert_eq!(checked["verdict"], "clear");
+        assert_eq!(
+            checked["record"]["file"],
+            json["kept"]["second_copy"]["file"]
+        );
+        assert_eq!(checked["record"]["weaker"], true);
+        assert_eq!(checked["record"]["second_copy"], Value::Null);
+        assert!(
+            said(&output).contains("went by the weaker copy"),
+            "{output:?}"
+        );
+
+        // Its whole folder is lost: the way is named, and works.
+        std::fs::remove_dir(lab.records()).unwrap();
+        let why = refused(
+            lab.check("--kept", &lab.records()),
+            "the record folder is not there",
+        );
+        assert!(why.contains(&plain(second.parent().unwrap())), "{why}");
+        std::fs::write(lab.archive().join("notes.txt"), b"about the pictureS").unwrap();
+        let (output, _) = lab.check("--kept", &lab.second_place());
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(report(&output)["verdict"], "blocked");
+    }
+
+    #[test]
+    fn a_damaged_or_differing_second_copy_stops_the_check_until_one_is_named() {
+        let Some(lab) = Lab::new() else { return };
+        let (_, json) = keep(&lab);
+        let (first, second) = (kept_file(&json), second_file(&lab, &json));
+        let bytes = std::fs::read(&second).unwrap();
+        std::fs::write(&second, &bytes[..bytes.len() / 2]).unwrap();
+        let why = refused(lab.check("--kept", &lab.records()), "cannot be used");
+        assert!(why.contains(&plain(&second)), "{why}");
+        let (output, _) = lab.check("--manifest", &first);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        // Another keep says that there is only one copy, replaces nothing and still exits 0.
+        let (output, json) = keep(&lab);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(json["kept"]["second_copy"]["file"], Value::Null);
+        assert!(
+            said(&output).contains("this is the only copy"),
+            "{output:?}"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), bytes[..bytes.len() / 2]);
+
+        // Whole again, and of an older state than the only first copy.
+        std::fs::write(&second, &bytes).unwrap();
+        std::fs::remove_file(&first).unwrap();
+        for root in [lab.original(), lab.archive()] {
+            std::fs::write(root.join("notes.txt"), b"other notes").unwrap();
+        }
+        let (output, json) = keep(&lab);
+        assert_eq!(json["kept"]["other_records"], 0);
+        assert_eq!(json["kept"]["second_copy"]["other_records"], 1);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let why = refused(lab.check("--kept", &lab.records()), "disagree");
+        assert!(
+            why.contains("(the weaker copy, beside the archive)"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_link_under_the_name_of_the_second_place_is_never_followed() {
+        let Some(lab) = Lab::new() else { return };
+        let elsewhere = lab.temp.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([plain(&lab.second_place()), plain(&elsewhere)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let (output, json) = keep(&lab);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(kept_file(&json).is_file());
+        let reason = json["kept"]["second_copy"]["reason"].as_str().unwrap();
+        assert!(reason.contains("not a plain folder"), "{reason}");
+        refused(
+            lab.check("--kept", &lab.records()),
+            "whether a second copy of the record beside the archive says something else could not be told",
+        );
+        assert!(names(&elsewhere).is_empty());
+        std::fs::remove_dir(lab.second_place()).unwrap();
     }
 }

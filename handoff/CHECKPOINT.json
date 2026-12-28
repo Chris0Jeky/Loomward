@@ -1,11 +1,11 @@
 {
   "project": "Loomward",
   "schema_version": 2,
-  "as_of": "2026-12-24",
+  "as_of": "2026-12-28",
   "version": "0.3.0-dev",
   "base_commit": "01214fae05e27c53d75f2b3bd241289aaac658d7",
   "branch": "main",
-  "phase": "Owner's trial copy, 2026-12-24: --copy-trial desktop, one Windows question per copy, built and rehearsed on invented files; copy repairs #1287; G5 floor (20 cuts) and G9 passed in the Hyper-V lab, broken builds in evidence/v3/copy-power-cut-hyperv.md; Make room first answer #1285; C8 stays closed until G7 and the owner's decision",
+  "phase": "Owner's trial copy, 2026-12-24: --copy-trial desktop, one Windows question per copy, built and rehearsed on invented files; copy repairs #1287; G5 floor (20 cuts) and G9 passed in the Hyper-V lab, broken builds in evidence/v3/copy-power-cut-hyperv.md; Make room first answer #1285; C8 stays closed until G7 and the owner's decision; the record of an archive kept in two places and checked by restore-check since 2026-12-28, docs/58 pieces 1 and 2 built, no restore yet",
   "read_first": [
     "AGENTS.md",
     "docs/16-implementation-status.md (latest dated section only)",
@@ -147,7 +147,7 @@
   "remote_publication": true,
   "independent_subagents_used": true,
   "hard_gates": [
-    "No user-file or process effects (two owner-initiated exceptions: diagnostics.save writes the previewed redacted bundle to a file the owner picks and confirms, ADR-V3-24; and the owner's own trial copy in a desktop they start with --copy-trial, docs/47 G7)",
+    "No user-file or process effects (three owner-initiated exceptions: diagnostics.save writes the previewed redacted bundle to a file the owner picks and confirms, ADR-V3-24; the owner's own trial copy in a desktop they start with --copy-trial, docs/47 G7; and the record of an archive that the command line's verify-tree --keep-record writes in the folder the caller names and once more beside the archive, docs/48 section 4.5, docs/58 section 5)",
     "No automatic installs, elevation, model downloads or account connections",
     "No agent approval/apply authority",
     "No private metadata or secrets in Git",

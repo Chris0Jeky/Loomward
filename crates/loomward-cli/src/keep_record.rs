@@ -1,5 +1,6 @@
 //! The record of an archive that Loomward keeps when it is asked to (`verify-tree --keep-record DIR`) and finds
-//! again (`restore-check --kept DIR`), docs/48. The only things written are the record and, on the way to it, one
+//! again (`restore-check --kept DIR`), docs/48. A second copy goes beside the archive (docs/58 section 5). The only
+//! things written are the record in both places, the folder for the second one, and on the way to each record one
 //! temporary file of this run's own: nothing that is already there is replaced or removed.
 use super::restore_check::{shown, within, MANIFEST_BYTES};
 use loomward_operations::kept_record::{self, ArchiveId, KeptRecord};
@@ -10,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 /// The most entries a record folder may hold. One with more is refused and never looked through in part.
 const FOLDER_ENTRIES: usize = 10_000;
+
+/// The folder for second copies, in the folder that holds the archive. That place is what marks a copy as the
+/// weaker one: it is on the archive's own volume, so one failure can take both.
+pub(super) const WEAKER_FOLDER: &str = "Loomward records (weaker copy)";
 
 /// The volume GUID and the 128-bit file ID of a folder, from one read-only open. Each is `None` when the system
 /// does not give it.
@@ -113,7 +118,121 @@ impl RecordFolder {
     }
 }
 
-/// What [`keep`] did.
+/// Where the second copy of the record of `archive`, a resolved folder, belongs. `None` when it has no such place:
+/// it is a whole drive, or the folder for second copies itself.
+fn beside(archive: &Path, id: ArchiveId) -> Result<Option<PathBuf>, String> {
+    let Some(parent) = archive.parent() else {
+        return Ok(None);
+    };
+    let volume = identify(parent)
+        .map_err(|why| format!("{}: {why}", shown(parent)))?
+        .0;
+    place_beside(archive, parent, volume, id.volume)
+}
+
+/// `volume` is the one that holds `parent`. A drive that is mounted in a folder has its parent on another volume,
+/// and nothing there is lost together with the archive.
+fn place_beside(
+    archive: &Path,
+    parent: &Path,
+    volume: Option<u128>,
+    archive_volume: u128,
+) -> Result<Option<PathBuf>, String> {
+    let place = parent.join(WEAKER_FOLDER);
+    match volume {
+        None => Err(format!(
+            "the volume of {} could not be identified",
+            shown(parent)
+        )),
+        Some(volume) if volume != archive_volume || within(&place, archive) => Ok(None),
+        Some(_) => Ok(Some(place)),
+    }
+}
+
+/// The folder for second copies when it is there. A link, a file or anything else under its name is refused and
+/// never followed.
+fn standing(place: &Path) -> Result<Option<PathBuf>, String> {
+    match std::fs::symlink_metadata(place) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{} could not be looked at: {e}", shown(place))),
+        Ok(_) => match paths::prospective_dir(place) {
+            Ok(folder) => Ok(Some(folder)),
+            Err(why) => Err(format!("{} is not a plain folder: {why}", shown(place))),
+        },
+    }
+}
+
+/// The folder for second copies, made when it is not there. Its parent must be.
+fn made(place: &Path) -> Result<PathBuf, String> {
+    if let Some(folder) = standing(place)? {
+        return Ok(folder);
+    }
+    if let Err(e) = std::fs::create_dir(place) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(format!("{} could not be made: {e}", shown(place)));
+        }
+    }
+    reached("folder made");
+    standing(place)?.ok_or_else(|| format!("{} did not stay there", shown(place)))
+}
+
+/// The folder beside `archive` that holds the second copies, when there is one. When that cannot be told, a copy
+/// that disagrees could be there, so this is refused and not passed over.
+pub(super) fn weaker_folder(archive: &Path, id: ArchiveId) -> Result<Option<PathBuf>, String> {
+    let there = beside(archive, id).and_then(|place| match place {
+        Some(place) => standing(&place),
+        None => Ok(None),
+    });
+    there.map_err(|why| {
+        format!(
+            "--kept: whether a second copy of the record beside the archive says something else could not be told: \
+             {why}\n  look at it, and pass the record to go by with --manifest FILE"
+        )
+    })
+}
+
+/// Keeps the second copy of the record in `first`, which was read back whole, beside the archive that was
+/// compared. When this fails, the first copy stays as good as it was.
+pub(super) fn keep_beside(
+    first: &Path,
+    source: &Path,
+    archive: &Path,
+    id: ArchiveId,
+) -> Result<Kept, String> {
+    if archive_id(archive)? != id {
+        return Err("the archive is no longer at its place".into());
+    }
+    let place = beside(archive, id)?.ok_or(
+        "the archive has no place beside it: it is a whole drive, or has the name of the folder for second copies",
+    )?;
+    if within(&place, source) || within(source, &place) {
+        return Err(format!(
+            "{} is inside the source, or holds it",
+            shown(&place)
+        ));
+    }
+    let folder = made(&place)?;
+    if identify(&folder)?.0 != Some(id.volume) {
+        return Err(format!(
+            "{} is not on the volume of the archive",
+            shown(&folder)
+        ));
+    }
+    copy_into(&folder, first, id)
+}
+
+/// The record in `first`, byte for byte and under the same name, in `folder`.
+fn copy_into(folder: &Path, first: &Path, archive: ArchiveId) -> Result<Kept, String> {
+    let (bytes, record) = read_record(first, &archive.key())
+        .map_err(|why| format!("the first copy could not be read again: {why}"))?;
+    let name = first
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the first copy has no name that a record can have")?;
+    settle(folder, &bytes, &record, std::iter::once(name.to_owned()))
+}
+
+/// What keeping one copy of a record did.
 #[derive(Debug, Clone)]
 pub(super) struct Kept {
     pub(super) file: PathBuf,
@@ -156,14 +275,31 @@ fn keep(
         return Err("the record is larger than 256 MiB".into());
     }
     let record = kept_record::read(value, Some(&archive.key())).map_err(|e| e.to_string())?;
-    let found = search(folder, archive, FOLDER_ENTRIES)?;
+    settle(folder, &bytes, &record, names_of(&record))
+}
+
+/// The names a record may take, the usual one first.
+fn names_of(record: &KeptRecord) -> impl Iterator<Item = String> + '_ {
+    (0..).map_while(|attempt| {
+        kept_record::file_name(record.archive, &record.kept_at, &record.content, attempt)
+    })
+}
+
+/// Sees to it that `folder` holds a whole record that says what `record` does. `bytes` are its text.
+fn settle(
+    folder: &Path,
+    bytes: &[u8],
+    record: &KeptRecord,
+    names: impl Iterator<Item = String>,
+) -> Result<Kept, String> {
+    let found = search(folder, record.archive, FOLDER_ENTRIES)?;
     let same = |there: &&Record| there.content == record.content;
     let other_records = found.records.len() - found.records.iter().filter(same).count();
     let mut temporary = None;
     let (file, already_kept) = match found.records.iter().find(same) {
         Some(there) => (there.file.clone(), true),
         None => {
-            let (named, left) = publish(folder, &bytes, &record);
+            let (named, left) = publish(folder, bytes, record, names);
             if let (Err(why), Some(left)) = (&named, &left) {
                 return Err(format!("{why}; {} is left there", shown(left)));
             }
@@ -180,7 +316,16 @@ fn keep(
     })
 }
 
-fn read_record(file: &Path, key: &str) -> Result<KeptRecord, String> {
+/// Where a test ends the process, as a crash there would. Nothing in any build but the unit tests' own.
+#[cfg(test)]
+fn reached(step: &str) {
+    tests::stop_here(step);
+}
+#[cfg(not(test))]
+fn reached(_: &str) {}
+
+/// The text of a whole record and what it says.
+fn read_record(file: &Path, key: &str) -> Result<(Vec<u8>, KeptRecord), String> {
     let open = |e: std::io::Error| e.to_string();
     let mut bytes = Vec::new();
     let file = std::fs::File::open(file).map_err(open)?;
@@ -190,14 +335,20 @@ fn read_record(file: &Path, key: &str) -> Result<KeptRecord, String> {
         return Err("larger than 256 MiB".into());
     }
     let value = serde_json::from_slice(&bytes).map_err(|e| format!("not JSON: {e}"))?;
-    kept_record::read(value, Some(key)).map_err(|e| e.to_string())
+    let record = kept_record::read(value, Some(key)).map_err(|e| e.to_string())?;
+    Ok((bytes, record))
 }
 
 type Named = Result<(PathBuf, bool), String>;
 
 /// Writes the record under a temporary name of its own, reads it back and only then names it. Says which file
 /// holds it and whether that one was already there, and the temporary file when it could not be removed.
-fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> (Named, Option<PathBuf>) {
+fn publish(
+    folder: &Path,
+    bytes: &[u8],
+    record: &KeptRecord,
+    names: impl Iterator<Item = String>,
+) -> (Named, Option<PathBuf>) {
     let failed = |e: std::io::Error| format!("the record could not be written: {e}");
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -210,14 +361,19 @@ fn publish(folder: &Path, bytes: &[u8], record: &KeptRecord) -> (Named, Option<P
         Ok(file) => file,
         Err(e) => return (Err(failed(e)), None),
     };
+    reached("temporary file made");
     let named = (|| {
         file.write_all(bytes).map_err(failed)?;
         file.sync_all().map_err(failed)?;
         drop(file);
-        if read_record(&temporary, &record.archive.key())? != *record {
+        reached("written");
+        let (read, said) = read_record(&temporary, &record.archive.key())?;
+        if read != bytes || said != *record {
             return Err("what was written does not read back as the record".into());
         }
-        give_name(&temporary, folder, record)
+        let named = give_name(&temporary, folder, record, names);
+        reached("named");
+        named
     })();
     // Only the file made above, whose name was free when this run took it.
     let left = std::fs::remove_file(&temporary)
@@ -232,21 +388,21 @@ fn give_name(
     temporary: &Path,
     folder: &Path,
     record: &KeptRecord,
+    names: impl Iterator<Item = String>,
 ) -> Result<(PathBuf, bool), String> {
-    let mut attempt = 0;
-    while let Some(name) =
-        kept_record::file_name(record.archive, &record.kept_at, &record.content, attempt)
-    {
+    let mut taken = String::new();
+    for name in names {
         let file = folder.join(name);
         match std::fs::hard_link(temporary, &file) {
             Ok(()) => return Ok((file, false)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let there = read_record(&file, &record.archive.key());
-                if there.is_ok_and(|there| {
+                if there.is_ok_and(|(_, there)| {
                     there.archive == record.archive && there.content == record.content
                 }) {
                     return Ok((file, true));
                 }
+                taken += &format!("\n  {}", shown(&file));
             }
             Err(e) => {
                 return Err(format!(
@@ -254,9 +410,10 @@ fn give_name(
                 ))
             }
         }
-        attempt += 1;
     }
-    Err("every name for this record is taken by another file".into())
+    Err(format!(
+        "every name for this record is taken by another file, and none is replaced; look at what is there:{taken}"
+    ))
 }
 
 /// A whole record of the archive that was asked about.
@@ -311,7 +468,7 @@ fn search(folder: &Path, archive: ArchiveId, most: usize) -> Result<Found, Strin
     candidates.sort();
     for file in candidates {
         match read_record(&file, &key) {
-            Ok(record) if record.archive == archive => {
+            Ok((_, record)) if record.archive == archive => {
                 found.records.push(Record {
                     file,
                     kept_at: record.kept_at,
@@ -334,68 +491,128 @@ pub(super) struct Chosen {
     pub(super) archive: ArchiveId,
     pub(super) file: PathBuf,
     pub(super) kept_at: String,
-    /// How many whole records say the same, this one included.
+    /// How many whole records in the same folder say the same, this one included.
     pub(super) same_content: usize,
     pub(super) manifest: ArchiveManifest,
-    /// Said on stderr when the record folder is not known to be on another volume than the archive.
-    pub(super) volume_note: &'static str,
+    /// Whether it is on the archive's own volume, where one failure can take both. `None` when that could not
+    /// be told.
+    pub(super) weaker: Option<bool>,
+    /// The copy beside the archive, when it was found whole, says the same and is not the one that was chosen.
+    pub(super) second: Option<PathBuf>,
+    /// Said on stderr when the chosen record is not known to be on another volume than the archive.
+    pub(super) note: String,
 }
 
-/// The one thing that all kept records of `archive` say. Anything that would make this a guess is refused.
-pub(super) fn choose(dir: &Path, archive: ArchiveId) -> Result<Chosen, String> {
+/// The one thing that all kept records of `archive` say, those in `dir` and those in `weaker`, the folder of the
+/// second copies when there is one. The first in `dir` is taken, and one of `weaker` only when `dir` has none.
+/// Anything that would make this a guess is refused.
+pub(super) fn choose(
+    dir: &Path,
+    weaker: Option<&Path>,
+    archive: ArchiveId,
+) -> Result<Chosen, String> {
     let refused = |why: String| format!("--kept: {why}");
-    let folder = dir
-        .canonicalize()
-        .ok()
-        .filter(|folder| folder.is_dir())
-        .ok_or_else(|| refused("the record folder is not there, or is not a folder".into()))?;
-    let found = search(&folder, archive, FOLDER_ENTRIES).map_err(refused)?;
-    if !found.unusable.is_empty() {
-        let files: String = found
-            .unusable
-            .iter()
-            .map(|(file, why)| format!("\n  {}: {why}", shown(file)))
-            .collect();
+    let Some(folder) = dir.canonicalize().ok().filter(|folder| folder.is_dir()) else {
+        // Not passed over: a mistyped DIR would hide a first copy that says something else.
+        let holds = |weaker: &&Path| {
+            search(weaker, archive, FOLDER_ENTRIES).is_ok_and(|found| !found.records.is_empty())
+        };
+        let instead = weaker.filter(holds).map_or(String::new(), |weaker| {
+            format!(
+                "\n  the weaker copy beside the archive is there; if the first one is lost, go by it with --kept \
+                 \"{}\"",
+                shown(weaker)
+            )
+        });
         return Err(refused(format!(
-            "a kept record of this archive cannot be used, so none is:{files}"
-        )));
-    }
-    let same_content = found.records.len();
-    let (Some(first), Some(manifest)) = (found.records.first(), found.manifest) else {
-        return Err(refused(format!(
-            "no record of this archive is in {}\n  records of other archives there: {}; files that could not be \
-             classified: {}\n  an archive copied to a new disk is another archive: pass its record with \
-             --manifest FILE",
-            shown(&folder),
-            found.other_archives,
-            found.unclassified
+            "the record folder is not there, or is not a folder{instead}"
         )));
     };
-    if found.records.iter().any(|r| r.content != first.content) {
-        let records: String = found
+    // DIR may be the folder of the second copies itself.
+    let weaker = weaker.filter(|weaker| !(within(weaker, &folder) && within(&folder, weaker)));
+    let first = search(&folder, archive, FOLDER_ENTRIES).map_err(refused)?;
+    let second = match weaker {
+        Some(weaker) => search(weaker, archive, FOLDER_ENTRIES)
+            .map_err(|why| refused(format!("{}: {why}", shown(weaker))))?,
+        None => Found::default(),
+    };
+    let unusable: String = first
+        .unusable
+        .iter()
+        .chain(&second.unusable)
+        .map(|(file, why)| format!("\n  {}: {why}", shown(file)))
+        .collect();
+    if !unusable.is_empty() {
+        return Err(refused(format!(
+            "a kept record of this archive cannot be used, so none is; look at it, and pass the record to go by with \
+             --manifest FILE:{unusable}"
+        )));
+    }
+    let mut records = first.records.iter().chain(&second.records);
+    let Some(chosen) = records.next() else {
+        let beside = weaker.map_or(
+            "there is no folder of second copies beside the archive".into(),
+            |weaker| format!("none is in {} either", shown(weaker)),
+        );
+        return Err(refused(format!(
+            "no record of this archive is in {}\n  records of other archives there: {}; files that could not be \
+             classified: {}\n  {beside}\n  an archive copied to a new disk is another archive: pass its record with \
+             --manifest FILE",
+            shown(&folder),
+            first.other_archives,
+            first.unclassified
+        )));
+    };
+    if records.any(|r| r.content != chosen.content) {
+        let line = |r: &Record| format!("\n  kept {}: {}", r.kept_at, shown(&r.file));
+        let records: String = first
             .records
             .iter()
-            .map(|r| format!("\n  kept {}: {}", r.kept_at, shown(&r.file)))
+            .map(line)
+            .chain(
+                second
+                    .records
+                    .iter()
+                    .map(|r| line(r) + " (the weaker copy, beside the archive)"),
+            )
             .collect();
         return Err(refused(format!(
             "the kept records of this archive disagree, so none is chosen; look at them and pass one with \
              --manifest FILE:{records}"
         )));
     }
-    let volume_note = match identify(&folder) {
-        Ok((Some(volume), _)) if volume != archive.volume => "",
-        Ok((Some(_), _)) => {
-            "\n  the record folder is on the same volume as the archive: losing that volume loses both"
+    let from_first = !first.records.is_empty();
+    const BOTH: &str = "is on the same volume as the archive: losing that volume loses both";
+    let (weaker, note) = if from_first {
+        match identify(&folder) {
+            Ok((Some(volume), _)) if volume != archive.volume => (Some(false), String::new()),
+            Ok((Some(_), _)) => (Some(true), format!("\n  the record folder {BOTH}")),
+            _ => (
+                None,
+                "\n  whether the record folder is on another volume than the archive could not be told".into(),
+            ),
         }
-        _ => "\n  whether the record folder is on another volume than the archive could not be told",
+    } else {
+        let note = format!(
+            "\n  no record of this archive is in {}, so this went by the weaker copy beside the archive: {}\n  it is \
+             weaker because it {BOTH}",
+            shown(&folder),
+            shown(&chosen.file)
+        );
+        (Some(true), note)
     };
+    let same_content = if from_first { &first } else { &second }.records.len();
+    let copy = second.records.first().filter(|_| from_first);
+    let manifest = first.manifest.or(second.manifest);
     Ok(Chosen {
         archive,
-        file: first.file.clone(),
-        kept_at: first.kept_at.clone(),
+        file: chosen.file.clone(),
+        kept_at: chosen.kept_at.clone(),
         same_content,
-        manifest,
-        volume_note,
+        manifest: manifest.ok_or_else(|| refused("the record was not read".into()))?,
+        weaker,
+        second: copy.map(|copy| copy.file.clone()),
+        note,
     })
 }
 
@@ -482,18 +699,20 @@ mod tests {
         };
         std::fs::write(name(0), b"someone's own file").unwrap();
         let bytes = serde_json::to_vec(&value).unwrap();
-        let (named, left) = publish(temp.path(), &bytes, &record);
+        let (named, left) = publish(temp.path(), &bytes, &record, names_of(&record));
         assert_eq!((named, left), (Ok((name(1), false)), None));
         assert_eq!(std::fs::read(name(0)).unwrap(), b"someone's own file");
         // A whole record with the same content under the name that would be taken is used as it is.
-        let (named, _) = publish(temp.path(), &bytes, &record);
+        let (named, _) = publish(temp.path(), &bytes, &record, names_of(&record));
         assert_eq!(named, Ok((name(1), true)));
         assert_eq!(names(temp.path()).len(), 2);
         for attempt in 2..8 {
             std::fs::write(name(attempt), b"taken").unwrap();
         }
         std::fs::write(name(1), b"taken").unwrap();
-        let why = publish(temp.path(), &bytes, &record).0.unwrap_err();
+        let why = publish(temp.path(), &bytes, &record, names_of(&record))
+            .0
+            .unwrap_err();
         assert!(why.contains("every name"), "{why}");
         assert_eq!(names(temp.path()).len(), 8, "no temporary file is left");
     }
@@ -509,7 +728,9 @@ mod tests {
         .unwrap();
         let other = kept_record::write(ARCHIVE, WHEN, &manifest(2)).unwrap();
         for bytes in [serde_json::to_vec(&other).unwrap(), b"{\"format\"".to_vec()] {
-            assert!(publish(temp.path(), &bytes, &record).0.is_err());
+            assert!(publish(temp.path(), &bytes, &record, names_of(&record))
+                .0
+                .is_err());
             assert_eq!(names(temp.path()), ["left.tmp"]);
         }
     }
@@ -517,7 +738,7 @@ mod tests {
     #[test]
     fn one_content_is_chosen_and_the_others_in_the_folder_are_counted() {
         let temp = tempfile::tempdir().unwrap();
-        let why = choose(temp.path(), ARCHIVE).unwrap_err();
+        let why = choose(temp.path(), None, ARCHIVE).unwrap_err();
         assert!(why.contains("no record of this archive"), "{why}");
         let other = ArchiveId {
             folder: [3; 16],
@@ -528,7 +749,7 @@ mod tests {
             std::fs::write(temp.path().join(name), b"{}").unwrap();
         }
         std::fs::create_dir(temp.path().join("folder.json")).unwrap();
-        let why = choose(temp.path(), ARCHIVE).unwrap_err();
+        let why = choose(temp.path(), None, ARCHIVE).unwrap_err();
         assert!(
             why.contains(
                 "records of other archives there: 1; files that could not be classified: 3"
@@ -540,8 +761,10 @@ mod tests {
         let value = kept_record::write(ARCHIVE, LATER, &manifest(1)).unwrap();
         let record = kept_record::read(value.clone(), None).unwrap();
         let bytes = serde_json::to_vec(&value).unwrap();
-        publish(temp.path(), &bytes, &record).0.unwrap();
-        let chosen = choose(temp.path(), ARCHIVE).unwrap();
+        publish(temp.path(), &bytes, &record, names_of(&record))
+            .0
+            .unwrap();
+        let chosen = choose(temp.path(), None, ARCHIVE).unwrap();
         assert_eq!(chosen.file.file_name(), first.file.file_name());
         assert_eq!((chosen.kept_at.as_str(), chosen.same_content), (WHEN, 2));
         assert_eq!(chosen.manifest, manifest(1));
@@ -552,7 +775,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         keep(temp.path(), ARCHIVE, &manifest(1), WHEN).unwrap();
         keep(temp.path(), ARCHIVE, &manifest(2), LATER).unwrap();
-        let why = choose(temp.path(), ARCHIVE).unwrap_err();
+        let why = choose(temp.path(), None, ARCHIVE).unwrap_err();
         assert!(why.contains("disagree"), "{why}");
         assert!(why.contains(WHEN) && why.contains(LATER), "{why}");
         assert!(why.contains("--manifest FILE"), "{why}");
@@ -565,14 +788,14 @@ mod tests {
         let second = keep(temp.path(), ARCHIVE, &manifest(2), LATER).unwrap();
         let bytes = std::fs::read(&second.file).unwrap();
         std::fs::write(&second.file, &bytes[..bytes.len() / 2]).unwrap();
-        let why = choose(temp.path(), ARCHIVE).unwrap_err();
+        let why = choose(temp.path(), None, ARCHIVE).unwrap_err();
         assert!(why.contains("cannot be used"), "{why}");
         let name = second.file.file_name().unwrap().to_str().unwrap();
         assert!(why.contains(name), "{why}");
         // A folder under a record's name cannot be read either.
         std::fs::remove_file(&second.file).unwrap();
         std::fs::create_dir(&second.file).unwrap();
-        let why = choose(temp.path(), ARCHIVE).unwrap_err();
+        let why = choose(temp.path(), None, ARCHIVE).unwrap_err();
         assert!(why.contains(name), "{why}");
     }
 
@@ -605,6 +828,363 @@ mod tests {
             assert!(same_archive(ARCHIVE, other)
                 .unwrap_err()
                 .contains("changed"));
+        }
+    }
+
+    /// A folder for the first copy, the folder that holds the archive, and the first copy in it.
+    struct Two {
+        temp: tempfile::TempDir,
+        first: PathBuf,
+    }
+
+    impl Two {
+        fn new() -> Two {
+            let temp = tempfile::tempdir().unwrap();
+            for name in ["records", "disk", "disk/archive"] {
+                std::fs::create_dir(temp.path().join(name)).unwrap();
+            }
+            let first = keep(&temp.path().join("records"), ARCHIVE, &manifest(1), WHEN);
+            let first = first.unwrap().file;
+            Two { temp, first }
+        }
+        fn records(&self) -> PathBuf {
+            self.temp.path().join("records")
+        }
+        /// Where the second copy goes, as the volumes say when the archive is not a whole drive.
+        fn place(&self) -> PathBuf {
+            let disk = self.temp.path().join("disk");
+            place_beside(&disk.join("archive"), &disk, Some(1), 1)
+                .unwrap()
+                .unwrap()
+        }
+        fn copy(&self) -> Result<Kept, String> {
+            copy_into(&made(&self.place())?, &self.first, ARCHIVE)
+        }
+        fn choose(&self) -> Result<Chosen, String> {
+            choose(
+                &self.records(),
+                standing(&self.place())?.as_deref(),
+                ARCHIVE,
+            )
+        }
+        fn lose_the_first(&self) {
+            std::fs::remove_file(&self.first).unwrap();
+        }
+    }
+
+    fn json_names(folder: &Path) -> Vec<String> {
+        let mut names = names(folder);
+        names.retain(|name| name.ends_with(".json"));
+        names
+    }
+
+    #[test]
+    fn the_second_copy_is_the_first_byte_for_byte_beside_the_archive() {
+        let two = Two::new();
+        assert_eq!(standing(&two.place()), Ok(None));
+        let second = two.copy().unwrap();
+        assert_eq!((second.already_kept, second.other_records), (false, 0));
+        assert_eq!(second.file.file_name(), two.first.file_name());
+        assert_eq!(
+            second.file.parent().unwrap().file_name().unwrap(),
+            WEAKER_FOLDER
+        );
+        let bytes = std::fs::read(&two.first).unwrap();
+        assert_eq!(std::fs::read(&second.file).unwrap(), bytes);
+        assert_eq!(
+            names(&two.temp.path().join("disk")),
+            [WEAKER_FOLDER, "archive"]
+        );
+        assert!(names(&two.temp.path().join("disk/archive")).is_empty());
+        // Once more: nothing is written, and an older copy that says the same is enough.
+        assert!(two.copy().unwrap().already_kept);
+        let later = keep(&two.temp.path().join("disk"), ARCHIVE, &manifest(1), LATER).unwrap();
+        let folder = two.place().canonicalize().unwrap();
+        let again = copy_into(&folder, &later.file, ARCHIVE).unwrap();
+        assert!(again.already_kept);
+        assert_eq!(again.file, second.file);
+        assert_eq!(names(&two.place()).len(), 1);
+    }
+
+    #[test]
+    fn an_archive_without_a_place_beside_it_has_no_second_copy() {
+        let parent = Path::new("disk");
+        let beside = |name: &str, volume| place_beside(&parent.join(name), parent, volume, 1);
+        assert_eq!(
+            beside("archive", Some(1)),
+            Ok(Some(parent.join(WEAKER_FOLDER)))
+        );
+        // A drive mounted in a folder: what stands beside it is on another volume.
+        assert_eq!(beside("archive", Some(2)), Ok(None));
+        assert!(beside("archive", None)
+            .unwrap_err()
+            .contains("could not be identified"));
+        // The archive has the name itself: the copy would lie inside it.
+        assert_eq!(beside(WEAKER_FOLDER, Some(1)), Ok(None));
+        assert_eq!(beside(&WEAKER_FOLDER.to_uppercase(), Some(1)), Ok(None));
+        let root = Path::new(if cfg!(windows) { r"\\?\C:\" } else { "/" });
+        assert_eq!(super::beside(root, ARCHIVE), Ok(None));
+    }
+
+    #[test]
+    fn what_is_not_a_plain_folder_is_neither_followed_nor_passed_over() {
+        let two = Two::new();
+        std::fs::write(two.place(), b"someone's own file").unwrap();
+        assert!(two.copy().unwrap_err().contains("not a plain folder"));
+        assert!(two.choose().unwrap_err().contains("not a plain folder"));
+        assert_eq!(std::fs::read(two.place()).unwrap(), b"someone's own file");
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(two.place()).unwrap();
+            let elsewhere = two.temp.path().join("elsewhere");
+            std::fs::create_dir(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, two.place()).unwrap();
+            assert!(two.copy().unwrap_err().contains("not a plain folder"));
+            assert!(two.choose().unwrap_err().contains("not a plain folder"));
+            assert!(names(&elsewhere).is_empty());
+        }
+    }
+
+    #[test]
+    fn two_copies_that_say_the_same_count_as_one_and_the_first_is_used() {
+        let two = Two::new();
+        let alone = two.choose().unwrap();
+        assert_eq!((alone.second, alone.same_content), (None, 1));
+        let second = two.copy().unwrap().file;
+        let chosen = two.choose().unwrap();
+        assert_eq!(chosen.file.file_name(), two.first.file_name());
+        assert!(within(&chosen.file, &two.records().canonicalize().unwrap()));
+        assert_eq!(chosen.second, Some(second));
+        assert_eq!(chosen.same_content, 1);
+        assert_eq!(chosen.manifest, manifest(1));
+        assert!(!chosen.note.contains("weaker"), "{}", chosen.note);
+    }
+
+    #[test]
+    fn the_weaker_copy_alone_is_enough_and_is_said_to_be_weaker() {
+        let two = Two::new();
+        let second = two.copy().unwrap().file;
+        two.lose_the_first();
+        let chosen = two.choose().unwrap();
+        assert_eq!(chosen.file, second);
+        assert_eq!(
+            (chosen.weaker, chosen.second, chosen.same_content),
+            (Some(true), None, 1)
+        );
+        assert_eq!(chosen.manifest, manifest(1));
+        assert!(chosen.note.contains("went by the weaker copy"));
+        assert!(chosen
+            .note
+            .contains("on the same volume as the archive: losing that volume loses both"));
+        // The whole folder of the first copy is gone, or DIR is mistyped: never passed over, and the way is named.
+        std::fs::remove_dir_all(two.records()).unwrap();
+        let why = two.choose().unwrap_err();
+        assert!(why.contains("the record folder is not there"), "{why}");
+        assert!(why.contains(&format!("--kept \"{}\"", shown(second.parent().unwrap()))));
+        let place = two.place().canonicalize().unwrap();
+        let chosen = choose(&place, Some(&place), ARCHIVE).unwrap();
+        assert_eq!((chosen.file, chosen.same_content), (second, 1));
+        assert_eq!(chosen.second, None, "it is not counted as its own copy");
+    }
+
+    #[test]
+    fn a_missing_second_copy_stops_nothing_and_an_empty_place_offers_nothing() {
+        let two = Two::new();
+        std::fs::remove_file(two.copy().unwrap().file).unwrap();
+        let chosen = two.choose().unwrap();
+        assert_eq!((chosen.second, chosen.manifest), (None, manifest(1)));
+        two.lose_the_first();
+        let why = two.choose().unwrap_err();
+        assert!(why.contains("no record of this archive is in"), "{why}");
+        assert!(why.contains("either"), "{why}");
+        std::fs::remove_dir_all(two.records()).unwrap();
+        let why = two.choose().unwrap_err();
+        assert!(!why.contains("weaker copy beside"), "{why}");
+    }
+
+    #[test]
+    fn copies_that_disagree_stop_until_one_is_named() {
+        // The second copy is of an older state of the archive, or the first one is: neither is guessed to be right.
+        let two = Two::new();
+        let second = two.copy().unwrap().file;
+        two.lose_the_first();
+        let first = keep(&two.records(), ARCHIVE, &manifest(2), LATER)
+            .unwrap()
+            .file;
+        let why = two.choose().unwrap_err();
+        assert!(why.contains("disagree"), "{why}");
+        assert!(why.contains("--manifest FILE"), "{why}");
+        for (when, file, mark) in [
+            (LATER, &first, ""),
+            (WHEN, &second, " (the weaker copy, beside the archive)"),
+        ] {
+            let name = file.file_name().unwrap().to_str().unwrap();
+            let line = why
+                .lines()
+                .find(|line| line.ends_with(&format!("{name}{mark}")));
+            assert!(line.is_some_and(|line| line.contains(when)), "{why}");
+        }
+        // The new state is copied beside the old one, which stays and is counted.
+        let new = copy_into(&two.place(), &first, ARCHIVE).unwrap();
+        assert_eq!((new.already_kept, new.other_records), (false, 1));
+        assert_eq!(names(&two.place()).len(), 2);
+        assert!(two.choose().unwrap_err().contains("disagree"));
+    }
+
+    #[test]
+    fn a_damaged_copy_stops_whichever_it_is_and_is_never_written_over() {
+        let whole = Two::new();
+        let bytes = std::fs::read(whole.copy().unwrap().file).unwrap();
+        let flipped = |at: usize| {
+            let mut bytes = bytes.clone();
+            bytes[at] ^= 1;
+            bytes
+        };
+        // Every byte of the text that a reader takes a meaning from, in steps that reach each field.
+        let mut damages: Vec<Vec<u8>> = (0..bytes.len()).step_by(7).map(flipped).collect();
+        damages.extend([Vec::new(), bytes[..bytes.len() / 2].to_vec()]);
+        damages.push(bytes[..bytes.len() - 1].to_vec());
+        damages.push([&bytes[..], b"}"].concat());
+        let (mut stopped, mut same) = (0, 0);
+        for damage in damages {
+            for hurt_the_first in [false, true] {
+                let two = Two::new();
+                let second = two.copy().unwrap().file;
+                let hurt = if hurt_the_first { &two.first } else { &second };
+                std::fs::write(hurt, &damage).unwrap();
+                match two.choose() {
+                    // A changed space between two fields changes nothing that is said.
+                    Ok(chosen) => {
+                        assert_eq!(chosen.manifest, manifest(1));
+                        assert_eq!(chosen.kept_at, WHEN);
+                        same += 1;
+                    }
+                    Err(why) => {
+                        assert!(why.contains("cannot be used"), "{why}");
+                        assert!(why.contains(&shown(&hurt.canonicalize().unwrap())), "{why}");
+                        stopped += 1;
+                        // Another keep neither repairs nor replaces it.
+                        assert!(two.copy().is_err());
+                    }
+                }
+                assert_eq!(std::fs::read(hurt).unwrap(), damage);
+                assert_eq!(names(&two.place()).len(), 1);
+            }
+        }
+        assert!(stopped > 10 * same.max(1), "{stopped} stopped, {same} same");
+    }
+
+    #[test]
+    fn a_taken_name_in_the_second_place_is_said_and_left_alone() {
+        let two = Two::new();
+        let place = made(&two.place()).unwrap();
+        let name = place.join(two.first.file_name().unwrap());
+        std::fs::write(&name, b"someone's own file").unwrap();
+        let why = two.copy().unwrap_err();
+        assert!(why.contains("taken by another file"), "{why}");
+        assert!(why.contains(&shown(&name)), "{why}");
+        assert_eq!(std::fs::read(&name).unwrap(), b"someone's own file");
+        assert_eq!(
+            names(&place).len(),
+            1,
+            "no other name and no temporary file"
+        );
+        // The record of another archive is not copied as this one's.
+        let other = ArchiveId {
+            volume: 2,
+            ..ARCHIVE
+        };
+        let theirs = keep(&two.records(), other, &manifest(1), WHEN).unwrap();
+        assert!(copy_into(&place, &theirs.file, ARCHIVE).is_err());
+        assert_eq!(names(&place).len(), 1);
+    }
+
+    #[test]
+    fn a_second_place_with_too_many_entries_is_refused_in_both_directions() {
+        let two = Two::new();
+        let place = made(&two.place()).unwrap();
+        for n in 0..=FOLDER_ENTRIES {
+            std::fs::File::create(place.join(format!("{n}.dat"))).unwrap();
+        }
+        assert!(two.copy().unwrap_err().contains("more than 10000 entries"));
+        assert!(two
+            .choose()
+            .unwrap_err()
+            .contains("more than 10000 entries"));
+    }
+
+    static STOP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    const STOP_AT: &str = "LOOMWARD_UNIT_TEST_STOP_AT";
+    const STOP_IN: &str = "LOOMWARD_UNIT_TEST_STOP_IN";
+
+    /// Ends the process without unwinding, so that nothing is tidied, when the child below asked for it.
+    pub(super) fn stop_here(step: &str) {
+        if STOP.get().is_some_and(|stop| stop == step) {
+            std::process::exit(70);
+        }
+    }
+
+    /// Not a test of its own: the run that `a_run_that_stops_at_any_step` starts and that ends at one step.
+    #[test]
+    fn the_run_that_stops() {
+        let (Some(step), Some(root)) = (std::env::var_os(STOP_AT), std::env::var_os(STOP_IN))
+        else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let first = keep(&root.join("records"), ARCHIVE, &manifest(1), WHEN).unwrap();
+        STOP.set(step.into_string().unwrap()).unwrap();
+        reached("first copy kept");
+        let place = place_beside(&root.join("disk/archive"), &root.join("disk"), Some(1), 1);
+        let folder = made(&place.unwrap().unwrap()).unwrap();
+        copy_into(&folder, &first.file, ARCHIVE).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_stops_at_any_step_leaves_the_first_copy_and_nothing_half_done_under_the_name() {
+        // What stands in the second place afterwards: the folder, whole records, temporary files.
+        for (step, folder, records, temporary) in [
+            ("first copy kept", false, 0, 0),
+            ("folder made", true, 0, 0),
+            ("temporary file made", true, 0, 1),
+            ("written", true, 0, 1),
+            ("named", true, 1, 1),
+            ("no such step", true, 1, 0),
+        ] {
+            let two = Two::new();
+            let bytes = std::fs::read(&two.first).unwrap();
+            let run = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "keep_record::tests::the_run_that_stops"])
+                .env(STOP_AT, step)
+                .env(STOP_IN, two.temp.path())
+                .output()
+                .unwrap();
+            let expected = if step == "no such step" { 0 } else { 70 };
+            assert_eq!(run.status.code(), Some(expected), "{step}: {run:?}");
+            assert_eq!(std::fs::read(&two.first).unwrap(), bytes, "{step}");
+            assert_eq!(names(&two.records()).len(), 1, "{step}");
+            assert_eq!(two.place().exists(), folder, "{step}");
+            if folder {
+                let all = names(&two.place());
+                let whole = json_names(&two.place());
+                assert_eq!(
+                    (whole.len(), all.len() - whole.len()),
+                    (records, temporary),
+                    "{step}: {all:?}"
+                );
+                for name in whole {
+                    assert_eq!(std::fs::read(two.place().join(name)).unwrap(), bytes);
+                }
+            }
+            // The first copy is used, and what was left never stands in the way or for a record.
+            let chosen = two.choose().unwrap();
+            assert_eq!(chosen.second.is_some(), records == 1, "{step}");
+            let second = two.copy().unwrap();
+            assert_eq!(second.already_kept, records == 1, "{step}");
+            assert_eq!(std::fs::read(&second.file).unwrap(), bytes, "{step}");
+            assert_eq!(json_names(&two.place()).len(), 1, "{step}");
+            two.lose_the_first();
+            assert_eq!(two.choose().unwrap().file, second.file, "{step}");
         }
     }
 }
