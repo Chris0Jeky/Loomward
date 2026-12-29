@@ -10,7 +10,7 @@
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { route } from '../../lib/stores/route.svelte';
-  import { scans } from '../../lib/stores/scan.svelte';
+  import { scans, stuckLine } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import { turns } from '../../lib/turns';
@@ -247,7 +247,7 @@
     {:else if now === null}{#if list.length}Selected folders add up to {approx(list)}{formatBytes(moved.toString())}. How full the drive would be afterwards is not known.{:else}How full {@render drive()} is, is not known.{/if}
     {:else}<VisibleName name={start(name)} /> is {percentFull(now)} full.{#if list.length && then !== null}{' '}<em>If all that space came free, it would be {percentFull(then)} full.</em>{/if}{/if}
   </h2>
-  {#if stuck}<p class="bad" role="alert">Reading did not start. {stuck}</p>{/if}
+  {#if stuck}<p class="bad" role="alert">{stuckLine(stuck)}</p>{/if}
   {#if problem || volumes.error}<p class="bad" role="alert">{problem || volumes.error}</p>{/if}
   {#if disks.length > 1}
     <div class="lw-field pick"><label class="lbl" for="room-drive">Drive</label>

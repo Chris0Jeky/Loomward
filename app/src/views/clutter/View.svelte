@@ -2,7 +2,8 @@
   export const meta = { title: 'Developer clutter', order: 38, group: 'decisions', hint: 'Build output, dependencies and caches' };
 </script>
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import { escapedName } from '../../lib/format/names';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -23,36 +24,39 @@
   const shape = $derived(report ? outcome(report) : null);
 
   /** Reads the report for `id`; a reply for an older request or root is dropped, so it cannot show another root's folders. */
-  async function read(id: string): Promise<void> {
+  async function read(id: string, quiet = false): Promise<void> {
     const c = session.client;
     if (!c || !id) { generation++; report = null; loading = false; return; }
     const mine = ++generation;
-    loading = true; error = ''; report = null;
+    if (!quiet || !report) { loading = true; error = ''; report = null; }
     try {
       const { result } = await c.call('clutter.developer', { root_id: id, limit: 50 });
-      if (mine === generation) report = result;
+      if (mine === generation) { report = result; error = ''; }
     } catch (e) {
       if (mine === generation) { error = session.handle(e); report = null; }
     } finally { if (mine === generation) loading = false; }
   }
 
-  $effect(() => {
+  /** The roots, then the report. What is on show stays until the new one is there, unless its root is gone. */
+  let turn = 0;
+  async function look(afresh: boolean): Promise<void> {
     const c = session.client;
-    void session.epoch;
-    let current = true;
-    if (c) void (async () => {
-      loading = true;
-      try {
-        const { result } = await c.call('roots.list', {});
-        if (!current) return;
-        roots = result.roots;
-        const pool = result.roots.filter((r) => r.grant_state === 'active' && (r.origin === origin || r.origin === 'fixture'));
-        if (!pool.some((r) => r.root_id === selected)) selected = pool[0]?.root_id ?? '';
-        await untrack(() => read(selected));
-      } catch (e) { if (current) { error = session.handle(e); loading = false; } }
-    })();
-    return () => { current = false; generation++; };
-  });
+    if (!c) return;
+    const mine = ++turn;
+    if (afresh) { generation++; report = null; loading = true; }
+    try {
+      const { result } = await c.call('roots.list', {});
+      if (mine !== turn) return;
+      roots = result.roots;
+      const pool = result.roots.filter((r) => r.grant_state === 'active' && (r.origin === origin || r.origin === 'fixture'));
+      const same = pool.some((r) => r.root_id === selected);
+      if (!same) selected = pool[0]?.root_id ?? '';
+      await read(selected, same);
+    } catch (e) { if (mine === turn) { error = session.handle(e); loading = false; } }
+  }
+  const follow = new Follow(() => session.connectionEpoch, look);
+  $effect(() => { void session.epoch; untrack(() => follow.changed()); });
+  onDestroy(() => { follow.stop(); turn++; generation++; });
 </script>
 
 <h1>Developer clutter</h1>

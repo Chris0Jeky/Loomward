@@ -3,6 +3,7 @@
 </script>
 <script lang="ts">
   import { onDestroy, tick, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import { formatTime } from '../../lib/format/time';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -25,7 +26,10 @@
   let evidence = $state<BackupEvidence[]>([]);
   let volumes = $state<Volume[]>([]);
   let loading = $state(false);
+  /** What the owner did went wrong: it stays until the next step. */
   let error = $state('');
+  /** The evidence or the volumes could not be read: it goes with the next reading that could. */
+  let unread = $state('');
   let notice = $state('');
   let label = $state('');
   let snapshot = $state('');
@@ -87,11 +91,12 @@
     if (current(c, epoch)) importHeading?.focus();
   }
 
-  async function load(): Promise<void> {
+  async function load(quiet = false): Promise<void> {
     const c = session.client, epoch = session.connectionEpoch;
     if (!c || !alive) return;
     const mine = ++generation;
-    loading = true; error = ''; invalidField = '';
+    if (!quiet) loading = true;
+    let failed = '';
     try {
       const { result } = await c.call('backups.list', {});
       if (mine !== generation || !current(c, epoch)) return;
@@ -104,12 +109,13 @@
           volumes = result.volumes;
         } catch (e) {
           if (mine !== generation || !current(c, epoch)) return;
-          error = session.handle(e); volumes = [];
+          failed = session.handle(e); volumes = [];
         }
       } else volumes = [];
+      unread = failed;
     } catch (e) {
       if (mine !== generation || !current(c, epoch)) return;
-      error = session.handle(e); evidence = []; volumes = [];
+      unread = session.handle(e); evidence = []; volumes = [];
     } finally { if (mine === generation && current(c, epoch)) loading = false; }
   }
 
@@ -153,25 +159,26 @@
     finally { if (current(c, epoch)) forgetting = ''; }
   }
 
+  const follow = new Follow(() => session.connectionEpoch, (afresh) => load(!afresh));
   $effect(() => {
     session.epoch;
     untrack(() => {
       if (knownClient !== session.client || knownConnection !== session.connectionEpoch) {
-        resetForm(); evidence = []; volumes = []; error = ''; notice = ''; loading = false; importing = false; forgetting = '';
+        generation++;
+        resetForm(); evidence = []; volumes = []; error = ''; unread = ''; notice = ''; loading = false; importing = false; forgetting = '';
         knownClient = session.client; knownConnection = session.connectionEpoch;
       }
-      void load();
+      follow.changed();
     });
-    return () => { generation++; };
   });
-  onDestroy(() => { alive = false; generation++; resetForm(); });
+  onDestroy(() => { alive = false; follow.stop(); generation++; resetForm(); });
 </script>
 
 <h1 tabindex="-1" bind:this={heading}>Backups</h1>
 <p class="lede">Recovery evidence from restic receipts you import.</p>
 <p class="note"><strong>A green backup job is not verified recovery.</strong> A snapshot, an integrity check and a restore drill are separate observations, and only a restore drill of the exact versions you need shows recovery. Loomward never runs a backup tool, opens a repository or restores anything.</p>
 <p class="live muted" class:has={!!notice} role="status" aria-label="Backup result">{notice}</p>
-<p id="backup-error" class="live bad" class:has={!!error} role="alert">{error}</p>
+<p id="backup-error" class="live bad" class:has={!!(error || unread)} role="alert">{[error, unread].filter(Boolean).join(' ')}</p>
 
 <section class="panel" aria-labelledby="backup-import">
   <h2 id="backup-import" tabindex="-1" bind:this={importHeading}>{updating ? 'Update receipt' : 'Import a receipt'}</h2>
@@ -250,7 +257,7 @@
     </div>
   </section>
 {:else}
-  <section class="panel"><p class="empty">{loading ? 'Loading evidence' : error ? 'Evidence unavailable.' : 'No backup evidence imported yet.'}</p></section>
+  <section class="panel"><p class="empty">{loading ? 'Loading evidence' : unread ? 'Evidence unavailable.' : 'No backup evidence imported yet.'}</p></section>
 {/each}
 
 <style>

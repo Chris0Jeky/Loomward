@@ -25,11 +25,11 @@ class Volumes {
   /** Reads the drives again behind what is on screen: nothing announces a drive that was unplugged. A page out of sight waits, unless `always`. */
   async poll(always = false): Promise<void> {
     const c = session.client;
-    if (!c || !this.items || (document.hidden && !always)) return;
+    if (!c || (!this.items && !this.error) || (document.hidden && !always)) return;
     const mine = ++this.ticket;
     try {
       const { result } = await c.call('volumes.list', {});
-      if (mine > this.shown) { this.shown = mine; this.items = result.volumes; }
+      if (mine > this.shown) { this.shown = mine; this.items = result.volumes; this.error = ''; }
     } catch { /* what is on screen stays; the next read says what is wrong */ }
   }
 
