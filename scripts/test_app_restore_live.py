@@ -216,7 +216,7 @@ class Owner:
 
     def ends(self, heading: str, timeout: int = 120000) -> str:
         """The end that the page tells, once it tells one."""
-        expect(self.answer).not_to_have_text(re.compile('Starting|Bringing it back|Finishing|Stopping|No answer yet'), timeout=timeout)
+        expect(self.answer).not_to_have_text(re.compile('Starting|Bringing it back|Finishing|Stopping|It stopped|No answer yet'), timeout=timeout)
         said = self.run.inner_text()
         check(self.answer.inner_text() == heading, f'the page says "{heading}" ({self.answer.inner_text()!r})')
         return said
@@ -555,7 +555,7 @@ def archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
 
 def still_good_and_archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     (archive / '00/0000.bin').unlink()
-    o.look('lab-away', 'Many far')
+    o.look('lab-away', 'Many far, one lost')
     o.finds('1 file cannot come back')
     o.asks(f'Bring back {MANY - 1:,} files…', 'lab', 'gone')
     o.yes()
@@ -564,7 +564,7 @@ def still_good_and_archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: di
     try:
         said = o.ends('What was still good is back', timeout=300000)
         o.shot('archive-disk-gone-still-good')
-        back = contents(lab.root / 'gone/Many far (incomplete)')
+        back = contents(lab.root / 'gone/Many far, one lost (incomplete)')
         files = {n: b for n, b in back.items() if b is not None}
         check(0 < len(files) < MANY - 1 and all(held[n] == b for n, b in files.items()), f'{len(files)} files that were read in time are back, each as recorded')
         check(f'{MANY - len(files):,} entries stayed out' in said, 'every other one is counted as staying out')
@@ -574,7 +574,7 @@ def still_good_and_archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: di
 
 def new_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     second = lab.disks.path('second')
-    before = contents(archive)
+    before, others = contents(archive), staging(second)
     o.look('lab', 'drive', 'Many')
     o.finds('Everything can come back')
     o.asks('Bring it all back…', 'lab-second')
@@ -589,7 +589,7 @@ def new_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
         lab.disks.ask('attach-second')
     o.run.get_by_role('button', name='Close this restore').click()
     expect(o.answer).to_have_text('Nothing came back', timeout=60000)
-    said, left = o.run.inner_text(), staging(second)
+    said, left = o.run.inner_text(), [name for name in staging(second) if name not in others]
     check(len(left) == 1 and left[0] in said, 'with the disk back, the page names the unfinished working folder')
     check(not (second / 'Many').exists(), 'nothing stands under the name')
     check(contents(archive) == before, 'the archive is as it was')
@@ -615,8 +615,8 @@ DISK_CASES = {
     'disk_too_small': (disk_too_small, 'Bulk', BULK),
     'disk_fills_up': (disk_fills_up, 'Room', ROOM),
     'disk_read_only': (disk_read_only, 'Album', SMALL),
+    'still_good_and_archive_disk_goes': (still_good_and_archive_disk_goes, 'Many far, one lost', None),
     'archive_disk_goes': (archive_disk_goes, 'Many far', None),
-    'still_good_and_archive_disk_goes': (still_good_and_archive_disk_goes, 'Many far', None),
     'new_disk_goes': (new_disk_goes, 'Many', None),
 }
 
@@ -638,7 +638,7 @@ def run(browser: Browser, only: list[str], shots: Path | None, keep_going: bool)
         made = {}
         for _, name, files in cases.values():
             if name and name not in made:
-                made[name] = lab.archive(name, files or many, disks.path('away') if name in ('Far', 'Many far') else None)
+                made[name] = lab.archive(name, files or many, disks.path('away') if 'far' in name.lower() else None)
         fill(lab.root / 'unrecorded/Loose', SMALL)
         for name in ('nothing', 'weaker', 'closed', 'stopped', 'killed', 'reloaded', 'gone', 'changing'):
             (lab.root / name).mkdir()
