@@ -18,19 +18,23 @@ $account = New-LocalUser -Name $user -Password $password
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
 function Grant($path, $rights) { & icacls.exe $path /grant "*$($account.SID.Value):(OI)(CI)$rights" /Q | Out-Null }
 Grant $ws 'RX'; Grant "$ws\target\test-roots" 'M'; Grant $work 'M'
-function Invoke-DiskPart([string[]]$lines) {
-    $file = Join-Path $env:RUNNER_TEMP 'dp.txt'
-    Set-Content $file $lines -Encoding ascii
-    $out = & diskpart /s $file
-    if ($LASTEXITCODE) { throw ($out -join ' ') }
-    $out
-}
 $letters = @{ small = 'S'; second = 'T'; away = 'U' }
-$sizes = @{ small = 48; second = 400; away = 400 }
+$sizes = @{ small = 60MB; second = 500MB; away = 500MB }
+$sub = Get-StorageSubSystem | Select-Object -First 1
 foreach ($n in $letters.Keys) {
+    # A storage space on a virtual disk: Loomward refuses a bare virtual disk, and this one can be taken away.
     $file = "$env:RUNNER_TEMP\$n.vhdx"; $l = $letters[$n]
-    Invoke-DiskPart @("create vdisk file=`"$file`" maximum=$($sizes[$n]) type=expandable", "select vdisk file=`"$file`"", 'attach vdisk', 'create partition primary', "format fs=ntfs label=$n quick", "assign letter=$l") | Out-Null
-    try { Write-Host "$n cloud filter: $([QualificationCloudInstance]::Ensure("${l}:\"))" } catch { Write-Host "$n cloud filter: $_" }
+    Set-Content "$env:RUNNER_TEMP\dp.txt" @("create vdisk file=`"$file`" maximum=6000 type=expandable", "select vdisk file=`"$file`"", 'attach vdisk') -Encoding ascii
+    & diskpart /s "$env:RUNNER_TEMP\dp.txt" | Out-Null
+    if ($LASTEXITCODE) { throw "no virtual disk for $n" }
+    for ($i = 0; $i -lt 40; $i++) { $disk = Get-PhysicalDisk -CanPool $true -ErrorAction SilentlyContinue | Where-Object BusType -eq 'File Backed Virtual' | Select-Object -First 1; if ($disk) { break }; Start-Sleep -Milliseconds 250 }
+    $pool = New-StoragePool -FriendlyName "p$n" -StorageSubSystemUniqueId $sub.UniqueId -PhysicalDisks $disk
+    $space = New-VirtualDisk -StoragePoolUniqueId $pool.UniqueId -FriendlyName $n -ResiliencySettingName Simple -Size 1GB -ProvisioningType Fixed
+    $number = ($space | Get-Disk).Number
+    Initialize-Disk -Number $number -PartitionStyle GPT
+    $null = New-Partition -DiskNumber $number -Size $sizes[$n] -DriveLetter $l
+    $null = Format-Volume -DriveLetter $l -FileSystem NTFS -NewFileSystemLabel $n
+    Write-Host "$n cloud filter: $([QualificationCloudInstance]::Ensure("${l}:\"))"
     & icacls.exe "${l}:\" /grant "*$($account.SID.Value):(OI)(CI)M" /Q | Out-Null
     Set-Content "$work\disks\$n.path" "${l}:\lab-$n" -Encoding utf8NoBOM
 }
@@ -55,16 +59,20 @@ while (-not $p.WaitForExit(50)) {
     if ((Get-Date) -gt $until) { $p.Kill($true); break }
     foreach ($ask in Get-ChildItem "$work\disks\*.ask") {
         $what, $n = $ask.BaseName -split '-', 2
-        $file = "$env:RUNNER_TEMP\$n.vhdx"; $l = $letters[$n]
+        $l = $letters[$n]
         $said = 'ok'
         try {
             switch ($what) {
-                'remove' { Invoke-DiskPart @("select vdisk file=`"$file`"", 'detach vdisk') | Out-Null }
-                'attach' { Invoke-DiskPart @("select vdisk file=`"$file`"", 'attach vdisk') | Out-Null; $null = [QualificationCloudInstance]::Ensure("${l}:\") }
-                'readonly' { Invoke-DiskPart @("select vdisk file=`"$file`"", 'detach vdisk', "select vdisk file=`"$file`"", 'attach vdisk readonly') | Out-Null; $null = [QualificationCloudInstance]::Ensure("${l}:\") }
-                'writable' { Invoke-DiskPart @("select vdisk file=`"$file`"", 'detach vdisk', "select vdisk file=`"$file`"", 'attach vdisk') | Out-Null; $null = [QualificationCloudInstance]::Ensure("${l}:\") }
+                'remove' { Disconnect-VirtualDisk -FriendlyName $n }
+                'attach' { Connect-VirtualDisk -FriendlyName $n }
+                'readonly' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $true }
+                'writable' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $false }
             }
-            if ($what -ne 'remove') { for ($i = 0; $i -lt 100 -and -not (Test-Path "${l}:\"); $i++) { Start-Sleep -Milliseconds 100 }; if (-not (Test-Path "${l}:\")) { throw "no drive $l" } }
+            if ($what -ne 'remove') {
+                for ($i = 0; $i -lt 100 -and -not (Test-Path "${l}:\"); $i++) { Start-Sleep -Milliseconds 100 }
+                if (-not (Test-Path "${l}:\")) { throw "no drive $l" }
+                $null = [QualificationCloudInstance]::Ensure("${l}:\")
+            }
         } catch { $said = "$_" }
         Remove-Item $ask -Force
         Set-Content "$work\disks\$($ask.BaseName).tmp" $said -Encoding utf8NoBOM
