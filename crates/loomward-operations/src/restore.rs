@@ -218,6 +218,9 @@ pub struct RestoreReceipt {
     pub stayed_out: Vec<StaysOut>,
     /// The file that stopped the restore: its bytes were not the recorded ones when they were read for the copy.
     pub not_as_recorded: Option<String>,
+    /// The unfinished working folder, by its name, when it was seen beside the place of the new one just now. Only
+    /// a look at the disk can tell, so this is `None` here and set by whoever looked.
+    pub working_folder: Option<String>,
     pub explanation: String,
 }
 
@@ -311,6 +314,7 @@ pub fn receipt(
         basis: basis.clone(),
         stayed_out,
         not_as_recorded: item.map(|item| item.name.clone()),
+        working_folder: None,
         explanation: format!(
             "{said}. Record of {} with {} entries.{out}{scope}{weaker}{stayed} The record proves names, sizes and content as they were on that day, not that they were good then. Creation and last-write times, attributes and named streams come from the archive as it is now and are not in the record. Other dates are not kept, and access rights come from the new place. The archive was only read; this is no reason to delete it.",
             basis.kept_at, basis.entries

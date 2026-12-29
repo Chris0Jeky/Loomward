@@ -24,6 +24,7 @@
     ],
     "stayed_out_count": 2,
     "not_as_recorded": null,
+    "working_folder": null,
     "explanation": "partly: some of the recorded entries are back in the new folder, whose name says that it is incomplete, and the bytes of every file there, read back from it, equal the record. The archive was only read; this is no reason to delete it."
   }
 }

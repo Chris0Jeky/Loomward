@@ -980,8 +980,9 @@ and refuses to infer a receipt from older counts. MCP gains no command or effect
 | `restore.report` | `check_id` | `RestoreCheck` | none |
 | `restore.stop` | `check_id` | `RestoreCheck` | none |
 | `restore.preview` | `check_id`, `destination_node_id`, `what` (`whole` or `still_good`) | `RestorePreview` | none |
+| `restore.last` | none | `RestoreLast` | none |
 
-Synthetic sessions on registered lab roots only. Every other session answers all four with `capability_unavailable`,
+Synthetic sessions on registered lab roots only. Every other session answers all five with `capability_unavailable`,
 `detail.reason` `restore_lab_only`, on both adapters, and so does the owner's `--copy-trial` desktop. MCP has no restore
 command.
 
@@ -1011,6 +1012,15 @@ the yes to one question is never the yes to the other. From there `copy.approve`
 `copy.abandon` and `copy.status` apply as they do to a copy. `CopyStatus.restored` holds the receipt once nothing of the
 restore runs any more. Show it instead of `receipt`, which knows nothing of the record and calls a restore that left
 something out `unverified`; when a finished restore has no `restored`, its outcome is unknown.
+
+`restored.working_folder` names the unfinished working folder of a restore that did not finish, when it was seen just now;
+null means that none was seen, not that there is none.
+
+`restore.last` names the restore that began last, with its `operation_id`, `digest`, `what` and the names of the
+archive, the place and the new folder, or null when none began. It reads the journal, so it also answers after the
+engine was started again, and it names one that has the yes and is still starting or waiting for its turn (`copy.status`
+then says `preparing` or `approved`). One whose start was cut off before its plan was written down is not named; it
+wrote nothing. The answer says nothing about how the restore stands: ask `copy.status` with the `operation_id`.
 
 ## Lazy meaning threads
 

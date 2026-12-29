@@ -543,6 +543,7 @@ fn a_plan_that_lost_what_it_rests_on_removes_nothing() {
     let out = cancel(&lab.store, op, &plan, &Control::new(true)).unwrap();
     assert_eq!(out.state, OpState::Cancelled, "{out:?}");
     assert_eq!(out.staging_left.as_ref(), before.first());
+    assert_eq!(said(&lab, op).working_folder.as_ref(), before.first());
     assert_eq!(lab.dest_names(), before);
 }
 

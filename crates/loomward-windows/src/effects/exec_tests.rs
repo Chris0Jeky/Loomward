@@ -1169,6 +1169,15 @@ fn disk_full_maps_to_resumable_insufficient_space() {
     assert!(Refusal::InsufficientSpace.resumable());
 }
 
+/// ERROR_WRITE_PROTECT: the volume became read-only while the run wrote.
+#[test]
+fn a_write_protected_volume_says_that_it_could_not_be_written_to() {
+    assert!(matches!(
+        io_refusal(&io::Error::from_raw_os_error(19)),
+        Stop::Refused(Refusal::AccessDenied, None)
+    ));
+}
+
 #[test]
 fn destination_acl_refusal_is_typed_not_inferred_from_error_text() {
     let typed = io::Error::new(io::ErrorKind::InvalidInput, DestinationAclNotInherited);

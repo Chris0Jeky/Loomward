@@ -1,0 +1,10 @@
+{
+  "last": {
+    "operation_id": "cp_restore_7f3a9c",
+    "digest": "sha256:5ce0591058a0177bddc74b27b2c9112cb19f70fbf8cc335841231638aec983c8",
+    "what": "still_good",
+    "archive_name": "Album",
+    "destination_name": "New disk",
+    "folder_name": "Album (incomplete)"
+  }
+}

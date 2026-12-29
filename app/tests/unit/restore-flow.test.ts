@@ -23,7 +23,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 function scripted(answers: Record<string, unknown[]> = {}) {
   const usual: Record<string, unknown> = {
     'restore.check': { ...check, state: 'reading' }, 'restore.report': check, 'restore.stop': { ...check, state: 'stopped' },
-    'restore.preview': preview, 'copy.approve': { ...consent, approved_at: '2026-12-28T00:00:00Z', expires_at: '2099-01-01T00:00:00Z' },
+    'restore.preview': preview, 'restore.last': { last: null }, 'copy.approve': { ...consent, approved_at: '2026-12-28T00:00:00Z', expires_at: '2099-01-01T00:00:00Z' },
     'copy.start': status('copying'), 'copy.status': status('committed', 'partly'), 'copy.cancel': status('cancelled', 'not_there'), 'copy.abandon': status('needs_attention', 'not_confirmed'),
   };
   const call = vi.fn(async (command: string, _payload?: unknown) => {
@@ -50,7 +50,7 @@ async function checked(script: ReturnType<typeof scripted>): Promise<RestoreFlow
 describe('the restore page (scripted transport only; no file effects)', () => {
   it('is refused by the app without an engine, every command of it', async () => {
     const names = Object.keys(COMMANDS).filter((name) => name.startsWith('restore.')).sort();
-    expect(names).toEqual(['restore.check', 'restore.preview', 'restore.report', 'restore.stop']);
+    expect(names).toEqual(['restore.check', 'restore.last', 'restore.preview', 'restore.report', 'restore.stop']);
     const c = new Client(createMockTransport());
     await expect(c.call('restore.report', { check_id: 'rc_1' })).rejects.toMatchObject({ code: 'capability_unavailable', detail: { reason: 'restore_lab_only' } });
   });
@@ -455,5 +455,80 @@ describe('the restore page (scripted transport only; no file effects)', () => {
     expect(Object.entries(ANSWERS).filter(([, a]) => a.tone === 'ok').map(([k]) => k)).toEqual(['whole']);
     for (const why of ['missing', 'changed', 'sharing_violation']) expect(outReason(why)).toMatch(/^[A-Z][^_]*\.$/);
     for (const why of ['time_budget', 'some_new_word', null]) expect(unreadReason(why)).toMatch(/^[A-Z][^_]*\.$/);
+  });
+
+  const last = { ...consent, what: 'whole', archive_name: 'Album', destination_name: 'New disk', folder_name: 'Album' };
+
+  it('finds the restore that began before the page was loaded, follows it, and starts nothing', async () => {
+    const s = scripted({ 'restore.last': [{ last }], 'copy.status': [status('copying'), status('committed', 'whole')] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect([flow.running, flow.locked, flow.begun?.archive_name, flow.begun?.place.name, flow.begun?.record_named]).toEqual([true, true, 'Album', 'New disk', null]);
+    await flow.recall(s.client); // once for each page load
+    await flow.poll(s.client);
+    expect([flow.running, flow.status?.restored?.answer]).toEqual([false, 'whole']);
+    expect(s.names()).toEqual(['restore.last', 'copy.status', 'copy.status']);
+    flow.choose('archive', { node_id: 'nd_archive', name: 'Album' });
+    expect(flow.begun).toBeNull();
+    await flow.recall(s.client); // what the owner put away does not come back by itself
+    expect(s.names()).toHaveLength(3);
+  });
+
+  it('says so when an earlier restore cannot be read, and asks again the next time', async () => {
+    const s = scripted({ 'restore.last': [failure('internal_error'), { last: null }] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect(flow.problem).toContain('Whether an earlier restore is still open could not be read.');
+    expect([flow.begun, flow.locked]).toEqual([null, false]);
+    await flow.recall(s.client);
+    expect(s.names()).toEqual(['restore.last', 'restore.last']);
+    expect(flow.begun).toBeNull();
+  });
+
+  it('nothing is chosen while an earlier restore is looked up, and leaving the view does not lose it', async () => {
+    let answer!: (v: unknown) => void;
+    const s = scripted({ 'copy.status': [status('copying')] });
+    const flow = new RestoreFlow();
+    const looking = flow.recall({ call: async (c: string) => ({ result: await (c === 'restore.last' ? new Promise((r) => { answer = r; }) : s.call(c).then((r) => r.result)) }) } as unknown as Client);
+    expect(flow.choose('archive', { node_id: 'nd_archive', name: 'Other' })).toBe(false);
+    await flow.poll(s.client); // there is nothing to look at yet
+    flow.leave();
+    answer({ last });
+    await looking;
+    expect([flow.running, flow.begun?.archive_name, flow.archive]).toEqual([true, 'Album', null]);
+    expect(s.names()).toEqual(['copy.status']);
+  });
+
+  it('an earlier restore that still waits for its turn is waited for, and told only when it can no longer start', async () => {
+    const s = scripted({ 'restore.last': [{ last }], 'copy.status': [status('approved'), status('approved'), status('approved')] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect([flow.uncertain, flow.locked, flow.notice]).toEqual([true, true, '']);
+    await flow.poll(s.client);
+    expect([flow.uncertain, flow.locked]).toEqual([true, true]);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 71_000);
+    await flow.poll(s.client);
+    expect([flow.begun, flow.locked, flow.notice]).toEqual([null, false, 'The restore did not start. Nothing was written.']);
+    expect(s.names()).not.toContain('copy.start');
+  });
+
+  it('an earlier restore that cannot be looked at is not said to run, and does not keep the owner from another', async () => {
+    const s = scripted({ 'restore.last': [{ last }], 'copy.status': [failure('internal_error'), status('committed', 'whole')] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect([flow.running, flow.locked, flow.blind, flow.status]).toEqual([false, false, true, null]);
+    await flow.again(s.client);
+    expect([flow.status?.restored?.answer, flow.blind, flow.problem]).toEqual(['whole', false, '']);
+    expect(flow.choose('archive', { node_id: 'nd_archive', name: 'Other' })).toBe(true);
+    expect(flow.begun).toBeNull();
+  });
+
+  it('a start that is refused because the archive changed drops what the check had said', async () => {
+    const s = scripted({ 'copy.start': [failure('invalid_request', 'record_does_not_fit')] });
+    const flow = await checked(s);
+    await flow.ask(s.client, 'still_good');
+    await flow.yes(s.client);
+    expect([flow.check, flow.begun, flow.problem]).toEqual([null, null, '']);
+    expect(flow.notice).toBe('The archive changed after it was checked. Check it again.');
   });
 });

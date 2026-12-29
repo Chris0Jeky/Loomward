@@ -8,7 +8,7 @@
   import type { CopyItem } from '../../lib/stores/copy.svelte';
   import { ANSWERS, outReason, recordProblem, refusalLines, restore, unreadReason, whyRefused, type Picked } from '../../lib/stores/restore.svelte';
   import { session } from '../../lib/stores/session.svelte';
-  import { TransportError } from '../../lib/transport/client';
+  import { LoomwardError, TransportError } from '../../lib/transport/client';
   import { formatBytes } from '../../lib/format/bytes';
   import { formatCount } from '../../lib/format/time';
   import PickFolder from '../../lib/ui/PickFolder.svelte';
@@ -16,6 +16,7 @@
 
   let roots = $state<CopyItem[]>([]);
   let rootsProblem = $state('');
+  let rootsLate = $state(false);
   let checkHeading = $state<HTMLHeadingElement>();
   let doneHeading = $state<HTMLHeadingElement>();
   let question = $state<HTMLDialogElement>();
@@ -46,30 +47,47 @@
     else if (!restore.asking && question?.open) question.close();
   });
   onMount(() => {
-    let gone = false;
-    if (open) void session.client!.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 2, max_nodes: 256, min_share: 0, basis: 'logical', include_files: false })
-      .then(({ result: slice }) => { if (!gone) roots = slice.nodes.filter((n) => n.kind === 'root').map((n) => ({ node_id: n.node_id, name: n.name })); })
-      .catch((e) => { if (!gone) rootsProblem = session.handle(e); });
+    let gone = false, listing = false;
+    const list = async (): Promise<void> => {
+      if (listing || !session.client) return;
+      listing = true;
+      try {
+        const { result: slice } = await session.client.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 2, max_nodes: 256, min_share: 0, basis: 'logical', include_files: false });
+        if (gone) return;
+        roots = slice.nodes.filter((n) => n.kind === 'root').map((n) => ({ node_id: n.node_id, name: n.name }));
+        rootsProblem = ''; rootsLate = false;
+      } catch (e) {
+        if (gone) return;
+        // After a stop in the middle of something the catalogue first puts its sums right.
+        rootsLate = e instanceof LoomwardError && e.code === 'partial_coverage';
+        rootsProblem = rootsLate ? '' : session.handle(e);
+      } finally { listing = false; }
+    };
+    if (open) { void list(); void act((client) => restore.recall(client)); }
     // Only reads. An uncertain or stopped restore is never started again from here.
-    const timer = setInterval(() => { if (restore.locked && !restore.busy && !restore.blind) void act((client) => restore.poll(client)); }, 1500);
+    const timer = setInterval(() => {
+      if (rootsLate) void list();
+      if (restore.locked && !restore.busy && !restore.blind) void act((client) => restore.poll(client));
+    }, 1500);
     return () => { gone = true; clearInterval(timer); restore.leave(); };
   });
 </script>
 
-{#snippet record(r: RestoreRecord, named: boolean)}
+{#snippet record(r: RestoreRecord, named: boolean | null)}
   <div>
     <dt>Goes by the record of</dt>
     <dd>
       {day(r.kept_at)}, with {entries(r.entries)}
       {#if r.selected !== null}<span class="more">It covers only {formatCount(r.selected)} chosen {r.selected === 1 ? 'path' : 'paths'} of the original.</span>{/if}
       {#if !r.made_for_this_folder}<span class="more warn">It was made for another folder than this one.</span>{/if}
-      {#if named}<span class="more warn">You chose this record. It was not compared with any other.</span>{/if}
+      {#if named}<span class="more warn">You chose this record. It was not compared with any other.</span>
+      {:else if named === null}<span class="more">Whether you chose this record yourself is not written down.</span>{/if}
       {#if r.weaker}<span class="more warn">It is the weaker copy: it is on the same drive as the archive, or Loomward could not tell, so one failure can take both.</span>{/if}
     </dd>
   </div>
 {/snippet}
 
-{#snippet folder(item: Picked | null)}
+{#snippet folder(item: Pick<Picked, 'name' | 'inside'> | null)}
   <VisibleName name={item?.name ?? 'the folder you chose'} />{#if item?.inside?.length}{' '}<span class="muted">in {#each item.inside as part, i (i)}{#if i}{' › '}{/if}<VisibleName name={part} />{/each}</span>{/if}
 {/snippet}
 
@@ -100,6 +118,7 @@
   <section class="panel" aria-label="The archive">
     <h2>1. The archive</h2>
     {#if rootsProblem}<p class="bad" role="alert">{rootsProblem}</p>{/if}
+    {#if rootsLate}<p class="muted" role="status">Loomward was stopped in the middle of something and is putting its list of folders in order. They appear here when it is done.</p>{/if}
     <PickFolder what="Archive to bring back" hint="The folder that holds the copy, not a folder inside it." {roots} picked={restore.archive} disabled={restore.locked || restore.busy} onpick={(item) => restore.choose('archive', item)} />
     <PickFolder what="Folder with its record" hint="Where the record was kept when the archive was checked. Loomward also looks beside the archive for the weaker copy." {roots} picked={restore.records} disabled={restore.locked || restore.busy} onpick={(item) => restore.choose('records', item)} />
     <div class="actions">
@@ -114,7 +133,7 @@
         <h2 tabindex="-1" bind:this={checkHeading}>
           {#if c.state === 'reading'}Reading the archive…
           {:else if c.state === 'stopped'}The reading was stopped
-          {:else if c.state === 'record_needed'}{c.record_files.length ? 'Which record should Loomward go by?' : 'No record to go by'}
+          {:else if c.state === 'record_needed'}{!c.record_files.length ? 'No record to go by' : c.record_problem === 'no_record' ? 'No record of this archive' : 'Which record should Loomward go by?'}
           {:else if c.state === 'not_read'}The archive could not be read to its end
           {:else if c.state === 'all'}Everything can come back
           {:else if c.state === 'some'}{c.files_out ? `${files(c.files_out)} cannot come back` : 'Some folders cannot come back'}
@@ -132,6 +151,7 @@
       {:else if c.state === 'record_needed'}
         <p>{c.record_problem ? recordProblem(c.record_problem) : ''}</p>
         {#if c.record_files.length}
+          {#if c.record_problem === 'no_record'}<p>The records found there were made for other folders. If one of those is the folder that this archive is a copy of, you can go by its record.</p>{/if}
           <ul class="records" aria-label="Records you can go by">
             {#each c.record_files as f, i (f.record_id)}
               <li>
@@ -199,10 +219,13 @@
 
   {#if restore.begun}
     {@const s = restore.status}
+    <!-- A receipt was made by looking: it says what stands there now, also before the restore is closed. -->
+    {@const left = result && result.answer !== 'unknown' ? result.working_folder : (result?.working_folder ?? s?.staging_folder)}
     <section class="panel" aria-label="The restore">
       <div aria-live="polite">
         <h2 tabindex="-1" bind:this={doneHeading}>
           {#if restore.starting}Starting…
+          {:else if restore.recalling}Looking at an earlier restore…
           {:else if restore.uncertain}No answer yet
           {:else if restore.lost}What became of it is not known
           {:else if said}<span class={said.tone}>{said.title}</span>
@@ -213,8 +236,11 @@
           {:else}What became of it is not known{/if}
         </h2>
       </div>
+      {#if restore.begun.record_named === null}<p class="muted">This restore of <VisibleName name={restore.begun.archive_name} /> began before the page was loaded.{#if result?.answer === 'whole' || result?.answer === 'partly'}{' '}What follows was so when it ended. Loomward has not looked at the new folder since.{/if}</p>{/if}
       {#if restore.starting}
         <p>Loomward looks at every recorded entry of the archive once more before it writes anything. This can take a minute.</p>
+      {:else if restore.recalling}
+        <p>Loomward looks at how it stands.</p>
       {:else if restore.uncertain}
         <p>Loomward did not answer in time, so whether the restore began is not known yet. {restore.blind ? 'Look again below' : 'This page keeps looking'}. Loomward never starts it twice.</p>
       {:else if restore.lost}
@@ -224,13 +250,14 @@
         <p>{said.text}</p>
         {#if result.answer === 'whole' || result.answer === 'partly' || result.answer === 'not_confirmed'}
           <dl class="facts">
-            <div><dt>New folder</dt><dd><VisibleName name={result.folder_name} />, made in {@render folder(restore.destination)}</dd></div>
+            <div><dt>New folder</dt><dd><VisibleName name={result.folder_name} />, made in {@render folder(restore.begun.place)}</dd></div>
             <div><dt>In it</dt><dd>{files(result.files)} in {folders(result.folders + 1)}</dd></div>
             {@render record(result.record, restore.begun.record_named)}
           </dl>
         {/if}
         {#if result.not_as_recorded}<p>This file was not what the record says when it was its turn: <VisibleName name={result.not_as_recorded} /></p>
-        {:else if s?.refusal && !['whole', 'partly'].includes(result.answer)}<p>{whyRefused(s.refusal.code)}</p>{/if}
+        {:else if s?.refusal && !['whole', 'partly'].includes(result.answer)}<p>{whyRefused(s.refusal.code)}</p>
+        {:else if s?.state === 'needs_attention' && result.answer !== 'not_confirmed'}<p>Loomward could not tell what stopped it. Look whether both drives are still connected, and whether the new one can still be written to. Then check the archive again.</p>{/if}
         {#if result.stayed_out.length}
           <h3>{entries(result.stayed_out_count)} stayed out</h3>
           {@render stayed(result.stayed_out, result.stayed_out_count, 'What stayed out')}
@@ -250,20 +277,20 @@
         {#if restore.canCancel}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.cancel(client), () => doneHeading)}>Cancel the restore</button>
         {:else}<p class="muted">It is too late to cancel: the folder is getting its name.</p>{/if}
       {:else}
-        <p>Loomward has no receipt for it. Do not rely on a folder that you find there.</p>
+        <p>{s ? 'Loomward has no receipt for it.' : 'How it stands could not be read. It may still be running.'} Do not rely on a folder that you find there.</p>
         {#if s?.refusal}<p>{whyRefused(s.refusal.code)}</p>{/if}
         {@render lookAgain()}
       {/if}
       {#if s?.leftover_staging_folders?.length}{@render leftovers(s.leftover_staging_folders)}{/if}
-      {#if s?.staging_folder && !restore.running}
-        <p class="unknown">An unfinished working folder {restore.lost ? 'was last seen' : 'is left'} in {@render folder(restore.destination)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
+      {#if left && !restore.running}
+        <p class="unknown">An unfinished working folder {restore.lost || !result?.working_folder ? 'was last seen' : 'is left'} in {@render folder(restore.begun.place)}, named <VisibleName name={left} />. It is not your restored folder. Look inside before you delete it.</p>
       {/if}
       {#if restore.canEnd}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.end(client), () => doneHeading)}>Close this restore</button> <span class="muted">Removes nothing.</span>{/if}
     </section>
   {/if}
 
   <p role="status" class="live" class:has={!!(restore.notice || restore.problem)}>{restore.notice}</p>
-  {#if restore.problem}<p class="bad" role="alert">{restore.problem}</p>{#if restore.blind}{@render lookAgain()}{/if}{/if}
+  {#if restore.problem}<p class="bad" role="alert">{restore.problem}</p>{#if restore.blind && restore.locked}{@render lookAgain()}{/if}{/if}
 
   <dialog bind:this={question} aria-labelledby={restore.asking ? 'restore-question' : undefined} oncancel={(e) => { e.preventDefault(); restore.no(); }} onclose={() => restore.no()}>
     {#if restore.asking && restore.preview}
@@ -275,7 +302,7 @@
         {@render record(q.record, q.record_named)}
         <div><dt>To</dt><dd>{@render folder(restore.destination)}</dd></div>
         <div><dt>As a new folder</dt><dd><strong><VisibleName name={p.folder_name} /></strong></dd></div>
-        <div><dt>Comes back</dt><dd>{files(p.files)} in {folders(p.folders + 1)}, {formatBytes(p.bytes)}</dd></div>
+        <div><dt>Comes back</dt><dd>{files(p.files)} in {folders(p.folders)}, {formatBytes(p.bytes)}</dd></div>
         <div><dt>Does not come back</dt><dd>{#if q.what === 'whole'}Nothing that the record knows{:else}<span class="warn">{q.files_out ? files(q.files_out) : entries(q.stays_out_count)}</span>, listed on the page{/if}</dd></div>
       </dl>
       <ul class="notes">

@@ -390,7 +390,8 @@ save can replace a file that you pick, after a second question; nothing brings t
 
 - The restore of a whole archive from its kept record ([58](58-restore.md), piece 3), lab folders only: tested on Windows
   with one damaged entry at a time and with a kill at every step of a run, a cancel and a confirmation. So is the
-  restore of what is still good of a damaged archive (piece 4), also with files that fail while it runs.
+  restore of what is still good of a damaged archive (piece 4), also with files that fail while it runs. The Restore
+  page and the engine ran together on 29 December (piece 5), also with virtual disks that filled up or were taken away.
 
 **Gap.** Loomward has no restore command, and nothing but invented files was ever copied back. The restic drills have not
 run on Windows, and one of them changed on 27 December and has not run since. Backups are evidence import only

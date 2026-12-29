@@ -59,7 +59,7 @@ impl Pending {
 }
 
 /// How the wire ID of a restore begins, so that asking for the status of a plain copy never reads its plan.
-const RESTORE_ID: &str = "cp_restore_";
+pub(crate) const RESTORE_ID: &str = "cp_restore_";
 /// A yes this close to the request's deadline may reach a page that has already given up on it.
 const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an unapproved preview is kept: as long as an approval lives.
@@ -155,7 +155,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn digest_text(d: [u8; 32]) -> String {
+pub(crate) fn digest_text(d: [u8; 32]) -> String {
     format!("sha256:{}", hex(&d))
 }
 
@@ -907,6 +907,54 @@ impl Drop for Moving<'_> {
         let mut moving = self.0.moving.lock().unwrap_or_else(|e| e.into_inner());
         moving.remove(&self.1);
     }
+}
+
+#[cfg(windows)]
+impl Copies {
+    /// A restore that has the yes and is not journaled yet: the archive is being looked at again, or the start still
+    /// waits for its turn. Whether one of the second kind will start is for its status to say.
+    pub(crate) fn starting_restore(&self) -> Option<Value> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let (id, p, checked) = pending
+            .iter()
+            .filter(|(_, p)| {
+                p.starting || (p.approval.is_some() && now_ns() / 1_000_000 < p.expires_ms)
+            })
+            .filter_map(|(id, p)| Some((id, p, p.restore.as_ref()?)))
+            .max_by_key(|(_, p, _)| (p.starting, p.expires_ms))?;
+        let manifest = &p.preview.manifest;
+        begun_restore(
+            id,
+            manifest.digest(),
+            checked.basis(),
+            manifest,
+            Path::new(&p.question.to).parent()?,
+        )
+    }
+}
+
+/// `RestoreBegun`: what a page needs to follow a restore that it did not begin.
+#[cfg(windows)]
+pub(crate) fn begun_restore(
+    id: &str,
+    digest: [u8; 32],
+    basis: &loomward_operations::restore::Basis,
+    manifest: &loomward_operations::Manifest,
+    destination: &Path,
+) -> Option<Value> {
+    let what = match basis.is_of_what_is_still_good() {
+        true => RestoreWhat::StillGood,
+        false => RestoreWhat::Whole,
+    };
+    Some(json!({
+        "operation_id": id,
+        "digest": digest_text(digest),
+        "what": what,
+        // A restore copies one folder, so the manifest has it as its root.
+        "archive_name": manifest.root.as_ref()?.name,
+        "destination_name": destination.file_name()?.to_string_lossy(),
+        "folder_name": manifest.destination.folder_name,
+    }))
 }
 
 /// Marks a preview as no longer starting when `copy.start` returns without starting it.
@@ -2107,7 +2155,7 @@ impl Inner {
     }
 
     #[cfg(windows)]
-    fn copy_plan(&self, op: u64) -> Option<loomward_windows::effects::exec::Plan> {
+    pub(crate) fn copy_plan(&self, op: u64) -> Option<loomward_windows::effects::exec::Plan> {
         let plan = self.copies_store().ok()?.lock().unwrap().plan(op).ok()??;
         serde_json::from_str(&plan).ok()
     }

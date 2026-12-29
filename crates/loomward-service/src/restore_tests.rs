@@ -6,11 +6,12 @@ use loomward_operations::kept_record::{self, ArchiveId};
 use loomward_operations::{tree::Kind, ArchiveEntry, ArchiveManifest};
 use std::path::PathBuf;
 
-const COMMANDS: [&str; 4] = [
+const COMMANDS: [&str; 5] = [
     "restore.check",
     "restore.report",
     "restore.stop",
     "restore.preview",
+    "restore.last",
 ];
 
 struct NoDialogs;
@@ -322,6 +323,7 @@ fn every_receipt_of_the_engine_fits_the_contract() {
             },
             stayed_out: out,
             not_as_recorded: Some("a.txt".into()),
+            working_folder: None,
             explanation: "said".into(),
         });
         let read: RestoreReceipt = serde_json::from_value(value).unwrap();
@@ -598,6 +600,115 @@ mod lab_restore {
             ErrorCode::NotFound,
             "a check does not outlive its session"
         );
+        // A page that is loaded again finds the restore, and what it needs to follow it.
+        assert_eq!(
+            last(&svc),
+            json!({
+                "operation_id": seen["preview"]["operation_id"],
+                "digest": seen["preview"]["digest"],
+                "what": "whole",
+                "archive_name": "a",
+                "destination_name": "place",
+                "folder_name": "a",
+            })
+        );
+    }
+
+    fn last(svc: &Service) -> Value {
+        ok("restore.last", call(svc, "restore.last", json!({}))).0["last"].clone()
+    }
+
+    /// Only what began counts, the newest first, and a plain copy is no restore.
+    #[test]
+    fn the_last_restore_is_the_newest_that_began() {
+        let Some(set) = Set::with(|lab| {
+            std::fs::create_dir(lab.join("other")).unwrap();
+        }) else {
+            return;
+        };
+        assert_eq!(last(set.svc()), Value::Null);
+        let check = set.check();
+        let Some(seen) = set.preview(&check, "whole") else {
+            return;
+        };
+        assert_eq!(
+            last(set.svc()),
+            Value::Null,
+            "a question alone began nothing"
+        );
+        set.run(&seen);
+        std::fs::remove_file(set.at("a").join("1.bin")).unwrap();
+        let check = set.check();
+        let seen = set.preview(&check, "still_good").unwrap();
+        assert_eq!(last(set.svc())["what"], "whole");
+        set.run(&seen);
+        let slice = lab_slice(set.svc(), &set.lab.root);
+        let other = child_named(&slice, "other").unwrap();
+        let of = json!({"sources": [set.archive], "destination_node_id": other});
+        let (plain, _) = ok("copy.preview", call(set.svc(), "copy.preview", of));
+        let consent = json!({"operation_id": plain["operation_id"], "digest": plain["digest"]});
+        ok(
+            "copy.approve",
+            call(set.svc(), "copy.approve", consent.clone()),
+        );
+        ok("copy.start", call(set.svc(), "copy.start", consent));
+        let now = last(set.svc());
+        assert_eq!(now["operation_id"], seen["preview"]["operation_id"]);
+        assert_eq!(
+            (&now["what"], &now["folder_name"]),
+            (&json!("still_good"), &json!("a (incomplete)"))
+        );
+    }
+
+    /// The archive is looked at once more after the yes. A page that is loaded again meanwhile must not hear of the
+    /// restore before that one, nor of none.
+    #[test]
+    fn a_restore_that_is_starting_is_the_last_one() {
+        let Some(set) = Set::with(|_| {}) else {
+            return;
+        };
+        let check = set.check();
+        let Some(first) = set.preview(&check, "whole") else {
+            return;
+        };
+        set.run(&first);
+        let check = set.check();
+        let seen = set.preview(&check, "whole").unwrap();
+        // It has the yes and waits for its turn: `run` approves again, and that changes nothing here.
+        let consent = json!({
+            "operation_id": seen["preview"]["operation_id"],
+            "digest": seen["preview"]["digest"],
+        });
+        ok("copy.approve", call(set.svc(), "copy.approve", consent));
+        assert_eq!(
+            last(set.svc())["operation_id"],
+            seen["preview"]["operation_id"]
+        );
+        let (reached, wait) = std::sync::mpsc::channel::<()>();
+        let (go, on) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(Some((reached, on)));
+        *set.svc().inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point: &str| {
+            if point == "prepared" {
+                if let Some((reached, on)) = held.lock().unwrap().take() {
+                    let _ = reached.send(());
+                    let _ = on.recv_timeout(Duration::from_secs(30));
+                }
+            }
+        }));
+        let (starting, status) = std::thread::scope(|scope| {
+            scope.spawn(|| set.run(&seen));
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            let starting = last(set.svc());
+            let of = json!({"operation_id": starting["operation_id"]});
+            let status = ok("copy.status", call(set.svc(), "copy.status", of)).0;
+            go.send(()).unwrap();
+            (starting, status)
+        });
+        assert_eq!(starting["operation_id"], seen["preview"]["operation_id"]);
+        assert_eq!(status["state"], "preparing");
+        assert_eq!(status["digest"], starting["digest"]);
+        // The journal says the same of it afterwards.
+        assert_eq!(starting, last(set.svc()));
     }
 
     fn open_state(state: &Path) -> Service {

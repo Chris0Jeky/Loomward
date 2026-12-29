@@ -22,7 +22,7 @@ const REASONS: Record<CopyRefusalCode, string> = {
   insufficient_space: 'The destination lacks the required space and reserve. Make room, abandon this copy and make a new preview.',
   destination_inside_source: 'The destination parent is inside a selected source folder.',
   destination_cloud_synced: 'The destination is cloud synced; this operation requires a local destination.',
-  destination_unsupported_volume: 'The destination is removable, networked, or not on a supported NTFS or ReFS volume.',
+  destination_unsupported_volume: 'The destination is removable, networked, read-only, or not on a supported NTFS or ReFS volume.',
   destination_protected: 'The destination is protected or belongs to Loomward’s state.',
   destination_changed: 'The destination folder was moved, replaced or removed after approval. Nothing was written. Choose the destination again and make a new preview.',
   destination_acl_not_inherited: 'The staged destination had protected or explicit permissions instead of inherited permissions. Copying stopped before publication; staging was kept when this refusal occurred. A new copy needs a destination with inherited permissions and a new preview.',

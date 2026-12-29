@@ -1,8 +1,9 @@
 # 58. The way back: restoring an archived folder
 
-Status: **design; pieces 1 to 5 of section 4 are built; the restore itself for lab folders only**, 2026-12-28 (gap 2 of
-[45](45-daily-use-readiness.md), LW-036). The app has a Restore page, and only a session with invented files can use it. Personal copying, daily use and
-personal restore stay closed; opening any of them is the owner's decision.
+Status: **design; pieces 1 to 5 of section 4 are built; the restore itself for lab folders only**, 2026-12-29 (gap 2 of
+[45](45-daily-use-readiness.md), LW-036). The app has a Restore page, and only a session with invented files can use it.
+Page and engine have run together on Windows, also with virtual disks that were full, read-only or taken away.
+Personal copying, daily use and personal restore stay closed; opening any of them is the owner's decision.
 
 A restore is the copy of [47](47-copy-and-verify.md) in the other direction, from an archive to a new folder, with one
 thing added: every file must equal the **record** of the archive ([48](48-external-disk-and-agent-storage.md) section
@@ -108,8 +109,8 @@ These need more than that and are not claimed until they ran:
 - **Power cuts**, on a PC with Hyper-V: the campaign of [53](53-hyperv-crash-campaign.md), adapted: the archive on a
   virtual disk of its own, and a check that compares the result with the record. At least 20 cuts during restores, in
   the create, write and publish windows, and in the confirm window once 53 has that scenario.
-- **A second disk that disappears** in the middle: a virtual disk taken away in that virtual machine; a real one only
-  with the owner.
+- **A second disk that disappears** in the middle: a virtual disk that is taken away ran on 2026-12-29 (section 4,
+  piece 5); a real one only with the owner.
 - **Real files**: only the owner, after opening it, as with the trial copy.
 
 ## 4. In which order it is built
@@ -153,7 +154,7 @@ These need more than that and are not claimed until they ran:
    code is the same: synced, full or replaced destinations and disks without file identities. Left to the readers of
    the records: damaged ones and two that disagree. That the archive is only read is shown by holds that refuse any
    opening to write content, to add or to delete during the check and the run, and by a picture before and after, not
-   by a list of every access. Not tested: a read-only destination, and a kill while the run stops at a damaged file. Not
+   by a list of every access. Not tested here: a kill while the run stops at a damaged file. Not
    built: an archive that is a whole drive (it has no folder to name the new one after).
 4. "What is still good", with files that drop out while it runs: **built**, lab folders only, in the same places. When
    `check` finds that not everything can come back, it names what stays out and gives the rest as a second thing to ask
@@ -179,7 +180,7 @@ These need more than that and are not claimed until they ran:
    every copy has calls a *partly* restore `unverified`, because not every entry was checked. After a crash
    behind the renaming the archive is read once more, as 47 has it: a disk that died meanwhile leaves the new folder
    *not confirmed*. An archive whose name leaves no room for ` (incomplete)` within 255 characters has no such restore.
-   Not tested: a disk that really fails or disappears.
+   Not tested: a real disk that fails. A virtual one that is taken away is in piece 5.
 5. The page and the question, on synthetic sessions: **built**. What they need from the service
    (`crates/loomward-service/src/restore.rs`, `contracts/v3/semantics.md`, "Restore of an archived folder"). It finds
    the record by the rules of `restore-check --kept`, reads the archive in the background, says what can come back and
@@ -200,6 +201,23 @@ These need more than that and are not claimed until they ran:
    known, and one that the engine no longer knows is never called one that wrote nothing. In every other session it says
    that restoring is closed, and has nothing to press. Its tests
    (`scripts/test_app_restore.py`, `app/tests/unit/restore-flow.test.ts`) run against a scripted engine.
+   **Page and engine together:** `scripts/test_app_restore_live.py` drives the page in a browser against
+   `loomward-serve` on lab folders with invented files, with records kept by `verify-tree --keep-record`, and compares
+   what came back byte by byte. It ran on Windows on 2026-12-29: a whole archive; the weaker record alone; a damaged, a
+   missing and an unknown file; no record; a file changed after the check, after the question and half-way; a place
+   without the right to write; Cancel; the page loaded again; the engine killed half-way. With virtual disks (Storage
+   Spaces on VHDX files): from one disk to another, a disk that is too small, one that fills up, one that is read-only
+   or becomes it, the archive's disk taken away in both kinds of restore, and the new disk taken away. In none of them
+   did anything stand under the new name that was not proven, and where the archive was compared before and after,
+   nothing in it had changed.
+   `scripts/test_app.py --live-serve` runs it on Windows for a standard user; no hosted check does so yet, and the cases
+   with disks need `LOOMWARD_RESTORE_DISKS`.
+   What that changed: `restore.last` names the restore that began last, so that a page that is loaded again, also after
+   the engine was started again, shows it instead of nothing. The receipt names the unfinished working folder while the
+   restore is still open (`working_folder`). A read-only disk is refused before the question. The page says that 1 GiB,
+   or a hundredth of the disk if that is more, stays free.
+   Limits: when a disk goes away, Loomward does not know why the run stopped, and the page says where to look. When the
+   new disk is gone the page says *not known* until the restore is closed with the disk back.
 6. Power cuts. Then the owner's decision on a trial of their own.
 
 ## 5. Weak places, known now
