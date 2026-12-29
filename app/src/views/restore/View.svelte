@@ -253,7 +253,8 @@
           </dl>
         {/if}
         {#if result.not_as_recorded}<p>This file was not what the record says when it was its turn: <VisibleName name={result.not_as_recorded} /></p>
-        {:else if s?.refusal && !['whole', 'partly'].includes(result.answer)}<p>{whyRefused(s.refusal.code)}</p>{/if}
+        {:else if s?.refusal && !['whole', 'partly'].includes(result.answer)}<p>{whyRefused(s.refusal.code)}</p>
+        {:else if s?.state === 'needs_attention' && result.answer !== 'not_confirmed'}<p>Loomward could not tell what stopped it. Look whether both drives are still connected, then check the archive again.</p>{/if}
         {#if result.stayed_out.length}
           <h3>{entries(result.stayed_out_count)} stayed out</h3>
           {@render stayed(result.stayed_out, result.stayed_out_count, 'What stayed out')}

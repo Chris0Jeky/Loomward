@@ -26,7 +26,7 @@ import time
 import traceback
 from pathlib import Path
 
-from playwright.sync_api import Page, expect, sync_playwright
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 from test_app_restore import pick
 
@@ -555,7 +555,8 @@ def archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     tell(o, 'the disk of the archive went away')
     o.shot('archive-disk-gone')
     try:
-        o.ends('Nothing came back')
+        said = o.ends('Nothing came back')
+        check('Look whether both drives are still connected' in said, 'the page says where to look')
         check(not (lab.root / 'gone/Many far').exists(), 'nothing stands under the name')
     finally:
         lab.disks.ask('attach-away')
@@ -632,7 +633,7 @@ DISK_CASES = {
 }
 
 
-def run(browser_path: str | None, only: list[str], shots: Path | None, keep_going: bool) -> int:
+def run(browser: Browser, only: list[str], shots: Path | None, keep_going: bool) -> int:
     bins = Path(os.environ.get('CARGO_TARGET_DIR') or ROOT / 'target') / 'debug'
     roots = ROOT / 'target/test-roots'
     roots.mkdir(parents=True, exist_ok=True)
@@ -654,39 +655,53 @@ def run(browser_path: str | None, only: list[str], shots: Path | None, keep_goin
         for name in ('nothing', 'weaker', 'closed', 'stopped', 'killed', 'reloaded', 'gone', 'changing'):
             (lab.root / name).mkdir()
         try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(executable_path=browser_path, headless=True, args=['--no-sandbox'])
-                page = browser.new_context(viewport={'width': 1280, 'height': 900}).new_page()
-                page.set_default_timeout(15000)
-                errors: list[str] = []
-                page.on('pageerror', lambda e: errors.append(str(e)))
-                page.goto(lab.serve())
-                expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: invented')
-                o = Owner(page, shots)
-                o.scan()
-                for name, (case, archive, _) in cases.items():
-                    began = time.monotonic()
-                    try:
-                        o.open()
-                        case(o, lab, *made.get(archive, (None, None)))
-                        print(f'===== {name} ok, {time.monotonic() - began:.0f} s', flush=True)
-                    except Exception as e:
-                        if not keep_going:
-                            raise
-                        failed.append(name)
-                        print(f'===== {name} FAILED', ''.join(traceback.format_exception(e))[-1800:], flush=True)
-                        print('the page:', page.locator('main').inner_text()[-1500:].replace('\n', ' | '), flush=True)
-                        o.shot(f'failed-{name}')
-                        if lab.proc.poll() is not None:
-                            page.goto(lab.serve())
-                        page.reload()  # a page that is not in the middle of anything
-                check(not errors, f'no script error in the page {errors or ""}')
-                browser.close()
+            page = browser.new_context(viewport={'width': 1280, 'height': 900}).new_page()
+            page.set_default_timeout(15000)
+            errors: list[str] = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.goto(lab.serve())
+            expect(page.get_by_role('status', name='Session status')).to_contain_text('Files shown: invented')
+            o = Owner(page, shots)
+            o.scan()
+            for name, (case, archive, _) in cases.items():
+                began = time.monotonic()
+                try:
+                    o.open()
+                    case(o, lab, *made.get(archive, (None, None)))
+                    print(f'===== {name} ok, {time.monotonic() - began:.0f} s', flush=True)
+                except Exception as e:
+                    if not keep_going:
+                        raise
+                    failed.append(name)
+                    print(f'===== {name} FAILED', ''.join(traceback.format_exception(e))[-1800:], flush=True)
+                    print('the page:', page.locator('main').inner_text()[-1500:].replace('\n', ' | '), flush=True)
+                    o.shot(f'failed-{name}')
+                    if lab.proc.poll() is not None:
+                        page.goto(lab.serve())
+                    page.reload()  # a page that is not in the middle of anything
+            check(not errors, f'no script error in the page {errors or ""}')
+            page.context.close()
         finally:
             lab.kill()
             sys.stdout.write((lab.base / 'serve.log').read_text(errors='replace')[-3000:])
     print('failed:' if failed else 'ALL PASS (restore live)', *failed)
     return bool(failed)
+
+
+def possible() -> bool:
+    if sys.platform == 'win32' and not ctypes.windll.shell32.IsUserAnAdmin():
+        return True
+    print('UNVERIFIED restore live: needs Windows, NTFS and a standard user')
+    return False
+
+
+def live_restore(browser: Browser) -> None:
+    """A leg of `test_app.py --live-serve`, with the programs of this checkout."""
+    if not possible():
+        return
+    subprocess.run(['cargo', 'build', '-q', '-p', 'loomward-http', '-p', 'loomward-cli', '--bins'], cwd=ROOT, check=True)
+    subprocess.run(['cargo', 'build', '-q', '-p', 'loomward-service', '--example', 'lab_roots'], cwd=ROOT, check=True)
+    run(browser, [], None, False)
 
 
 def main() -> int:
@@ -696,10 +711,14 @@ def main() -> int:
     ap.add_argument('--shots', type=Path)
     ap.add_argument('--keep-going', action='store_true', help='run the other cases after one failed')
     a = ap.parse_args()
-    if sys.platform != 'win32' or ctypes.windll.shell32.IsUserAnAdmin():
-        print('UNVERIFIED restore live: needs Windows, NTFS and a standard user')
+    if not possible():
         return 0
-    return run(a.browser, a.only, a.shots, a.keep_going)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path=a.browser, headless=True, args=['--no-sandbox'])
+        try:
+            return run(browser, a.only, a.shots, a.keep_going)
+        finally:
+            browser.close()
 
 
 if __name__ == '__main__':
