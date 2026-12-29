@@ -33,8 +33,13 @@ export interface AccessState {
 export const accessState = (): AccessState => ({ list: null, roots: null, busy: false, error: '', notice: '', pendingRevoke: null });
 type ShowError = (e: unknown) => string;
 
+/** Only the newest reading is shown: a quiet one that was asked for before a grant or a revocation is older than either. */
+const newest = new WeakMap<AccessState, object>();
 async function load(s: AccessState, c: Client): Promise<void> {
+  const mine = {};
+  newest.set(s, mine);
   const [list, roots] = await Promise.all([c.call('clients.list', {}), c.call('roots.list', {})]);
+  if (newest.get(s) !== mine) return;
   s.list = list.result;
   s.roots = roots.result.roots;
 }
@@ -44,6 +49,16 @@ export async function refreshAccess(s: AccessState, c: Client, showError: ShowEr
   try { await load(s, c); }
   catch (e) { s.error = showError(e); }
   finally { s.busy = false; }
+}
+
+/** The catalogue changed: grants and folders are read again behind what is on show, and what the owner is filling in stays. */
+export async function followAccess(s: AccessState, c: Client, showError: ShowError): Promise<void> {
+  if (s.busy) return; // that step reads them again itself
+  if (!s.list || !s.roots) return refreshAccess(s, c, showError);
+  try {
+    await load(s, c);
+    if (s.pendingRevoke && !s.list.grants.some(g => g.client === s.pendingRevoke && !g.revoked_at)) s.pendingRevoke = null;
+  } catch (e) { showError(e); /* what is on show stays; the next step says what is wrong */ }
 }
 
 export async function grantAccess(s: AccessState, c: Client, draft: GrantDraft, showError: ShowError): Promise<void> {

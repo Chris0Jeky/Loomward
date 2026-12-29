@@ -11,6 +11,7 @@ import learningStatus from '../../../contracts/v3/examples/commands/learning.sta
 import learningQueue from '../../../contracts/v3/examples/commands/learning.queue.result.json';
 import alertReport from '../../../contracts/v3/examples/commands/alerts.list.result.json';
 import proposal from '../../../contracts/v3/examples/commands/proposals.get.result.json';
+import { Follow } from '../../src/lib/stores/follow';
 import { formFrom, settingsFrom } from '../../src/views/alerts/model';
 import { formatBytes, parseBytes } from '../../src/lib/format/bytes';
 import { formatCount } from '../../src/lib/format/time';
@@ -32,14 +33,17 @@ function viewScript(view: string, state: Record<string, unknown>, effectContaini
   const source = readFileSync(new URL(`../../src/views/${view}/View.svelte`, import.meta.url), 'utf8');
   const script = source.match(/<script lang="ts">([\s\S]*?)<\/script>/)![1]!;
   const file = ts.createSourceFile('view.ts', script, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const functions: string[] = [], names: string[] = [], effects: string[] = [];
+  const functions: string[] = [], names: string[] = [], effects: string[] = [], follows: [string, string][] = [];
   for (const node of file.statements) {
     if (ts.isFunctionDeclaration(node) && node.name) {
       functions.push(node.getText(file));
       names.push(node.name.text);
     } else if (ts.isVariableStatement(node)) {
       for (const decl of node.declarationList.declarations) {
-        if (ts.isIdentifier(decl.name) && !(decl.name.text in state)) state[decl.name.text] = undefined;
+        if (ts.isIdentifier(decl.name) && !(decl.name.text in state)) {
+          state[decl.name.text] = undefined;
+          if (decl.initializer?.getText(file).startsWith('new Follow(')) follows.push([decl.name.text, decl.initializer.getText(file)]);
+        }
       }
     } else if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
       && node.expression.expression.getText(file) === '$effect') {
@@ -51,7 +55,10 @@ function viewScript(view: string, state: Record<string, unknown>, effectContaini
   const code = ts.transpileModule(`${functions.join('\n')}\nreturn { ${names.join(',')}, effect: (${effect}), evaluate: expression => eval(expression) };`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
   }).outputText;
-  return new Function('state', `with (state) { return (() => { ${code} })(); }`)(state) as {
+  state.Follow = Follow;
+  const made = new Function('state', `with (state) { return (() => { ${code} })(); }`)(state);
+  for (const [name, text] of follows) state[name] = made.evaluate(ts.transpile(text, { target: ts.ScriptTarget.ES2022 }).replace(/;\s*$/, ''));
+  return made as {
     show(append?: boolean): Promise<void>;
     commit(): boolean;
     clearSearch(): void;
@@ -67,6 +74,7 @@ function viewScript(view: string, state: Record<string, unknown>, effectContaini
     ask(pending: unknown): Promise<void>;
     cancel(): Promise<void>;
     reset(): void;
+    stop(): void;
     refit(): Promise<void>;
     evaluate(expression: string): unknown;
   };
@@ -655,7 +663,7 @@ function alerts() {
     session: { client: { call }, epoch: 0, connectionEpoch: 0, state: 'connected', handle: vi.fn((e: Error) => e.message) },
     untrack, formFrom, settingsFrom, report: null as typeof alertReport | null,
     form: null as ReturnType<typeof formFrom> | null, generation: 0,
-    loading: false, saving: false, error: '', notice: '', invalidField: '', refreshResult,
+    loading: false, saving: false, error: '', unread: '', notice: '', invalidField: '', refreshResult,
     request: null as AbortController | null,
   };
   return { state, call, code: viewScript('alerts', state, 'session.epoch') };
@@ -694,7 +702,7 @@ describe('Alert threshold edits survive refresh', () => {
     expect(state.report).toEqual(fresh);
     expect(state.form).toEqual(draft);
     expect(state.refreshResult.say).toHaveBeenCalledTimes(2);
-    expect(state.refreshResult.clear).toHaveBeenCalledTimes(3);
+    expect(state.refreshResult.clear).toHaveBeenCalledTimes(2);
     expect(call.mock.calls.map(args => args[0])).toEqual(['alerts.list', 'alerts.list', 'alerts.list']);
   });
 
@@ -738,7 +746,7 @@ describe('Alert threshold edits survive refresh', () => {
     await code.refresh();
     expect(state.report).toBeNull();
     expect(state.form!.percent).toBe('17');
-    expect(state.error).toBe('Synthetic read failed');
+    expect(state.unread).toBe('Synthetic read failed');
     expect(state.refreshResult.text).toBe('');
     expect(state.loading).toBe(false);
     expect(call).toHaveBeenCalledTimes(1);
@@ -746,55 +754,76 @@ describe('Alert threshold edits survive refresh', () => {
     expect(call).toHaveBeenCalledTimes(2);
     expect(state.report).not.toBeNull();
     expect(state.form!.percent).toBe('17');
-    expect(state.error).toBe('');
+    expect(state.unread).toBe('');
   });
 
-  it.each(['epoch', 'connection', 'client', 'disconnect', 'unmount'] as const)('drops late refresh success/error/finally after %s', async invalidation => {
+  it.each(['connection', 'client', 'disconnect', 'unmount'] as const)('drops late refresh success/error/finally after %s', async invalidation => {
     for (const reject of [false, true]) {
       const { state, call, code } = alerts();
-      const cleanup = code.effect() as unknown as () => void;
+      code.effect();
       await vi.waitFor(() => expect(state.loading).toBe(false));
       const held = deferred<unknown>();
       call.mockImplementationOnce(() => held.promise as never);
       const reading = code.refresh();
       const request = state.request!;
-      if (invalidation === 'epoch') state.session.epoch++;
       if (invalidation === 'connection') state.session.connectionEpoch++;
       if (invalidation === 'client') state.session.client = { call: vi.fn() };
       if (invalidation === 'disconnect') state.session.state = 'unavailable';
-      if (invalidation === 'unmount') { cleanup(); expect(request.signal.aborted).toBe(true); }
+      if (invalidation === 'unmount') { code.stop(); expect(request.signal.aborted).toBe(true); }
       const current = { ...state.report!, evaluated_at: '2026-10-31T11:00:00Z' };
       state.report = current;
-      state.error = 'Current error';
+      state.error = 'Current error'; state.unread = 'Current state';
       state.loading = true;
       state.refreshResult.say.mockClear();
       if (reject) held.reject(new Error('Old failure'));
       else held.resolve({ result: alertReport });
       await reading;
       expect(state.report).toBe(current);
-      expect(state.error).toBe('Current error');
+      expect([state.error, state.unread]).toEqual(['Current error', 'Current state']);
       expect(state.loading).toBe(true);
       expect(state.session.handle).not.toHaveBeenCalled();
       expect(state.refreshResult.say).not.toHaveBeenCalled();
     }
   });
 
-  it('aborts an invalidated read and lets only its replacement complete the busy state', async () => {
+  it('shows the checks that the owner asked for although the catalogue changed meanwhile, and reads them once more after', async () => {
     const { state, call, code } = alerts();
-    await code.load();
+    code.effect();
+    await vi.waitFor(() => expect(state.loading).toBe(false));
+    const asked = deferred<unknown>(), after = deferred<unknown>();
+    call.mockImplementationOnce(() => asked.promise as never).mockImplementationOnce(() => after.promise as never);
+    call.mockClear();
+    const reading = code.refresh(), request = state.request!;
+    for (let i = 0; i < 3; i++) { state.session.epoch++; code.effect(); }
+    expect(request.signal.aborted).toBe(false);
+    expect(call).toHaveBeenCalledTimes(1);
+    const first = { ...alertReport, evaluated_at: '2026-10-31T11:00:00Z' }, second = { ...alertReport, evaluated_at: '2026-10-31T12:00:00Z' };
+    asked.resolve({ result: first });
+    await reading;
+    expect(state.report).toEqual(first);
+    expect(state.refreshResult.text).toContain('Checks refreshed');
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(state.loading).toBe(false); // what follows is read behind what is on show
+    after.resolve({ result: second });
+    await vi.waitFor(() => expect(state.report).toEqual(second));
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('a new connection aborts the read of the old one, and only its own read ends the busy state', async () => {
+    const { state, call, code } = alerts();
     const old = deferred<unknown>(), fresh = deferred<unknown>();
     call.mockImplementationOnce(() => old.promise as never).mockImplementationOnce(() => fresh.promise as never);
-    const older = code.refresh(), request = state.request!;
-    state.session.epoch++;
-    const newer = code.load();
+    code.effect();
+    const request = state.request!;
+    state.session.connectionEpoch++;
+    code.effect();
     expect(request.signal.aborted).toBe(true);
     old.reject(new Error('Old failure'));
-    await older;
+    await Promise.resolve(); await Promise.resolve();
     expect(state.loading).toBe(true);
-    expect(state.error).toBe('');
+    expect(state.unread).toBe('');
     fresh.resolve({ result: alertReport });
-    await newer;
-    expect(state.loading).toBe(false);
+    await vi.waitFor(() => expect(state.loading).toBe(false));
     expect(state.report).toEqual(alertReport);
   });
 
@@ -821,7 +850,7 @@ describe('Alert threshold edits survive refresh', () => {
     await code.load();
     expect(state.report).toBeNull();
     expect(state.form?.growthGib).toBe('20');
-    expect(state.error).toBe('Synthetic offline report');
+    expect(state.unread).toBe('Synthetic offline report');
     await code.load();
     expect(state.form?.growthGib).toBe('20');
   });

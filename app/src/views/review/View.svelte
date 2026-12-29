@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { LoomwardError } from '../../lib/transport/client';
@@ -31,18 +32,18 @@
   const active = $derived(job !== null && ['queued', 'running', 'cancel_requested'].includes(job.state));
   const busy = $derived(working || review.loading || review.saving);
 
-  async function load(cursor: string | null = null, restarted = false): Promise<void> {
+  async function load(cursor: string | null = null, restarted = false, quiet = false): Promise<void> {
     const client = session.client;
     if (!client) return;
     const mine = ++generation;
-    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor)]);
+    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor, undefined, quiet)]);
     if (!alive || mine !== generation) return;
     if (q.status === 'fulfilled' && q.value) {
       [s] = await Promise.allSettled([client.call('learning.status', {})]);
       if (!alive || mine !== generation) return;
     }
     status = s.status === 'fulfilled' ? s.value.result : null;
-    if (!pending) selected = '';
+    if (!pending && !review.page?.items.some(i => i.row.node_id === selected)) selected = '';
     const failures = [s].filter(r => r.status === 'rejected');
     // A concurrent label or root change invalidates the queue's revision-bound snapshot.
     if (!restarted && failures.some(r => r.reason instanceof LoomwardError && r.reason.code === 'stale_generation')) return await load(null, true);
@@ -56,7 +57,7 @@
     history.clear();
     try {
       const response = await client.call('feedback.record', pending);
-      pending = null;
+      pending = null; selected = '';
       message = `Human feedback recorded, revision ${response.result.revision}. Refit when ready.`;
       await load();
       if (alive) await history.load(session.client, handle);
@@ -74,8 +75,14 @@
       if (!alive) return;
       job = result.result.job;
       if (['queued', 'running', 'cancel_requested'].includes(job.state)) timer = setTimeout(() => void poll(), 250);
-      else { message = `Refit ${job.state}.`; await load(); }
-    } catch (e) { if (alive) error = session.handle(e); }
+      else { error = ''; message = `Refit ${job.state}.`; await load(); }
+    } catch (e) {
+      if (!alive) return;
+      error = session.handle(e);
+      // One poll that was not answered says nothing about the refit. Only an engine that no longer knows it ends the wait.
+      if (e instanceof LoomwardError && e.code === 'not_found') job = null;
+      else timer = setTimeout(() => void poll(), 1000);
+    }
   }
   async function refit(): Promise<void> {
     const client = session.client;
@@ -91,12 +98,31 @@
     catch (e) { error = session.handle(e); }
   }
   function refresh(): void { void load(); void history.load(session.client, handle); }
+  /**
+   * The catalogue changed. An item that is open for a label, a later page and older records stay as they are: they are
+   * read again when the reader moves on. The rest is read again behind what is on show.
+   */
+  async function look(afresh: boolean): Promise<void> {
+    if (afresh || !review.page) return refresh();
+    const still = !selected && !pending && !working && !review.later;
+    await Promise.all([still ? load(null, false, true) : standing(), history.older ? null : history.load(session.client, handle, null, true)]);
+  }
+  /** The counts alone. */
+  async function standing(): Promise<void> {
+    const client = session.client, mine = generation;
+    if (!client) return;
+    try {
+      const { result } = await client.call('learning.status', {});
+      if (alive && mine === generation) status = result;
+    } catch (e) { session.handle(e); /* what is on show stays */ }
+  }
+  const follow = new Follow(() => session.connectionEpoch, look);
   async function defer(node?: string, deferred?: boolean): Promise<void> {
     selected = '';
     await review.choose(session.client, handle, node, deferred);
   }
-  $effect(() => { void session.epoch; untrack(refresh); });
-  onDestroy(() => { alive = false; generation++; clearTimeout(timer); history.clear(); review.clear(); });
+  $effect(() => { void session.epoch; untrack(() => follow.changed()); });
+  onDestroy(() => { alive = false; follow.stop(); generation++; clearTimeout(timer); history.clear(); review.clear(); });
 </script>
 
 <section aria-labelledby="review-title">

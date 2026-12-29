@@ -10,6 +10,8 @@ export class ReviewQueue {
   problem = $state('');
   notice = $state('');
   pending = $state<{ payload: LearningDeferredRequest; expectedStateRev: string } | null>(null);
+  /** A page after the first is on show. */
+  later = false;
   private revision: string | null = null;
   private generation = 0;
 
@@ -21,15 +23,17 @@ export class ReviewQueue {
     this.loading = this.saving = false;
   }
 
-  async load(client: Client | null, handle: (e: unknown) => string, cursor: string | null = null, mode = this.mode): Promise<boolean> {
-    if (this.saving) return false;
+  async load(client: Client | null, handle: (e: unknown) => string, cursor: string | null = null, mode = this.mode, quiet = false): Promise<boolean> {
+    if (this.saving || (quiet && this.loading)) return false;
     const mine = ++this.generation;
-    this.page = null;
-    this.revision = null;
-    this.problem = '';
+    if (!quiet) {
+      this.page = null;
+      this.revision = null;
+      this.problem = '';
+    }
     this.mode = mode;
     if (!client) return false;
-    this.loading = true;
+    if (!quiet) this.loading = true;
     let restarted = false;
     const read = () => client.call('learning.queue', { root_id: null, limit: 20, cursor, ...(this.mode === 'deferred' ? { mode: 'deferred' as const } : {}) });
     try {
@@ -52,6 +56,8 @@ export class ReviewQueue {
       if (mine !== this.generation) return false;
       this.page = response.result;
       this.revision = response.meta.state_rev;
+      this.later = cursor !== null;
+      this.problem = '';
     } catch (e) {
       if (mine === this.generation) this.problem = handle(e);
     } finally {

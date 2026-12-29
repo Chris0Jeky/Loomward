@@ -2,13 +2,14 @@
   export const meta = { title: 'Agent access', order: 72, group: 'system', hint: 'What each connected agent may read' };
 </script>
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import { formatTime } from '../../lib/format/time';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import VolumeStatus from '../../lib/ui/VolumeStatus.svelte';
   import type { ClientField } from '../../lib/contracts.gen';
-  import { accessState, fieldOptions, refreshAccess, grantAccess, revokeAccess } from './model';
+  import { accessState, fieldOptions, followAccess, refreshAccess, grantAccess, revokeAccess } from './model';
 
   const access = $state(accessState());
   let name = $state('');
@@ -22,14 +23,18 @@
   const connect = $derived(`claude mcp add loomward -- "%LOCALAPPDATA%\\Loomward\\loomward-mcp.exe" --client ${/^[A-Za-z0-9._-]{1,64}$/.test(name) ? name : '<name>'}`);
   const showError = (e: unknown) => session.handle(e);
 
-  $effect(() => {
-    void session.epoch;
+  const follow = new Follow(() => session.connectionEpoch, read);
+  async function read(afresh: boolean): Promise<void> {
     const c = session.client;
-    if (c) untrack(() => {
-      selectedRoots = []; selectedFields = [];
-      void refreshAccess(access, c, showError);
-    });
-  });
+    if (!c) return;
+    if (afresh) { selectedRoots = []; selectedFields = []; return refreshAccess(access, c, showError); }
+    await followAccess(access, c, showError);
+    if (!access.list || !access.roots) return;
+    selectedRoots = selectedRoots.filter(id => activeRoots.some(r => r.root_id === id));
+    selectedFields = selectedFields.filter(f => options.some(o => o.field === f));
+  }
+  $effect(() => { void session.epoch; untrack(() => follow.changed()); });
+  onDestroy(() => follow.stop());
 
   async function confirm(client: string) {
     access.pendingRevoke = client;

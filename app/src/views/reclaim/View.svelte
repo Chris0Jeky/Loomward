@@ -2,7 +2,8 @@
   export const meta = { title: 'Reclaim', order: 39, group: 'decisions', hint: 'Space on one volume, by possible next step' };
 </script>
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import type { ReclaimPlan, ReclaimSelection, SampleRole, Volume } from '../../lib/contracts.gen';
   import { formatBytes } from '../../lib/format/bytes';
   import { escapedName } from '../../lib/format/names';
@@ -28,16 +29,16 @@
   const observe = new ReclaimObserve();
   const lines = $derived(observeLines(observe));
 
-  async function read(id: string): Promise<void> {
+  async function read(id: string, quiet = false): Promise<void> {
     const c = session.client;
     if (!c || !id) { generation++; report = null; loading = false; return; }
     const mine = ++generation;
     const requested = [...members];
-    loading = true; error = ''; report = null; selectionResult = null; selectionNotice = '';
+    if (!quiet || !report) { loading = true; error = ''; report = null; selectionResult = null; selectionNotice = ''; }
     try {
       const { result } = await c.call('reclaim.plan', { volume_id: id, limit: 50, ...(requested.length ? { selection: requested } : {}) });
       if (mine === generation) {
-        report = result;
+        report = result; error = ''; selectionResult = null;
         const listed = new Set(result.groups.flatMap((group) => group.candidates.map((candidate) => candidate.node_id)));
         const before = members.length;
         members = members.filter((member) => listed.has(member));
@@ -75,27 +76,35 @@
   let applied: string | null = null;
   let askedMissing = $state(false);
   $effect(() => {
-    const c = session.client;
-    void session.epoch;
-    const asked = new URLSearchParams(route.search).get('volume');
-    let current = true;
-    if (c) void (async () => {
-      generation++; report = null; selectionResult = null; loading = true; error = '';
-      try {
-        const { result } = await c.call('volumes.list', {});
-        if (!current) return;
-        volumes = result.volumes;
-        const wanted = asked === applied ? null : asked;
-        applied = asked;
-        if (wanted !== null || !volumes.some((v) => v.volume_id === selected)) {
-          selected = defaultVolume(volumes, wanted); members = [];
-          askedMissing = wanted !== null && selected !== wanted;
-        }
-        await untrack(() => read(selected));
-      } catch (e) { if (current) { error = session.handle(e); loading = false; } }
-    })();
-    return () => { current = false; generation++; };
+    void session.epoch; void route.search;
+    untrack(() => follow.changed());
   });
+  const follow = new Follow(() => session.connectionEpoch, look);
+  /** The volumes, then the plan. What is on show stays until the new plan is there, unless it is of another volume. */
+  let turn = 0;
+  async function look(afresh: boolean): Promise<void> {
+    const c = session.client;
+    if (!c) return;
+    const mine = ++turn;
+    if (afresh) { generation++; report = null; selectionResult = null; loading = true; error = ''; }
+    try {
+      const { result } = await c.call('volumes.list', {});
+      if (mine !== turn) return;
+      volumes = result.volumes;
+      const asked = new URLSearchParams(route.search).get('volume');
+      const wanted = asked === applied ? null : asked;
+      applied = asked;
+      let same = true;
+      if (wanted !== null || !volumes.some((v) => v.volume_id === selected)) {
+        const before = selected;
+        selected = defaultVolume(volumes, wanted); members = []; reliefProblem = '';
+        same = selected === before;
+        askedMissing = wanted !== null && selected !== wanted;
+      }
+      await read(selected, same);
+    } catch (e) { if (mine === turn) { error = session.handle(e); loading = false; } }
+  }
+  onDestroy(() => { follow.stop(); turn++; generation++; });
 
   // Observation (R1g): a read job. Events and a slow poll keep it current; when it ends the plan is read again.
   $effect(() => session.listen((event) => observe.onEvent(event)));
@@ -117,7 +126,10 @@
     try {
       const estimate = role === 'before' ? reliefEstimate(selectionResult) : undefined;
       const { result } = await c.call('reclaim.sample', { volume_id: id, role, ...(estimate ? { estimate_bytes: estimate } : {}) });
-      if (id === selected && report) report = { ...report, relief: result };
+      if (id === selected && report) {
+        report = { ...report, relief: result };
+        generation++; follow.changed(); // a plan that was asked for before this sample does not know it
+      }
     } catch (e) { session.handle(e); reliefProblem = sampleRefusal(e); }
     finally { sampling = false; }
   }
@@ -125,7 +137,7 @@
   $effect(() => {
     const finished = wasObserving && !observe.active;
     wasObserving = observe.active;
-    if (finished) untrack(() => void read(selected));
+    if (finished) untrack(() => void read(selected, true));
   });
 </script>
 
@@ -139,7 +151,7 @@
   <div class="controls">
     <div class="lw-field">
       <label class="lbl" for="reclaim-volume">Volume to review</label>
-      <select id="reclaim-volume" bind:value={selected} disabled={loading || !volumes.length || observe.active} onchange={(e) => { selected = e.currentTarget.value; askedMissing = false; members = []; selectionResult = null; void read(selected); }}>
+      <select id="reclaim-volume" bind:value={selected} disabled={loading || !volumes.length || observe.active} onchange={(e) => { selected = e.currentTarget.value; askedMissing = false; members = []; selectionResult = null; reliefProblem = ''; void read(selected); }}>
         {#each volumes as v (v.volume_id)}<option value={v.volume_id}>{escapedName(v.display_name)}</option>{/each}
       </select>
     </div>

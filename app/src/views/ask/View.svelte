@@ -2,7 +2,8 @@
   export const meta = { title: 'Ask', order: 32, group: 'workspace', hint: 'Ask in plain words; every entry is cited' };
 </script>
 <script lang="ts">
-  import { tick, untrack } from 'svelte';
+  import { onDestroy, tick, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import { entryBytes } from '../../lib/format/bytes';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -19,6 +20,8 @@
   let summarising = $state(false);
   let question = $state('');
   let error = $state('');
+  /** The status could not be read: it goes with the next reading that could. */
+  let unread = $state('');
   let notice = $state('');
   let loading = $state(false);
   let sending = $state(false);
@@ -30,6 +33,10 @@
   let opened = $state<Opened | null>(null);
   let openedEl = $state<HTMLElement | null>(null);
   let generation = 0;
+  /** The question's own counter: a reading of the status does not take its place. */
+  let turnGen = 0;
+  /** The question that is asked for until it is answered. */
+  let following = '';
   /** The summary's own counter: a question does not cancel it, a grant change or a resync does. */
   let summaryGen = 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -42,20 +49,26 @@
   const canAsk = $derived(status?.provider === 'local' && scope.visible.length > 0 && turn?.state !== 'running');
   const label = (r: Root) => r.display_path.text;
 
-  async function load(): Promise<void> {
+  async function load(afresh = true): Promise<void> {
     if (!session.client) return;
-    dropSummary();
+    if (afresh) { dropSummary(); turnGen++; following = ''; clearTimeout(pollTimer); error = ''; }
     const mine = ++generation;
-    loading = true; error = '';
+    loading = afresh || !status;
+    const was = readable(status, roots);
     try {
       const [s, r] = await Promise.all([session.client.call('ask.status', {}), session.client.call('roots.list', {})]);
       if (mine !== generation) return;
-      status = s.result; roots = r.result.roots;
-      if (s.result.last_turn && (turn?.turn_id !== s.result.last_turn || turn?.state === 'running')) await read(s.result.last_turn, mine);
+      status = s.result; roots = r.result.roots; unread = '';
+      if (readable(status, roots) !== was) dropSummary();
+      const last = s.result.last_turn;
+      if (last && !sending && following !== last && (turn?.turn_id !== last || turn?.state === 'running')) await read(last, ++turnGen);
     } catch (e) {
-      if (mine === generation) { error = session.handle(e); status = null; }
+      if (mine === generation) { unread = session.handle(e); status = null; dropSummary(); }
     } finally { if (mine === generation) loading = false; }
   }
+
+  /** What Ask may read, for comparison only. */
+  const readable = (s: AskStatus | null, r: Root[]) => JSON.stringify([s?.grant ?? null, r.map(x => [x.root_id, x.grant_state])]);
 
   /** A summary answers for the grant it was read under; drop it (and any reply still on its way) when that changes. */
   function dropSummary(): void {
@@ -65,13 +78,14 @@
 
   async function read(turnId: string, mine: number): Promise<void> {
     clearTimeout(pollTimer);
+    following = turnId;
     try {
       const { result } = await session.client!.call('ask.result', { turn_id: turnId });
-      if (mine !== generation) return;
+      if (mine !== turnGen) return;
       turn = result;
       if (result.state === 'running') pollTimer = setTimeout(() => void read(turnId, mine), POLL_MS);
-      else notice = result.state === 'completed' ? 'Answer ready.' : 'The question could not be answered.';
-    } catch (e) { if (mine === generation) error = session.handle(e); }
+      else { following = ''; notice = result.state === 'completed' ? 'Answer ready.' : 'The question could not be answered.'; }
+    } catch (e) { if (mine === turnGen) { following = ''; error = session.handle(e); } }
   }
 
   async function ask(): Promise<void> {
@@ -79,14 +93,15 @@
     const q = question.trim();
     if (!q) { error = 'Type a question first.'; return; }
     error = ''; notice = ''; opened = null; sending = true;
-    const mine = ++generation;
+    const mine = ++turnGen;
+    following = ''; clearTimeout(pollTimer);
     try {
       const { result } = await session.client.call('ask.turn', { question: q });
-      if (mine !== generation) return;
+      if (mine !== turnGen) return;
       turn = result; notice = 'Asking the local model…';
       if (status) status = { ...status, last_turn: result.turn_id };
       await read(result.turn_id, mine);
-    } catch (e) { if (mine === generation) error = session.handle(e); }
+    } catch (e) { if (mine === turnGen) error = session.handle(e); }
     finally { sending = false; }
   }
 
@@ -108,6 +123,7 @@
     error = ''; notice = '';
     try {
       status = (await run()).result; notice = done; dropSummary();
+      generation++; loading = false; follow.changed(); // a status that was asked for before is older than this one
     } catch (e) { error = session.handle(e); }
   }
 
@@ -127,9 +143,10 @@
 
   $effect(() => {
     session.epoch;
-    untrack(() => void load());
-    return () => { generation++; clearTimeout(pollTimer); };
+    untrack(() => follow.changed());
   });
+  const follow = new Follow(() => session.connectionEpoch, load);
+  onDestroy(() => { follow.stop(); generation++; turnGen++; clearTimeout(pollTimer); });
 </script>
 
 {#snippet cited(o: Opened)}
@@ -146,7 +163,7 @@
 <p class="lede">Ask a model on this machine where things are, what a folder holds, or which files match a description. It looks things up with the same search you use and cites every entry it names.</p>
 <p class="note">Ask can only read. It has no tool that moves, deletes, renames, opens or changes anything, and it cannot approve anything for you: a suggestion in an answer is text for you to act on yourself. <strong>No preview per question:</strong> a local model works under the folder grant below, which is the control (the docs/46 recommendation for Q3, waiting on your decision). Cloud models are not available.</p>
 <p class="live muted" class:has={!!notice} role="status" aria-label="Ask result">{notice}</p>
-<p id="ask-error" class="live bad" class:has={!!error} role="alert">{error}</p>
+<p id="ask-error" class="live bad" class:has={!!(error || unread)} role="alert">{[error, unread].filter(Boolean).join(' ')}</p>
 
 <section class="panel" aria-labelledby="ask-provider">
   <h2 id="ask-provider">Model</h2>

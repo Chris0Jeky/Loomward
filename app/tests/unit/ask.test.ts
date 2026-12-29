@@ -147,30 +147,31 @@ describe('ask model', () => {
   });
 });
 
-// Run the actual View load/read functions without a DOM dependency; resync performs the effect's cleanup.
+// Run the actual View load/read functions without a DOM dependency.
 describe('ask view resync', () => {
-  it.each(['tree.invalidated', 'roots.changed', 'stream.lagged'])('resumes the current running turn after %s', async () => {
+  it.each(['a change of the catalogue', 'a new connection'])('follows the running turn to its end after %s', async (what) => {
     vi.useFakeTimers();
     try {
       const source = readFileSync(new URL('../../src/views/ask/View.svelte', import.meta.url), 'utf8');
-      const functions = source.slice(source.indexOf('async function load()'), source.indexOf('async function ask()'));
+      const functions = source.slice(source.indexOf('async function load('), source.indexOf('async function ask()'));
       const js = ts.transpileModule(functions, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
       let reads = 0;
       const session = { client: { call: vi.fn(async (command: string) => ({ result: command === 'ask.status' ? { last_turn: 'at_1' } : command === 'roots.list' ? { roots: [] } : { turn_id: 'at_1', state: ++reads >= 3 ? 'completed' : 'running' } })) }, handle: String };
       const view = new Function('session', `
-        let generation = 0, pollTimer, turn = null, status, roots, loading, error, notice, summaryGen = 0, summary = null, summarising = false, opened = null;
+        let generation = 0, turnGen = 0, following = '', sending = false, unread = '', pollTimer, turn = null, status, roots = [], loading, error, notice, summaryGen = 0, summary = null, summarising = false, opened = null;
         const POLL_MS = 400;
         ${js}
-        return { load, state: () => turn?.state, resync: () => { generation++; clearTimeout(pollTimer); } };
-      `)(session) as { load(): Promise<void>; state(): string; resync(): void };
+        return { load, state: () => turn?.state };
+      `)(session) as { load(afresh?: boolean): Promise<void>; state(): string };
       await view.load();
       expect(view.state()).toBe('running');
-      view.resync();
-      await view.load();
-      await vi.advanceTimersByTimeAsync(400);
+      const afresh = what === 'a new connection';
+      await view.load(afresh); // quietly, the one that polls goes on alone
+      expect(reads).toBe(afresh ? 2 : 1);
+      await vi.advanceTimersByTimeAsync(afresh ? 400 : 800);
       expect(view.state()).toBe('completed');
       expect(reads).toBe(3);
-      await view.load();
+      await view.load(false);
       expect(reads).toBe(3); // A settled, unchanged turn needs no polling.
     } finally { vi.clearAllTimers(); vi.useRealTimers(); }
   });

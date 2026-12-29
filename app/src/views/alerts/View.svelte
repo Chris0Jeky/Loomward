@@ -2,7 +2,8 @@
   export const meta = { title: 'Alerts', order: 66, group: 'system', hint: 'Limits on space, and which were crossed' };
 </script>
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import { formatTime } from '../../lib/format/time';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
@@ -15,7 +16,10 @@
   let form = $state<SettingsForm | null>(null);
   let loading = $state(false);
   let saving = $state(false);
+  /** What the owner did went wrong: it stays until the next step. */
   let error = $state('');
+  /** The report could not be read: it goes with the next one that could. */
+  let unread = $state('');
   let notice = $state('');
   // The field the shown form error belongs to: marked invalid and described by the message (WCAG 3.3.1).
   let invalidField = $state<'' | keyof SettingsForm>('');
@@ -26,29 +30,34 @@
   const active = $derived(report?.items.filter((i) => i.status === 'alert') ?? []);
   const unevaluated = $derived(report?.items.filter((i) => i.status !== 'alert' && i.status !== 'ok').length ?? 0);
 
+  /** The catalogue changed while thresholds, or the checks the owner asked for, were on their way: the report is read again after them. */
+  let missed = false;
+
   async function load(manual = false): Promise<void> {
     const client = session.client;
     if (!client || session.state !== 'connected' || (manual && (loading || saving))) return;
+    if (saving || (loading && !manual)) { missed = true; return; }
     request?.abort();
     const ctl = request = new AbortController();
-    const mine = ++generation, epoch = session.epoch, connection = session.connectionEpoch;
+    const mine = ++generation, connection = session.connectionEpoch;
     const current = () => mine === generation && !ctl.signal.aborted && client === session.client &&
-      epoch === session.epoch && connection === session.connectionEpoch && session.state === 'connected';
-    loading = true; error = '';
-    refreshResult.clear();
-    if (manual) { notice = ''; invalidField = ''; }
+      connection === session.connectionEpoch && session.state === 'connected';
+    loading = manual || !report;
+    if (manual) { refreshResult.clear(); notice = ''; error = ''; invalidField = ''; }
     try {
       const { result } = await client.call('alerts.list', {}, { signal: ctl.signal });
       if (!current()) return;
-      report = result;
+      report = result; unread = '';
       // Refresh observations without replacing thresholds the owner is editing.
       form ??= formFrom(result.settings);
       if (manual) refreshResult.say('Checks refreshed from recorded observations. Unsaved threshold edits were kept.');
     } catch (e) {
       if (!current()) return;
-      error = session.handle(e); report = null;
-    } finally { if (current()) { loading = false; request = null; } }
+      unread = session.handle(e); report = null;
+    } finally { if (current()) { loading = false; request = null; caughtUp(); } }
   }
+
+  function caughtUp(): void { if (missed) { missed = false; follow.changed(); } }
 
   function refresh(): Promise<void> {
     return load(true);
@@ -65,11 +74,14 @@
     try {
       const { result } = await session.client.call('alerts.configure', parsed.settings);
       if (mine !== generation) return;
-      report = result;
+      report = result; unread = '';
       form = formFrom(result.settings);
       notice = 'Thresholds saved. This changes what is flagged here, nothing else.';
     } catch (e) { if (mine === generation) error = session.handle(e); }
-    finally { saving = false; }
+    finally {
+      saving = false;
+      caughtUp();
+    }
   }
 
   function reset(): void {
@@ -78,11 +90,16 @@
 
   $effect(() => {
     session.epoch; session.state;
-    untrack(() => void load());
-    return () => {
-      generation++; request?.abort(); request = null; loading = false; refreshResult.clear();
-    };
+    untrack(() => follow.changed());
   });
+  const follow = new Follow(() => `${session.connectionEpoch} ${session.state}`, async (afresh) => {
+    if (afresh) stop();
+    await load();
+  });
+  function stop(): void {
+    generation++; request?.abort(); request = null; loading = false; missed = false; refreshResult.clear();
+  }
+  onDestroy(() => { follow.stop(); stop(); });
 </script>
 
 <h1>Alerts</h1>
@@ -94,12 +111,12 @@
 </div>
 <p class="live muted" class:has={loading || !!refreshResult.text} role="status" aria-label="Alert refresh result">{loading ? 'Refreshing checks…' : refreshResult.text}</p>
 <p class="live muted" class:has={!!notice} role="status" aria-label="Alert settings result">{notice}</p>
-<p id="alerts-error" class="live bad" class:has={!!error} role="alert">{error}</p>
+<p id="alerts-error" class="live bad" class:has={!!(error || unread)} role="alert">{[error, unread].filter(Boolean).join(' ')}</p>
 
 <section class="panel" aria-labelledby="alerts-active">
   <h2 id="alerts-active">Active alerts{report ? ` (${active.length})` : ''}</h2>
   {#if !report}
-    <p class="empty">{loading ? 'Loading alerts' : error ? 'Alerts unavailable.' : 'No report yet.'}</p>
+    <p class="empty">{loading ? 'Loading alerts' : unread ? 'Alerts unavailable.' : 'No report yet.'}</p>
   {:else}
     {#each active as i, n (n)}
       <p class="alert"><span class="tag bad">Alert</span> <VisibleName name={i.label} /> <VolumeStatus id={i.volume_id} /> · {measured(i)}, {threshold(i)}. <span class="muted">{i.note}</span></p>
