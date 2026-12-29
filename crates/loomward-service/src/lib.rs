@@ -40,6 +40,8 @@ mod desktop;
 mod diagnostics;
 mod duplicates;
 mod feedback_history;
+#[cfg(feature = "test-support")]
+pub mod fixture_catalogue;
 mod freshness;
 mod gone;
 mod handlers;
@@ -394,11 +396,15 @@ impl Service {
             .then(|| client_refs::OpenWitness::read(&sqlite_destination))
             .flatten();
         // The ranked token index exists only where ranked search is served (#520).
-        let catalog = stores
-            .open(&CatalogOptions {
-                ranked_index: FEDERATED_SEARCH,
-            })
-            .map_err(|e| format!("catalogue refused to open: {e}"))?;
+        let options = CatalogOptions {
+            ranked_index: FEDERATED_SEARCH,
+        };
+        let catalog = if client_only {
+            stores.open_for_client(&options)
+        } else {
+            stores.open(&options)
+        };
+        let catalog = catalog.map_err(|e| format!("catalogue refused to open: {e}"))?;
         // A root's first full scan publishes once, atomically, with its file indexes built once (#148).
         catalog.writer().set_bulk_first_scan(true);
         let engine = Engine::open(EngineConfig::new(state_dir.clone(), config.dataset))

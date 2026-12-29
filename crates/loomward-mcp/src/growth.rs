@@ -13,8 +13,7 @@ const BASIS: &str = "File sizes as recorded by two scans of this whole root; not
 impl Host {
     pub(super) fn growth(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
         let reference = args["root_reference"].as_str().expect("checked");
-        let root = self.resolve(reference)?.root_id;
-        let root = root.ok_or("expected a root reference")?;
+        let root = self.whole_root(reference)?;
         let days = days(args)?;
         let limit = limit(args, GROWN)? as usize;
         let service = self.service();

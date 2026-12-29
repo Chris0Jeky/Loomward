@@ -200,7 +200,12 @@ pub struct ValidatedStores {
 
 impl ValidatedStores {
     pub fn open(self, options: &CatalogOptions) -> Result<Catalog> {
-        Catalog::open_validated(&self.dir, &self.dataset, options, true)
+        Catalog::open_validated(&self.dir, &self.dataset, options, true, false)
+    }
+    /// As `open`, for a host that only reads: when opening changes no row, the catalogue revision stays, and with it what
+    /// other clients hold.
+    pub fn open_for_client(self, options: &CatalogOptions) -> Result<Catalog> {
+        Catalog::open_validated(&self.dir, &self.dataset, options, true, true)
     }
 }
 
@@ -236,13 +241,14 @@ impl Catalog {
         Self::open_with(dir, dataset, &CatalogOptions::default())
     }
     pub fn open_with(dir: &Path, dataset: &str, options: &CatalogOptions) -> Result<Self> {
-        Self::open_validated(dir, dataset, options, false)
+        Self::open_validated(dir, dataset, options, false, false)
     }
     fn open_validated(
         dir: &Path,
         dataset: &str,
         options: &CatalogOptions,
         state_validated: bool,
+        client: bool,
     ) -> Result<Self> {
         db::local_path(dir)?;
         if !matches!(dataset, "synthetic" | "personal") {
@@ -252,7 +258,7 @@ impl Catalog {
         let dir = sqlite_dir(&dir.canonicalize()?);
         db::local_path(&dir)?;
         let connection =
-            db::open_pair_validated(&dir, dataset, options.ranked_index, state_validated)?;
+            db::open_pair_validated(&dir, dataset, options.ranked_index, state_validated, client)?;
         let writer = std::sync::Arc::new(Writer::start(connection)?);
         Ok(Self {
             dir,
