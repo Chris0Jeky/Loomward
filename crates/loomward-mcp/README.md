@@ -1,6 +1,6 @@
 # loomward-mcp
 
-Native, local stdio MCP host over the live Loomward catalogue. Twelve read-only tools are
+Native, local stdio MCP host over the live Loomward catalogue. Thirteen read-only tools are
 advertised and accepted. Each read calls the service as the launch-fixed `mcp:NAME` principal; the
 owner must already have issued that client a root/field disclosure grant. A client cannot grant
 itself access. Metadata returned to an MCP host may be forwarded to that host's model.

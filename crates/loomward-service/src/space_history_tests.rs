@@ -103,6 +103,33 @@ fn older_samples_thin_out_to_one_a_day_and_end_after_half_a_year() {
 }
 
 #[test]
+fn a_clock_that_is_far_off_for_a_while_does_not_cost_the_history() {
+    let tmp = temp_root();
+    let (svc, _) = session(&tmp);
+    set_free(&svc, Some(500));
+    for hour in 0..20 {
+        assert!(svc.inner.note_space(NOON + hour * HOUR).unwrap());
+    }
+    assert!(!svc.inner.note_space(NOON + 19 * HOUR).unwrap());
+    let before = kept(&svc);
+    assert_eq!(before.len(), 20);
+    for wrong in [400 * DAY, -400 * DAY] {
+        svc.inner.note_space(NOON + wrong).unwrap();
+        assert_eq!(kept(&svc).len(), 21, "{wrong}");
+        // Right again, and what the wrong clock left goes.
+        let now = NOON + 20 * HOUR + i64::from(wrong < 0) * HOUR;
+        svc.inner.note_space(now).unwrap();
+        let after = kept(&svc);
+        assert_eq!(after.first(), before.first());
+        assert_eq!(after.last(), Some(&(now, 500)));
+        if wrong > 0 {
+            let last = "DELETE FROM st.space_sample WHERE at_ns=?1";
+            svc.inner.db().execute(last, [now]).unwrap();
+        }
+    }
+}
+
+#[test]
 fn the_history_of_a_volume_ends_with_its_last_grant() {
     let tmp = temp_root();
     let (svc, root) = session(&tmp);

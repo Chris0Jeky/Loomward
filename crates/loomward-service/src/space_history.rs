@@ -17,8 +17,10 @@ const EVERY: i64 = 14 * DAY;
 const KEPT: i64 = 182 * DAY;
 /// Between two samples of a volume at least, so that the look after an hour finds it due.
 const DUE: i64 = HOUR / 12 * 11;
-/// Between two looks. The disks are asked only when some volume is due; one that is away stays so.
+/// Until the next look when nothing was due. After the disks were asked they are left alone for an hour, also when one
+/// of them is away and stays due.
 const LOOK: Duration = Duration::from_secs(600);
+const REST: Duration = Duration::from_secs(3600);
 const TIME: Duration = Duration::from_secs(5);
 /// So many points and drops of a history are told.
 const POINTS: i64 = 48;
@@ -74,8 +76,8 @@ pub(crate) fn spawn_pump(inner: Weak<Inner>) {
             while rest(&inner, wait) {
                 let Some(inner) = inner.upgrade() else { return };
                 // History is worth less than anything it could disturb: the next look tries again.
-                let _ = inner.note_space(now_ns());
-                wait = LOOK;
+                let asked = inner.note_space(now_ns()).unwrap_or(true);
+                wait = if asked { REST } else { LOOK };
             }
         });
 }
@@ -94,11 +96,11 @@ fn rest(inner: &Weak<Inner>, wait: Duration) -> bool {
 }
 
 impl Inner {
-    /// Notes the free space of every granted volume that is online, once one of them is due.
-    pub(crate) fn note_space(&self, now: i64) -> Result<(), ErrorBody> {
+    /// Notes the free space of every granted volume that is online, once one of them is due. Says whether one was.
+    pub(crate) fn note_space(&self, now: i64) -> Result<bool, ErrorBody> {
         // A synthetic session may hold made-up figures that nobody observed.
         if self.dataset != DatasetClass::Personal {
-            return Ok(());
+            return Ok(false);
         }
         let due = "SELECT EXISTS(SELECT 1 FROM st.root_grant g WHERE g.state='active' AND NOT EXISTS(
             SELECT 1 FROM st.space_sample s WHERE s.volume_key=g.volume_key AND s.at_ns BETWEEN ?1 AND ?2))";
@@ -106,7 +108,7 @@ impl Inner {
             .db()
             .query_row(due, [now - DUE, now], |r| r.get::<_, bool>(0));
         if !due.map_err(sql_error)? {
-            return Ok(());
+            return Ok(false);
         }
         let deadline = Instant::now() + TIME;
         let seen = Input::open(self, deadline, None)
@@ -124,7 +126,8 @@ impl Inner {
             let capacity = volume.capacity_bytes.and_then(bytes);
             note(&tx, row, now, free, capacity).map_err(sql_error)?;
         }
-        tx.commit().map_err(sql_error)
+        tx.commit().map_err(sql_error)?;
+        Ok(true)
     }
 }
 
@@ -154,15 +157,18 @@ fn note(
     if last.is_some_and(|last| now - last < DUE) {
         return Ok(());
     }
-    // What lies ahead was noted before the clock was set back.
+    // What lies ahead was noted before the clock was set back. A clock that is far off either way must not cost the
+    // whole history, so nothing goes unless the sample before this one is recent too.
+    if last.is_some_and(|last| now - last <= DAY) {
+        conn.execute(
+            "DELETE FROM st.space_sample WHERE volume_key=?1 AND (at_ns>?2 OR at_ns<?3 OR (at_ns<?4 AND EXISTS(
+                SELECT 1 FROM st.space_sample later WHERE later.volume_key=?1 AND later.at_ns>space_sample.at_ns
+                    AND later.at_ns/?5=space_sample.at_ns/?5)))",
+            params![key, now, now - KEPT, now - EVERY, DAY],
+        )?;
+    }
     conn.execute(
-        "DELETE FROM st.space_sample WHERE volume_key=?1 AND (at_ns>?2 OR at_ns<?3 OR (at_ns<?4 AND EXISTS(
-            SELECT 1 FROM st.space_sample later WHERE later.volume_key=?1 AND later.at_ns>space_sample.at_ns
-                AND later.at_ns/?5=space_sample.at_ns/?5)))",
-        params![key, now, now - KEPT, now - EVERY, DAY],
-    )?;
-    conn.execute(
-        "INSERT INTO st.space_sample(volume_key,at_ns,free_bytes,capacity_bytes) VALUES(?1,?2,?3,?4)",
+        "INSERT OR REPLACE INTO st.space_sample(volume_key,at_ns,free_bytes,capacity_bytes) VALUES(?1,?2,?3,?4)",
         params![key, now, free, capacity],
     )
     .map(drop)
