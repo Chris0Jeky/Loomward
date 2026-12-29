@@ -59,6 +59,7 @@ mod projects;
 mod reclaim;
 mod restore;
 mod sink;
+mod space_history;
 #[cfg(test)]
 mod tests;
 mod web_notes;
@@ -77,6 +78,7 @@ pub use loomward_catalog::{Between, LeftoverKind, LinkPoint, SizeChangeKind};
 use loomward_catalog::{
     Catalog, CatalogOptions, NodeKey, RootObservation, WriteCommand, WriteReply,
 };
+pub use space_history::{SpaceDrop, SpaceHistory, SpaceSample};
 
 /// `features.federated_search`, and with it the catalogue's ranked token index (#520): the lane
 /// that serves ranked search flips this one constant, so the open-time backfill never runs for a
@@ -488,6 +490,7 @@ impl Service {
         if !client_only {
             spawn_telemetry_pump(Arc::downgrade(&inner));
             spawn_backup_scrub_retry(Arc::downgrade(&inner));
+            space_history::spawn_pump(Arc::downgrade(&inner));
         }
         Ok(Service {
             inner: OwnedInner(Some(inner)),

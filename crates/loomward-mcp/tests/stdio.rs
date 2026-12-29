@@ -109,7 +109,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn both_eras_discover_and_list_twelve_read_tools_without_opening_state() {
+fn both_eras_discover_and_list_thirteen_read_tools_without_opening_state() {
     let tmp = tempfile::tempdir().unwrap();
     for modern in [false, true] {
         let state = tmp.path().join(if modern { "modern" } else { "legacy" });
@@ -134,6 +134,7 @@ fn both_eras_discover_and_list_twelve_read_tools_without_opening_state() {
                 "clutter",
                 "copies",
                 "growth",
+                "free_space",
                 "leftovers",
                 "links",
                 "plan_archive"
@@ -701,9 +702,16 @@ mod live {
 
     fn data(server: &mut Server, state: &Path, name: &str, args: Value) -> Value {
         let before = dump(&state.join("state.db"));
-        let catalog = ["copies", "growth", "leftovers", "links", "plan_archive"]
-            .contains(&name)
-            .then(|| dump(&state.join("catalog.db")));
+        let catalog = [
+            "copies",
+            "growth",
+            "free_space",
+            "leftovers",
+            "links",
+            "plan_archive",
+        ]
+        .contains(&name)
+        .then(|| dump(&state.join("catalog.db")));
         let value = server.tool(name, args);
         assert_eq!(
             dump(&state.join("state.db")),
@@ -1028,6 +1036,74 @@ mod live {
         let mut server = Server::start(&f.state, true, &[]);
         let growth = ask(&mut server);
         assert!(growth["folders"][0].get("path").is_none());
+    }
+
+    /// LW-159: what the owner's sessions noted of the lab's drive, beside two real scans.
+    #[test]
+    fn free_space_tells_what_was_noted_and_growth_sets_it_beside_the_scans() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        let f = fixture_with(|_| {});
+        std::fs::write(f.lab.join("more.bin"), [1; 5_000]).unwrap();
+        rescan(&f.state);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let volume = |server: &mut Server| {
+            data(server, &f.state, "volumes", json!({}))["volumes"][0]["volume_key"].clone()
+        };
+        let key = volume(&mut server);
+        let none = data(&mut server, &f.state, "free_space", json!({"volume":key}));
+        assert_eq!(none["samples"], 0, "{none}");
+        assert!(none["reason"].is_string());
+        let unknown = server.tool("free_space", json!({"volume":"elsewhere"}));
+        assert_eq!(unknown["result"]["isError"], true);
+        drop(server);
+        // The host notes nothing itself, so the notes are set here: three hours before now, two and one.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_nanos() as i64;
+        let db = rusqlite::Connection::open(f.state.join("state.db")).unwrap();
+        for (hours, free) in [(3, 900), (2, 850), (1, 100), (0, 120)] {
+            db.execute(
+                "INSERT INTO space_sample VALUES(?1,?2,?3,1000)",
+                rusqlite::params![key.as_str(), now - hours * 3_600_000_000_000, free],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        // Opening the store counts as a change of its own, so another tool comes first.
+        assert_eq!(volume(&mut server), key);
+        let args = json!({"volume":key,"days":1});
+        let told = data(&mut server, &f.state, "free_space", args);
+        assert_eq!(told["samples"], 4, "{told}");
+        assert_eq!(told["earliest"]["free_bytes"], "900");
+        assert_eq!(told["newest"]["free_bytes"], "120");
+        assert_eq!(told["change_bytes"], "-780");
+        assert_eq!(told["capacity_bytes"], "1000");
+        assert_eq!(told["largest_drops"][0]["lost_bytes"], "750");
+        assert_eq!(told["points"].as_array().unwrap().len(), 4);
+        let roots = data(&mut server, &f.state, "roots", json!({}));
+        let root = json!({"root_reference":roots["roots"][0]["reference"]});
+        let growth = data(&mut server, &f.state, "growth", root);
+        // Both scans ran within the last minutes, beside one and the same note.
+        assert_eq!(growth["compared"], true, "{growth}");
+        assert!(growth.get("drive").is_none(), "{growth}");
+        drop(server);
+        // The first scan ran three hours ago.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        let sql = "UPDATE size_sample SET finished_at_ns=?1 WHERE run_id=(SELECT min(run_id) FROM size_sample)";
+        db.execute(sql, [now - 3 * 3_600_000_000_000]).unwrap();
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let roots = data(&mut server, &f.state, "roots", json!({}));
+        let root = json!({"root_reference":roots["roots"][0]["reference"]});
+        let growth = data(&mut server, &f.state, "growth", root);
+        assert_eq!(growth["drive"]["free_change_bytes"], "-780", "{growth}");
+        drop(server);
+        // The other grant has no `volumes`.
+        let mut server = Server::start(&f.state, true, &[]);
+        let refused = server.tool("free_space", json!({"volume":key}));
+        assert_eq!(refused["result"]["isError"], true);
     }
 
     /// LW-157: a real junction in one place of the lab to a folder in another, and one out of the lab.
@@ -2182,6 +2258,7 @@ mod live {
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
                 "copies" => vec![json!({}), json!({"limit":1})],
                 "growth" | "leftovers" => vec![json!({"root_reference":root})],
+                "free_space" => vec![json!({"volume":volume}), json!({"volume":"x\u{202e}rm"})],
                 "links" => vec![json!({"reference":target}), json!({"reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
