@@ -147,7 +147,14 @@ deletes the worktree's ignored files. Branches, folders outside the worktree and
 /// Assess every worktree of each repository (any checkout of it may be named).
 pub fn report(repos: &[PathBuf], options: Options) -> Report {
     let now = SystemTime::now();
-    let repos: Vec<RepoReport> = repos.iter().map(|r| assess_repo(r, options, now)).collect();
+    let mut found: Vec<RepoReport> = Vec::with_capacity(repos.len());
+    for repo in repos {
+        let assessed = assess_repo(repo, options, now);
+        if !asked_before(&found, &assessed) {
+            found.push(assessed);
+        }
+    }
+    let repos = found;
     let totals = tally(&repos);
     Report {
         schema: SCHEMA,
@@ -158,12 +165,23 @@ pub fn report(repos: &[PathBuf], options: Options) -> Report {
     }
 }
 
-/// How many linked worktrees got each verdict. A primary checkout is never counted.
+/// `D:\dev\*` names a repository once for each of its checkouts.
+fn asked_before(before: &[RepoReport], repo: &RepoReport) -> bool {
+    repo.error.is_none()
+        && before
+            .iter()
+            .any(|b| b.error.is_none() && b.repo == repo.repo)
+}
+
+/// How many linked worktrees got each verdict. A primary checkout is never counted, and a repository that was asked for
+/// by two of its checkouts counts once.
 pub fn tally(repos: &[RepoReport]) -> Totals {
     let mut totals = Totals::default();
     for wt in repos
         .iter()
-        .flat_map(|r| &r.worktrees)
+        .enumerate()
+        .filter(|(n, r)| !asked_before(&repos[..*n], r))
+        .flat_map(|(_, r)| &r.worktrees)
         .filter(|w| !w.primary)
     {
         totals.linked += 1;
@@ -522,17 +540,7 @@ fn assess_worktree(
     }
     match status_blockers(&path) {
         Some(why) => unknown.push(why),
-        None => match git_bytes(
-            &path,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignored=matching",
-                "--ignore-submodules=all",
-            ],
-        ) {
+        None => match status(&path) {
             Ok(raw) => {
                 let mut dirty = Vec::new();
                 let mut fields = raw.split(|b| *b == 0);
@@ -985,6 +993,57 @@ fn is_hex_id(s: &str) -> bool {
     (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn status(worktree: &Path) -> Result<Vec<u8>, String> {
+    let line_ends = line_ends(worktree);
+    let mut args: Vec<&str> = line_ends.iter().flat_map(|s| ["-c", s.as_str()]).collect();
+    args.extend([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=all",
+    ]);
+    git_bytes(worktree, &args)
+}
+
+/// How the owner's own Git turns line ends on this checkout. Git for Windows sets `core.autocrlf` for the whole PC, and
+/// without it `status` calls every file modified that a program saved again with the line ends it was checked out with.
+/// Only these two words are taken over from the PC's and the owner's settings. When they cannot be read, the
+/// repository's own hold, and at worst a clean checkout is called modified.
+fn line_ends(worktree: &Path) -> Vec<String> {
+    let mut cmd = git_command(
+        worktree,
+        &["config", "-z", "--get-regexp", r"^core\.(autocrlf|eol)$"],
+    );
+    for name in ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"] {
+        match std::env::var_os(name) {
+            Some(own) => cmd.env(name, own),
+            None => cmd.env_remove(name),
+        };
+    }
+    let Ok((0, told, _)) = run_command(cmd) else {
+        return Vec::new();
+    };
+    let told = String::from_utf8_lossy(&told).to_lowercase();
+    let word = |key: &str, known: &[&str]| {
+        // The last one told is the one that holds. A name alone stands for true.
+        let value = told.split('\0').rev().find_map(|line| {
+            let (name, value) = line.split_once('\n').unwrap_or((line, "true"));
+            (name == key).then_some(value)
+        })?;
+        known.contains(&value).then(|| format!("{key}={value}"))
+    };
+    let truth = [
+        "true", "false", "input", "yes", "no", "on", "off", "1", "0", "",
+    ];
+    let ends = ["lf", "crlf", "native"];
+    [word("core.autocrlf", &truth), word("core.eol", &ends)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Why `git status` must not run here: the repository's own config names a filter or fsmonitor command.
 fn status_blockers(worktree: &Path) -> Option<String> {
     let config = match git(worktree, &["config", "--list", "--show-scope"]) {
@@ -1188,10 +1247,14 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
+    run_command(git_command(dir, args))
+}
+
+fn run_command(mut command: Command) -> Result<(i32, Vec<u8>, String), String> {
     if past(DEADLINE.with(|d| d.get())) {
         return Err("stopped at the time budget".into());
     }
-    let mut child = git_command(dir, args)
+    let mut child = command
         .spawn()
         .map_err(|e| format!("git did not start: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");

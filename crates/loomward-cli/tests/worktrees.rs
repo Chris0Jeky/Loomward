@@ -65,3 +65,84 @@ fn recheck_runs_no_git_in_another_worktree() {
     let (out, _) = worktrees("recheck", &asked, &temp.path().join("dirty.trace"));
     assert_eq!(out.status.code(), Some(1));
 }
+
+/// A primary checkout and one clean linked worktree beside it, on a pushed commit.
+fn lab(temp: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let primary = temp.join("primary");
+    std::fs::create_dir(&primary).unwrap();
+    git(&primary, &["init", "-q"]);
+    std::fs::write(primary.join("a.txt"), "one\ntwo\n").unwrap();
+    git(&primary, &["add", "."]);
+    git(&primary, &["commit", "-q", "-m", "base"]);
+    git(
+        &primary,
+        &["update-ref", "refs/remotes/origin/main", "HEAD"],
+    );
+    git(
+        &primary,
+        &["worktree", "add", "-q", "-b", "done", "../done"],
+    );
+    (primary, temp.join("done"))
+}
+
+fn report(repos: &[&Path], more: &[(&str, &Path)]) -> serde_json::Value {
+    let out = Command::new(env!("CARGO_BIN_EXE_loomward-native"))
+        .args(["worktrees", "report"])
+        .args(repos)
+        .args(["--idle-days", "0"])
+        .envs(more.iter().copied())
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+/// `worktrees report D:\dev\*`: the shell names the checkout and its worktrees, which are one repository.
+#[test]
+fn a_repository_named_by_two_of_its_checkouts_is_counted_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let (primary, done) = lab(temp.path());
+    // Control: there is one linked worktree, and it is a candidate.
+    let once = report(&[&primary], &[]);
+    assert_eq!(once["totals"]["linked"], 1, "{once}");
+    assert_eq!(once["totals"]["retire_candidate"], 1, "{once}");
+    let both = report(&[&primary, &done], &[]);
+    assert_eq!(both["totals"]["linked"], 1, "{}", both["totals"]);
+}
+
+/// Git for Windows is installed with `core.autocrlf=true` in its system settings.
+#[test]
+fn a_worktree_that_git_calls_clean_is_not_called_modified_for_its_line_ends() {
+    let temp = tempfile::tempdir().unwrap();
+    let (primary, done) = lab(temp.path());
+    let settings = temp.path().join("gitconfig");
+    std::fs::write(&settings, "[core]\n\tautocrlf = true\n").unwrap();
+    let mine = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&done)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &settings)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // Checked out as this Git does it, and then saved again by an editor without a change.
+    std::fs::remove_file(done.join("a.txt")).unwrap();
+    mine(&["checkout", "--", "a.txt"]);
+    let text = std::fs::read(done.join("a.txt")).unwrap();
+    assert_eq!(text, b"one\r\ntwo\r\n");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    mine(&["status"]); // so that the index has the dates of the files
+    let global = [("GIT_CONFIG_GLOBAL", settings.as_path())];
+    let before = report(&[&primary], &global);
+    assert_eq!(before["totals"]["retire_candidate"], 1, "{before}");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    std::fs::write(done.join("a.txt"), text).unwrap();
+    let after = report(&[&primary], &global);
+    // Control: the owner's own Git sees nothing to commit.
+    assert_eq!(mine(&["status", "--porcelain"]), "");
+    let row = &after["repos"][0]["worktrees"][1];
+    assert_ne!(row["dirty"], true, "{row}");
+}

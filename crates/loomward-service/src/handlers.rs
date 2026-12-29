@@ -1941,6 +1941,8 @@ impl Inner {
         self.sealed(value, revs)
     }
 
+    /// Some 50 steps a file. A cut leaves every file under `unknown`, which reads as if nobody knew the dates or kinds, so
+    /// this is far above a large disk and the read's own deadline, which refuses, comes first.
     pub(crate) fn breakdown(
         &self,
         req: &RequestEnvelope,
@@ -1963,7 +1965,13 @@ impl Inner {
             BreakdownRequestBy::AgeBand => "age_band",
         };
         let b = reader
-            .breakdown(dir, by, basis(r.basis), r.limit.get() as usize, 50_000_000)
+            .breakdown(
+                dir,
+                by,
+                basis(r.basis),
+                r.limit.get() as usize,
+                1_000_000_000,
+            )
             .map_err(catalog_error)?;
         self.sealed(encode(&b)?, revs)
     }
