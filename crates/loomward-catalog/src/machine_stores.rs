@@ -151,7 +151,7 @@ fn detect(
     let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
     found.sort_by_key(|f| (std::cmp::Reverse(f.logical), f.id, f.file));
     let mut report = MachineStores {
-        rules_version: 6,
+        rules_version: 7,
         // Rows beyond the cap count in the unknown-size assessment.
         partial: budget_hit
             || found
