@@ -25,7 +25,7 @@ export class ReviewQueue {
     this.loading = this.saving = false;
   }
 
-  async load(client: Client | null, handle: (e: unknown) => string, cursor: string | null = null, mode = this.mode, quiet = false): Promise<boolean> {
+  async load(client: Client | null, handle: (e: unknown) => string, cursor: string | null = null, mode = this.mode, quiet = false, wanted = () => true): Promise<boolean> {
     if (this.saving || (quiet && this.loading)) return false;
     const mine = ++this.generation;
     if (!quiet) {
@@ -55,7 +55,7 @@ export class ReviewQueue {
         } else throw e;
         response = await read();
       }
-      if (mine !== this.generation) return false;
+      if (mine !== this.generation || !wanted()) return false;
       this.page = response.result;
       this.revision = response.meta.state_rev;
       this.later = cursor !== null;

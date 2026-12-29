@@ -39,7 +39,7 @@
     const client = session.client;
     if (!client) return;
     const mine = ++generation;
-    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor, undefined, quiet)]);
+    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor, undefined, quiet, () => !quiet || !selected)]);
     if (!alive || mine !== generation) return;
     if (q.status === 'fulfilled' && q.value) {
       [s] = await Promise.allSettled([client.call('learning.status', {})]);

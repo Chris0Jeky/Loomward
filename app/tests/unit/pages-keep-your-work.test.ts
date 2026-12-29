@@ -653,6 +653,23 @@ describe('Learning review while a scan runs', () => {
       expect(state.review.loading).toBe(false);
     } finally { vi.useRealTimers(); }
   });
+  it('leaves the list alone when an item was opened while it was read again', async () => {
+    const { state, page } = review();
+    await flush();
+    const shown = state.review.page, first = learningQueue.items[0]!.row.node_id, answers = state.session.client.call.getMockImplementation();
+    const answer = deferred<unknown>();
+    state.session.client.call.mockImplementation(async (c: string, p: any) => {
+      const reply = await answers(c, p);
+      if (c !== 'learning.queue') return reply;
+      await answer.promise;
+      return { ...reply, result: { ...reply.result, items: [] } }; // newer files stand above it now
+    });
+    page.bump(); await flush();
+    state.selected = first; // Review is pressed meanwhile
+    answer.resolve(null); await flush();
+    expect(state.selected).toBe(first);
+    expect(state.review.page).toStrictEqual(shown);
+  });
   it('says that the counts could not be read again behind an open item, and no longer once they are', async () => {
     const { state, page } = review();
     await flush();
