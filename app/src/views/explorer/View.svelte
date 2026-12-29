@@ -67,6 +67,11 @@
       await tick(); inspector?.focus();
     } catch (e) { if (mine === inspection) inspectError = session.handle(e); }
   }
+  /** The button that asks for it goes away with the old answer, and a failed one brings no heading to go to. */
+  async function inspectAgain(node_id: NodeId): Promise<void> {
+    await inspect(node_id);
+    if (!detail && document.activeElement === document.body) countEl?.focus();
+  }
   let starts = $state<Crumb[]>([]);
   let trail = $state<Crumb[]>(restored?.trail ?? []);
   let rows = $state<EntryRow[]>([]);
@@ -149,6 +154,10 @@
   let work = newWork();
   /** The granted roots at the last look, to see that one went away. */
   let granted: string[] = [];
+  /** One went away, and what is on show was read before that was known. */
+  let unsafe = false;
+  /** `error` is about a page after the ones on show, which still stand. */
+  let moreFailed = false;
 
   /** IDs that have listed successfully: the saved breadcrumbs a later `not_found` falls back from. */
   let seenIds = new Set<NodeId>(restored?.trail.map(c => c.id) ?? []);
@@ -297,6 +306,7 @@
       abort?.abort();
       gen++;
       pages = 0;
+      unsafe = false;
       if (searching) clearResults();
     }
     const mine = gen;
@@ -307,6 +317,7 @@
     const locationFocus = recovery ? recovery.focus : at instanceof HTMLElement && at.matches('button.crumb') ? at : null;
     busy = true;
     error = '';
+    moreFailed = false;
     if (!restarted) {
       notice = '';
       gone = null;
@@ -363,10 +374,12 @@
         return;
       }
       error = session.handle(e);
+      moreFailed = append;
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
         handOver(mine);
         rows = [];
+        rowsOld = false;
         total = null;
         next = null;
         budgetHit = false;
@@ -570,7 +583,7 @@
   async function refresh(): Promise<void> {
     const own = work;
     if (own.steps || own.refreshing) { own.again = true; return; }
-    if (error || (!trail.length && !searching)) return reload(); // what failed is asked for again
+    if ((error && !moreFailed) || (!trail.length && !searching)) return reload(); // what failed is asked for again
     own.refreshing = true;
     const mine = gen, taken = own.taken;
     /** The reader took another step meanwhile: that one shows what is new, and one more look follows it. */
@@ -578,13 +591,12 @@
     try {
       const [loaded] = await Promise.all([loadStarts(undefined, true, true), loadRoots(true)]);
       if (own !== work) return;
-      const unsafe = rootGone();
-      if (unsafe) closeInspector();
+      if (rootGone()) { unsafe = true; closeInspector(); }
       if (passed()) return;
       if (searching && (scopeBlocked || (submittedCollectionId ? collectionProblem : rootProblem))) return clearResults();
       if (unsafe) return void show();
       if (!searching && !loaded) { rowsOld = true; return; }
-      if (pages > 1 && rows.length) return;
+      if (pages > 1 && rows.length) { rowsOld = true; return; }
       try {
         const { result: page } = await fetchPage(null, (abort = new AbortController()).signal);
         if (passed()) return;
@@ -676,7 +688,8 @@
       }
       const node = params.get('node'), observed = params.get('generation');
       if (!node) appliedNode = null;
-      void reload().then(() => {
+      void step(async () => {
+        await reloadAll();
         // Stale identifiers were cleared above and the trail revalidated: the state now belongs to this connection.
         if (current && connection === session.connectionEpoch) contextConnection = connection;
         if (current && collectionLink && collectionLink !== appliedCollection) {
@@ -885,7 +898,7 @@
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
     <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
-    {#if detailOld}<p class="muted small">The catalogue changed after this was read. <button class="btn" type="button" onclick={() => void inspect(detail!.row.node_id)}>Read it again</button></p>{/if}
+    {#if detailOld}<p class="muted small">The catalogue changed after this was read. <button class="btn" type="button" onclick={() => void inspectAgain(detail!.row.node_id)}>Read it again</button></p>{/if}
     <h3>What it is</h3>
     <NodeMeaning nodeId={detail.row.node_id} />
     {#if detail.identity.durable_reference === 'available'}

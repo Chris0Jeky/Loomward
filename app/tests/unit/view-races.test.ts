@@ -922,7 +922,7 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
-    detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: [] as string[],
+    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: [] as string[],
     newWork: () => ({ steps: 0, taken: 0, refreshing: false, again: false }), work: { steps: 0, taken: 0, refreshing: false, again: false }, applied: null, leave: null,
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
@@ -1203,6 +1203,7 @@ describe('Explorer while the catalogue changes behind it', () => {
     v.event(); await settle();
     await v.release('search.query'); await more; await settle();
     expect(v.ids()).toEqual(['report/1', 'report/2']);
+    expect(v.state.rowsOld).toBe(true);
   });
 
   it('a refresh ends while changes come faster than answers', async () => {
@@ -1229,6 +1230,87 @@ describe('Explorer while the catalogue changes behind it', () => {
     expect(v.state.detail).toBeNull();
     expect(v.ids()).toHaveLength(1);
     expect(v.state.rowsOld).toBe(false);
+  });
+
+  it('keeps nothing of a root that went away while Load more was on its way', async () => {
+    const v = open(); await v.start();
+    v.state.query = 'report'; v.code.search(); await settle();
+    v.revoke();
+    v.hold('roots.list');
+    v.event(); await settle();
+    await v.code.show(true);
+    expect(v.ids()).toEqual(['report/1', 'report/2']);
+    await v.release('roots.list'); await settle();
+    expect(v.ids()).toEqual(['report/1']);
+    expect(v.state.rowsOld).toBe(false);
+  });
+
+  it('marks two pages when the change came before the second was there', async () => {
+    const v = open(); await v.start();
+    v.hold('tree.children');
+    const more = v.code.show(true);
+    v.event(); await settle();
+    // Answered with the generation it was asked for, as the engine does when nothing in this folder changed.
+    await v.release('tree.children'); await more; await settle();
+    expect(v.ids()).toEqual(['root_a:size_desc/1', 'root_a:size_desc/2']);
+    expect(v.state.rowsOld).toBe(true);
+  });
+
+  it('a failed Load more says so and costs nothing, also when the catalogue changes', async () => {
+    const v = open(); await v.start();
+    v.state.query = 'report'; v.code.search(); await settle();
+    await v.code.show(true);
+    v.state.next = 'more';
+    await v.code.evaluate("inspect('nd_a')");
+    v.broken.add('search.query');
+    await v.code.show(true);
+    expect(v.state.error).toBe('synthetic failure');
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.error).toBe('synthetic failure');
+    expect(v.ids()).toEqual(['report/1', 'report/2']);
+    expect(v.state.detail).not.toBeNull();
+  });
+
+  it('asks again for a folder that could not be listed', async () => {
+    const v = open(); await v.start();
+    v.broken.add('tree.children');
+    v.code.go([folder('nd_b')]); await settle();
+    expect([v.state.error, v.ids()]).toEqual(['synthetic failure', []]);
+    v.broken.clear();
+    v.event(); await settle();
+    expect([v.state.error, v.ids()]).toEqual(['', ['nd_b:size_desc/1']]);
+  });
+
+  it('a page from another generation starts the list again and leaves the inspector', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    v.hold('tree.slice');
+    v.event(); await settle(); // the next page will be of the new generation
+    await v.code.show(true);
+    expect(v.ids()).toEqual(['root_a:size_desc/1']);
+    expect(v.state.notice).toContain('starts again from the top');
+    expect(v.state.detail).not.toBeNull();
+    await v.release('tree.slice');
+  });
+
+  it('follows a collection link when the catalogue changes during the first look and one read fails', async () => {
+    const v = open();
+    v.state.route.search = 'collection=co_1';
+    Object.assign(v.state.session, { info: { features: { collection_search: true } } });
+    const collection = { collection_id: 'co_1', name: 'Synthetic', kind: 'human' } as unknown as Collection;
+    const plain = v.call.getMockImplementation()!;
+    v.call.mockImplementation((async (command: string, asked: Asked) => command === 'collections.list' ? { result: { collections: [collection] } }
+      : command === 'collections.search' ? { result: { hits: [], next_cursor: null, budget_hit: false, partial: false, total_members: 0, examined_members: 0, unavailable_members: 0 } }
+      : plain(command, asked)) as never);
+    v.hold('tree.slice');
+    v.code.effect(); await settle();
+    v.event();
+    v.broken.add('tree.slice');
+    await v.release('tree.slice');
+    v.broken.clear(); await settle();
+    expect(v.state.submittedCollectionId).toBe('co_1');
+    expect(v.asked('collections.search')).toBeGreaterThan(0);
   });
 
   it('closes the inspector when nobody can tell which roots are granted, and shows no search results', async () => {
