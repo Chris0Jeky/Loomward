@@ -962,6 +962,9 @@ There is no restore of your files, and copying personal files stays closed. What
   only (#1350), are built. So are the restore of a whole archive (#1352) and that of what is still good of a damaged one,
   lab folders only (#1353). A session with invented files can check an archive and ask for either on the Restore page;
   in every other one that page is closed. The order of the rest is in docs/58, section 4.
+- Page and engine ran together on Windows on 29 December, on invented files and virtual disks: damage, no record,
+  Cancel, a page loaded again, an engine killed half-way, and disks that were full, read-only or taken away. Nothing
+  unproven got the new name. The test is `scripts/test_app_restore_live.py`; no hosted check runs it yet.
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
