@@ -462,7 +462,7 @@ class FakeEngine:
                 res = engine.result(req)
                 base = {'protocol': 'loomward/3', 'request_id': req['request_id']}
                 if isinstance(res, tuple):
-                    out = {**base, 'ok': False, 'error': {'code': res[0], 'message': res[1], 'retryable': res[0] == 'stale_generation', 'detail': None}}
+                    out = {**base, 'ok': False, 'error': {'code': res[0], 'message': res[1], 'retryable': res[0] == 'stale_generation', 'detail': {'reason': res[2]} if len(res) > 2 else None}}
                 else:
                     out = {**base, 'ok': True, 'result': res, 'meta': {'served_at': '2026-10-01T00:00:00Z', 'elapsed_ms': 0, 'dataset_class': 'synthetic', 'budget_hit': False, 'catalog_rev': '1', 'state_rev': None}}
                 self._send(200, json.dumps(out).encode(), 'application/json')

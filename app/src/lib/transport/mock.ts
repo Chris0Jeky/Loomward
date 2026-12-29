@@ -508,6 +508,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     if (req.protocol !== 'loomward/3') return err('unsupported_protocol', 'expected loomward/3');
     // Like the engine (docs/47 C4): the copy commands are contract only until their effect gate opens.
     if (req.command.startsWith('copy.')) return err('capability_unavailable', 'copy-and-verify is not open: its effect gate (docs/47 lane C8) is closed', { reason: 'copy_effect_gated' });
+    if (req.command.startsWith('restore.')) return err('capability_unavailable', 'restoring is open for invented sessions on registered lab roots only', { reason: 'restore_lab_only' });
     const h = Object.hasOwn(handlers, req.command) ? handlers[req.command] : undefined;
     if (!h && !req.command.startsWith('collections.')) return err('capability_unavailable', `the mock transport does not implement ${req.command}`);
     try {
