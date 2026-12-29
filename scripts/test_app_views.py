@@ -802,11 +802,18 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     expect(rows(page)).to_have_count(100)
     print('PASS a stale cursor restarts from the first page, then paging continues')
 
-    # tree.invalidated followed by a failed refresh: the error shows and no stale row stays
-    engine.fail_children = True
+    # tree.invalidated with two pages on show: they stay, say that they are older, and can be read again
+    again = page.get_by_role('button', name='Read them again')
+    expect(again).to_have_count(0)
     engine.invalidate()
+    expect(page.get_by_text('The catalogue changed after these rows were read.')).to_be_visible()
+    expect(rows(page)).to_have_count(100)
+    print('PASS a change of the catalogue leaves the pages that were loaded, and says that they are older')
+    # when that reading fails, the error shows and no stale row stays
+    engine.fail_children = True
+    again.click()
     expect(page.get_by_role('alert').filter(has_text='refresh failed')).to_be_visible()
-    ok(page.get_by_text('item-000.txt').count() == 0, 'after tree.invalidated and a failed refresh no stale row remains')
+    ok(page.get_by_text('item-000.txt').count() == 0, 'after a failed reading no stale row remains')
     ok('Showing 0 of unknown' in page.locator('main').inner_text(), 'the count falls back to 0 of unknown, not the old total')
     engine.fail_children = False
     engine.invalidate()
@@ -831,17 +838,21 @@ def check_explorer_engine(page: Page, engine: FakeEngine) -> None:
     engine.children_gate = ('nd_item-000.txt', arrived, release)
     page.keyboard.press('Enter')
     wait_until(page, arrived.is_set)
-    again = threading.Event()
-    engine.children_gate = ('nd_item-000.txt', again, release)
+    followed = threading.Event()
+    engine.children_gate = ('nd_item-000.txt', followed, release)
     engine.invalidate()
-    wait_until(page, again.is_set)  # the refresh has asked anew, and the first answer no longer counts
+    page.wait_for_timeout(300)
+    ok(not followed.is_set(), 'a change does not take the place of a folder that is being opened')
     release.set()
+    wait_until(page, followed.is_set)  # it is followed once, after the folder
     here = page.locator('button.crumb[aria-current="location"]')
     expect(here).to_have_text('left-out')
     expect(here).to_be_focused()
     expect(page.locator('#explorer-notice')).to_have_text('The coverage of this folder is excluded, so it may not be empty.')  # the region that is read out
     expect(page.locator('main table tbody')).to_have_text('Nothing to show.')
-    ok(engine.left_out_asked == ['7'], f'the coverage is asked for once, of the generation that was listed: {engine.left_out_asked}')
+    wait_until(page, lambda: len(engine.left_out_asked) == 2)
+    page.wait_for_timeout(300)
+    ok(engine.left_out_asked == ['7', '7'], f'the coverage is asked for once with each listing, of the generation that was listed: {engine.left_out_asked}')
     engine.left_out_asked.clear()
     engine.left_out_coverage = 'complete'
     engine.invalidate()
@@ -1018,15 +1029,18 @@ def check_explorer_reissued_ids(page: Page, engine: FakeEngine) -> None:
 
 
 def check_explorer_starts(page: Page, engine: FakeEngine) -> None:
-    # the first tree.slice is slow and a tree.invalidated starts a second, fast one: the old answer must not win
+    # the first tree.slice is slow, and the root it names is gone when it answers: the tree.invalidated that came meanwhile
+    # is followed after it, and the old starting point must not stay
     engine.slice_queue = [(1.5, 'Old Root'), (0.0, 'Fake Root')]
+    engine.gone = {'nd_Old_Root'}
     open_fresh_explorer(page, engine)
     expect(page.get_by_role('status', name='Session status')).to_contain_text('Ready')
     page.wait_for_timeout(300)
     engine.invalidate()
     expect(page.locator('main nav[aria-label="Location"]')).to_contain_text('Fake Root')
     page.wait_for_timeout(2000)
-    ok(page.locator('main nav[aria-label="Location"]').inner_text().strip() == 'Fake Root' and page.get_by_text('Old Root').count() == 0, 'a slow starting-point reply for an older session state is dropped')
+    ok(page.locator('main nav[aria-label="Location"]').inner_text().strip() == 'Fake Root' and page.get_by_text('Old Root').count() == 0, 'a slow starting-point reply for an older session state does not stay')
+    engine.gone = set()
 
 
 def check_tiers_refused(page: Page, engine: FakeEngine) -> None:

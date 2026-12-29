@@ -922,6 +922,8 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
+    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: null as string[] | null,
+    newWork: () => ({ steps: 0, taken: 0, refreshing: false, again: false }), work: { steps: 0, taken: 0, refreshing: false, again: false }, applied: null, leave: null,
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
 }
@@ -1076,6 +1078,366 @@ it('Explorer runs a search again when the same words come from the Find box agai
   await run(); // an ordinary refresh is no new wish
   expect(state.query).toBe('typed, not sent');
   expect(texts()).toEqual(['report', 'budget', 'report', 'report']);
+});
+
+describe('Explorer while the catalogue changes behind it', () => {
+  const hit = searchExample.hits[0]!;
+  type Asked = { node_id?: string; cursor?: string | null; text?: string; sort?: string };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+  /** Two granted roots. Every listing has two pages, whose rows say the folder, the order and the page. */
+  function open() {
+    let generation = 1, now = [grantedA, grantedB], delay = 0;
+    const held: Record<string, Array<() => void>> = {}, broken = new Set<string>();
+    const rowsOf = (asked: Asked, of: string) => {
+      const second = !!asked.cursor;
+      return { items: [{ ...hit.row, node_id: `${of}/${second ? 2 : 1}` }], next_cursor: second ? null : 'more' };
+    };
+    const call = vi.fn(async (command: string, asked: Asked) => {
+      const answered = String(generation);
+      if (held[command]) await new Promise<void>(resolve => held[command]!.push(resolve));
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (broken.has(command)) throw new Error('synthetic failure');
+      if (command === 'roots.list') return { result: { roots: now } };
+      if (command === 'tree.slice') return { result: { nodes: [{ node_id: 'root_a', name: 'Synthetic A', kind: 'root' }] } };
+      if (command === 'node.inspect') return { result: { row: { ...hit.row, coverage: 'complete' }, display_path: { text: `synthetic/${asked.node_id}`, truncated: false } } };
+      if (command === 'search.query') {
+        const { items, next_cursor } = rowsOf(asked, asked.text!);
+        return { result: { ...searchExample, hits: items.map(row => ({ ...hit, row })), next_cursor } };
+      }
+      return { result: { generation: answered, ...rowsOf(asked, `${asked.node_id}:${asked.sort}`), total: 2, budget_hit: false } };
+    });
+    const { state, code } = explorer(call as unknown as ReturnType<typeof vi.fn>);
+    const view = code as typeof code & { search(): void; go(to: { id: string; name: string }[]): void; readAgain(): Promise<void> };
+    return {
+      state, code: view, call, settle, broken,
+      ids: () => state.rows.map(r => r.node_id),
+      asked: (command: string) => call.mock.calls.filter(c => c[0] === command).length,
+      event: () => { state.session.epoch++; generation++; code.effect(); },
+      start: async () => { code.effect(); await settle(); },
+      hold: (command: string) => { held[command] = []; },
+      /** The last asked is answered first. */
+      release: async (command: string) => { const waiting = held[command]!; delete held[command]; for (const go of waiting.reverse()) { go(); await settle(); } },
+      revoke: () => { now = [grantedA]; },
+      slow: (ms: number) => { delay = ms; },
+    };
+  }
+  const folder = (id: string) => ({ id, name: id });
+
+  it('keeps the inspector open, says that it was read before, and reads it again when asked', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    const detail = v.state.detail, asked = v.asked('node.inspect');
+    v.event();
+    expect(v.state.detailOld).toBe(true); // at once, before anything is answered
+    await settle();
+    expect(v.state.detail).toBe(detail);
+    expect(v.asked('node.inspect')).toBe(asked);
+    await v.code.evaluate("inspect('nd_a')");
+    expect(v.state.detailOld).toBe(false);
+  });
+
+  it('shows what is being read for the inspector when it is there, and that the catalogue changed meanwhile', async () => {
+    const v = open(); await v.start();
+    v.hold('node.inspect');
+    const reading = v.code.evaluate("inspect('nd_a')") as Promise<void>;
+    v.event(); await settle();
+    await v.release('node.inspect'); await reading;
+    expect(v.state.detail).toMatchObject({ display_path: { text: 'synthetic/nd_a' } });
+    expect(v.state.detailOld).toBe(true);
+  });
+
+  it('replaces a single page only when its answer is there', async () => {
+    const v = open(); await v.start();
+    const rows = v.state.rows, asked = v.asked('tree.children');
+    v.hold('tree.children');
+    v.event(); await settle();
+    expect(v.state.rows).toBe(rows);
+    expect(v.state.busy).toBe(false);
+    await v.release('tree.children');
+    expect(v.state.rows).not.toBe(rows);
+    expect(v.asked('tree.children')).toBe(asked + 1);
+    expect(v.state.rowsOld).toBe(false);
+  });
+
+  it.each(['folder', 'search'])('keeps every page that was loaded of a %s, and starts from the top when asked', async (kind) => {
+    const v = open(); await v.start();
+    if (kind === 'search') { v.state.query = 'report'; v.code.search(); await settle(); }
+    await v.code.show(true);
+    const of = kind === 'search' ? 'report' : 'root_a:size_desc';
+    expect(v.ids()).toEqual([`${of}/1`, `${of}/2`]);
+    v.event();
+    expect(v.state.rowsOld).toBe(true);
+    await settle();
+    expect(v.ids()).toEqual([`${of}/1`, `${of}/2`]);
+    await v.code.readAgain();
+    expect(v.ids()).toEqual([`${of}/1`]);
+    expect(v.state.rowsOld).toBe(false);
+  });
+
+  it('a change does not take the place of a folder, an order or a page on its way, and is followed once', async () => {
+    const steps: Array<[string, (v: ReturnType<typeof open>) => void, string[]]> = [
+      ['folder', v => v.code.go([folder('root_a'), folder('nd_b')]), ['nd_b:size_desc/1']],
+      ['order', v => { v.state.sort = 'name_asc'; void v.code.show(); }, ['root_a:name_asc/1']],
+    ];
+    for (const [name, take, want] of steps) {
+      const v = open(); await v.start();
+      await v.code.show(true); // two pages of the old view
+      const before = v.asked('tree.children');
+      v.hold('tree.children');
+      take(v);
+      v.event(); v.event(); v.event(); await settle();
+      expect(v.asked('tree.children'), name).toBe(before + 1);
+      await v.release('tree.children');
+      expect(v.ids(), name).toEqual(want);
+      expect(v.asked('tree.children'), name).toBe(before + 2);
+      expect(v.state.rowsOld, name).toBe(false);
+    }
+  });
+
+  it('Load more is not lost to a change, nor to the refresh that a change started', async () => {
+    const v = open(); await v.start();
+    v.state.query = 'report'; v.code.search(); await settle();
+    v.hold('search.query');
+    v.event(); await settle(); // the refresh asks for the first page again
+    const more = v.code.show(true);
+    v.event(); await settle();
+    await v.release('search.query'); await more; await settle();
+    expect(v.ids()).toEqual(['report/1', 'report/2']);
+    expect(v.state.rowsOld).toBe(true);
+  });
+
+  it('a refresh ends while changes come faster than answers', async () => {
+    const v = open(); await v.start();
+    v.slow(20);
+    let seen = 0, rows = v.state.rows;
+    for (let i = 0; i < 200 && seen < 3; i++) {
+      v.event();
+      await new Promise(resolve => setTimeout(resolve, 2));
+      if (v.state.rows !== rows) { seen++; rows = v.state.rows; }
+    }
+    expect(seen).toBe(3);
+  });
+
+  it.each(['folder', 'search'])('keeps nothing of a %s when a granted root goes away, also when another change comes first', async (kind) => {
+    const v = open(); await v.start();
+    if (kind === 'search') { v.state.query = 'report'; v.code.search(); await settle(); }
+    await v.code.show(true);
+    await v.code.evaluate("inspect('nd_a')");
+    v.revoke();
+    v.hold('tree.slice');
+    v.event(); await settle();
+    v.event(); await v.release('tree.slice'); await settle();
+    expect(v.state.detail).toBeNull();
+    expect(v.ids()).toHaveLength(1);
+    expect(v.state.rowsOld).toBe(false);
+  });
+
+  it('keeps nothing of a root that went away while Load more was on its way', async () => {
+    const v = open(); await v.start();
+    v.state.query = 'report'; v.code.search(); await settle();
+    v.revoke();
+    v.hold('roots.list');
+    v.event(); await settle();
+    await v.code.show(true);
+    expect(v.ids()).toEqual(['report/1', 'report/2']);
+    await v.release('roots.list'); await settle();
+    expect(v.ids()).toEqual(['report/1']);
+    expect(v.state.rowsOld).toBe(false);
+  });
+
+  it('marks two pages when the change came before the second was there', async () => {
+    const v = open(); await v.start();
+    v.hold('tree.children');
+    const more = v.code.show(true);
+    v.event(); await settle();
+    // Answered with the generation it was asked for, as the engine does when nothing in this folder changed.
+    await v.release('tree.children'); await more; await settle();
+    expect(v.ids()).toEqual(['root_a:size_desc/1', 'root_a:size_desc/2']);
+    expect(v.state.rowsOld).toBe(true);
+  });
+
+  it('a failed Load more says so and costs nothing, also when the catalogue changes', async () => {
+    const v = open(); await v.start();
+    v.state.query = 'report'; v.code.search(); await settle();
+    await v.code.show(true);
+    v.state.next = 'more';
+    await v.code.evaluate("inspect('nd_a')");
+    v.broken.add('search.query');
+    await v.code.show(true);
+    expect(v.state.error).toBe('synthetic failure');
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.error).toBe('synthetic failure');
+    expect(v.ids()).toEqual(['report/1', 'report/2']);
+    expect(v.state.detail).not.toBeNull();
+  });
+
+  it('asks again for a folder that could not be listed', async () => {
+    const v = open(); await v.start();
+    v.broken.add('tree.children');
+    v.code.go([folder('root_a'), folder('nd_b')]); await settle();
+    expect([v.state.error, v.ids()]).toEqual(['synthetic failure', []]);
+    v.broken.clear();
+    v.event(); await settle();
+    expect([v.state.error, v.ids()]).toEqual(['', ['nd_b:size_desc/1']]);
+  });
+
+  it('a page from another generation starts the list again and leaves the inspector', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    v.hold('tree.slice');
+    v.event(); await settle(); // the next page will be of the new generation
+    await v.code.show(true);
+    expect(v.ids()).toEqual(['root_a:size_desc/1']);
+    expect(v.state.notice).toContain('starts again from the top');
+    expect(v.state.detail).not.toBeNull();
+    await v.release('tree.slice');
+  });
+
+  it('follows a collection link when the catalogue changes during the first look and one read fails', async () => {
+    const v = open();
+    v.state.route.search = 'collection=co_1';
+    Object.assign(v.state.session, { info: { features: { collection_search: true } } });
+    const collection = { collection_id: 'co_1', name: 'Synthetic', kind: 'human' } as unknown as Collection;
+    const plain = v.call.getMockImplementation()!;
+    v.call.mockImplementation((async (command: string, asked: Asked) => command === 'collections.list' ? { result: { collections: [collection] } }
+      : command === 'collections.search' ? { result: { hits: [], next_cursor: null, budget_hit: false, partial: false, total_members: 0, examined_members: 0, unavailable_members: 0 } }
+      : plain(command, asked)) as never);
+    v.hold('tree.slice');
+    v.code.effect(); await settle();
+    v.event();
+    v.broken.add('tree.slice');
+    await v.release('tree.slice');
+    v.broken.clear(); await settle();
+    expect(v.state.submittedCollectionId).toBe('co_1');
+    expect(v.asked('collections.search')).toBeGreaterThan(0);
+  });
+
+  it('closes the inspector when nobody can tell which roots are granted, and shows no search results', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    v.broken.add('roots.list');
+    v.event(); await settle();
+    expect(v.state.detail).toBeNull();
+    v.broken.clear();
+    v.event(); await settle();
+    v.state.query = 'report'; v.code.search(); await settle();
+    v.broken.add('roots.list');
+    v.event(); await settle();
+    expect(v.ids()).toEqual([]);
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.ids()).toEqual(['report/1']);
+  });
+
+  it('notices a root that went away while nobody could tell', async () => {
+    const v = open(); await v.start();
+    v.broken.add('roots.list');
+    v.event(); await settle();
+    await v.code.evaluate("inspect('nd_a')");
+    v.revoke();
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.detail).toBeNull();
+  });
+
+  it('trusts nothing that was read before the first look at the roots that worked', async () => {
+    const v = open();
+    v.broken.add('roots.list');
+    await v.start();
+    await v.code.show(true);
+    await v.code.evaluate("inspect('nd_a')");
+    v.revoke();
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.detail).toBeNull();
+    expect(v.state.pages).toBe(1);
+  });
+
+  it('clears what a root that went away left without waiting for the other answers', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    v.hold('tree.slice'); v.hold('tree.children');
+    v.revoke();
+    v.event(); await settle();
+    expect(v.ids()).toEqual([]);
+    expect(v.state.detail).toBeNull();
+    expect(v.state.busy).toBe(true);
+    await v.release('tree.children'); await v.release('tree.slice');
+    expect(v.state.busy).toBe(false);
+  });
+
+  it('takes an error of Load more away with the rows it came after', async () => {
+    const v = open(); await v.start();
+    v.broken.add('tree.children');
+    await v.code.show(true);
+    expect(v.state.error).not.toBe('');
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.error).toBe('');
+  });
+
+  it('starts again when its starting point was gone before it could be listed', async () => {
+    const v = open();
+    v.broken.add('tree.children');
+    await v.start();
+    expect(v.state.error).not.toBe(''); // control
+    v.broken.clear();
+    v.state.trail = [folder('root_old')]; // what the first look named, and the engine no longer has
+    v.event(); await settle();
+    expect(v.state.error).toBe('');
+    expect(v.state.trail.map(c => c.id)).toEqual(['root_a']);
+  });
+
+  it('offers no second reading of rows that are not there', async () => {
+    const v = open(); await v.start();
+    await v.code.show(true);
+    v.event(); await settle();
+    expect(v.state.rowsOld).toBe(true);
+    v.code.evaluate('noRows()');
+    expect([v.state.rowsOld, v.state.pages]).toEqual([false, 0]);
+  });
+
+  it('says that rows are from before the change when they could not be read again', async () => {
+    const v = open(); await v.start();
+    for (const command of ['tree.children', 'tree.slice']) {
+      const ids = v.ids();
+      v.broken.add(command);
+      v.event(); await settle();
+      expect(v.ids(), command).toEqual(ids);
+      expect(v.state.rowsOld, command).toBe(true);
+      expect(v.state.error, command).toBe('');
+      v.broken.clear();
+      v.event(); await settle();
+      expect(v.state.rowsOld, command).toBe(false);
+    }
+  });
+
+  it('takes a search in one root while the roots are asked for again', async () => {
+    const v = open(); await v.start();
+    v.hold('roots.list');
+    v.event(); await settle();
+    v.state.query = 'report'; v.state.rootChoice = grantedA.root_id;
+    v.code.search(); await settle();
+    expect(v.ids()).toEqual(['report/1']);
+    await v.release('roots.list');
+    expect(v.state.submittedRootId).toBe(grantedA.root_id);
+  });
+
+  it('starts afresh over another connection, also when the old one never answers', async () => {
+    const v = open(); await v.start();
+    await v.code.show(true);
+    await v.code.evaluate("inspect('nd_a')");
+    v.hold('tree.slice');
+    v.event(); await settle();
+    v.hold('tree.slice'); // what waits now is never answered
+    v.state.session.connectionEpoch++;
+    v.event(); await v.release('tree.slice');
+    expect(v.state.detail).toBeNull();
+    expect(v.ids()).toEqual(['root_a:size_desc/1']);
+    v.event(); await settle();
+    expect(v.state.work).toMatchObject({ steps: 0, refreshing: false, again: false });
+  });
 });
 
 describe('Explorer submitted root scope', () => {
@@ -1445,10 +1807,9 @@ describe('Explorer linked node is applied once per value (#1082)', () => {
       .filter(args => args[0] === 'node.inspect' && args[1].node_id.startsWith('nd_')).map(args => args[1].node_id);
     const { state, code } = explorer(call);
     state.route.search = 'node=nd_a';
-    const cleanup = code.effect() as unknown as () => void;
+    code.effect();
     await vi.waitFor(() => expect(inspectedNodes()).toEqual(['nd_a']));
-    cleanup(); // reconnect while node.inspect is in flight
-    state.session.epoch++;
+    state.session.epoch++; state.session.connectionEpoch++; // reconnect while node.inspect is in flight
     code.effect();
     await vi.waitFor(() => expect(inspectedNodes()).toEqual(['nd_a', 'nd_a']));
     pending.resolve({ result: { display_path: { text: 'stale', truncated: false } } });
@@ -1466,11 +1827,10 @@ describe('Explorer linked node is applied once per value (#1082)', () => {
       .filter(args => args[0] === 'node.inspect' && args[1].node_id.startsWith('nd_')).map(args => args[1].node_id);
     const { state, code } = explorer(call);
     state.route.search = 'node=nd_a';
-    const cleanup = code.effect() as unknown as () => void;
+    code.effect();
     await vi.waitFor(() => expect(inspectedNodes()).toEqual(['nd_a']));
     await code.evaluate("inspect('nd_b')"); // the reader inspects another row while the link is pending
-    cleanup(); // then a reconnect
-    state.session.epoch++;
+    state.session.epoch++; state.session.connectionEpoch++; // then a reconnect
     code.effect();
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(inspectedNodes()).toEqual(['nd_a', 'nd_b']);
