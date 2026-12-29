@@ -902,7 +902,7 @@ fn a_target_with_somebodys_own_files_in_it_is_no_candidate_to_retire() {
             w.reasons,
             w.ignored_caches
         );
-        let named = |r: &String| r.ends_with("did not make: target/evidence");
+        let named = |r: &String| r.ends_with("did not make, such as target/evidence");
         assert!(w.reasons.iter().any(named), "{:?}", w.reasons);
         // The same with the cache tag alone.
         let _ = std::fs::remove_file(target.join(".rustc_info.json"));

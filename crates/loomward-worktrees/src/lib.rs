@@ -576,16 +576,10 @@ fn assess_worktree(
                 }
                 // A removal takes these with the cache, and a build brings none of them back.
                 if !strangers.is_empty() {
-                    let more = strangers.len().saturating_sub(LIST_CAP);
                     strangers.truncate(LIST_CAP);
                     review.push(format!(
-                        "recognised caches hold what the build did not make: {}{}",
-                        strangers.join(", "),
-                        if more > 0 {
-                            format!(" and {more} more")
-                        } else {
-                            String::new()
-                        }
+                        "recognised caches hold things the build did not make, such as {}",
+                        strangers.join(", ")
                     ));
                 }
             }
