@@ -951,7 +951,7 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
-    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: null as string[] | null,
+    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', looked: 0, granted: null as string[] | null,
     newWork: () => ({ steps: 0, taken: 0, refreshing: false, again: false }), work: { steps: 0, taken: 0, refreshing: false, again: false }, applied: null, leave: null,
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
@@ -1233,6 +1233,28 @@ describe('Explorer while the catalogue changes behind it', () => {
     await v.release('search.query'); await more; await settle();
     expect(v.ids()).toEqual(['report/1', 'report/2']);
     expect(v.state.rowsOld).toBe(true);
+  });
+
+  it('an empty folder keeps the warning of the newest look, also when an older one is answered after it', async () => {
+    const v = open();
+    const call = v.call as unknown as ReturnType<typeof vi.fn>, answer = v.call.getMockImplementation()!;
+    let looks = 0;
+    call.mockImplementation(async (command: string, asked: Asked) => {
+      const coverage = command === 'node.inspect' && ++looks > 2 ? 'partial' : 'complete';
+      const reply = await answer(command, asked) as { result: Record<string, any> };
+      if (command === 'tree.children') Object.assign(reply.result, { items: [], next_cursor: null, total: 0 });
+      if (command === 'node.inspect') reply.result.row.coverage = coverage;
+      return reply;
+    });
+    await v.start();
+    expect(v.state.notice).toBe(''); // control: read whole
+    looks = 1;
+    v.hold('node.inspect');
+    v.event(); await settle(); // looked at while still whole
+    v.event(); await settle(); // and again, now with a gap
+    expect(v.asked('node.inspect')).toBeGreaterThan(2);
+    await v.release('node.inspect');
+    expect(v.state.notice).toContain('may not be empty');
   });
 
   it('a refresh ends while changes come faster than answers', async () => {

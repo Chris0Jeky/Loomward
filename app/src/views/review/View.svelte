@@ -125,7 +125,10 @@
     try {
       const { result } = await client.call('learning.status', {});
       if (alive && mine === generation) { status = result; unread = ''; }
-    } catch (e) { session.handle(e); /* what is on show stays */ }
+    } catch (e) {
+      const why = session.handle(e);
+      if (alive && mine === generation) unread = why; // what is on show stays
+    }
   }
   const follow = new Follow(() => session.connectionEpoch, look);
   async function defer(node?: string, deferred?: boolean): Promise<void> {

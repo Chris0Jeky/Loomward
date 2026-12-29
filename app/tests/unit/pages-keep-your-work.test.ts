@@ -653,6 +653,20 @@ describe('Learning review while a scan runs', () => {
       expect(state.review.loading).toBe(false);
     } finally { vi.useRealTimers(); }
   });
+  it('says that the counts could not be read again behind an open item, and no longer once they are', async () => {
+    const { state, page } = review();
+    await flush();
+    const status = state.status, answers = state.session.client.call.getMockImplementation();
+    state.selected = learningQueue.items[0]!.row.node_id;
+    state.session.client.call.mockImplementation(async (c: string, p: any) => { if (c === 'learning.status') throw refusal('internal_error', 'The counts could not be read.'); return answers(c, p); });
+    page.bump(); await flush();
+    expect(state.unread).toBe('The counts could not be read.');
+    expect(state.status).toBe(status); // the counts, the list and the open item stay
+    expect(state.selected).toBe(learningQueue.items[0]!.row.node_id);
+    state.session.client.call.mockImplementation(answers);
+    page.bump(); await flush();
+    expect(state.unread).toBe('');
+  });
   it('keeps why a preference or a refit was refused', async () => {
     for (const answer of [refusal('stale_generation', 'It changed.'), refusal('deadline_exceeded', 'Out of time.')]) {
       const { state, code, page } = review();

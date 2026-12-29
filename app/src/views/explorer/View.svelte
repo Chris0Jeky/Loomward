@@ -240,11 +240,13 @@
     emptyNote = why;
     notice = `${notice} ${why}`.trim();
   }
+  let looked = 0;
   /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then, of the same generation; best effort. */
   async function whyEmpty(node_id: NodeId, mine: number, listing: Page): Promise<void> {
+    const look = ++looked; // two listings of one folder can both be empty: the newest one is told
     try {
       const { result } = await session.client!.call('node.inspect', { node_id }, { signal: abort?.signal, expectedGeneration: listing.generation ?? undefined });
-      if (mine !== gen || rows.length) return;
+      if (mine !== gen || look !== looked || rows.length) return;
       noteEmpty(result.row.coverage === 'complete' ? '' : `The coverage of this folder is ${result.row.coverage}, so it may not be empty.`);
     } catch { /* the plain message claims nothing */ }
   }
