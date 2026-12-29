@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 type Handled = Result<Out, ErrorBody>;
 
-/// Newest completed runs read per root; far more than any window of weekly or daily scans needs.
+/// Newest completed scans read per root. The oldest complete one of the window is read beside them, because a busy
+/// folder is scanned every few minutes.
 const MAX_SAMPLES: i64 = 64;
 
 fn settings(conn: &Connection) -> Result<AlertSettings, ErrorBody> {
@@ -23,18 +24,24 @@ fn settings(conn: &Connection) -> Result<AlertSettings, ErrorBody> {
         .unwrap_or_else(alerts::default_settings))
 }
 
-/// Completed runs of `root` that recorded a size, oldest first. A run without the counters
-/// (an older row, or a catalogue rebuilt since) is not a sample: unknown, never zero.
-fn samples(conn: &Connection, root: i64) -> Result<Vec<Sample>, ErrorBody> {
+/// Completed scans of `root` that recorded a size, oldest first. A run without the counters
+/// (an older row, or a catalogue rebuilt since) is not a sample: unknown, never zero. Nor is a `targeted` run: the
+/// folder watch reads only what changed by it, so it never covers the root and says nothing about the scans before.
+fn samples(conn: &Connection, root: i64, from_ns: i64) -> Result<Vec<Sample>, ErrorBody> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT finished_at_ns,counters_json FROM main.scan_run
-             WHERE root_id=?1 AND state='completed' AND finished_at_ns IS NOT NULL
-             ORDER BY finished_at_ns DESC,id DESC LIMIT ?2",
+            "WITH scans AS (SELECT id,finished_at_ns,counters_json FROM main.scan_run
+                WHERE root_id=?1 AND state='completed' AND finished_at_ns IS NOT NULL AND mode!='targeted')
+             SELECT finished_at_ns,counters_json,id FROM (SELECT * FROM scans ORDER BY finished_at_ns DESC,id DESC LIMIT ?2)
+             UNION SELECT * FROM (SELECT finished_at_ns,counters_json,id FROM scans
+                WHERE finished_at_ns>=?3 AND CASE WHEN json_valid(counters_json) THEN
+                    json_extract(counters_json,'$.complete')=1 AND json_extract(counters_json,'$.logical_bytes')>=0 END
+                ORDER BY finished_at_ns,id LIMIT 1)
+             ORDER BY 1 DESC,3 DESC",
         )
         .map_err(sql_error)?;
     let rows = stmt
-        .query_map(rusqlite::params![root, MAX_SAMPLES], |r| {
+        .query_map(rusqlite::params![root, MAX_SAMPLES, from_ns], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(sql_error)?
@@ -90,6 +97,11 @@ impl Inner {
                 })
             })
             .collect();
+        let now = now_ns();
+        let window = settings
+            .growth_window_days
+            .get()
+            .saturating_mul(86_400_000_000_000);
         let mut roots = Vec::new();
         for r in db::roots(&input.conn, None)
             .map_err(sql_error)?
@@ -99,11 +111,11 @@ impl Inner {
             roots.push(RootInput {
                 root_id: RootId::new(self.root_id(r.root)).expect("sealed root id"),
                 label: r.display_path.chars().take(64).collect(),
-                samples: samples(&input.conn, r.root)?,
+                samples: samples(&input.conn, r.root, now.saturating_sub(window))?,
             });
         }
         Ok((
-            alerts::evaluate(&settings, &volumes, &roots, now_ns()),
+            alerts::evaluate(&settings, &volumes, &roots, now),
             input.revisions,
         ))
     }
