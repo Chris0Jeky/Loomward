@@ -2478,7 +2478,10 @@ fn a_cache_granted_by_itself_is_known_by_what_is_in_it() {
             .execute("UPDATE dir SET name=?2 WHERE id=?1", params![lab.dir, root])
             .unwrap();
         for child in children {
-            lab.directory(lab.dir, child, 5_000);
+            let mut at = lab.dir;
+            for name in child.split('/') {
+                at = lab.directory(at, name, 5_000);
+            }
         }
         let report = lab.report(200);
         report.candidates.first().map(|c| c.provider)
@@ -2486,8 +2489,13 @@ fn a_cache_granted_by_itself_is_known_by_what_is_in_it() {
     assert_eq!(found("cache", &["http-v2", "wheels"]), Some("pip"));
     assert_eq!(found("Cache", &["http-v2"]), Some("pip"));
     assert_eq!(found("cache", &["http", "wheels"]), None);
-    assert_eq!(found("registry", &["cache", "index", "src"]), Some("cargo"));
-    assert_eq!(found("registry", &["cache"]), None);
+    // Another tool's store in the same folder is not to be told as pip's.
+    assert_eq!(found("cache", &["http-v2", "somebody"]), None);
+    let index = "index/index.crates.io-6f17d22bba15001f";
+    assert_eq!(found("registry", &["cache", index, "src"]), Some("cargo"));
+    assert_eq!(found("registry", &["cache", "index"]), None);
+    assert_eq!(found("registry", &["cache", "index/customers"]), None);
+    assert_eq!(found("registry", &[index]), None);
     assert_eq!(found("git", &["checkouts", "db"]), Some("cargo"));
     assert_eq!(found("git", &["db"]), None);
     assert_eq!(found("caches", &["8.10", "modules-2"]), Some("gradle"));
