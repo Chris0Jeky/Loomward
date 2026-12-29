@@ -141,15 +141,17 @@
   <section class="panel" aria-labelledby="alerts-settings">
     <h2 id="alerts-settings">Thresholds</h2>
     <p class="muted">Free space is low when it falls below the larger of the percentage and the size. A folder is growing fast when its net size between the oldest and newest complete scans inside the window reaches the growth size.</p>
+    <p id="alert-size-hint" class="muted small">Size fields show rounded GiB; an untouched size keeps its exact byte value. Starting values for this draft: {form.originalFreeBytes} bytes free, {form.originalGrowthBytes} bytes growth.</p>
     <form class="controls form" onsubmit={(e) => { e.preventDefault(); void save(); }}>
       <label class="lw-field"><span class="lbl">Low space: percent of capacity</span>
         <input type="text" inputmode="numeric" bind:value={form.percent} maxlength="3" autocomplete="off" aria-invalid={invalidField === 'percent' ? 'true' : undefined} aria-describedby={invalidField === 'percent' ? 'alerts-error' : undefined} /></label>
       <label class="lw-field"><span class="lbl">Low space: at least this many GiB free</span>
-        <input type="text" inputmode="decimal" bind:value={form.freeGib} maxlength="12" autocomplete="off" aria-invalid={invalidField === 'freeGib' ? 'true' : undefined} aria-describedby={invalidField === 'freeGib' ? 'alerts-error' : undefined} /></label>
+        <input type="text" inputmode="decimal" bind:value={form.freeGib} oninput={() => { if (form) form.freeEdited = true; }} maxlength="12" autocomplete="off" aria-invalid={invalidField === 'freeGib' ? 'true' : undefined} aria-describedby={invalidField === 'freeGib' ? 'alerts-error alert-size-hint' : 'alert-size-hint'} /></label>
+      <button class="btn" type="button" aria-describedby="alert-size-hint" onclick={() => { if (form) { form.freeGib = '0'; form.freeEdited = true; } }}>Use percentage only</button>
       <label class="lw-field"><span class="lbl">Growth: window in days</span>
         <input type="text" inputmode="numeric" bind:value={form.days} maxlength="3" autocomplete="off" aria-invalid={invalidField === 'days' ? 'true' : undefined} aria-describedby={invalidField === 'days' ? 'alerts-error' : undefined} /></label>
       <label class="lw-field"><span class="lbl">Growth: GiB added within the window</span>
-        <input type="text" inputmode="decimal" bind:value={form.growthGib} maxlength="12" autocomplete="off" aria-invalid={invalidField === 'growthGib' ? 'true' : undefined} aria-describedby={invalidField === 'growthGib' ? 'alerts-error' : undefined} /></label>
+        <input type="text" inputmode="decimal" bind:value={form.growthGib} oninput={() => { if (form) form.growthEdited = true; }} maxlength="12" autocomplete="off" aria-invalid={invalidField === 'growthGib' ? 'true' : undefined} aria-describedby={invalidField === 'growthGib' ? 'alerts-error alert-size-hint' : 'alert-size-hint'} /></label>
       <label class="check"><input type="checkbox" bind:checked={form.notifications} /> Notify me when notifications arrive (stored now; no notification is sent yet)</label>
       <button class="btn primary" type="submit" aria-disabled={saving || loading} onclick={(e) => { if (saving || loading) e.preventDefault(); }}>{saving ? 'Saving' : 'Save thresholds'}</button>
       <button class="btn" type="button" onclick={reset}>Fill in defaults</button>

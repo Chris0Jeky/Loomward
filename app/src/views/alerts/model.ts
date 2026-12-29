@@ -50,13 +50,26 @@ export interface SettingsForm {
   freeGib: string;
   days: string;
   growthGib: string;
+  // formFrom supplies this preservation metadata. Plain/legacy form objects still parse their text.
+  originalFreeBytes?: string;
+  originalGrowthBytes?: string;
+  freeEdited?: boolean;
+  growthEdited?: boolean;
 }
 
 export function formFrom(s: AlertSettings): SettingsForm {
   return {
     notifications: s.notifications_enabled, percent: String(s.low_space_free_percent), freeGib: toGib(s.low_space_free_bytes),
     days: String(s.growth_window_days), growthGib: toGib(s.growth_bytes),
+    originalFreeBytes: s.low_space_free_bytes, originalGrowthBytes: s.growth_bytes,
+    freeEdited: false, growthEdited: false,
   };
+}
+
+/** The display rounds to hundredths of a GiB; never round an untouched wire value on Save. */
+function sizeFrom(text: string, original: string | undefined, edited: boolean | undefined): string | null {
+  if (!edited && original !== undefined && parseBytes(original) !== null && text === toGib(original)) return original;
+  return fromGib(text);
 }
 
 /** The whole record the service replaces, or the first thing wrong with the form. */
@@ -64,11 +77,11 @@ export function settingsFrom(f: SettingsForm): { settings: AlertSettings } | { e
   const int = (t: string, min: number, max: number) => (/^\d{1,3}$/.test(t.trim()) && +t >= min && +t <= max ? +t : null);
   const percent = int(f.percent, 1, 50);
   if (percent === null) return { error: 'Use a whole percentage from 1 to 50.', field: 'percent' };
-  const free = fromGib(f.freeGib);
+  const free = sizeFrom(f.freeGib, f.originalFreeBytes, f.freeEdited);
   if (free === null) return { error: 'Use a size in GiB, such as 10 or 2.5 (0 for percentage only).', field: 'freeGib' };
   const days = int(f.days, 1, 90);
   if (days === null) return { error: 'Use a whole number of days from 1 to 90.', field: 'days' };
-  const growth = fromGib(f.growthGib);
+  const growth = sizeFrom(f.growthGib, f.originalGrowthBytes, f.growthEdited);
   if (growth === null) return { error: 'Use a size in GiB, such as 5 or 0.5.', field: 'growthGib' };
   return {
     settings: {

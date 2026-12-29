@@ -32,6 +32,23 @@ describe('alerts model', () => {
     expect(toGib(null as unknown as string)).toBe('');
   });
 
+  it('preserves exact bytes when only an unrelated setting changes', async () => {
+    const { result } = await client().call('alerts.list', {});
+    const original = { ...result.settings, low_space_free_bytes: '1048576', growth_bytes: '987654321' };
+    const form = formFrom(original);
+    expect(form.freeGib).toBe('0');
+    expect(settingsFrom({ ...form, notifications: true })).toEqual({ settings: { ...original, notifications_enabled: true } });
+    expect(settingsFrom({ ...form, days: '14' })).toEqual({ settings: { ...original, growth_window_days: 14 } });
+    expect(settingsFrom({ ...form, freeGib: '2.5' })).toEqual({ settings: { ...original, low_space_free_bytes: '2684354560' } });
+    // A deliberate zero is a real edit even if the rounded display already read 0.
+    const changed = { ...form, freeGib: '0', freeEdited: true };
+    expect(settingsFrom(changed)).toEqual({ settings: { ...original, low_space_free_bytes: '0' } });
+    const roundedGrowth = { ...form, growthEdited: true };
+    expect(settingsFrom(roundedGrowth)).toEqual({ settings: { ...original, growth_bytes: '987842478' } });
+    expect(settingsFrom({ ...form, growthGib: 'bad', growthEdited: true })).toMatchObject({ field: 'growthGib' });
+    expect(settingsFrom({ notifications: false, percent: '10', freeGib: '2.5', days: '7', growthGib: '1' })).toMatchObject({ settings: { low_space_free_bytes: '2684354560', growth_bytes: '1073741824' } });
+  });
+
   it('builds the whole threshold record from the form, or names the first bad field', async () => {
     const { result } = await client().call('alerts.list', {});
     const form = formFrom(result.settings);

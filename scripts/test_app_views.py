@@ -1400,6 +1400,62 @@ def check_alerts(page: Page, base: str, shoot) -> None:
     print('PASS Alerts: unknown and partial coverage are listed, never zero; thresholds validated and saved; notifications off by default')
 
 
+class ExactAlertEngine(FakeEngine):
+    """Synthetic threshold round-trip witness; no measured drive, grants or stored preferences."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.fixture = json.loads((ROOT / 'contracts/v3/examples/commands/alerts.list.result.json').read_text(encoding='utf-8'))
+        self.settings = {**self.fixture['settings'], 'low_space_free_bytes': '1048576', 'growth_bytes': '987654321'}
+        self.configured: list[dict] = []
+
+    def result(self, req: dict):
+        cmd = req['command']
+        if cmd not in ('alerts.list', 'alerts.configure'):
+            return super().result(req)
+        if cmd == 'alerts.configure':
+            self.settings = dict(req['payload'])
+            self.configured.append(self.settings.copy())
+        growth = 987700000  # difference between two invented complete scan observations
+        active = growth >= int(self.settings['growth_bytes'])
+        item = {**self.fixture['items'][2], 'coverage': 'complete', 'measured_bytes': str(growth),
+                'threshold_bytes': self.settings['growth_bytes'], 'status': 'alert' if active else 'ok',
+                'note': 'Synthetic complete scans.'}
+        return {**self.fixture, 'settings': self.settings.copy(), 'items': [item], 'active_count': int(active)}
+
+
+def check_alert_threshold_roundtrip(page: Page) -> None:
+    engine = ExactAlertEngine()
+    engine.start()
+    try:
+        page.goto('about:blank')
+        page.goto(f'{engine.base}/#token={TOKEN}')
+        page.evaluate("location.hash = '#/alerts'")
+        expect(page.get_by_role('heading', name='Alerts', level=1)).to_be_visible()
+        main = page.locator('main')
+        expect(main.get_by_role('heading', name='Active alerts (1)', level=2)).to_be_visible()
+        expect(main.get_by_label('Low space: at least this many GiB free', exact=True)).to_have_value('0')
+        expect(main.get_by_label('Growth: GiB added within the window', exact=True)).to_have_value('0.92')
+        notify = main.get_by_label('Notify me when notifications arrive (stored now; no notification is sent yet)')
+        original = engine.settings.copy()
+        notify.check()
+        save = main.get_by_role('button', name='Save thresholds', exact=True)
+        save.click()
+        expect(main.get_by_role('status', name='Alert settings result')).to_contain_text('Thresholds saved.')
+        ok(engine.configured == [{**original, 'notifications_enabled': True}], 'notification-only save retains both exact wire byte values')
+        expect(main.get_by_role('heading', name='Active alerts (1)', level=2)).to_be_visible()
+        main.get_by_role('button', name='Use percentage only', exact=True).click()
+        save.click()
+        wait_until(page, lambda: len(engine.configured) == 2)
+        expect(main.get_by_role('status', name='Alert settings result')).to_contain_text('Thresholds saved.')
+        ok(engine.configured[-1] == {**original, 'notifications_enabled': True, 'low_space_free_bytes': '0'},
+           'deliberate percentage-only choice persists true zero while retaining growth bytes')
+        expect(main.get_by_role('heading', name='Active alerts (1)', level=2)).to_be_visible()
+        print('PASS Alerts exact threshold and deliberate-zero round trip on synthetic loopback engine')
+    finally:
+        engine.stop(page)
+
+
 def check_backups_import(page: Page, engine: FakeEngine) -> None:
     fixture = json.loads((ROOT / 'contracts/v3/examples/commands/backups.import.result.json').read_text(encoding='utf-8'))
     imported = {**fixture, 'evidence': {**fixture['evidence'], 'evidence_id': 'be_9', 'repository_label': 'synthetic-new'}}
@@ -2758,6 +2814,7 @@ def run_views(page: Page, base: str, shots: Path | None) -> None:
     check_health(page, base, shoot)
     check_backups(page, base, shoot)
     check_alerts(page, base, shoot)
+    check_alert_threshold_roundtrip(page)
     check_scan_controls(page, base, shots)
     check_narrow(page, base)
     check_narrow_wide_fonts(page, base)
