@@ -7,6 +7,7 @@ use crate::query::WorkGuard;
 use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED};
 use rusqlite::{params, Connection, OptionalExtension, Statement};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// Steps for SQLite, and as many again for what is done with the rows.
@@ -44,6 +45,8 @@ pub struct Leftover {
     pub pattern: Option<String>,
     /// The one that holds the most: a folder for `Generated`, else a file. An unsure one only when all are.
     pub largest: i64,
+    /// The generated folders in `count`, in order. Empty for files.
+    pub members: Arc<[i64]>,
     /// Those that only a program would name so. See `unsure` for the rest.
     pub count: u64,
     /// What they hold together, a file with several names among them once.
@@ -335,6 +338,7 @@ impl Leftover {
             dir,
             pattern,
             largest: 0,
+            members: Arc::default(),
             count: 0,
             bytes: 0,
             allocated: Some(0),
@@ -601,8 +605,10 @@ fn generated(
             }
             // What stands in the others is told by itself too: a dump in the backup of a computer is one.
             if sure {
-                let names = family.names.iter().map(|&at| found[at].id);
-                places.told.extend(names);
+                let mut members: Vec<_> = family.names.iter().map(|&at| found[at].id).collect();
+                members.sort_unstable();
+                places.told.extend(&members);
+                row.members = members.into();
             }
             out.rows.push(row);
         }

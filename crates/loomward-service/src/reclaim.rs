@@ -24,6 +24,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod leftovers;
 pub(crate) mod nested;
 mod relief;
 mod selection;
@@ -123,6 +124,8 @@ struct Gathered<'a> {
     roots: Vec<db::RootRow>,
     budget_hit: bool,
     online: bool,
+    /// Leftovers that an older walk had found in a root whose search was cut now. One may still be selected.
+    older: HashSet<NodeKey>,
 }
 
 /// One candidate the observation job visits, in the plan's terms.
@@ -212,6 +215,7 @@ impl Inner {
             now + deadline.saturating_duration_since(now) / 2
         });
         let mut budget_hit = false;
+        let mut older = HashSet::new();
         for (i, root) in roots.iter().enumerate() {
             // A large root cannot consume the later roots' whole share. Leave half of
             // this root's share for the machine detector after developer advice.
@@ -290,6 +294,7 @@ impl Inner {
                 });
                 planner.developer.push(developer);
                 planner.machine.push(machine);
+                planner.leftovers.push(kept.leftovers.clone());
                 continue;
             }
             let developer_cut = root_cut.map(|end| {
@@ -344,8 +349,27 @@ impl Inner {
                 let kept = kept.as_deref();
                 let (developer, machine) = (&mut developer, &mut machine);
                 advice::look_again(kept, &mut reader, root.root, stale, developer, machine);
-                self.advice_want(root.root);
             }
+            let walked = !developer.budget_hit && !machine.budget_hit;
+            let end = root_cut.unwrap_or(deadline);
+            let mut left = if walked && !cut_reached(Some(end)) {
+                reader.set_deadline(end);
+                leftovers::search(&mut reader, root, end).map_err(catalog_error)?
+            } else {
+                leftovers::unfinished()
+            };
+            left.stale = stale;
+            if left.budget_hit {
+                older.extend(
+                    kept.iter()
+                        .flat_map(|k| &k.leftovers.rows)
+                        .filter_map(|r| r.node()),
+                );
+                if budgeted {
+                    self.advice_want(root.root);
+                }
+            }
+            planner.leftovers.push(left);
             if stale {
                 for c in &mut developer.candidates {
                     c.logical_bytes = None;
@@ -373,6 +397,7 @@ impl Inner {
             roots,
             budget_hit,
             online,
+            older,
         })
     }
 
@@ -428,6 +453,7 @@ impl Inner {
             roots,
             mut budget_hit,
             online,
+            older: _,
         } = gathered;
         let mut bin_unknown = false;
         // When each shown verdict was observed (#1029), by the candidate's wire reference.
@@ -637,9 +663,18 @@ impl Inner {
                 .candidates
                 .iter()
                 .map(|c| (c.node, c.class, c.logical_bytes, c.allocated_bytes));
+            let left = planner.leftovers[i].rows.iter().filter_map(|row| {
+                let known = row.found.complete && covered.coverage != "stale";
+                Some((
+                    row.node()?,
+                    "leftover",
+                    known.then_some(row.found.bytes),
+                    row.found.allocated.filter(|_| known),
+                ))
+            });
             // Observe each raw detector node once. The displayed plan additionally hides nested
             // candidates, so this read job's candidate total can exceed the number of listed rows.
-            for (node, class, logical, allocated) in developer.chain(machine) {
+            for (node, class, logical, allocated) in developer.chain(machine).chain(left) {
                 if !seen.insert(node) {
                     continue;
                 }

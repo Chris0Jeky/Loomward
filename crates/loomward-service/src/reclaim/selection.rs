@@ -53,6 +53,14 @@ pub(super) fn prepare(
                 .iter()
                 .flat_map(|r| r.candidates.iter().map(|c| c.node)),
         )
+        .chain(
+            planner
+                .leftovers
+                .iter()
+                .flat_map(|r| &r.rows)
+                .filter_map(|r| r.node()),
+        )
+        .chain(gathered.older.iter().copied())
         .collect();
     if nodes.iter().any(|n| !candidates.contains(n)) {
         return Err(fail(

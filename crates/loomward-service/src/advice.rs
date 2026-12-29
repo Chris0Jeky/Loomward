@@ -1,8 +1,13 @@
 //! LW-155: space advice for roots too large to walk inside one read. A `reclaim.plan` whose walk was cut asks for the
 //! root here; one background thread walks it, a minute at most for each search, and keeps the rows in memory. The next plan uses them while
 //! nothing below the root has changed. After a change they only say where a cut walk should look again. Nothing is stored: a restart, or any grant leaving `active`, drops every row.
-use crate::{db, reclaim::DETECTOR_CAP, Inner};
+use crate::{
+    db,
+    reclaim::{leftovers, DETECTOR_CAP},
+    Inner,
+};
 use loomward_catalog::{DeveloperClutter, MachineStores, NodeKey, Reader, RootStamp};
+use loomward_engine::reclaim::RootLeftovers;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard},
@@ -20,6 +25,7 @@ pub(crate) struct Kept {
     stamp: Option<RootStamp>,
     pub(crate) developer: DeveloperClutter,
     pub(crate) machine: MachineStores,
+    pub(crate) leftovers: RootLeftovers,
 }
 
 impl Kept {
@@ -201,6 +207,8 @@ impl Inner {
     /// root does: what was kept before stands.
     pub(crate) fn advice_walk(&self, root: i64, epoch: u64) -> Option<Kept> {
         let mut reader = self.catalog.reader().ok()?.without_repairs();
+        let roots = db::roots(&self.db(), None).ok()?;
+        let row = roots.into_iter().find(|row| row.root == root)?;
         {
             let mut state = self.advice.lock();
             if state.epoch != epoch {
@@ -215,11 +223,15 @@ impl Inner {
         let developer = reader.developer_clutter_so_far(root, DETECTOR_CAP).ok()?;
         reader.set_deadline(Instant::now() + WALK);
         let machine = reader.machine_stores(root, DETECTOR_CAP).ok()?;
+        let cut = Instant::now() + WALK;
+        reader.set_deadline(cut);
+        let leftovers = leftovers::search(&mut reader, &row, cut).ok()?;
         let after = reader.root_stamp(root).ok()?;
         Some(Kept {
             stamp: after.filter(|after| *after == before),
             developer,
             machine,
+            leftovers,
         })
     }
 }
