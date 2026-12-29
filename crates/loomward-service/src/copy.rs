@@ -911,14 +911,17 @@ impl Drop for Moving<'_> {
 
 #[cfg(windows)]
 impl Copies {
-    /// A restore whose yes was taken and that is not journaled yet: the archive is being looked at again.
+    /// A restore that has the yes and is not journaled yet: the archive is being looked at again, or the start still
+    /// waits for its turn. Whether one of the second kind will start is for its status to say.
     pub(crate) fn starting_restore(&self) -> Option<Value> {
         let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         let (id, p, checked) = pending
             .iter()
-            .filter(|(_, p)| p.starting)
+            .filter(|(_, p)| {
+                p.starting || (p.approval.is_some() && now_ns() / 1_000_000 < p.expires_ms)
+            })
             .filter_map(|(id, p)| Some((id, p, p.restore.as_ref()?)))
-            .max_by_key(|(_, p, _)| p.expires_ms)?;
+            .max_by_key(|(_, p, _)| (p.starting, p.expires_ms))?;
         let manifest = &p.preview.manifest;
         begun_restore(
             id,

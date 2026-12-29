@@ -499,6 +499,19 @@ describe('the restore page (scripted transport only; no file effects)', () => {
     expect(s.names()).toEqual(['copy.status']);
   });
 
+  it('an earlier restore that still waits for its turn is waited for, and told only when it can no longer start', async () => {
+    const s = scripted({ 'restore.last': [{ last }], 'copy.status': [status('approved'), status('approved'), status('approved')] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect([flow.uncertain, flow.locked, flow.notice]).toEqual([true, true, '']);
+    await flow.poll(s.client);
+    expect([flow.uncertain, flow.locked]).toEqual([true, true]);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 71_000);
+    await flow.poll(s.client);
+    expect([flow.begun, flow.locked, flow.notice]).toEqual([null, false, 'The restore did not start. Nothing was written.']);
+    expect(s.names()).not.toContain('copy.start');
+  });
+
   it('an earlier restore that cannot be looked at is not said to run, and does not keep the owner from another', async () => {
     const s = scripted({ 'restore.last': [{ last }], 'copy.status': [failure('internal_error'), status('committed', 'whole')] });
     const flow = new RestoreFlow();
