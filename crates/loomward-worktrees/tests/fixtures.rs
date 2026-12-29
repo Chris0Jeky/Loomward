@@ -481,7 +481,7 @@ fn another_checkout_on_the_same_commit_is_no_candidate() {
     std::fs::remove_dir_all(&old).unwrap();
     std::fs::rename(&work, &old).unwrap();
     unknown(&old);
-    // Git notes the new place by itself once its note of the old one is a day old. Then it lists two worktrees here.
+    // `git worktree repair` notes the new place. Then Git lists two worktrees here.
     let note = lab.primary.join(".git/worktrees/work/gitdir");
     let place = std::fs::read_to_string(lab.primary.join(".git/worktrees/a-old/gitdir")).unwrap();
     std::fs::write(note, place).unwrap();
