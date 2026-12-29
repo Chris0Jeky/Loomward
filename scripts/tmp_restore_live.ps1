@@ -76,6 +76,8 @@ while (-not $p.WaitForExit(50)) {
                         try {
                             $d = Get-VirtualDisk -FriendlyName $n -ErrorAction Stop | Get-Disk -ErrorAction Stop
                             if ($d.IsOffline) { $d | Set-Disk -IsOffline $false }
+                            Get-StoragePool -FriendlyName "p$n" | Where-Object IsReadOnly | Set-StoragePool -IsReadOnly $false
+                            if ((Get-Disk -Number $d.Number).IsReadOnly) { Set-Disk -Number $d.Number -IsReadOnly $false }
                             $q = Get-Partition -DiskNumber $d.Number | Where-Object Type -eq 'Basic'
                             if ($q.DriveLetter -ne $l) { $q | Set-Partition -NewDriveLetter $l }
                         } catch { $why = "$_"; try { Connect-VirtualDisk -FriendlyName $n -ErrorAction Stop } catch { $why += " / $_" } }
