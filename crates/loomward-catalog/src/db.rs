@@ -424,14 +424,6 @@ pub(crate) fn open_pair_validated(
         tx.commit()?;
     }
     let mut tx = conn.transaction()?;
-    if cv == 0 {
-        // The catalogue is new. With folders already granted, it was damaged or lost: `health.get` says so until those are
-        // read again.
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as i64);
-        tx.execute("INSERT OR REPLACE INTO main.meta(key,value) SELECT 'rebuilt_at_ns',?1 WHERE EXISTS(SELECT 1 FROM st.root_grant)", [now.to_string()])?;
-    }
     let grants = {
         let mut s = tx
             .prepare("SELECT id FROM st.root_grant WHERE state IN ('active','identity_changed')")?;
@@ -477,6 +469,14 @@ pub(crate) fn open_pair_validated(
     tx.execute("DELETE FROM stage_entry", [])?;
     // Add the derived catch-up index to existing catalogues without migrating precious state.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS dir_missing_identity ON dir(root_id) WHERE file_id IS NULL AND listing_state!='absent_pending'")?;
+    if cv == 0 {
+        // The catalogue is new. With folders already granted, it was damaged or lost: `health.get` says so until those are
+        // read again.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64);
+        tx.execute("INSERT OR REPLACE INTO main.meta(key,value) SELECT 'rebuilt_at_ns',?1 WHERE EXISTS(SELECT 1 FROM st.root_grant)", [now.to_string()])?;
+    }
     // The newest scan of each root is asked for five times a second, and past scans stay.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS scan_run_ended ON scan_run(root_id,finished_at_ns) WHERE state='completed'")?;
     // Derived-layout migration (#386): retain the same covering/keyset plans with one rowid.
