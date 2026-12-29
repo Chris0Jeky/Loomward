@@ -141,8 +141,9 @@ def run_overview(new_page, check) -> None:
         expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
         page.keyboard.press('ArrowDown')
         expect(wall.get_by_role('link', name='Make room', exact=True)).to_be_focused()
-        for _ in range(4):
-            page.keyboard.press('ArrowRight')
+        page.keyboard.press('ArrowRight')
+        page.keyboard.press('ArrowDown')
+        page.keyboard.press('ArrowLeft')
         page.keyboard.press('Enter')
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
         expect(wall).to_have_count(0)

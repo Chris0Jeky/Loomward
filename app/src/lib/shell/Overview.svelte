@@ -126,7 +126,8 @@
   h3 { margin: 22px 0 10px; font-size: 1.3rem; }
   h3 span { margin-left: 8px; font: 0.95rem var(--font-ui); letter-spacing: 0; color: var(--muted); }
   ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); gap: 8px; }
-  .system { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(148px, 22%)), 1fr)); }
+  /* Eight tiles stand in two rows of four, and none is left alone. */
+  .decisions, .system { grid-template-columns: repeat(auto-fit, minmax(min(100%, max(148px, 22%)), 1fr)); }
 
   /* One undyed cloth in three weaves, one for each group: colour is kept for what the engine knows. */
   li {
@@ -152,7 +153,7 @@
   li span { font-size: var(--fs-sm); color: var(--muted); }
 
   @media (max-width: 760px) {
-    ul, .system { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); }
+    ul, .decisions, .system { grid-template-columns: repeat(auto-fill, minmax(min(100%, 142px), 1fr)); }
     li { min-height: 96px; }
     h3 span { display: block; margin: 2px 0 0; }
   }
