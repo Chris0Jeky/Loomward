@@ -31,6 +31,7 @@ Tools take strict objects; unknown fields and tool names are refused:
 | `clutter` | `root_reference`, optional `limit` (1..50) | `clutter.developer` |
 | `copies` | optional `limit` (1..15) | `Service::client_copies` over every granted root |
 | `growth` | `root_reference`, optional `days` (1..180) and `limit` (1..50) | `Service::client_growth` |
+| `free_space` | `volume` (a `volume_key` from `volumes`), optional `days` (1..180, 7 unless given) | `Service::client_free_space` |
 | `leftovers` | `root_reference`, optional `limit` (1..50) | `Service::client_leftovers` |
 | `links` | folder `reference`, optional `limit` (1..50, for each list) | `Service::client_links` over every granted root |
 | `plan_archive` | distinct `references` (1..64), `destination_volume` (a `volume_key` from `volumes`), optional `folder_name` | composition of the reads above |
@@ -87,7 +88,15 @@ one before the newest. It reads the sizes that such scans left behind and scans 
 (`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
 `folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back or
 as far as the newest eight scans go,
-also for a grant that is younger than that.
+also for a grant that is younger than that. With `volumes`, `drive` says what the whole drive had free when that was
+noted nearest to each of the two scans, at most a day away: what it lost beyond the root's change went elsewhere.
+
+`free_space` says when a drive filled up (LW-159). The Loomward app notes the free space of every volume with a granted
+folder about once an hour while it runs, in its own `state.db`, and deletes the notes of a volume with its last grant.
+Every note stays for two weeks, then the last of each day for half a year. The answer has the first and the newest
+note of the time asked about, at most 48 in between, and the three stretches between two notes in a row that lost
+most. While the app was closed or the drive was away there are none, so a stretch can be long. This host only reads
+them: it notes nothing itself, and neither does a session with synthetic data.
 
 `leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
 logs of 256 MiB or more, and folders whose names a program made up, such as thousands of leaked test folders. One line
