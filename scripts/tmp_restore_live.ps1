@@ -68,12 +68,12 @@ while (-not $p.WaitForExit(50)) {
         $said = 'ok'
         try {
             switch ($what) {
-                'remove' { DiskPart2 $n 'detach vdisk' }
-                'attach' { DiskPart2 $n 'attach vdisk'; Start-Sleep 2; try { Connect-VirtualDisk -FriendlyName $n } catch { Write-Host "connect: $_" }; Get-VirtualDisk -FriendlyName $n | Get-Disk | Where-Object IsOffline | Set-Disk -IsOffline $false; Get-VirtualDisk | Format-Table FriendlyName, OperationalStatus, HealthStatus | Out-Host }
+                'remove' { $null = Dismount-DiskImage -ImagePath "$env:RUNNER_TEMP\$n.vhdx"; for ($i = 0; $i -lt 60 -and (Test-Path "${l}:\"); $i++) { Start-Sleep -Milliseconds 100 }; if (Test-Path "${l}:\") { Get-PhysicalDisk | Out-Host; throw "drive $l is still there" } }
+                'attach' { $null = Mount-DiskImage -ImagePath "$env:RUNNER_TEMP\$n.vhdx" -NoDriveLetter; Start-Sleep 2; try { Connect-VirtualDisk -FriendlyName $n } catch { Write-Host "connect: $_" }; Get-VirtualDisk -FriendlyName $n | Get-Disk | Where-Object IsOffline | Set-Disk -IsOffline $false; Get-VirtualDisk | Format-Table FriendlyName, OperationalStatus, HealthStatus | Out-Host }
                 'readonly' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $true }
                 'writable' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $false }
             }
-            if ($what -ne 'remove') {
+            if ($what -eq 'attach') {
                 for ($i = 0; $i -lt 100 -and -not (Test-Path "${l}:\"); $i++) { Start-Sleep -Milliseconds 100 }
                 if (-not (Test-Path "${l}:\")) { throw "no drive $l" }
                 $null = [QualificationCloudInstance]::Ensure("${l}:\")
