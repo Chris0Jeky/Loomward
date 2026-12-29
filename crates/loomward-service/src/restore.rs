@@ -745,6 +745,63 @@ impl Inner {
         Ok(self.restores.current(request.check_id.as_str())?.report())
     }
 
+    /// The restore that began last, also in an earlier session. Reads the journal and nothing on a disk.
+    pub(crate) fn restore_last(&self) -> Result<Out, ErrorBody> {
+        self.restores_here()?;
+        #[cfg(windows)]
+        {
+            let store = self.copies_store()?;
+            let newest = store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .newest_by_wire_prefix(crate::copy::RESTORE_ID)
+                .map_err(crate::sql_error)?;
+            let last = match newest {
+                Some((op, id)) => Some(self.begun(op, &id).ok_or_else(|| {
+                    // Not `null`: one began, and nobody may take it for none.
+                    fail(
+                        ErrorCode::InternalError,
+                        "what was written down of the last restore cannot be read",
+                    )
+                })?),
+                None => None,
+            };
+            Ok(Out {
+                result: json!({ "last": last }),
+                catalog_rev: None,
+                state_rev: None,
+            })
+        }
+        #[cfg(not(windows))]
+        Err(restore_lab_only())
+    }
+
+    #[cfg(windows)]
+    fn begun(&self, op: u64, id: &str) -> Option<Value> {
+        let plan = self.copy_plan(op)?;
+        let basis = plan.restore.as_ref()?;
+        let digest = {
+            let store = self.copies_store().ok()?;
+            let store = store.lock().unwrap_or_else(|e| e.into_inner());
+            store.replay(op).ok()?.ok()?.digest
+        };
+        let last_part = |path: &Path| Some(path.file_name()?.to_string_lossy().into_owned());
+        // A restore copies one folder, so the manifest has it as its root.
+        let archive = plan.manifest.root.as_ref()?.name.clone();
+        let what = match basis.is_of_what_is_still_good() {
+            true => RestoreWhat::StillGood,
+            false => RestoreWhat::Whole,
+        };
+        Some(json!({
+            "operation_id": id,
+            "digest": crate::copy::digest_text(digest),
+            "what": what,
+            "archive_name": archive,
+            "destination_name": last_part(&plan.destination)?,
+            "folder_name": plan.manifest.destination.folder_name,
+        }))
+    }
+
     pub(crate) fn restore_stop(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
         let request: RestoreCheckRef = req.decode_payload()?;
         self.restores_here()?;

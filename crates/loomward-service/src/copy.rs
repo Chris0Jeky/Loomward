@@ -59,7 +59,7 @@ impl Pending {
 }
 
 /// How the wire ID of a restore begins, so that asking for the status of a plain copy never reads its plan.
-const RESTORE_ID: &str = "cp_restore_";
+pub(crate) const RESTORE_ID: &str = "cp_restore_";
 /// A yes this close to the request's deadline may reach a page that has already given up on it.
 const ANSWER_MARGIN: std::time::Duration = std::time::Duration::from_secs(1);
 /// How long an unapproved preview is kept: as long as an approval lives.
@@ -155,7 +155,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn digest_text(d: [u8; 32]) -> String {
+pub(crate) fn digest_text(d: [u8; 32]) -> String {
     format!("sha256:{}", hex(&d))
 }
 
@@ -2107,7 +2107,7 @@ impl Inner {
     }
 
     #[cfg(windows)]
-    fn copy_plan(&self, op: u64) -> Option<loomward_windows::effects::exec::Plan> {
+    pub(crate) fn copy_plan(&self, op: u64) -> Option<loomward_windows::effects::exec::Plan> {
         let plan = self.copies_store().ok()?.lock().unwrap().plan(op).ok()??;
         serde_json::from_str(&plan).ok()
     }

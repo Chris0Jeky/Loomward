@@ -1,4 +1,4 @@
-import type { CopyRefusal, CopyRefusalCode, CopyStatus, RestoreAnswer, RestoreCheck, RestoreCheckId, RestorePreview, RestoreRecordId, RestoreRecordProblem, RestoreWhat } from '../contracts.gen';
+import type { CopyOperationId, CopyRefusal, CopyRefusalCode, CopyStatus, Digest, RestoreAnswer, RestoreCheck, RestoreCheckId, RestorePreview, RestoreRecordId, RestoreRecordProblem, RestoreWhat } from '../contracts.gen';
 import { Client, LoomwardError } from '../transport/client';
 import { refusalReason, type CopyItem } from './copy.svelte';
 
@@ -30,7 +30,7 @@ const UNREAD: Record<string, string> = {
 export const unreadReason = (why: string | null): string => (why && UNREAD[why]) ?? `It could not be read to its end${why ? ` (${why.replaceAll('_', ' ')})` : ''}.`;
 
 const NO_RECORD: Record<RestoreRecordProblem, string> = {
-  no_record: 'That folder holds no record of this archive, and neither does the place beside the archive. Without a record Loomward cannot tell whether the files are still what they were.',
+  no_record: 'The folder you chose holds no record of this archive, and neither does the place beside the archive. Without a record Loomward cannot tell whether the files are still what they were.',
   disagree: 'There is more than one record of this archive, and they do not say the same. Loomward does not guess.',
   unusable: 'A record is damaged, so Loomward uses none until you say which one to go by.',
   folder_not_read: 'The folder with the record could not be listed. Choose it again, or another one.',
@@ -54,7 +54,7 @@ const REFUSED: Partial<Record<CopyRefusalCode, string>> = {
   changed_after_verification: 'Something in the new folder changed after it was checked. The folder is kept, but do not rely on it.',
   source_in_use: 'Another program is writing to the archive. Close it and check the archive again.',
   access_denied: 'The archive could not be read, or the new place could not be written to. Check who may use them, then ask again.',
-  insufficient_space: 'There is not enough room in the new place. Make room there or choose another place, then ask again.',
+  insufficient_space: 'There is not enough room in the new place. Loomward always leaves at least 1 GiB free there, or a hundredth of a large drive. Make room there or choose another place, then ask again.',
   destination_inside_source: 'That place is inside the archive.',
   destination_changed: 'The new place was moved, replaced or removed after your yes. Choose it again.',
   destination_cloud_synced: 'That place is synced to the cloud. Choose a folder that stays on this PC.',
@@ -114,6 +114,14 @@ const LOOKS_FOR_RECEIPT = 20;
 export type Place = 'archive' | 'records' | 'destination';
 /** A folder out of the catalogue, with the names of the folders it is in. */
 export type Picked = CopyItem & { inside?: string[] };
+/** What a restore that began is followed by. */
+export interface Begun {
+  operation_id: CopyOperationId; digest: Digest; archive_name: string;
+  /** Where the new folder goes. Of an earlier restore only the last folder's name is known. */
+  place: { name: string; inside?: string[] };
+  /** The owner named the record. `null`: it began before this page was loaded, and that is not written down. */
+  record_named: boolean | null;
+}
 
 const reasonOf = (error: unknown): string => error instanceof LoomwardError ? String(error.detail?.reason ?? '') : '';
 const isGone = (error: unknown): boolean => error instanceof LoomwardError && error.code === 'not_found';
@@ -132,8 +140,8 @@ export class RestoreFlow {
   check = $state<RestoreCheck | null>(null);
   /** The question that is open, or the preview that cannot be asked about because it is refused. */
   preview = $state<RestorePreview | null>(null);
-  /** What the owner said yes to. */
-  begun = $state<RestorePreview | null>(null);
+  /** What the owner said yes to, here or before the page was loaded. */
+  begun = $state<Begun | null>(null);
   status = $state<CopyStatus | null>(null);
   /** An action of the owner is under way. A look at how it stands is not one: it takes no press away. */
   busy = $state(false);
@@ -148,6 +156,7 @@ export class RestoreFlow {
   lost = $state(false);
   /** A look at how it stands failed. The page stops looking by itself until the owner asks. */
   blind = $state(false);
+  private recalled = false;
   private waited = $state(0);
   private ended = $state(false);
   private startedAt = 0;
@@ -179,6 +188,21 @@ export class RestoreFlow {
     this[place] = item;
     if (place !== 'destination') this.check = null;
     return true;
+  }
+  /** Once for each page load: a restore that began before it, and may still run, is shown again. Only reads. */
+  async recall(client: Client): Promise<void> {
+    if (this.recalled || this.begun || this.busy) return;
+    this.recalled = true;
+    const round = this.round;
+    try {
+      const { last } = (await client.call('restore.last', {})).result;
+      if (!last || round !== this.round || this.begun) return;
+      this.begun = { operation_id: last.operation_id, digest: last.digest, archive_name: last.archive_name, place: { name: last.destination_name }, record_named: null };
+      await this.poll(client);
+    } catch (error) {
+      this.recalled = false; // Asked again when the page is opened again.
+      if (round === this.round) { this.error = error; this.problem = `Whether an earlier restore is still open could not be read. ${words(error)}`; }
+    }
   }
   /** One action at a time. A look that is under way is waited for, so that no press is lost. */
   private async run(task: () => Promise<void>): Promise<boolean> {
@@ -243,7 +267,7 @@ export class RestoreFlow {
   private async lookAtRestore(client: Client): Promise<void> {
     const round = this.round;
     try {
-      const { result } = await client.call('copy.status', { operation_id: this.begun!.preview.operation_id });
+      const { result } = await client.call('copy.status', { operation_id: this.begun!.operation_id });
       if (round !== this.round) return;
       this.accept(result); this.seen();
       if (!this.running) this.problem = ''; // What was said of a press on the way no longer holds.
@@ -302,8 +326,10 @@ export class RestoreFlow {
     if (!this.asking || this.busy) return;
     const asked = this.preview!;
     const consent = { operation_id: asked.preview.operation_id, digest: asked.preview.digest };
+    const round = this.round;
     await this.run(async () => {
-      this.preview = null; this.notice = ''; this.begun = asked; this.starting = true;
+      this.preview = null; this.notice = ''; this.starting = true;
+      this.begun = { ...consent, archive_name: asked.archive_name, place: this.destination!, record_named: asked.record_named };
       try {
         try { await client.call('copy.approve', consent, WAIT); }
         catch (error) {
@@ -320,9 +346,11 @@ export class RestoreFlow {
         }
       } finally { this.starting = false; }
     });
+    // Nothing began, and what the page shows of the archive is no longer so.
+    if (round === this.round && !this.begun && OUTDATED.has(reasonOf(this.error))) this.outdated(this.problem);
   }
   private accept(status: CopyStatus): void {
-    if (status.operation_id !== this.begun?.preview.operation_id || status.digest !== this.begun.preview.digest) throw new Error('This answer is about something else. Look again.');
+    if (status.operation_id !== this.begun?.operation_id || status.digest !== this.begun.digest) throw new Error('This answer is about something else. Look again.');
     if (NOT_STARTED.has(status.state)) {
       // The yes may still wait for its turn.
       if (this.uncertain && Date.now() - this.startedAt < START_MS) return;
@@ -334,14 +362,14 @@ export class RestoreFlow {
   }
   async cancel(client: Client): Promise<void> {
     if (!this.canCancel) return;
-    await this.run(async () => { if (this.canCancel) this.accept((await client.call('copy.cancel', { operation_id: this.begun!.preview.operation_id }, WAIT)).result); });
+    await this.run(async () => { if (this.canCancel) this.accept((await client.call('copy.cancel', { operation_id: this.begun!.operation_id }, WAIT)).result); });
   }
   /** Closes a restore that stopped. Nothing is removed. */
   async end(client: Client): Promise<void> {
     if (!this.canEnd) return;
     await this.run(async () => {
       if (!this.canEnd) return;
-      const { result } = await client.call('copy.abandon', { operation_id: this.begun!.preview.operation_id }, WAIT);
+      const { result } = await client.call('copy.abandon', { operation_id: this.begun!.operation_id }, WAIT);
       this.waited = 0; this.accept(result); this.ended = true;
     });
   }

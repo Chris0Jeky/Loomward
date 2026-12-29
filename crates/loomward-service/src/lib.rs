@@ -930,6 +930,7 @@ impl ViewService for Service {
                     | Command::RestoreReport
                     | Command::RestoreStop
                     | Command::RestorePreview
+                    | Command::RestoreLast
                     | Command::AskStatus
                     | Command::AskConfigure
                     | Command::AskGrant

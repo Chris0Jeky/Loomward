@@ -448,6 +448,7 @@ impl Inner {
             RestoreReport => self.restore_report(req),
             RestoreStop => self.restore_stop(req),
             RestorePreview => self.restore_preview(req),
+            RestoreLast => self.restore_last(),
             AlertsList => self.alerts_list(work),
             AlertsConfigure => self.alerts_configure(req.decode_payload()?),
             AskStatus => self.ask_status(),

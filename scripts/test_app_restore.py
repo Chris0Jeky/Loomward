@@ -36,6 +36,7 @@ class RestoreEngine(FakeEngine):
         self.lost = False  # it no longer knows what was begun
         self.answer = 'partly'
         self.state = 'draft'
+        self.last: dict | None = None  # what began before the page was loaded
 
     def result(self, req):
         command, p = req['command'], req.get('payload') or {}
@@ -54,6 +55,8 @@ class RestoreEngine(FakeEngine):
                     'items': [{**row, 'node_id': f'nd_{n.lower().replace(" ", "_")}', 'name': n, 'kind': 'dir', 'extension': None} for n in names]}
         if not command.startswith(('restore.', 'copy.')):
             return super().result(req)
+        if command == 'restore.last':
+            return {'last': self.last}
         self.calls.append(req)
         if command in ('restore.check', 'restore.report', 'restore.stop'):
             empty = {'files_back': 0, 'folders_back': 0, 'bytes_back': '0', 'stays_out': [], 'stays_out_count': 0, 'files_out': 0, 'unrecorded': [], 'unrecorded_count': 0, 'record': None}
@@ -245,7 +248,25 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         ok('othing was written' not in running.inner_text(), 'restore: a lost restore is not called one that wrote nothing')
         expect(check).to_be_enabled()
         fits(page, 'a lost restore', shots, 'restore-lost')
+        begun = engine.names().count('copy.start')
         engine.lost = False
+
+        # A page that is loaded again finds the restore that still runs, follows it to its end and offers nothing meanwhile.
+        engine.last = {'operation_id': PREVIEW['preview']['operation_id'], 'digest': PREVIEW['preview']['digest'], 'what': 'whole',
+                       'archive_name': HOSTILE, 'destination_name': 'New disk', 'folder_name': 'Album (2)'}
+        engine.answer, engine.state, engine.receipt = 'whole', 'copying', {}
+        page.goto(f'{engine.base}/?again=1#token={TOKEN}')
+        page.evaluate("location.hash = '#/restore'")
+        expect(running.get_by_role('heading', name='Bringing it back…')).to_be_visible(timeout=8000)
+        expect(running).to_contain_text('began before the page was loaded')
+        ok(page.locator('main img').count() == 0 and 'U+202E' in running.inner_text(), 'restore: a hostile name of an earlier restore stays text')
+        expect(page.get_by_role('button', name='Choose: Archive to bring back')).to_be_disabled()
+        engine.state = 'committed'
+        expect(running.get_by_role('heading', name='Everything is back')).to_be_visible(timeout=8000)
+        expect(running).to_contain_text('made in New disk')
+        expect(running).to_contain_text('Whether you chose this record yourself is not written down.')
+        ok([n for n in engine.names() if n == 'copy.start'] == ['copy.start'] * begun, 'restore: loading the page again starts nothing')
+        fits(page, 'an earlier restore', shots, 'restore-earlier')
 
         # The owner's own files: the page offers nothing, whatever the engine might answer.
         engine.personal = True
