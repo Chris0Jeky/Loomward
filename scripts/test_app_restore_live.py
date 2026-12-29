@@ -454,12 +454,6 @@ def no_right_to_write(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
 
 # --- with other disks ---------------------------------------------------------------------------------------------
 
-def tell(o: Owner, what: str) -> str:
-    said = o.page.locator('main').inner_text()
-    print(f'{what}:', said[-1100:].replace('\n', ' | '), flush=True)
-    return said
-
-
 def from_another_disk(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     """The archive on one disk, the record on another and the new folder on a third."""
     o.look('lab-away', 'Far')
@@ -496,7 +490,6 @@ def disk_fills_up(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     filler = small / 'taken by another.bin'
     subprocess.run(['fsutil', 'file', 'createnew', str(filler), str(shutil.disk_usage(small).free - (2 << 20))], check=True, capture_output=True)
     o.page.wait_for_timeout(4000)
-    tell(o, 'a disk that filled up')
     o.shot('disk-full')
     o.ends('Nothing came back')
     check('not enough room' in o.run.inner_text(), 'the page says that there was not enough room')
@@ -536,9 +529,8 @@ def disk_read_only(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     lab.disks.ask('readonly-second')
     try:
         said = o.ends('Nothing came back')
-        tell(o, 'a disk that became read-only half-way')
         o.shot('disk-read-only-half-way')
-        check('the new place could not be written to' in said, 'the page says why')
+        check('whether the new one can still be written to' in said, 'the page says where to look')
         check(not (second / 'Many').exists(), 'nothing stands under the name')
     finally:
         lab.disks.ask('writable-second')
@@ -551,11 +543,9 @@ def archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     o.yes()
     half_way(o)
     lab.disks.ask('remove-away')
-    o.page.wait_for_timeout(8000)
-    tell(o, 'the disk of the archive went away')
-    o.shot('archive-disk-gone')
     try:
         said = o.ends('Nothing came back')
+        o.shot('archive-disk-gone')
         check('Look whether both drives are still connected' in said, 'the page says where to look')
         check(not (lab.root / 'gone/Many far').exists(), 'nothing stands under the name')
     finally:
@@ -573,7 +563,6 @@ def still_good_and_archive_disk_goes(o: Owner, lab: Lab, archive: Path, held: di
     lab.disks.ask('remove-away')
     try:
         said = o.ends('What was still good is back', timeout=300000)
-        tell(o, 'still good, and the disk of the archive went away')
         o.shot('archive-disk-gone-still-good')
         back = contents(lab.root / 'gone/Many far (incomplete)')
         files = {n: b for n, b in back.items() if b is not None}
@@ -592,17 +581,16 @@ def new_disk_goes(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     o.yes()
     half_way(o)
     lab.disks.ask('remove-second')
-    o.page.wait_for_timeout(12000)
-    tell(o, 'the new disk went away')
-    o.shot('new-disk-gone')
-    lab.disks.ask('attach-second')
-    o.page.wait_for_timeout(4000)
-    tell(o, 'the new disk is back')
-    for again in ('Look again', 'Close this restore'):
-        if o.run.get_by_role('button', name=again).count():
-            o.run.get_by_role('button', name=again).click()
-            o.page.wait_for_timeout(4000)
-            tell(o, f'after "{again}"')
+    try:
+        said = o.ends('Not known')
+        o.shot('new-disk-gone')
+        check('Look at the place yourself' in said and 'Look whether both drives are still connected' in said, 'the page says that it cannot see the new place')
+    finally:
+        lab.disks.ask('attach-second')
+    o.run.get_by_role('button', name='Close this restore').click()
+    expect(o.answer).to_have_text('Nothing came back', timeout=60000)
+    said, left = o.run.inner_text(), staging(second)
+    check(len(left) == 1 and left[0] in said, 'with the disk back, the page names the unfinished working folder')
     check(not (second / 'Many').exists(), 'nothing stands under the name')
     check(contents(archive) == before, 'the archive is as it was')
 
