@@ -12,7 +12,7 @@
   $effect(() => {
     const id = nodeId, supplied = meaning, client = session.client, covered = parent?.covers(id);
     void session.epoch;
-    untrack(() => { if (!supplied && !covered && client) void ask(client, id); else own.clear(); });
+    untrack(() => { if (!supplied && !covered && client) void ask(client, id); else { asking = null; own.clear(); } });
   });
   /** Changes can come faster than answers: one that comes while this node is asked for is followed up once, after it. */
   let asking: { client: Client; connection: number; id: string; again: boolean } | null = null;

@@ -922,7 +922,7 @@ function explorer(call: ReturnType<typeof vi.fn>) {
     rootsRequest: 0, rootsAbort: null, rootsLoading: false, rootProblem: '', collectionProblem: '', scopeBlocked: false,
     scopedSearchOpen: false, mountedConnection: 0, contextConnection: 0, savedContext: null, $state: { snapshot: <T,>(value: T) => value }, reconnectScopePending: false,
     selectionConnection: 0, selected: [] as { node_id: string; name: string }[],
-    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: [] as string[],
+    unsafe: false, moreFailed: false, detail: null as unknown, detailOld: false, rowsOld: false, pages: 0, emptyNote: '', granted: null as string[] | null,
     newWork: () => ({ steps: 0, taken: 0, refreshing: false, again: false }), work: { steps: 0, taken: 0, refreshing: false, again: false }, applied: null, leave: null,
   };
   return { state, code: viewScript('explorer', state, 'session.epoch') };
@@ -1339,6 +1339,51 @@ describe('Explorer while the catalogue changes behind it', () => {
     v.broken.clear();
     v.event(); await settle();
     expect(v.state.detail).toBeNull();
+  });
+
+  it('trusts nothing that was read before the first look at the roots that worked', async () => {
+    const v = open();
+    v.broken.add('roots.list');
+    await v.start();
+    await v.code.show(true);
+    await v.code.evaluate("inspect('nd_a')");
+    v.revoke();
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.detail).toBeNull();
+    expect(v.state.pages).toBe(1);
+  });
+
+  it('clears what a root that went away left without waiting for the other answers', async () => {
+    const v = open(); await v.start();
+    await v.code.evaluate("inspect('nd_a')");
+    v.hold('tree.slice'); v.hold('tree.children');
+    v.revoke();
+    v.event(); await settle();
+    expect(v.ids()).toEqual([]);
+    expect(v.state.detail).toBeNull();
+    expect(v.state.busy).toBe(true);
+    await v.release('tree.children'); await v.release('tree.slice');
+    expect(v.state.busy).toBe(false);
+  });
+
+  it('takes an error of Load more away with the rows it came after', async () => {
+    const v = open(); await v.start();
+    v.broken.add('tree.children');
+    await v.code.show(true);
+    expect(v.state.error).not.toBe('');
+    v.broken.clear();
+    v.event(); await settle();
+    expect(v.state.error).toBe('');
+  });
+
+  it('offers no second reading of rows that are not there', async () => {
+    const v = open(); await v.start();
+    await v.code.show(true);
+    v.event(); await settle();
+    expect(v.state.rowsOld).toBe(true);
+    v.code.evaluate('noRows()');
+    expect([v.state.rowsOld, v.state.pages]).toEqual([false, 0]);
   });
 
   it('says that rows are from before the change when they could not be read again', async () => {

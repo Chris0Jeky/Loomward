@@ -152,8 +152,8 @@
    */
   const newWork = () => ({ steps: 0, taken: 0, refreshing: false, again: false });
   let work = newWork();
-  /** The granted roots at the last look, to see that one went away. */
-  let granted: string[] = [];
+  /** The granted roots at the last look, to see that one went away. Null before the first look that worked. */
+  let granted: string[] | null = null;
   /** One went away, and what is on show was read before that was known. */
   let unsafe = false;
   /** `error` is about a page after the ones on show, which still stand. */
@@ -358,11 +358,7 @@
         const step = fallbackStep(trail, recovery?.lost);
         recovery = { lost: step.lost, saved: recovery?.saved ?? trail, focus: locationFocus };
         seenIds.delete(here.id);
-        rows = [];
-        total = null;
-        next = null;
-        budgetHit = false;
-        pageGen = null;
+        noRows();
         error = '';
         busy = false;
         if (step.keep.length) {
@@ -378,12 +374,7 @@
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
         handOver(mine);
-        rows = [];
-        rowsOld = false;
-        total = null;
-        next = null;
-        budgetHit = false;
-        pageGen = null;
+        noRows();
       }
     } finally {
       if (mine === gen) busy = false;
@@ -476,9 +467,7 @@
       trail = resolved.length ? resolved : starts[0] ? [starts[0]] : [];
       error = '';
       if (!trail.length) {
-        rows = [];
-        total = null;
-        next = null;
+        noRows();
         if (recovery) {
           notice = '';
           gone = { lost: recovery.lost, now: null };
@@ -500,15 +489,21 @@
       if (quiet) { session.handle(e); return false; }
       starts = [];
       if (!refreshOnly && mine !== gen) return false;
-      if (!refreshOnly) { rows = []; total = null; next = null; }
+      if (!refreshOnly) noRows();
       error = session.handle(e);
+      moreFailed = false;
       return false;
     }
   }
 
-  function clearResults() {
-    rows = []; found = new Map(); scope = null; collectionProgress = null; total = null; next = null; budgetHit = false; pageGen = null;
+  /** Nothing is on show, so nothing of it is old either. */
+  function noRows() {
+    rows = []; total = null; next = null; budgetHit = false; pageGen = null;
     pages = 0; rowsOld = false;
+  }
+  function clearResults() {
+    noRows();
+    found = new Map(); scope = null; collectionProgress = null;
     closeInspector();
   }
 
@@ -548,9 +543,8 @@
   /** True when a granted root is gone since the last look, or nobody can tell: then nothing that was read stays. */
   function rootGone(): boolean {
     if (rootProblem) return true;
-    const before = granted;
-    granted = rootChoices.map(r => r.root_id);
-    return before.some(id => !granted.includes(id));
+    const before = granted, now = granted = rootChoices.map(r => r.root_id);
+    return !before || before.some(id => !now.includes(id));
   }
 
   /** Validate search scope before refreshing results; the Atlas sample is only for folder navigation. */
@@ -588,12 +582,24 @@
     const mine = gen, taken = own.taken;
     /** The reader took another step meanwhile: that one shows what is new, and one more look follows it. */
     const passed = () => own !== work || (mine !== gen || taken !== own.taken ? (own.again = true) : false);
+    const barred = () => searching && (scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem));
+    let cleared = false;
+    /** What a root that went away leaves on show goes at once, not after the slowest of the answers. */
+    const look = async () => {
+      await loadRoots(true);
+      if (own !== work || !rootGone()) return;
+      unsafe = true;
+      closeInspector();
+      if (mine !== gen || taken !== own.taken) return;
+      cleared = true;
+      if (barred()) clearResults();
+      else { noRows(); void show(); }
+    };
     try {
-      const [loaded] = await Promise.all([loadStarts(undefined, true, true), loadRoots(true)]);
-      if (own !== work) return;
-      if (rootGone()) { unsafe = true; closeInspector(); }
+      const [loaded] = await Promise.all([loadStarts(undefined, true, true), look()]);
+      if (own !== work || cleared) return;
       if (passed()) return;
-      if (searching && (scopeBlocked || (submittedCollectionId ? collectionProblem : rootProblem))) return clearResults();
+      if (barred()) return clearResults();
       if (unsafe) return void show();
       if (!searching && !loaded) { rowsOld = true; return; }
       if (pages > 1 && rows.length) { rowsOld = true; return; }
@@ -602,6 +608,7 @@
         if (passed()) return;
         handOver(mine);
         fill(page, false, mine);
+        if (moreFailed) { moreFailed = false; error = ''; } // the page that failed came after rows that are gone now
       } catch (e) {
         if (passed()) return;
         // Gone from the catalogue: the way up is the same as for any other folder.
