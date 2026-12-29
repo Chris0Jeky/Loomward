@@ -1071,6 +1071,8 @@ mod live {
         }
         drop(db);
         let mut server = Server::start_client(&f.state, true, "all", &[]);
+        // Opening the store counts as a change of its own, so another tool comes first.
+        assert_eq!(volume(&mut server), key);
         let args = json!({"volume":key,"days":1});
         let told = data(&mut server, &f.state, "free_space", args);
         assert_eq!(told["samples"], 4, "{told}");
@@ -2256,6 +2258,7 @@ mod live {
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
                 "copies" => vec![json!({}), json!({"limit":1})],
                 "growth" | "leftovers" => vec![json!({"root_reference":root})],
+                "free_space" => vec![json!({"volume":volume}), json!({"volume":"x\u{202e}rm"})],
                 "links" => vec![json!({"reference":target}), json!({"reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
