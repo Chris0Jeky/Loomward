@@ -201,7 +201,9 @@ export class RestoreFlow {
       this.recalled = true;
       if (!last) return;
       this.begun = { operation_id: last.operation_id, digest: last.digest, archive_name: last.archive_name, place: { name: last.destination_name }, record_named: null };
+      this.startedAt = Date.now(); this.uncertain = true; // Its yes may still wait for its turn.
       await this.lookAtRestore(client);
+      if (this.blind) this.uncertain = false; // Nobody could look: that must not keep the owner from another one.
     } catch (error) { // Asked again when the page is opened again.
       this.error = error; this.problem = `Whether an earlier restore is still open could not be read. ${words(error)}`;
     } finally { this.recalling = false; }
@@ -331,6 +333,7 @@ export class RestoreFlow {
     const round = this.round;
     await this.run(async () => {
       this.preview = null; this.notice = ''; this.starting = true;
+      this.recalled = true; // From here on the last one is this one.
       this.begun = { ...consent, archive_name: asked.archive_name, place: this.destination!, record_named: asked.record_named };
       try {
         try { await client.call('copy.approve', consent, WAIT); }

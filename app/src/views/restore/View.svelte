@@ -225,6 +225,7 @@
       <div aria-live="polite">
         <h2 tabindex="-1" bind:this={doneHeading}>
           {#if restore.starting}Starting…
+          {:else if restore.recalling}Looking at an earlier restore…
           {:else if restore.uncertain}No answer yet
           {:else if restore.lost}What became of it is not known
           {:else if said}<span class={said.tone}>{said.title}</span>
@@ -232,13 +233,14 @@
           {:else if restore.settling}{restore.canEnd ? 'It stopped' : 'Finishing…'}
           {:else if restore.stopping}Stopping…
           {:else if restore.running}Bringing it back…
-          {:else if restore.recalling}Looking at an earlier restore…
           {:else}What became of it is not known{/if}
         </h2>
       </div>
       {#if restore.begun.record_named === null}<p class="muted">This restore of <VisibleName name={restore.begun.archive_name} /> began before the page was loaded.{#if result?.answer === 'whole' || result?.answer === 'partly'}{' '}What follows was so when it ended. Loomward has not looked at the new folder since.{/if}</p>{/if}
       {#if restore.starting}
         <p>Loomward looks at every recorded entry of the archive once more before it writes anything. This can take a minute.</p>
+      {:else if restore.recalling}
+        <p>Loomward looks at how it stands.</p>
       {:else if restore.uncertain}
         <p>Loomward did not answer in time, so whether the restore began is not known yet. {restore.blind ? 'Look again below' : 'This page keeps looking'}. Loomward never starts it twice.</p>
       {:else if restore.lost}
@@ -274,8 +276,8 @@
         <p>{formatCount(s.items_verified)} of {formatCount(s.items_total)} entries are written and checked. The new folder gets its name only when the last one is.</p>
         {#if restore.canCancel}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.cancel(client), () => doneHeading)}>Cancel the restore</button>
         {:else}<p class="muted">It is too late to cancel: the folder is getting its name.</p>{/if}
-      {:else if !restore.recalling}
-        <p>Loomward has no receipt for it. Do not rely on a folder that you find there.</p>
+      {:else}
+        <p>{s ? 'Loomward has no receipt for it.' : 'How it stands could not be read. It may still be running.'} Do not rely on a folder that you find there.</p>
         {#if s?.refusal}<p>{whyRefused(s.refusal.code)}</p>{/if}
         {@render lookAgain()}
       {/if}

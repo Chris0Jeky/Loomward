@@ -674,6 +674,16 @@ mod lab_restore {
         set.run(&first);
         let check = set.check();
         let seen = set.preview(&check, "whole").unwrap();
+        // It has the yes and waits for its turn: `run` approves again, and that changes nothing here.
+        let consent = json!({
+            "operation_id": seen["preview"]["operation_id"],
+            "digest": seen["preview"]["digest"],
+        });
+        ok("copy.approve", call(set.svc(), "copy.approve", consent));
+        assert_eq!(
+            last(set.svc())["operation_id"],
+            seen["preview"]["operation_id"]
+        );
         let (reached, wait) = std::sync::mpsc::channel::<()>();
         let (go, on) = std::sync::mpsc::channel::<()>();
         let held = Mutex::new(Some((reached, on)));

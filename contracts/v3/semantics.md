@@ -1016,10 +1016,11 @@ something out `unverified`; when a finished restore has no `restored`, its outco
 `restored.working_folder` names the unfinished working folder of a restore that did not finish, when it was seen just now;
 null means that none was seen, not that there is none.
 
-`restore.last` names the restore that began last, with its `operation_id`, `digest`, `what` and the names of the archive,
-the place and the new folder, or null when none began. It reads the journal, so it also answers after the engine was
-started again, and it names one that is still starting. One whose start was cut off before its plan was written down is
-not named; it wrote nothing. The answer says nothing about how the restore stands: ask `copy.status` with the `operation_id`.
+`restore.last` names the restore that began last, with its `operation_id`, `digest`, `what` and the names of the
+archive, the place and the new folder, or null when none began. It reads the journal, so it also answers after the
+engine was started again, and it names one that has the yes and is still starting or waiting for its turn (`copy.status`
+then says `preparing` or `approved`). One whose start was cut off before its plan was written down is not named; it
+wrote nothing. The answer says nothing about how the restore stands: ask `copy.status` with the `operation_id`.
 
 ## Lazy meaning threads
 
