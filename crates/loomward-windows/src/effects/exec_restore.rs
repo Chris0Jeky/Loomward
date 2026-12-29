@@ -205,6 +205,7 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
             _ => {}
         }
     }
+    let mut working_folder = None;
     let published = match (r.state, r.staging) {
         (OpState::Committed, _) => Some(true),
         // Only a look can tell: the owner can rename the staging folder too.
@@ -214,13 +215,12 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
                 disk.in_parent(name)
                     .is_some_and(|seen| staging.matches(&seen, r.staging_planned))
             };
+            working_folder = r.staging_tokens.last().filter(|token| at(token)).cloned();
             if at(&plan.manifest.destination.folder_name) {
                 Some(true)
             // Once the renaming was intended the folder may have had its name and been moved since. That a
             // cancel withdrew the intent says nothing about it.
-            } else if (!intended && !disk.observation_failed.get())
-                || r.staging_tokens.last().is_some_and(|token| at(token))
-            {
+            } else if (!intended && !disk.observation_failed.get()) || working_folder.is_some() {
                 Some(false)
             } else {
                 None
@@ -239,5 +239,9 @@ pub fn receipt(store: &Mutex<Store>, op: u64) -> Result<Option<RestoreReceipt>, 
         not_as_recorded,
         left_out: &left_out,
     };
-    Ok(restore::receipt(&plan.manifest, basis, standing))
+    let receipt = restore::receipt(&plan.manifest, basis, standing);
+    Ok(receipt.map(|receipt| RestoreReceipt {
+        working_folder,
+        ..receipt
+    }))
 }

@@ -582,7 +582,7 @@ Checked at preview (P), at start or resume (S) and per item at open (I). "Resuma
 | `access_denied` | source unreadable, or destination write blocked (for example by Controlled Folder Access) | I | yes |
 | `insufficient_space` | caller-available bytes < need + reserve, or preallocation failed | P, S, I | yes |
 | `destination_inside_source` | a copied folder is the destination parent or one of its ancestors (compared by identity) | P, S | no |
-| `destination_cloud_synced`, `destination_unsupported_volume`, `destination_protected` | sync root; removable, network or non-NTFS/ReFS volume (fixed USB NTFS/ReFS without removable media is allowed only for synthetic lab sessions); state directory or the scan fences of #284/#286 | P, S | no |
+| `destination_cloud_synced`, `destination_unsupported_volume`, `destination_protected` | sync root; removable, network, read-only or non-NTFS/ReFS volume (fixed USB NTFS/ReFS without removable media is allowed only for synthetic lab sessions); state directory or the scan fences of #284/#286 | P, S | no |
 | `destination_changed` | the destination parent no longer opens as its pinned identity, or its ancestry no longer holds its grant's root (renamed, replaced, removed or moved after approval) | S | no |
 | `destination_acl_not_inherited` | a staged entry or the staging root has protected permissions or explicit ACL entries instead of inherited-only permissions when its metadata is verified before publication | I | no: `needs_attention`, staging kept, no publication; Abandon and a new preview |
 | `case_collision` | two names fold equal under the destination's rules (CompareStringOrdinal, ignore case) | P | no |

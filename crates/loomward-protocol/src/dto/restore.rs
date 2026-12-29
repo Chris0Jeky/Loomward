@@ -223,5 +223,8 @@ pub struct RestoreReceipt {
     /// The file that stopped the restore because its bytes were not the recorded ones.
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub not_as_recorded: Option<BoundedStr<1, 32768>>,
+    /// The unfinished working folder, when it was seen just now, also before the restore was closed.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub working_folder: Option<BoundedStr<1, 255>>,
     pub explanation: BoundedStr<1, 4096>,
 }

@@ -58,7 +58,7 @@ const REFUSED: Partial<Record<CopyRefusalCode, string>> = {
   destination_inside_source: 'That place is inside the archive.',
   destination_changed: 'The new place was moved, replaced or removed after your yes. Choose it again.',
   destination_cloud_synced: 'That place is synced to the cloud. Choose a folder that stays on this PC.',
-  destination_unsupported_volume: 'That place is on a removable or network drive, or on one that is not NTFS or ReFS.',
+  destination_unsupported_volume: 'That place is on a removable or network drive, on one that is read-only, or on one that is not NTFS or ReFS.',
   destination_protected: 'That place is protected, or it belongs to Loomward.',
   destination_acl_not_inherited: 'The new place gives files permissions of their own. Choose a folder that passes its permissions on.',
   case_collision: 'Two names differ only in upper and lower case, and cannot stand side by side there.',

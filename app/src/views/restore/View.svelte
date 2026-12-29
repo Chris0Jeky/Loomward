@@ -219,6 +219,8 @@
 
   {#if restore.begun}
     {@const s = restore.status}
+    <!-- A receipt was made by looking: it says what stands there now, also before the restore is closed. -->
+    {@const left = result && result.answer !== 'unknown' ? result.working_folder : (result?.working_folder ?? s?.staging_folder)}
     <section class="panel" aria-label="The restore">
       <div aria-live="polite">
         <h2 tabindex="-1" bind:this={doneHeading}>
@@ -276,8 +278,8 @@
         {@render lookAgain()}
       {/if}
       {#if s?.leftover_staging_folders?.length}{@render leftovers(s.leftover_staging_folders)}{/if}
-      {#if s?.staging_folder && !restore.running}
-        <p class="unknown">An unfinished working folder {restore.lost ? 'was last seen' : 'is left'} in {@render folder(restore.begun.place)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
+      {#if left && !restore.running}
+        <p class="unknown">An unfinished working folder {restore.lost || !result?.working_folder ? 'was last seen' : 'is left'} in {@render folder(restore.begun.place)}, named <VisibleName name={left} />. It is not your restored folder. Look inside before you delete it.</p>
       {/if}
       {#if restore.canEnd}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.end(client), () => doneHeading)}>Close this restore</button> <span class="muted">Removes nothing.</span>{/if}
     </section>
@@ -296,7 +298,7 @@
         {@render record(q.record, q.record_named)}
         <div><dt>To</dt><dd>{@render folder(restore.destination)}</dd></div>
         <div><dt>As a new folder</dt><dd><strong><VisibleName name={p.folder_name} /></strong></dd></div>
-        <div><dt>Comes back</dt><dd>{files(p.files)} in {folders(p.folders + 1)}, {formatBytes(p.bytes)}</dd></div>
+        <div><dt>Comes back</dt><dd>{files(p.files)} in {folders(p.folders)}, {formatBytes(p.bytes)}</dd></div>
         <div><dt>Does not come back</dt><dd>{#if q.what === 'whole'}Nothing that the record knows{:else}<span class="warn">{q.files_out ? files(q.files_out) : entries(q.stays_out_count)}</span>, listed on the page{/if}</dd></div>
       </dl>
       <ul class="notes">

@@ -87,7 +87,8 @@ class RestoreEngine(FakeEngine):
         whole = {'folder_name': 'Album (2)', 'stayed_out': [], 'stayed_out_count': 0, 'files': 4} if self.answer == 'whole' else {}
         return {**ids, 'state': self.state, 'items_total': 5, 'items_verified': 5 if ended else 2, 'leftover_staging_folders': [], 'unjournaled_items': [],
                 'unjournaled_item_count': 0, 'refusal': None, 'staging_folder': None if self.state == 'committed' else '~lw-staging-scripted',
-                **({'restored': {**RECEIPT, **self.receipt, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole}} if receipt else {})}
+                **({'restored': {**RECEIPT, **self.receipt, 'answer': 'not_there' if self.state == 'cancelled' else self.answer, **whole,
+                                  'working_folder': '~lw-staging-scripted' if self.state == 'cancelled' else None}} if receipt else {})}
 
     def names(self) -> list[str]:
         return [c['command'] for c in self.calls]
