@@ -32,6 +32,7 @@ class RestoreEngine(FakeEngine):
         self.receipt: dict = {}
         self.late = 0  # how many looks at an ended one come before its receipt
         self.start_takes = 0.0  # seconds
+        self.crowded = False  # its folders hold too many entries to be listed by name
         self.lost = False  # it no longer knows what was begun
         self.answer = 'partly'
         self.state = 'draft'
@@ -44,6 +45,8 @@ class RestoreEngine(FakeEngine):
             return {'nodes': [{'node_id': 'nd_atlas', 'kind': 'atlas', 'name': 'Atlas', 'parent': None},
                               {'node_id': 'nd_lab', 'kind': 'root', 'name': 'Test folders', 'parent': 0}]}
         if command == 'tree.children':
+            if self.crowded and p['sort'] != 'size_desc':
+                return ('resource_budget', 'this sort needs an index for directories over 10,000 children', 'sort_requires_index')
             page = super().result(req)
             row = page['items'][0]
             names = FOLDERS.get(p['node_id'], [])
@@ -151,7 +154,14 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         ok(place.get_by_role('button', name='Bring it all back…').count() == 0, 'restore: a damaged archive offers no whole restore')
         part = place.get_by_role('button', name='Bring back 2 files…')
         expect(part).to_be_disabled()
+        engine.crowded = True
+        page.get_by_role('group', name='Where it goes', exact=True).get_by_role('button', name='Choose: Where it goes').click()
+        page.get_by_role('button', name='Open Test folders: Where it goes').click()
+        expect(page.get_by_text('listed by size, the largest first')).to_be_visible()
+        expect(page.get_by_role('button', name='Use Test folders: Where it goes')).to_be_enabled()
+        page.get_by_role('button', name='Choose: Where it goes').click()
         pick(page, 'Where it goes', 'Test folders', 'New disk')
+        engine.crowded = False
         fits(page, 'a damaged archive', shots, 'restore-damaged')
 
         # Leaving the page is no answer, and the question does not come back by itself.

@@ -3,6 +3,7 @@
   import type { CopyItem } from '../stores/copy.svelte';
   import type { Picked } from '../stores/restore.svelte';
   import { session } from '../stores/session.svelte';
+  import { LoomwardError } from '../transport/client';
   import { escapedName } from '../format/names';
   import VisibleName from './VisibleName.svelte';
 
@@ -16,6 +17,8 @@
   let busy = $state(false);
   let problem = $state('');
   let budgetHit = $state(false);
+  /** By name, unless the folder holds more entries than the catalogue sorts by name. */
+  let sort = $state<'name_asc' | 'size_desc'>('name_asc');
   let toggle = $state<HTMLButtonElement>();
   let use = $state<HTMLButtonElement>();
   let generation = 0;
@@ -26,9 +29,15 @@
     if (!current || !session.client) return;
     const mine = ++generation;
     busy = true; problem = '';
-    if (!more) { trail = next; folders = []; cursor = null; budgetHit = false; }
+    if (!more) { trail = next; folders = []; cursor = null; budgetHit = false; sort = 'name_asc'; }
+    const client = session.client;
+    const read = () => client.call('tree.children', { node_id: current.node_id, sort, basis: 'logical', limit: 100, cursor: more ? cursor : null });
     try {
-      const { result } = await session.client.call('tree.children', { node_id: current.node_id, sort: 'name_asc', basis: 'logical', limit: 100, cursor: more ? cursor : null });
+      const { result } = await read().catch((e) => {
+        if (mine !== generation || more || !(e instanceof LoomwardError) || e.detail?.reason !== 'sort_requires_index') throw e;
+        sort = 'size_desc';
+        return read();
+      });
       if (mine !== generation) return;
       const dirs = result.items.filter((i) => i.kind === 'dir').map((i) => ({ node_id: i.node_id, name: i.name }));
       folders = more ? [...folders, ...dirs] : dirs;
@@ -66,6 +75,7 @@
         </ul>
         {#if !busy && !problem && !folders.length}<p class="muted">{cursor || budgetHit ? 'No folder among the entries read so far.' : 'No folders in it.'}</p>{/if}
         {#if cursor}<button class="btn" type="button" disabled={busy} aria-label={`More folders: ${what}`} onclick={() => void browse(trail, true)}>More</button>{/if}
+        {#if sort === 'size_desc' && !problem}<p class="muted">This folder holds very many entries, so they are listed by size, the largest first.</p>{/if}
         {#if budgetHit}<p class="unknown">The listing was cut short; more folders may exist.</p>{/if}
         <button class="btn primary" type="button" bind:this={use} disabled={busy || !!problem} aria-label={`Use ${escapedName(here.name)}: ${what}`} onclick={() => void choose()}>Use this folder</button>
       {:else}
