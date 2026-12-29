@@ -18,18 +18,23 @@ $account = New-LocalUser -Name $user -Password $password
 Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $account
 function Grant($path, $rights) { & icacls.exe $path /grant "*$($account.SID.Value):(OI)(CI)$rights" /Q | Out-Null }
 Grant $ws 'RX'; Grant "$ws\target\test-roots" 'M'; Grant $work 'M'
+function DiskPart2($name, $what) {
+    Set-Content "$env:RUNNER_TEMP\dp.txt" @("select vdisk file=`"$env:RUNNER_TEMP\$name.vhdx`"", $what) -Encoding ascii
+    $out = & diskpart /s "$env:RUNNER_TEMP\dp.txt"
+    if ($LASTEXITCODE) { throw ($out -join ' ') }
+}
 $letters = @{ small = 'S'; second = 'T'; away = 'U' }
-$sizes = @{ small = 60MB; second = 500MB; away = 500MB }
+$sizes = @{ small = 1200MB; second = 3000MB; away = 3000MB }
 $sub = Get-StorageSubSystem | Select-Object -First 1
 foreach ($n in $letters.Keys) {
     # A storage space on a virtual disk: Loomward refuses a bare virtual disk, and this one can be taken away.
     $file = "$env:RUNNER_TEMP\$n.vhdx"; $l = $letters[$n]
-    Set-Content "$env:RUNNER_TEMP\dp.txt" @("create vdisk file=`"$file`" maximum=6000 type=expandable", "select vdisk file=`"$file`"", 'attach vdisk') -Encoding ascii
+    Set-Content "$env:RUNNER_TEMP\dp.txt" @("create vdisk file=`"$file`" maximum=20000 type=expandable", "select vdisk file=`"$file`"", 'attach vdisk') -Encoding ascii
     & diskpart /s "$env:RUNNER_TEMP\dp.txt" | Out-Null
     if ($LASTEXITCODE) { throw "no virtual disk for $n" }
     for ($i = 0; $i -lt 40; $i++) { $disk = Get-PhysicalDisk -CanPool $true -ErrorAction SilentlyContinue | Where-Object BusType -eq 'File Backed Virtual' | Select-Object -First 1; if ($disk) { break }; Start-Sleep -Milliseconds 250 }
     $pool = New-StoragePool -FriendlyName "p$n" -StorageSubSystemUniqueId $sub.UniqueId -PhysicalDisks $disk
-    $space = New-VirtualDisk -StoragePoolUniqueId $pool.UniqueId -FriendlyName $n -ResiliencySettingName Simple -Size 1GB -ProvisioningType Fixed
+    $space = New-VirtualDisk -StoragePoolUniqueId $pool.UniqueId -FriendlyName $n -ResiliencySettingName Simple -Size 4GB -ProvisioningType Fixed
     $number = ($space | Get-Disk).Number
     Initialize-Disk -Number $number -PartitionStyle GPT
     $null = New-Partition -DiskNumber $number -Size $sizes[$n] -DriveLetter $l
@@ -63,8 +68,8 @@ while (-not $p.WaitForExit(50)) {
         $said = 'ok'
         try {
             switch ($what) {
-                'remove' { Disconnect-VirtualDisk -FriendlyName $n }
-                'attach' { Connect-VirtualDisk -FriendlyName $n }
+                'remove' { DiskPart2 $n 'detach vdisk' }
+                'attach' { DiskPart2 $n 'attach vdisk'; Start-Sleep 2; try { Connect-VirtualDisk -FriendlyName $n } catch { Write-Host "connect: $_" }; Get-VirtualDisk -FriendlyName $n | Get-Disk | Where-Object IsOffline | Set-Disk -IsOffline $false; Get-VirtualDisk | Format-Table FriendlyName, OperationalStatus, HealthStatus | Out-Host }
                 'readonly' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $true }
                 'writable' { Get-VirtualDisk -FriendlyName $n | Get-Disk | Set-Disk -IsReadOnly $false }
             }
