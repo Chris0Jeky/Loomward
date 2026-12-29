@@ -42,7 +42,7 @@ export const ANSWERS: Record<RestoreAnswer, { title: string; text: string; tone:
   whole: { title: 'Everything is back', text: 'Every file in the record is in the new folder, and was read back from it and compared with the record.', tone: 'ok' },
   partly: { title: 'What was still good is back', text: 'Every file in the new folder was read back and equals the record. The files below stayed out.', tone: 'warn' },
   not_confirmed: { title: 'Not confirmed', text: 'The new folder is there, but its content was not confirmed. Do not rely on it. Loomward keeps it.', tone: 'bad' },
-  not_there: { title: 'Nothing came back', text: 'The restore stopped, and there is no new folder. The archive is as it was.', tone: 'bad' },
+  not_there: { title: 'Nothing came back', text: 'The restore stopped, and there is no new folder. Loomward changed nothing in the archive.', tone: 'bad' },
   unknown: { title: 'Not known', text: 'Loomward could not see whether the new folder is there. Look at the place yourself, and do not rely on it.', tone: 'bad' },
 };
 
