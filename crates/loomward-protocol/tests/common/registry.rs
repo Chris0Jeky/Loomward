@@ -133,6 +133,8 @@ pub fn roundtrip(def: &str, v: &Value) -> Option<Result<Value, String>> {
         "RestorePreviewRequest" => rt::<RestorePreviewRequest>(v),
         "RestoreOriginalDrive" => rt::<RestoreOriginalDrive>(v),
         "RestorePreview" => rt::<RestorePreview>(v),
+        "RestoreLast" => rt::<RestoreLast>(v),
+        "RestoreBegun" => rt::<RestoreBegun>(v),
         "RestoreAnswer" => rt::<RestoreAnswer>(v),
         "RestoreReceipt" => rt::<RestoreReceipt>(v),
         "Protocol" => rt::<Protocol>(v),

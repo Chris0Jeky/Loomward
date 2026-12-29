@@ -8,7 +8,7 @@
   import type { CopyItem } from '../../lib/stores/copy.svelte';
   import { ANSWERS, outReason, recordProblem, refusalLines, restore, unreadReason, whyRefused, type Picked } from '../../lib/stores/restore.svelte';
   import { session } from '../../lib/stores/session.svelte';
-  import { TransportError } from '../../lib/transport/client';
+  import { LoomwardError, TransportError } from '../../lib/transport/client';
   import { formatBytes } from '../../lib/format/bytes';
   import { formatCount } from '../../lib/format/time';
   import PickFolder from '../../lib/ui/PickFolder.svelte';
@@ -16,6 +16,7 @@
 
   let roots = $state<CopyItem[]>([]);
   let rootsProblem = $state('');
+  let rootsLate = $state(false);
   let checkHeading = $state<HTMLHeadingElement>();
   let doneHeading = $state<HTMLHeadingElement>();
   let question = $state<HTMLDialogElement>();
@@ -46,30 +47,47 @@
     else if (!restore.asking && question?.open) question.close();
   });
   onMount(() => {
-    let gone = false;
-    if (open) void session.client!.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 2, max_nodes: 256, min_share: 0, basis: 'logical', include_files: false })
-      .then(({ result: slice }) => { if (!gone) roots = slice.nodes.filter((n) => n.kind === 'root').map((n) => ({ node_id: n.node_id, name: n.name })); })
-      .catch((e) => { if (!gone) rootsProblem = session.handle(e); });
+    let gone = false, listing = false;
+    const list = async (): Promise<void> => {
+      if (listing || !session.client) return;
+      listing = true;
+      try {
+        const { result: slice } = await session.client.call('tree.slice', { anchor: { kind: 'atlas' }, depth: 2, max_nodes: 256, min_share: 0, basis: 'logical', include_files: false });
+        if (gone) return;
+        roots = slice.nodes.filter((n) => n.kind === 'root').map((n) => ({ node_id: n.node_id, name: n.name }));
+        rootsProblem = ''; rootsLate = false;
+      } catch (e) {
+        if (gone) return;
+        // After a stop in the middle of something the catalogue first puts its sums right.
+        rootsLate = e instanceof LoomwardError && e.code === 'partial_coverage';
+        rootsProblem = rootsLate ? '' : session.handle(e);
+      } finally { listing = false; }
+    };
+    if (open) { void list(); void act((client) => restore.recall(client)); }
     // Only reads. An uncertain or stopped restore is never started again from here.
-    const timer = setInterval(() => { if (restore.locked && !restore.busy && !restore.blind) void act((client) => restore.poll(client)); }, 1500);
+    const timer = setInterval(() => {
+      if (rootsLate) void list();
+      if (restore.locked && !restore.busy && !restore.blind) void act((client) => restore.poll(client));
+    }, 1500);
     return () => { gone = true; clearInterval(timer); restore.leave(); };
   });
 </script>
 
-{#snippet record(r: RestoreRecord, named: boolean)}
+{#snippet record(r: RestoreRecord, named: boolean | null)}
   <div>
     <dt>Goes by the record of</dt>
     <dd>
       {day(r.kept_at)}, with {entries(r.entries)}
       {#if r.selected !== null}<span class="more">It covers only {formatCount(r.selected)} chosen {r.selected === 1 ? 'path' : 'paths'} of the original.</span>{/if}
       {#if !r.made_for_this_folder}<span class="more warn">It was made for another folder than this one.</span>{/if}
-      {#if named}<span class="more warn">You chose this record. It was not compared with any other.</span>{/if}
+      {#if named}<span class="more warn">You chose this record. It was not compared with any other.</span>
+      {:else if named === null}<span class="more">Whether you chose this record yourself is not written down.</span>{/if}
       {#if r.weaker}<span class="more warn">It is the weaker copy: it is on the same drive as the archive, or Loomward could not tell, so one failure can take both.</span>{/if}
     </dd>
   </div>
 {/snippet}
 
-{#snippet folder(item: Picked | null)}
+{#snippet folder(item: Pick<Picked, 'name' | 'inside'> | null)}
   <VisibleName name={item?.name ?? 'the folder you chose'} />{#if item?.inside?.length}{' '}<span class="muted">in {#each item.inside as part, i (i)}{#if i}{' › '}{/if}<VisibleName name={part} />{/each}</span>{/if}
 {/snippet}
 
@@ -100,6 +118,7 @@
   <section class="panel" aria-label="The archive">
     <h2>1. The archive</h2>
     {#if rootsProblem}<p class="bad" role="alert">{rootsProblem}</p>{/if}
+    {#if rootsLate}<p class="muted" role="status">Loomward was stopped in the middle of something and is putting its list of folders in order. They appear here when it is done.</p>{/if}
     <PickFolder what="Archive to bring back" hint="The folder that holds the copy, not a folder inside it." {roots} picked={restore.archive} disabled={restore.locked || restore.busy} onpick={(item) => restore.choose('archive', item)} />
     <PickFolder what="Folder with its record" hint="Where the record was kept when the archive was checked. Loomward also looks beside the archive for the weaker copy." {roots} picked={restore.records} disabled={restore.locked || restore.busy} onpick={(item) => restore.choose('records', item)} />
     <div class="actions">
@@ -114,7 +133,7 @@
         <h2 tabindex="-1" bind:this={checkHeading}>
           {#if c.state === 'reading'}Reading the archive…
           {:else if c.state === 'stopped'}The reading was stopped
-          {:else if c.state === 'record_needed'}{c.record_files.length ? 'Which record should Loomward go by?' : 'No record to go by'}
+          {:else if c.state === 'record_needed'}{!c.record_files.length ? 'No record to go by' : c.record_problem === 'no_record' ? 'No record of this archive' : 'Which record should Loomward go by?'}
           {:else if c.state === 'not_read'}The archive could not be read to its end
           {:else if c.state === 'all'}Everything can come back
           {:else if c.state === 'some'}{c.files_out ? `${files(c.files_out)} cannot come back` : 'Some folders cannot come back'}
@@ -132,6 +151,7 @@
       {:else if c.state === 'record_needed'}
         <p>{c.record_problem ? recordProblem(c.record_problem) : ''}</p>
         {#if c.record_files.length}
+          {#if c.record_problem === 'no_record'}<p>The records found there were made for other folders. If one of those is the folder that this archive is a copy of, you can go by its record.</p>{/if}
           <ul class="records" aria-label="Records you can go by">
             {#each c.record_files as f, i (f.record_id)}
               <li>
@@ -213,6 +233,7 @@
           {:else}What became of it is not known{/if}
         </h2>
       </div>
+      {#if restore.begun.record_named === null}<p class="muted">This restore of <VisibleName name={restore.begun.archive_name} /> began before the page was loaded.</p>{/if}
       {#if restore.starting}
         <p>Loomward looks at every recorded entry of the archive once more before it writes anything. This can take a minute.</p>
       {:else if restore.uncertain}
@@ -224,7 +245,7 @@
         <p>{said.text}</p>
         {#if result.answer === 'whole' || result.answer === 'partly' || result.answer === 'not_confirmed'}
           <dl class="facts">
-            <div><dt>New folder</dt><dd><VisibleName name={result.folder_name} />, made in {@render folder(restore.destination)}</dd></div>
+            <div><dt>New folder</dt><dd><VisibleName name={result.folder_name} />, made in {@render folder(restore.begun.place)}</dd></div>
             <div><dt>In it</dt><dd>{files(result.files)} in {folders(result.folders + 1)}</dd></div>
             {@render record(result.record, restore.begun.record_named)}
           </dl>
@@ -256,7 +277,7 @@
       {/if}
       {#if s?.leftover_staging_folders?.length}{@render leftovers(s.leftover_staging_folders)}{/if}
       {#if s?.staging_folder && !restore.running}
-        <p class="unknown">An unfinished working folder {restore.lost ? 'was last seen' : 'is left'} in {@render folder(restore.destination)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
+        <p class="unknown">An unfinished working folder {restore.lost ? 'was last seen' : 'is left'} in {@render folder(restore.begun.place)}, named <VisibleName name={s.staging_folder} />. It is not your restored folder. Look inside before you delete it.</p>
       {/if}
       {#if restore.canEnd}<button class="btn" type="button" disabled={restore.busy} onclick={() => void act((client) => restore.end(client), () => doneHeading)}>Close this restore</button> <span class="muted">Removes nothing.</span>{/if}
     </section>

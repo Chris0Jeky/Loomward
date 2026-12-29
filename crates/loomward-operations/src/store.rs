@@ -415,6 +415,18 @@ impl Store {
             .optional()
     }
 
+    /// The newest operation whose wire ID begins with `prefix`, with that ID.
+    pub fn newest_by_wire_prefix(&self, prefix: &str) -> rusqlite::Result<Option<(u64, String)>> {
+        self.conn
+            .query_row(
+                "SELECT op_id,wire_id FROM op_plan_lookup WHERE substr(wire_id,1,length(?1))=?1
+                 ORDER BY op_id DESC LIMIT 1",
+                [prefix],
+                |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)),
+            )
+            .optional()
+    }
+
     /// Operations using a grant, including recovered runs with no resident worker.
     pub fn operations_for_grant(&self, grant: i64) -> rusqlite::Result<Vec<u64>> {
         let mut stmt = self

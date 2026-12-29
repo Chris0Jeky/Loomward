@@ -147,7 +147,8 @@ class Lab:
 
 class Disks:
     """Disposable volumes. `ask` writes `<what>.ask` beside them and waits until who made them renames it to
-    `<what>.done`: `readonly-NAME`, `writable-NAME`, `remove-NAME`, `attach-NAME`."""
+    `<what>.done`: `readonly-NAME`, `writable-NAME`, `remove-NAME`, `attach-NAME`. `small` holds about 1.2 GiB, the
+    others at least 2 GiB, because Loomward leaves 1 GiB free."""
 
     def __init__(self) -> None:
         folder = os.environ.get('LOOMWARD_RESTORE_DISKS')
@@ -271,8 +272,10 @@ def damaged(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
 
 def no_record(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     o.look('lab', 'unrecorded', 'Loose')
-    o.finds('No record to go by')
+    o.finds('No record of this archive')
     o.shot('no-record')
+    listed = o.found.get_by_role('list', name='Records you can go by').get_by_role('listitem')
+    check(listed.count() > 0 and all('not made for this folder' in t for t in listed.all_inner_texts()), 'the records of other folders are said to be of other folders')
     check(o.to.count() == 0, 'without a record nothing can be asked for')
 
 
@@ -303,34 +306,19 @@ def changed_after_check(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
 
 
 def changed_after_question(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
-    """Size and dates stay as they were, so only the bytes can tell, while they are copied."""
+    """Size and dates stay as they were. Windows still notes the change, and the start looks again before it writes."""
     o.look('lab', 'drive', 'Rotten')
     o.finds('Everything can come back')
     o.asks('Bring it all back…', 'lab', 'place')
     expect(o.question).to_be_visible(timeout=30000)
     flip(archive / 'two.raw')
     o.yes()
-    said = o.ends('Nothing came back')
+    expect(o.page.get_by_role('status').filter(has_text='The archive changed after it was checked. Check it again.')).to_be_visible(timeout=30000)
     o.shot('changed-after-question')
-    check('two.raw' in said, 'the page names the file that was not what the record says')
-    check(not (lab.place / 'Rotten').exists(), 'nothing stands under the name')
-    left = staging(lab.place)
-    check(len(left) == 1 and left[0] in said, 'the working folder that is left is named')
-    o.run.get_by_role('button', name='Close this restore').click()
-    expect(o.run.get_by_role('button', name='Close this restore')).to_have_count(0)
-    check(contents(archive) == {**held, 'two.raw': (archive / 'two.raw').read_bytes()}, 'the archive is as it was')
-    # The page is free again, and what is still good can be asked for.
+    check(o.found.count() == 0 and o.run.count() == 0, 'what the page said of the archive before is gone')
+    check(not (lab.place / 'Rotten').exists() and not [n for n in staging(lab.place)], 'nothing was written')
     o.look('lab', 'drive', 'Rotten')
     o.finds('1 file cannot come back')
-    o.asks('Bring back 5 files…', 'lab', 'place')
-    expect(o.question).to_be_visible(timeout=30000)
-    with Held(archive / 'one.raw'):
-        o.yes()
-        said = o.ends('What was still good is back')
-    o.shot('held-by-another')
-    check('one.raw' in said and 'It could not be read when it was its turn.' in said, 'a file that another program holds stays out and is named')
-    good = {n: b for n, b in held.items() if n not in ('one.raw', 'two.raw')}
-    check(contents(lab.place / 'Rotten (incomplete)') == good, 'the rest came back')
 
 
 def half_way(o: Owner) -> None:
@@ -345,6 +333,37 @@ def half_way(o: Owner) -> None:
         assert 'back' in o.answer.inner_text() and 'Everything' not in o.answer.inner_text() or 'Starting' in o.answer.inner_text(), f'it ended before it was met half-way: {o.answer.inner_text()}'
         o.page.wait_for_timeout(100)
     raise AssertionError('it was never met half-way')
+
+
+def changed_half_way(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
+    """A file whose turn has not come changes while the restore runs, first in a whole one, then in one of what is
+    still good. In that one another file is held by a program too."""
+    late, later = '29/1499.bin', '28/1498.bin'
+    o.look('lab', 'drive', 'Many changing')
+    o.finds('Everything can come back')
+    o.asks('Bring it all back…', 'lab', 'changing')
+    o.yes()
+    half_way(o)
+    flip(archive / late)
+    said = o.ends('Nothing came back')
+    o.shot('changed-half-way')
+    check('The archive changed after it was checked.' in said, 'the page says why')
+    left = staging(lab.root / 'changing')
+    check([p.name for p in (lab.root / 'changing').iterdir()] == left and len(left) == 1 and left[0] in said, 'only the working folder is there, and it is named')
+    if o.run.get_by_role('button', name='Close this restore').count():
+        o.run.get_by_role('button', name='Close this restore').click()
+        expect(o.run.get_by_role('button', name='Close this restore')).to_have_count(0)
+    o.look('lab', 'drive', 'Many changing')
+    o.finds('1 file cannot come back')
+    o.asks(f'Bring back {MANY - 1:,} files…', 'lab', 'changing')
+    o.yes()
+    half_way(o)
+    with Held(archive / later):
+        said = o.ends('What was still good is back')
+    o.shot('held-half-way')
+    check('2 entries stayed out' in said and later in said and 'It could not be read when it was its turn.' in said, 'a file that another program held stays out and is named')
+    good = {n: b for n, b in held.items() if n not in (late, later)}
+    check(contents(lab.root / 'changing/Many changing (incomplete)') == good, 'the rest came back')
 
 
 def cancelled(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
@@ -380,10 +399,15 @@ def killed(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     o.page.goto('about:blank')
     o.page.goto(lab.serve())
     o.open()
-    o.page.wait_for_timeout(3000)
+    expect(o.run).to_be_visible(timeout=30000)
+    said = o.ends('Nothing came back')
     o.shot('killed-next-start')
-    print('the page after the next start:', o.page.locator('main').inner_text()[:1500].replace('\n', ' | '), flush=True)
+    check('This restore of Many began before the page was loaded.' in said and there[0] in said, 'the next start says what became of it and names the working folder')
     check([p.name for p in (lab.root / 'killed').iterdir()] == there, 'the next start removes nothing and finishes nothing')
+    if o.run.get_by_role('button', name='Close this restore').count():
+        o.run.get_by_role('button', name='Close this restore').click()
+        expect(o.run.get_by_role('button', name='Close this restore')).to_have_count(0)
+    expect(o.page.get_by_text('is putting its list of folders in order')).to_have_count(0, timeout=60000)
     o.look('lab', 'drive', 'Many')
     o.finds('Everything can come back')
     o.asks('Bring it all back…', 'lab', 'killed')
@@ -401,16 +425,12 @@ def reloaded(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     half_way(o)
     o.page.reload()
     o.open()
-    o.page.wait_for_timeout(2500)
+    expect(o.run).to_contain_text('This restore of Many began before the page was loaded.', timeout=30000)
     o.shot('reloaded')
-    print('the page after a reload:', o.page.locator('main').inner_text()[:1500].replace('\n', ' | '), flush=True)
-    deadline = time.monotonic() + 120
-    while not (lab.root / 'reloaded/Many').exists():
-        assert time.monotonic() < deadline, 'it never ended'
-        time.sleep(0.2)
-    check(True, 'a reload stops nothing: the restore goes on')
-    o.page.wait_for_timeout(5000)
-    print('the page after its end:', o.page.locator('main').inner_text()[:1500].replace('\n', ' | '), flush=True)
+    expect(o.page.get_by_role('button', name='Check the archive')).to_be_disabled()
+    said = o.ends('Everything is back')
+    check('made in reloaded' in said, 'after a reload the page follows the restore to its end')
+    check(contents(lab.root / 'reloaded/Many') == held, 'a reload stops nothing')
 
 
 def no_right_to_write(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
@@ -475,13 +495,7 @@ def disk_fills_up(o: Owner, lab: Lab, archive: Path, held: dict) -> None:
     o.yes()
     half_way(o)
     filler = small / 'taken by another.bin'
-    with open(filler, 'wb', buffering=0) as f:
-        size = 1 << 20
-        while size >= 512:
-            try:
-                f.write(b'x' * size)
-            except OSError:
-                size //= 2
+    subprocess.run(['fsutil', 'file', 'createnew', str(filler), str(shutil.disk_usage(small).free - (2 << 20))], check=True, capture_output=True)
     o.page.wait_for_timeout(4000)
     tell(o, 'a disk that filled up')
     o.shot('disk-full')
@@ -592,12 +606,13 @@ CASES = {
     'changed_after_check': (changed_after_check, 'Changed', SMALL),
     'changed_after_question': (changed_after_question, 'Rotten', SMALL),
     'no_right_to_write': (no_right_to_write, 'Album', SMALL),
+    'changed_half_way': (changed_half_way, 'Many changing', None),
     'cancelled': (cancelled, 'Many', None),
     'reloaded': (reloaded, 'Many', None),
     'killed': (killed, 'Many', None),
 }
-BULK = {f'{n:02}.bin': os.urandom(4 << 20) for n in range(15)}
-ROOM = {f'{n:03}.bin': os.urandom(40 << 10) for n in range(500)}
+BULK = {f'{n:02}.bin': os.urandom(4 << 20) for n in range(50)}  # more than the small disk has above the 1 GiB that stays free
+ROOM = {f'{n % 9}/{n:04}.bin': os.urandom(20 << 10) for n in range(1200)}
 DISK_CASES = {
     'from_another_disk': (from_another_disk, 'Far', SMALL),
     'disk_too_small': (disk_too_small, 'Bulk', BULK),
@@ -628,7 +643,7 @@ def run(browser_path: str | None, only: list[str], shots: Path | None, keep_goin
             if name and name not in made:
                 made[name] = lab.archive(name, files or many, disks.path('away') if name in ('Far', 'Many far') else None)
         fill(lab.root / 'unrecorded/Loose', SMALL)
-        for name in ('nothing', 'weaker', 'closed', 'stopped', 'killed', 'reloaded', 'gone'):
+        for name in ('nothing', 'weaker', 'closed', 'stopped', 'killed', 'reloaded', 'gone', 'changing'):
             (lab.root / name).mkdir()
         try:
             with sync_playwright() as pw:

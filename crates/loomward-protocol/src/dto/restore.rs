@@ -175,6 +175,28 @@ pub struct RestorePreview {
     pub original_drive: RestoreOriginalDrive,
 }
 
+/// The restore that began last, so that a page that was loaded again, or a new session, finds it. How it stands
+/// is `copy.status`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreLast {
+    /// `null` when none ever began here.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub last: Option<RestoreBegun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreBegun {
+    pub operation_id: CopyOperationId,
+    pub digest: Digest,
+    pub what: RestoreWhat,
+    pub archive_name: BoundedStr<1, 255>,
+    /// The folder that the new one was to be made in, without the ones around it.
+    pub destination_name: BoundedStr<1, 255>,
+    pub folder_name: BoundedStr<1, 255>,
+}
+
 /// What may be said of a restore.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
