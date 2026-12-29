@@ -47,18 +47,30 @@
   let inspection = 0;
   let inspectAbort: AbortController | null = null;
   let detailGeneration = $state<string | undefined>();
+  /** The catalogue changed after `detail` was asked for. */
+  let detailOld = $state(false);
+  /** Close the inspector, and drop what is being read for it. */
+  function closeInspector(): void {
+    inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
+  }
   async function inspect(node_id: NodeId, expectedGeneration?: string): Promise<void> {
     inspectAbort?.abort();
     const ctl = inspectAbort = new AbortController();
     const mine = ++inspection;
     detail = null; inspectError = '';
     detailGeneration = expectedGeneration;
+    const epoch = session.epoch;
     try {
       const { result } = await session.client!.call('node.inspect', { node_id }, { signal: ctl.signal, expectedGeneration });
       if (mine !== inspection) return;
-      detail = result;
+      detail = result; detailOld = epoch !== session.epoch;
       await tick(); inspector?.focus();
     } catch (e) { if (mine === inspection) inspectError = session.handle(e); }
+  }
+  /** The button that asks for it goes away with the old answer, and a failed one brings no heading to go to. */
+  async function inspectAgain(node_id: NodeId): Promise<void> {
+    await inspect(node_id);
+    if (!detail && document.activeElement === document.body) countEl?.focus();
   }
   let starts = $state<Crumb[]>([]);
   let trail = $state<Crumb[]>(restored?.trail ?? []);
@@ -68,6 +80,9 @@
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
+  /** How many pages are on show, and whether the catalogue changed after they were read. */
+  let pages = 0;
+  let rowsOld = $state(false);
   let budgetHit = $state(false);
   let basis = $state<Basis>(restored?.basis ?? 'logical');
   let sort = $state<Sort>(restored?.sort ?? 'size_desc');
@@ -129,6 +144,20 @@
   let abort: AbortController | null = null;
   /** `EntryPage.generation` of the first page of the current view; a later page from another one means the folder changed. */
   let pageGen: string | null = null;
+
+  /**
+   * What runs for this connection and address: the steps the reader waits for, and the one quiet refresh. A change of the
+   * catalogue takes the place of neither, for changes can come faster than answers: it is followed up once, after them.
+   * A new connection or address starts afresh, and what still runs for the old one counts for nothing.
+   */
+  const newWork = () => ({ steps: 0, taken: 0, refreshing: false, again: false });
+  let work = newWork();
+  /** The granted roots at the last look, to see that one went away. Null before the first look that worked. */
+  let granted: string[] | null = null;
+  /** One went away, and what is on show was read before that was known. */
+  let unsafe = false;
+  /** `error` is about a page after the ones on show, which still stand. */
+  let moreFailed = false;
 
   /** IDs that have listed successfully: the saved breadcrumbs a later `not_found` falls back from. */
   let seenIds = new Set<NodeId>(restored?.trail.map(c => c.id) ?? []);
@@ -203,12 +232,20 @@
     if (at instanceof HTMLElement && at.matches('button.crumb') && tableEl?.contains(at)) void tick().then(() => { if (!at.isConnected) void restoreLocationFocus(at, mine); });
   }
 
+  /** What `whyEmpty` added to the notice: it goes when it no longer holds. */
+  let emptyNote = '';
+  function noteEmpty(why: string): void {
+    if (why === emptyNote && notice.endsWith(why)) return;
+    if (emptyNote && notice.endsWith(emptyNote)) notice = notice.slice(0, -emptyNote.length).trimEnd();
+    emptyNote = why;
+    notice = `${notice} ${why}`.trim();
+  }
   /** A listing with no rows shows an empty folder only when the folder was fully read. Asked for only then, of the same generation; best effort. */
   async function whyEmpty(node_id: NodeId, mine: number, listing: Page): Promise<void> {
     try {
       const { result } = await session.client!.call('node.inspect', { node_id }, { signal: abort?.signal, expectedGeneration: listing.generation ?? undefined });
-      if (mine !== gen || result.row.coverage === 'complete') return;
-      notice = `${notice} The coverage of this folder is ${result.row.coverage}, so it may not be empty.`.trimStart();
+      if (mine !== gen || rows.length) return;
+      noteEmpty(result.row.coverage === 'complete' ? '' : `The coverage of this folder is ${result.row.coverage}, so it may not be empty.`);
     } catch { /* the plain message claims nothing */ }
   }
 
@@ -220,22 +257,67 @@
     } catch { /* unbound: recovery falls back to the unique name */ }
   }
 
-  async function show(append = false, restarted = false, recovery?: Recovery): Promise<void> {
+  /** Put a page on show, in place of the rows there or after them. */
+  function fill(page: Page, append: boolean, mine: number): void {
+    rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
+    if (page.collection) {
+      collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
+      const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
+      for (const h of page.collection.hits) seen.set(h.row.node_id, h);
+      found = seen; scope = null;
+    } else if (page.search) {
+      const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
+      for (const h of page.search.hits) seen.set(h.row.node_id, h);
+      found = seen;
+      scope = { index_state: page.search.index_state, partial: page.search.partial, substring_searched: page.search.substring_searched,
+        earlier: append && !!scope && (scope.partial || scope.earlier) };
+    } else if (!append) {
+      found = new Map();
+      scope = null;
+    }
+    total = page.total;
+    next = page.next_cursor;
+    budgetHit = page.budget_hit;
+    if (append) pages++;
+    else { pages = 1; pageGen = page.generation; rowsOld = false; }
+    if (!searching && here) seenIds.add(here.id);
+    if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
+    else if (emptyNote) noteEmpty('');
+  }
+
+  /** A step the reader asked for: a change of the catalogue that comes meanwhile waits for it. */
+  async function step<T>(run: () => Promise<T>): Promise<T> {
+    const own = work;
+    own.steps++;
+    own.taken++;
+    try { return await run(); } finally { own.steps--; followUp(own); }
+  }
+  function followUp(own: typeof work): void {
+    if (own !== work || !own.again || own.steps || own.refreshing) return;
+    own.again = false;
+    void refresh();
+  }
+
+  function show(append = false, restarted = false, recovery?: Recovery): Promise<void> { return step(() => list(append, restarted, recovery)); }
+  async function list(append: boolean, restarted: boolean, recovery?: Recovery): Promise<void> {
     if (!session.client || (!searching && !here) || (searching && (scopeBlocked || ((submittedRootId || submittedCollectionId) && rootsLoading)))) return;
     if (!append) {
-      inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
+      if (!restarted || recovery) closeInspector(); // paging that starts again from the top leaves it as it is
       abort?.abort();
       gen++;
+      pages = 0;
+      unsafe = false;
       if (searching) clearResults();
     }
     const mine = gen;
-    const epoch = session.epoch, connection = session.connectionEpoch;
+    const connection = session.connectionEpoch;
     const ctl = (abort = new AbortController());
     const hadFocus = append && document.activeElement === moreEl; // Load more goes away after the last page
     const at = document.activeElement;
     const locationFocus = recovery ? recovery.focus : at instanceof HTMLElement && at.matches('button.crumb') ? at : null;
     busy = true;
     error = '';
+    moreFailed = false;
     if (!restarted) {
       notice = '';
       gone = null;
@@ -247,35 +329,14 @@
     };
     try {
       const { result: page } = await fetchPage(append ? next : null, ctl.signal);
-      if (mine !== gen || epoch !== session.epoch || connection !== session.connectionEpoch) return;
+      if (mine !== gen || connection !== session.connectionEpoch) return;
       if (append && pageGen !== null && page.generation !== null && page.generation !== pageGen) {
         return await restart('The listing changed while you were paging, so it starts again from the top.');
       }
-      if (!append) pageGen = page.generation;
       // The fallback's notice is true only once the ancestor has listed: a failed one shows just its error.
       if (recovery && here) gone = { lost: recovery.lost, now: here.name };
       if (!append && !recovery) handOver(mine);
-      rows = append ? [...new Map([...rows, ...page.items].map(r => [r.node_id, r])).values()] : page.items;
-      if (page.collection) {
-        collectionProgress = collectionCoverage(page.collection, append ? collectionProgress : null);
-        const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
-        for (const h of page.collection.hits) seen.set(h.row.node_id, h);
-        found = seen; scope = null;
-      } else if (page.search) {
-        const seen = append ? new Map(found) : new Map<NodeId, SearchHit>();
-        for (const h of page.search.hits) seen.set(h.row.node_id, h);
-        found = seen;
-        scope = { index_state: page.search.index_state, partial: page.search.partial, substring_searched: page.search.substring_searched,
-          earlier: append && !!scope && (scope.partial || scope.earlier) };
-      } else if (!append) {
-        found = new Map();
-        scope = null;
-      }
-      total = page.total;
-      next = page.next_cursor;
-      budgetHit = page.budget_hit;
-      if (!searching && here) seenIds.add(here.id);
-      if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
+      fill(page, append, mine);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
       if (recovery) await restoreLocationFocus(recovery.focus, mine);
       if (hadFocus) {
@@ -285,7 +346,7 @@
         if (at === moreEl || at === document.body) (next ? moreEl : countEl)?.focus();
       }
     } catch (e) {
-      if (mine !== gen || epoch !== session.epoch || connection !== session.connectionEpoch) return;
+      if (mine !== gen || connection !== session.connectionEpoch) return;
       if (e instanceof LoomwardError && e.code === 'stale_generation' && !restarted) {
         return await restart('The listing changed under the cursor, so it starts again from the top.');
       }
@@ -297,11 +358,7 @@
         const step = fallbackStep(trail, recovery?.lost);
         recovery = { lost: step.lost, saved: recovery?.saved ?? trail, focus: locationFocus };
         seenIds.delete(here.id);
-        rows = [];
-        total = null;
-        next = null;
-        budgetHit = false;
-        pageGen = null;
+        noRows();
         error = '';
         busy = false;
         if (step.keep.length) {
@@ -313,14 +370,11 @@
         return;
       }
       error = session.handle(e);
+      moreFailed = append;
       if (!append) {
         // A failed refresh must not leave invalidated rows on screen as if they were current.
         handOver(mine);
-        rows = [];
-        total = null;
-        next = null;
-        budgetHit = false;
-        pageGen = null;
+        noRows();
       }
     } finally {
       if (mine === gen) busy = false;
@@ -388,7 +442,7 @@
   }
 
   /** True when this request completed and its view is still the newest one. */
-  async function loadStarts(recovery?: Recovery, refreshOnly = false): Promise<boolean> {
+  async function loadStarts(recovery?: Recovery, refreshOnly = false, quiet = false): Promise<boolean> {
     const c = session.client!;
     // A background root refresh must survive a newer search without changing its rows or trail.
     if (!refreshOnly) abort?.abort();
@@ -413,9 +467,7 @@
       trail = resolved.length ? resolved : starts[0] ? [starts[0]] : [];
       error = '';
       if (!trail.length) {
-        rows = [];
-        total = null;
-        next = null;
+        noRows();
         if (recovery) {
           notice = '';
           gone = { lost: recovery.lost, now: null };
@@ -434,39 +486,47 @@
       return gen === mine + 1;
     } catch (e) {
       if (starting !== startsRequest) return false;
+      if (quiet) { session.handle(e); return false; }
       starts = [];
       if (!refreshOnly && mine !== gen) return false;
-      if (!refreshOnly) { rows = []; total = null; next = null; }
+      if (!refreshOnly) noRows();
       error = session.handle(e);
+      moreFailed = false;
       return false;
     }
   }
 
+  /** Nothing is on show, so nothing of it is old either. */
+  function noRows() {
+    rows = []; total = null; next = null; budgetHit = false; pageGen = null;
+    pages = 0; rowsOld = false;
+  }
   function clearResults() {
-    rows = []; found = new Map(); scope = null; collectionProgress = null; total = null; next = null; budgetHit = false; pageGen = null;
-    inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
+    noRows();
+    found = new Map(); scope = null; collectionProgress = null;
+    closeInspector();
   }
 
-  async function loadRoots(): Promise<void> {
+  /** `quiet` keeps the choices as they are while they are asked for again. */
+  async function loadRoots(quiet = false): Promise<void> {
     const c = session.client!;
-    const epoch = session.epoch;
+    const connection = session.connectionEpoch;
     const mine = ++rootsRequest;
     rootsAbort?.abort();
     const ctl = rootsAbort = new AbortController();
-    rootsLoading = true;
-    rootProblem = '';
+    if (!quiet) { rootsLoading = true; rootProblem = ''; }
     try {
       const [roots, collections] = await Promise.allSettled([
         c.call('roots.list', {}, { signal: ctl.signal }),
         session.info?.features.collection_search === true ? c.call('collections.list', {}, { signal: ctl.signal }) : Promise.resolve(null),
       ]);
-      if (mine !== rootsRequest || c !== session.client || epoch !== session.epoch) return;
+      if (mine !== rootsRequest || c !== session.client || connection !== session.connectionEpoch) return;
       rootChoices = roots.status === 'fulfilled' ? roots.value.result.roots.filter(r => r.grant_state === 'active') : [];
       rootProblem = roots.status === 'rejected' ? session.handle(roots.reason) : '';
       collectionChoices = searchableCollections(session.info?.features, collections.status === 'fulfilled' ? collections.value?.result.collections ?? [] : []);
       collectionProblem = collections.status === 'rejected' ? session.handle(collections.reason) : '';
     } catch (e) {
-      if (mine !== rootsRequest || c !== session.client || epoch !== session.epoch) return;
+      if (mine !== rootsRequest || c !== session.client || connection !== session.connectionEpoch) return;
       rootChoices = []; collectionChoices = [];
       rootProblem = session.handle(e);
     } finally {
@@ -480,17 +540,95 @@
     }
   }
 
+  /** True when a granted root is gone since the last look, or nobody can tell: then nothing that was read stays. */
+  function rootGone(): boolean {
+    if (rootProblem) return true;
+    const before = granted, now = granted = rootChoices.map(r => r.root_id);
+    return !before || before.some(id => !now.includes(id));
+  }
+
   /** Validate search scope before refreshing results; the Atlas sample is only for folder navigation. */
-  async function reload(): Promise<void> {
+  function reload(): Promise<void> { return step(reloadAll); }
+  async function reloadAll(): Promise<void> {
     const mine = ++gen;
     abort?.abort();
     if (searching) { clearResults(); busy = true; }
     const starting = loadStarts(undefined, !!(trail.length || searching));
     const [loaded] = await Promise.all([starting, loadRoots()]);
+    if (!rootProblem) granted = rootChoices.map(r => r.root_id);
+    // A path of which nothing was ever listed, from a starting point that is no longer one, is no place to keep.
+    if (mine === gen && loaded && !searching && trail[0] && !trail.some(c => seenIds.has(c.id)) && !starts.some(c => c.id === trail[0]!.id)) {
+      trail = starts[0] ? [starts[0]] : [];
+      error = '';
+    }
     if (mine === gen && (trail.length || searching)) {
       if (searching ? scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem) : !loaded) busy = false;
       else await show();
     }
+  }
+
+  /** The engine says that data may be stale, up to twice a second for each root while it is scanned. */
+  function changed(): void {
+    detailOld = !!detail;
+    if (pages > 1) rowsOld = true;
+    void refresh();
+  }
+
+  /**
+   * Read again what is on show, and leave the reader where they are. The inspector stays, and so do rows of more than one
+   * page: both say that they were read before the change, and can be read again. One page is replaced when its answer is
+   * there. Nothing stays when a granted root went away.
+   */
+  async function refresh(): Promise<void> {
+    const own = work;
+    if (own.steps || own.refreshing) { own.again = true; return; }
+    if ((error && !moreFailed) || (!trail.length && !searching)) return reload(); // what failed is asked for again
+    own.refreshing = true;
+    const mine = gen, taken = own.taken;
+    /** The reader took another step meanwhile: that one shows what is new, and one more look follows it. */
+    const passed = () => own !== work || (mine !== gen || taken !== own.taken ? (own.again = true) : false);
+    const barred = () => searching && (scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem));
+    let cleared = false;
+    /** What a root that went away leaves on show goes at once, not after the slowest of the answers. */
+    const look = async () => {
+      await loadRoots(true);
+      if (own !== work || !rootGone()) return;
+      unsafe = true;
+      closeInspector();
+      if (mine !== gen || taken !== own.taken) return;
+      cleared = true;
+      if (barred()) clearResults();
+      else { noRows(); void show(); }
+    };
+    try {
+      const [loaded] = await Promise.all([loadStarts(undefined, true, true), look()]);
+      if (own !== work || cleared) return;
+      if (passed()) return;
+      if (barred()) return clearResults();
+      if (unsafe) return void show();
+      if (!searching && !loaded) { rowsOld = true; return; }
+      if (pages > 1 && rows.length) { rowsOld = true; return; }
+      try {
+        const { result: page } = await fetchPage(null, (abort = new AbortController()).signal);
+        if (passed()) return;
+        handOver(mine);
+        fill(page, false, mine);
+        if (moreFailed) { moreFailed = false; error = ''; } // the page that failed came after rows that are gone now
+      } catch (e) {
+        if (passed()) return;
+        // Gone from the catalogue: the way up is the same as for any other folder.
+        if (e instanceof LoomwardError && e.code === 'not_found') return void show();
+        session.handle(e);
+        rowsOld = true;
+      }
+    } finally { own.refreshing = false; followUp(own); }
+  }
+
+  /** The rows from the top, as they are now. The button that asks for it goes away with the old ones. */
+  async function readAgain(): Promise<void> {
+    await show();
+    await tick();
+    if (document.activeElement === document.body) countEl?.focus();
   }
 
   $effect(() => () => {
@@ -498,12 +636,13 @@
       rootChoice, searching, submittedRootId, submittedCollectionId, scopeBlocked, sent: searching ? sent : null,
       ran: searching ? ran : '', shown: searching ? shown : null }), contextConnection, session.connectionEpoch,
       session.state === 'connected');
+    leave?.(); work = newWork();
     gen++; rootsRequest++; rootsAbort?.abort(); startsRequest++; startsAbort?.abort(); inspection++; inspectAbort?.abort(); abort?.abort();
     if (session.state === 'connected' && contextConnection === session.connectionEpoch) scopedSearchOpen = false;
   });
 
-  // The session starts, or the engine says data may be stale (reconnect, tree.invalidated, roots.changed):
-  // keep the user's place and ask again; the first time, find the starting points.
+  // The session starts, or connects again: keep the user's place and ask again; the first time, find the starting points.
+  // When only the catalogue changed (tree.invalidated, roots.changed), `changed` reads again what is on show.
   // `?q=` in the route (a link from another view) fills the box and searches once, when the session is
   // ready; a later reconnect keeps whatever the reader has searched since.
   // `?node=` is applied once per distinct value for the same reason (#1082): a reconnect must not
@@ -511,17 +650,32 @@
   // forgets the applied value, so the same link followed again inspects again. A reconnect that aborts the
   // linked inspection before it settles un-applies it, so the link is not consumed unseen.
   let appliedQ: string | null = null;
+  let appliedOpen = route.opened; // the same words sent again from the Find box are a new search
   let appliedCollection: string | null = null;
   let appliedNode: string | null = null;
   let linkedPending: Promise<void> | null = null;
   let linkedAt = 0; // the inspection counter the linked inspection holds; any later inspect or navigation moves it
+  /** The connection and address the view was last set up for, and what ends that. */
+  let applied: { client: unknown; connection: number; search: string; opened: number } | null = null;
+  let leave: (() => void) | null = null;
   $effect(() => {
     void session.epoch;
-    const connection = session.connectionEpoch;
-    const params = new URLSearchParams(route.search);
-    if (!session.client) return;
-    let current = true;
+    const client = session.client, connection = session.connectionEpoch, search = route.search, opened = route.opened;
     untrack(() => {
+      if (client && applied?.client === client && applied.connection === connection && applied.search === search && applied.opened === opened) return changed();
+      leave?.();
+      leave = null;
+      applied = { client, connection, search, opened };
+      work = newWork();
+      if (!client) return;
+      const params = new URLSearchParams(search);
+      let current = true;
+      leave = () => {
+        current = false;
+        if (linkedPending && linkedAt === inspection) appliedNode = null; // still the current inspection: not consumed
+        linkedPending = null;
+        inspection++; inspectAbort?.abort();
+      };
       if (selectionConnection !== connection) {
         selectionConnection = connection; selected = [];
         if (submittedCollectionId || submittedRootId || scopedSearchOpen) {
@@ -529,13 +683,14 @@
           gen++; abort?.abort(); clearResults();
         }
       }
-      inspection++; inspectAbort?.abort(); detail = null;
+      closeInspector();
       const linked = params.get('q');
-      if (linked && linked !== appliedQ) {
+      if (linked && (linked !== appliedQ || opened !== appliedOpen)) {
         appliedQ = linked;
         query = linked.slice(0, 256);
         if (!reconnectScopePending && !params.has('collection')) { rootChoice = ''; commit(); }
       }
+      appliedOpen = opened;
       const reconnecting = reconnectScopePending;
       reconnectScopePending = false;
       const collectionLink = params.get('collection');
@@ -545,7 +700,8 @@
       }
       const node = params.get('node'), observed = params.get('generation');
       if (!node) appliedNode = null;
-      void reload().then(() => {
+      void step(async () => {
+        await reloadAll();
         // Stale identifiers were cleared above and the trail revalidated: the state now belongs to this connection.
         if (current && connection === session.connectionEpoch) contextConnection = connection;
         if (current && collectionLink && collectionLink !== appliedCollection) {
@@ -564,12 +720,6 @@
         }
       });
     });
-    return () => {
-      current = false;
-      if (linkedPending && linkedAt === inspection) appliedNode = null; // still the current inspection: not consumed
-      linkedPending = null;
-      inspection++; inspectAbort?.abort();
-    };
   });
 </script>
 
@@ -691,7 +841,7 @@
   {/if}
 
   {#if error}
-    <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={reload}>Try again</button></p>
+    <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={() => void reload()}>Try again</button></p>
   {/if}
   <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{/if}{notice ? (gone ? ` ${notice}` : notice) : ''}</p>
 
@@ -750,6 +900,7 @@
   <div class="foot">
     <span class="muted num" aria-live="polite" tabindex="-1" bind:this={countEl}>Showing {formatCount(rows.length)} of {formatCount(total)}{#if budgetHit} · the engine stopped at its work budget, so more may exist{/if}</span>
     {#if next}<button class="btn" type="button" aria-disabled={busy} bind:this={moreEl} onclick={() => { if (!busy) void show(true); }}>Load more</button>{/if}
+    {#if rowsOld}<span class="muted" role="status">The catalogue changed after these rows were read.</span> <button class="btn" type="button" onclick={() => void readAgain()}>Read them again</button>{/if}
   </div>
 </section>
 
@@ -759,6 +910,7 @@
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
     <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
+    {#if detailOld}<p class="muted small">The catalogue changed after this was read. <button class="btn" type="button" onclick={() => void inspectAgain(detail!.row.node_id)}>Read it again</button></p>{/if}
     <h3>What it is</h3>
     <NodeMeaning nodeId={detail.row.node_id} />
     {#if detail.identity.durable_reference === 'available'}
