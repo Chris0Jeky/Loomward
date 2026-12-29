@@ -546,7 +546,17 @@ fn assess_worktree(
                     }
                     let rel = String::from_utf8_lossy(&item[3..]).into_owned();
                     if code == b"!!" {
-                        if is_cache_dir(&path.join(rel.trim_end_matches('/'))) {
+                        let dir = path.join(rel.trim_end_matches('/'));
+                        if is_cache_dir(&dir) {
+                            // A removal takes these with the cache, and a build brings none of them back.
+                            let strangers = caches::kind_of(&dir, &path).strangers;
+                            if !strangers.is_empty() {
+                                review.push(format!(
+                                    "{} holds what the build did not make: {}",
+                                    rel.trim_end_matches('/'),
+                                    strangers.join(", ")
+                                ));
+                            }
                             wt.ignored_caches.push(rel);
                         } else {
                             wt.ignored_other.push(rel);

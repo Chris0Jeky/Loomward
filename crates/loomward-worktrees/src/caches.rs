@@ -403,18 +403,18 @@ fn measure(root: &Path) -> Measured {
     out
 }
 
-struct Kind {
+pub(crate) struct Kind {
     rebuild: Option<&'static str>,
     /// Cargo's, when it is Cargo's folder.
     manifest: Option<PathBuf>,
     /// Using it changes something in it.
     use_shows: bool,
-    strangers: Vec<String>,
+    pub(crate) strangers: Vec<String>,
     /// Release programs, which something may start from here long after the last build.
     programs: Vec<String>,
 }
 
-fn kind_of(dir: &Path, root: &Path) -> Kind {
+pub(crate) fn kind_of(dir: &Path, root: &Path) -> Kind {
     let name = dir.file_name().and_then(OsStr::to_str).unwrap_or("");
     let plain = |p: PathBuf| own(&p).is_some_and(|m| m.is_file());
     // Beside it, or further up in the same checkout, where a workspace keeps the one file for all its parts.

@@ -311,6 +311,7 @@
       {#if lost.length && report}
         <section aria-labelledby="gone-lost">
           <h3 id="gone-lost">Only here</h3>
+          <p class="muted">A copy in a drive's Recycle Bin does not count: it goes when the bin is emptied.</p>
           <div role="status" tabindex="-1" bind:this={webBox}>
             {#if web && webSaid}
               <p>{webSaid.line}</p>

@@ -16,7 +16,8 @@ pub enum Coverage {
     Covered {
         by: PathBuf,
     },
-    /// No B file of that size, or none of that content, and B's listing was complete.
+    /// No B file of that size, or none of that content, and B's listing was complete. A file in B's Recycle Bin is not
+    /// counted as a B file.
     NotCovered,
     Unknown {
         side: Side,
@@ -178,6 +179,14 @@ pub fn recheck_source(a: &mut Tree, again: &Tree) {
     }
 }
 
+/// In the Recycle Bin of the drive that B is: deleted already, and gone for good when somebody empties it, so it is no
+/// copy of anything.
+fn recycled(path: &Path) -> bool {
+    path.iter()
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case("$recycle.bin"))
+}
+
 pub fn containment(a: &Tree, b: &Tree) -> Report {
     // Index B once (#1011 review): the first trusted path per (size, digest); per size, why some
     // same-size B file cannot vouch (unread, or under a directory that changed or failed during
@@ -187,6 +196,9 @@ pub fn containment(a: &Tree, b: &Tree) -> Report {
     let mut sizes = BTreeSet::<u64>::new();
     for (path, node) in &b.nodes {
         let Ok(node) = node else { continue };
+        if recycled(path) {
+            continue;
+        }
         let (Kind::File, Ok(size)) = (node.kind, node.size) else {
             continue;
         };
@@ -823,5 +835,16 @@ mod tests {
             serde_json::to_value(item).unwrap(),
             serde_json::json!({"path": "a", "size": 3, "state": "covered", "by": "b"})
         );
+    }
+
+    #[test]
+    fn a_file_in_the_recycle_bin_covers_nothing() {
+        let a = tree(&[("one.jpg", file(5, 1))]);
+        let b = tree(&[
+            ("$Recycle.Bin", dir()),
+            ("$Recycle.Bin/S-1-5-21-1", dir()),
+            ("$Recycle.Bin/S-1-5-21-1/$R1A2B3C.jpg", file(5, 1)),
+        ]);
+        assert_eq!(containment(&a, &b).totals().covered.files, 0);
     }
 }
