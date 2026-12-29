@@ -2812,6 +2812,7 @@ export interface RestoreReceipt {
   stayed_out: RestoreStaysOut[];
   stayed_out_count: Count;
   not_as_recorded: string | null;
+  working_folder: string | null;
   explanation: string;
 }
 

@@ -323,6 +323,7 @@ fn every_receipt_of_the_engine_fits_the_contract() {
             },
             stayed_out: out,
             not_as_recorded: Some("a.txt".into()),
+            working_folder: None,
             explanation: "said".into(),
         });
         let read: RestoreReceipt = serde_json::from_value(value).unwrap();

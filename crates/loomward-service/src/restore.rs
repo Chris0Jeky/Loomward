@@ -491,6 +491,7 @@ pub(crate) fn receipt_json(receipt: &loomward_operations::restore::RestoreReceip
         "stayed_out": receipt.stayed_out.iter().take(LISTED).map(out_line).collect::<Vec<_>>(),
         "stayed_out_count": receipt.stayed_out.len(),
         "not_as_recorded": receipt.not_as_recorded,
+        "working_folder": receipt.working_folder,
         "explanation": receipt.explanation,
     })
 }
