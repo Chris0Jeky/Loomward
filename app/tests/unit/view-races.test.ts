@@ -1377,6 +1377,18 @@ describe('Explorer while the catalogue changes behind it', () => {
     expect(v.state.error).toBe('');
   });
 
+  it('starts again when its starting point was gone before it could be listed', async () => {
+    const v = open();
+    v.broken.add('tree.children');
+    await v.start();
+    expect(v.state.error).not.toBe(''); // control
+    v.broken.clear();
+    v.state.trail = [folder('root_old')]; // what the first look named, and the engine no longer has
+    v.event(); await settle();
+    expect(v.state.error).toBe('');
+    expect(v.state.trail.map(c => c.id)).toEqual(['root_a']);
+  });
+
   it('offers no second reading of rows that are not there', async () => {
     const v = open(); await v.start();
     await v.code.show(true);

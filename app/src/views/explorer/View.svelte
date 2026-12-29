@@ -556,6 +556,11 @@
     const starting = loadStarts(undefined, !!(trail.length || searching));
     const [loaded] = await Promise.all([starting, loadRoots()]);
     if (!rootProblem) granted = rootChoices.map(r => r.root_id);
+    // A path of which nothing was ever listed, from a starting point that is no longer one, is no place to keep.
+    if (mine === gen && loaded && !searching && trail[0] && !trail.some(c => seenIds.has(c.id)) && !starts.some(c => c.id === trail[0]!.id)) {
+      trail = starts[0] ? [starts[0]] : [];
+      error = '';
+    }
     if (mine === gen && (trail.length || searching)) {
       if (searching ? scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem) : !loaded) busy = false;
       else await show();
