@@ -25,7 +25,7 @@ pub enum NotKnown {
 /// What one chosen folder holds. Every file is in exactly one place, claims included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoneFolder {
-    /// In none of the folders Loomward has read: gone for good. Equal files are counted once.
+    /// In none of the folders Loomward has read, a Recycle Bin not counted: gone for good. Equal files are counted once.
     pub only_here: Tally,
     /// Equal to one counted in `only_here`, or a further name of it.
     pub again: Tally,
@@ -113,13 +113,14 @@ fn unsettled(row: &Row, round: Option<i64>) -> Option<NotKnown> {
         row.refusal.as_ref().map(|_| NotKnown::Refused)
     }
 }
-/// One size: where each file inside stands. `inside` holds the indexes of the chosen files.
-fn decide(rows: &[Row], inside: &[usize]) -> Vec<Stands> {
+/// One size: where each file inside stands. `inside` holds the indexes of the chosen files. What is in a Recycle Bin was
+/// deleted already and goes for good when somebody empties it, so out there it vouches for nothing.
+fn decide(rows: &[Row], inside: &[usize], binned: &HashSet<i64>) -> Vec<Stands> {
     let round = newest(rows);
     let comparable = comparable(rows);
     let chosen: HashSet<usize> = inside.iter().copied().collect();
     let outside: Vec<&Row> = (0..rows.len())
-        .filter(|i| !chosen.contains(i) && !rows[*i].link)
+        .filter(|i| !chosen.contains(i) && !rows[*i].link && !binned.contains(&rows[*i].dir))
         .map(|i| &rows[i])
         .collect();
     let open = outside.iter().filter_map(|r| unsettled(r, round)).min();
@@ -186,6 +187,17 @@ fn spelled(conn: &rusqlite::Connection, dir: i64) -> Result<Vec<String>> {
     let path = crate::query::node_path(conn, NodeKey::Dir(dir))?;
     Ok(path.ancestors.into_iter().map(|p| p.name).collect())
 }
+/// Every folder in the Recycle Bin of a granted drive, the bin itself with them.
+fn binned(conn: &rusqlite::Connection) -> Result<HashSet<i64>> {
+    let mut stmt = conn.prepare_cached(
+        "WITH RECURSIVE bin(id) AS (
+            SELECT d.id FROM dir r JOIN dir d ON d.parent_id=r.id WHERE r.parent_id IS NULL AND lower(d.name)='$recycle.bin'
+            UNION SELECT d.id FROM bin b JOIN dir d ON d.parent_id=b.id)
+        SELECT id FROM bin",
+    )?;
+    let found = stmt.query_map([], |r| r.get(0))?;
+    Ok(found.collect::<rusqlite::Result<_>>()?)
+}
 /// Outer folders first, so that one inside another adds nothing of its own.
 fn outer_first(conn: &rusqlite::Connection, chosen: &[i64]) -> Result<Vec<usize>> {
     let mut order = Vec::with_capacity(chosen.len());
@@ -233,6 +245,7 @@ impl Reader {
                     whose.insert(dir, index);
                 }
             }
+            let binned = binned(conn)?;
             let mut lost: HashMap<i64, (Tally, Vec<i64>)> = HashMap::new();
             by_size(conn, None, |size, rows| {
                 let inside: Vec<usize> = (0..rows.len())
@@ -265,7 +278,7 @@ impl Reader {
                 if inside.is_empty() {
                     return;
                 }
-                for (&i, stands) in inside.iter().zip(decide(rows, &inside)) {
+                for (&i, stands) in inside.iter().zip(decide(rows, &inside, &binned)) {
                     let row = &rows[i];
                     let index = whose[&row.dir];
                     let folder = &mut gone.folders[index];

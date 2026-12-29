@@ -909,3 +909,45 @@ fn discovery_keeps_a_checkout_it_refuses_so_the_refusal_is_reported() {
     let r = assess_repo_in(&odd, Options::default(), SystemTime::now(), Some(&lab.root));
     assert!(r.error.is_some(), "{r:?}");
 }
+
+/// `caches.rs` calls the same `target` a review: "holds what the build did not make" (docs/57).
+#[test]
+fn a_target_with_somebodys_own_files_in_it_is_no_candidate_to_retire() {
+    let lab = Lab::new();
+    std::fs::write(lab.primary.join(".gitignore"), "/target\n").unwrap();
+    std::fs::write(lab.primary.join("Cargo.toml"), "[workspace]\n").unwrap();
+    sh(&lab.primary, &["add", "."]);
+    sh(&lab.primary, &["commit", "-q", "-m", "rust"]);
+    sh(&lab.primary, &["push", "-q", "origin", "main"]);
+    let wt = lab.add("rusty");
+    let target = wt.join("target");
+    std::fs::create_dir_all(target.join("debug/.fingerprint")).unwrap();
+    std::fs::create_dir_all(target.join("flycheck0")).unwrap();
+    std::fs::write(target.join("flycheck0/stdout"), "{}").unwrap();
+    std::fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+    std::fs::write(target.join(".rustdoc_fingerprint.json"), "{}").unwrap();
+    std::fs::write(
+        target.join("CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    // Control: what Cargo alone made is a candidate.
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    std::fs::create_dir_all(target.join("evidence")).unwrap();
+    std::fs::write(target.join("evidence/run.log"), "measured once\n").unwrap();
+    for _ in 0..2 {
+        let w = lab.find(&lab.report(now_ok()), &wt);
+        assert_eq!(
+            (w.verdict, w.owner_step.as_deref()),
+            (Verdict::Review, None),
+            "{:?} {:?}",
+            w.reasons,
+            w.ignored_caches
+        );
+        let named = |r: &String| r.ends_with("did not make, such as target/evidence");
+        assert!(w.reasons.iter().any(named), "{:?}", w.reasons);
+        // The same with the cache tag alone.
+        let _ = std::fs::remove_file(target.join(".rustc_info.json"));
+    }
+}

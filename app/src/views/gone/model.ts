@@ -138,7 +138,7 @@ export function verdict(r: GoneReport): Verdict {
   const lost = sum('only_here'), other = sum('other_name'), elsewhere = sum('elsewhere'), again = sum('again');
   const open = sum('not_known') > 0 || count('not_listed') > 0 || count('changed_folders') > 0;
   const notes: string[] = [];
-  if (r.verdict === 'some_lost') notes.push(`${is(lost, 'It is', 'They are')} in none of the other folders Loomward has read${again ? `; ${formatCount(again)} more ${is(again, 'file is a copy', 'files are copies')} of ${is(lost, 'it', 'them')}` : ''}.`);
+  if (r.verdict === 'some_lost') notes.push(`${is(lost, 'It is', 'They are')} in none of the other folders Loomward has read, not counting a Recycle Bin${again ? `; ${formatCount(again)} more ${is(again, 'file is a copy', 'files are copies')} of ${is(lost, 'it', 'them')}` : ''}.`);
   if (elsewhere) notes.push(`${r.verdict === 'nothing_lost' && elsewhere > 1 ? 'All ' : ''}${files(elsewhere)} ${is(elsewhere, 'has', 'have')} an equal one elsewhere: compared byte by byte, and still there just now.`);
   if (other) notes.push(`${files(other)} ${is(other, 'has', 'have')} another name outside. That is the same file, not a copy: it outlives this folder, not the disk.`);
   for (const w of r.reasons) if (w.files) notes.push(WHY[w.reason](w.files));

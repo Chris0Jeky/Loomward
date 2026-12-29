@@ -460,3 +460,62 @@ fn the_files_found_nowhere_else_are_listed_up_to_what_was_asked_for() {
     );
     assert_eq!(places(&some, 0), [2, 1, 0, 0]);
 }
+
+/// What stands in the Recycle Bin was deleted already, and goes for good when somebody empties it.
+#[test]
+fn a_copy_in_the_recycle_bin_vouches_for_nothing() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("one.jpg", 1, 100)], "complete");
+    // `b` is a whole drive: its only file is one that was deleted.
+    let (grant_id, b) = f.scan(2, "w", vec![], "complete");
+    let w = f.catalog.writer();
+    let WriteReply::Run(run_id) = w
+        .call(WriteCommand::BeginRun {
+            grant_id,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 4,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let folder = |name: &str, id: u8| {
+        let mut d = file(name, id, 0);
+        d.attrs = 0x10;
+        d
+    };
+    let mut at = f.dir(b);
+    let names = ["$Recycle.Bin", "S-1-5-21-1-2-3-1001"];
+    let list = |dir_id, files, dirs| {
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id,
+            dir_id,
+            files,
+            dirs,
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+    };
+    for (n, name) in names.iter().enumerate() {
+        list(at, vec![], vec![folder(name, 40 + n as u8)]);
+        at = rusqlite::Connection::open(f._temp.path().join("catalog.db"))
+            .unwrap()
+            .query_row("SELECT id FROM dir WHERE name=?1", [name], |r| r.get(0))
+            .unwrap();
+    }
+    list(at, vec![file("$RA1B2C3.jpg", 2, 100)], vec![]);
+    w.call(WriteCommand::EndRun {
+        run_id,
+        state: "completed".into(),
+        finished_at_ns: 5,
+    })
+    .unwrap();
+    f.settle(100, &[(a, 1, Found::Part(0)), (b, 2, Found::Part(0))]);
+    let gone = f.gone(&[a]);
+    let vouchers: usize = gone.claims.iter().map(|c| c.copies.len()).sum();
+    assert_eq!(vouchers, 0, "{:?} {:?}", gone.folders, gone.claims);
+    assert_eq!(gone.folders[0].only_here.files, 1);
+}

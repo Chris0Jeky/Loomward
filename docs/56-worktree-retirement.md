@@ -48,7 +48,7 @@ with a one-minute deadline:
 |---|---|
 | `retire_candidate` | linked (not primary), not locked, folder present, idle at least `--idle-days` (default 3), HEAD reachable from a remote-tracking ref as of the last fetch, no modified, staged or untracked entry, ignored entries only recognised caches, no link or junction inside, no nested checkout, walk complete |
 | `keep` | locked; recent activity; unpushed HEAD; commits only the worktree's own HEAD reflog reaches (a plain remove deletes that reflog); `refs/worktree/*` or `refs/bisect/*`; a rebase, merge, cherry-pick, revert or bisect in progress; dirty; a nested checkout inside |
-| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
+| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); a file or folder at the top of a `target`, or in a `__pycache__`, that the tool did not make (installed packages and virtual environments are not looked into); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
 | `unknown` | anything unreadable: HEAD, push state, activity, a status the guard refused to run, a walk over budget |
 
 Only a candidate gets an owner step, always `git -C "<primary>" worktree remove "<path>"`: no `--force` (so Git

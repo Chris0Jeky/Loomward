@@ -547,7 +547,7 @@ fn assess_worktree(
             ],
         ) {
             Ok(raw) => {
-                let mut dirty = Vec::new();
+                let (mut dirty, mut strangers) = (Vec::new(), Vec::new());
                 let mut fields = raw.split(|b| *b == 0);
                 while let Some(item) = fields.next() {
                     if item.len() < 4 {
@@ -559,7 +559,15 @@ fn assess_worktree(
                     }
                     let rel = String::from_utf8_lossy(&item[3..]).into_owned();
                     if code == b"!!" {
-                        if is_cache_dir(&path.join(rel.trim_end_matches('/'))) {
+                        let dir = path.join(rel.trim_end_matches('/'));
+                        if is_cache_dir(&dir) {
+                            // Also in a `target` that has the cache tag and nothing else of Cargo's.
+                            let found = match dir.file_name() {
+                                Some(name) if name == "target" => caches::strangers(&dir),
+                                _ => caches::kind_of(&dir, &path).strangers,
+                            };
+                            let cache = rel.trim_end_matches('/');
+                            strangers.extend(found.iter().map(|s| format!("{cache}/{s}")));
                             wt.ignored_caches.push(rel);
                         } else {
                             wt.ignored_other.push(rel);
@@ -577,6 +585,14 @@ fn assess_worktree(
                     review.push(format!(
                         "{} ignored entries that are not caches; removal would delete them",
                         wt.ignored_other.len()
+                    ));
+                }
+                // A removal takes these with the cache, and a build brings none of them back.
+                if !strangers.is_empty() {
+                    strangers.truncate(LIST_CAP);
+                    review.push(format!(
+                        "recognised caches hold things the build did not make, such as {}",
+                        strangers.join(", ")
                     ));
                 }
             }
