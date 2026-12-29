@@ -245,7 +245,7 @@
                 {#if candidate.relocation}
                   <p>Relocation setting: {candidate.relocation.variable_or_setting} · Suggested target volume: {candidate.relocation.suggested_target_volume ?? 'unknown'}</p>
                 {/if}
-                <ul aria-label="Evidence">{#each candidate.evidence as fact}<li>{fact}</li>{/each}</ul>
+                <ul aria-label="Evidence">{#each candidate.evidence as fact}<li><VisibleName name={fact} /></li>{/each}</ul>
                 <p class="muted">Uncertainty: {candidate.uncertainty}</p>
               </li>
             {/each}
