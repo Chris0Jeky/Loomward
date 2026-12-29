@@ -4,6 +4,7 @@ import { formatCount } from '../../lib/format/time';
 import { escapedName } from '../../lib/format/names';
 import { coverageSentence, driveSpeed, MEANING, READ } from '../../lib/format/marks';
 import { session } from '../../lib/stores/session.svelte';
+import { LoomwardError, type Client } from '../../lib/transport/client';
 import type { Anchor, Basis, TreeSlice } from '../../lib/contracts.gen';
 import type { NodeInfo, Palette, SliceLike, SliceNodeLike } from '../../../viz/types.js';
 import { validateSlice } from '../../../viz/layout.js';
@@ -180,6 +181,9 @@ export class SliceNav {
   error = $state('');
   busy = $state(false);
   private ticket = 0;
+  /** Over which connection the pending request went, as one of an older connection may never be answered, and whether what it brings is out of date already. */
+  private asked: { client: Client; connection: number } | null = null;
+  private outdated = false;
 
   constructor(private readonly opts: { depth: number; maxNodes: number; minShare: number }) {}
 
@@ -188,14 +192,17 @@ export class SliceNav {
   /**
    * Fetch the slice for `trail` and only then make it current, so the breadcrumb always matches
    * what is drawn. On failure the trail stays where it was and the slice is dropped (the view clears
-   * the canvas): nothing stale stays on screen or clickable.
+   * the canvas): nothing stale stays on screen or clickable. `orAbove` goes to the folder above instead when this one
+   * is no longer in the catalogue.
    */
-  private async go(trail: Crumb[], basis: Basis = this.basis): Promise<boolean> {
+  private async go(trail: Crumb[], basis: Basis = this.basis, orAbove = false): Promise<boolean> {
     const c = session.client;
     const here = trail[trail.length - 1];
     if (!c || !here) return false;
     const mine = ++this.ticket;
     this.busy = true;
+    this.asked = { client: c, connection: session.connectionEpoch };
+    this.outdated = false;
     try {
       const { result } = await c.call('tree.slice', {
         anchor: here.anchor, depth: this.opts.depth, max_nodes: this.opts.maxNodes, min_share: this.opts.minShare, basis, include_files: true,
@@ -211,12 +218,25 @@ export class SliceNav {
       return true;
     } catch (e) {
       if (mine !== this.ticket) return false;
+      if (orAbove && trail.length > 1 && e instanceof LoomwardError && e.code === 'not_found') return await this.go(trail.slice(0, -1), basis, true);
       this.error = session.handle(e);
       this.slice = null;
       return false;
     } finally {
-      if (mine === this.ticket) this.busy = false;
+      if (mine === this.ticket) {
+        this.busy = false;
+        if (this.outdated) void this.refresh();
+      }
     }
+  }
+
+  /**
+   * The engine says that data may be stale: read the same place again. A scan says so twice a second, so this never
+   * takes the place of a step that the reader is waiting for; it follows it.
+   */
+  refresh(): Promise<boolean> {
+    if (this.busy && this.asked?.client === session.client && this.asked.connection === session.connectionEpoch) { this.outdated = true; return Promise.resolve(false); }
+    return this.trail.length ? this.go(this.trail, this.basis, true) : this.start();
   }
 
   /** Retry the current view; with no trail yet (the first load failed) that is the start. */

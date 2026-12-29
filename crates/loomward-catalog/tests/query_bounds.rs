@@ -408,6 +408,42 @@ fn children_nameasc_pages_cover_60_without_loss_or_duplicates() {
     assert_eq!(names, expected);
 }
 
+/// "Name, A to Z" as a reader looks a name up, over any page size: a capital decides only between names that differ in
+/// nothing else.
+#[test]
+fn children_nameasc_puts_capitals_and_small_letters_together() {
+    let names = [
+        "Zebra.txt",
+        "apple.txt",
+        "banana.txt",
+        "Mango.txt",
+        "mango.txt",
+        "\u{c9}clair.txt",
+        "\u{e9}cho.txt",
+        "Apple 2.txt",
+    ];
+    let files = names.map(|name| Observation::file(name, 1, Some(1)));
+    let (_tmp, catalog, _grant, root) = setup_with_files(files.into());
+    let mut reader = catalog.reader().unwrap();
+    for limit in [1, 2, 3, 200] {
+        let (told, _) = collect_pages(&mut reader, root, Sort::NameAsc, limit);
+        assert_eq!(
+            told,
+            [
+                "Apple 2.txt",
+                "apple.txt",
+                "banana.txt",
+                "Mango.txt",
+                "mango.txt",
+                "Zebra.txt",
+                "\u{e9}cho.txt",
+                "\u{c9}clair.txt",
+            ],
+            "{limit}"
+        );
+    }
+}
+
 // Kills removing the ModifiedDesc value comparison (group order fails) or the
 // after_cursor row-key tiebreak (equal-key rows are skipped and the census
 // drops below 60).
