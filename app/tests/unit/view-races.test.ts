@@ -1275,7 +1275,7 @@ describe('Explorer while the catalogue changes behind it', () => {
   it('asks again for a folder that could not be listed', async () => {
     const v = open(); await v.start();
     v.broken.add('tree.children');
-    v.code.go([folder('nd_b')]); await settle();
+    v.code.go([folder('root_a'), folder('nd_b')]); await settle();
     expect([v.state.error, v.ids()]).toEqual(['synthetic failure', []]);
     v.broken.clear();
     v.event(); await settle();
