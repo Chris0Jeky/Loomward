@@ -53,7 +53,7 @@ $run = "$work\run.ps1"
 `$env:PYTHONUTF8 = '1'; `$env:PYTHONUNBUFFERED = '1'; `$env:PYTHONDONTWRITEBYTECODE = '1'
 `$env:LOOMWARD_RESTORE_DISKS = '$work\disks'
 Set-Location '$ws'
-& '$python' scripts/test_app_restore_live.py --browser '$Browser' --keep-going --shots '$work\shots' $Extra 2>&1
+& '$python' scripts/$(if ($Extra -match '--big') { 'tmp_big.py' } else { 'test_app_restore_live.py' }) --browser '$Browser' --keep-going --shots '$work\shots' $Extra 2>&1
 exit `$LASTEXITCODE
 "@ | Set-Content $run -Encoding utf8
 $credential = [PSCredential]::new("$env:COMPUTERNAME\$user", $password)
