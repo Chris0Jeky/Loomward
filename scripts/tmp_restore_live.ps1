@@ -98,5 +98,6 @@ while (-not $p.WaitForExit(50)) {
         Move-Item "$work\disks\$($ask.BaseName).tmp" "$work\disks\$($ask.BaseName).done" -Force
     }
 }
+foreach ($f in 'U:\lab-away\Many far\00\0000.bin','U:\lab-away\Many far, one lost\00\0001.bin','U:\lab-away\Far\one.raw') { if (Test-Path $f) { icacls $f; attrib $f; (Get-Acl $f).Owner; try { Remove-Item $f -ErrorAction Stop; 'gone' } catch { "$_" } } else { "no $f" } }
 Get-Content "$work\out.log" -Encoding utf8; Get-Content "$work\err.log" -Encoding utf8
 exit $p.ExitCode
