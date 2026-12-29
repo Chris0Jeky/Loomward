@@ -520,6 +520,10 @@ export function createSunburst(canvas, options) {
         const [x0, x1] = /** @type {[number, number]} */ (part.get(inward));
         anim = { from: { ...v }, to: { x0, x1, d: depthOf.get(inward) ?? 1 }, start: performance.now(), dur: 650, th0: theta, th1: Math.round(theta / TAU) * TAU,
           swap: handOver, into: next.root.id };
+      } else if (next.root.id === prevRoot?.id) {
+        // The same folder read again: a zoom out of the one below goes on, and otherwise nothing moves.
+        adopt(next.root, next.byId);
+        if (!anim || anim.swap) { v = { x0: 0, x1: 1, d: 0 }; anim = null; }
       } else {
         adopt(next.root, next.byId);
         const back = animate && prevRoot ? next.byId.get(prevRoot.id) : undefined;

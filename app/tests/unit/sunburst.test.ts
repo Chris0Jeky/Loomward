@@ -180,3 +180,27 @@ it('a zoom ends while the folder it goes into is read again and again', () => {
     });
   } finally { clock.mockRestore(); }
 });
+
+it('nothing moves when the open folder is read again, and a zoom out of the one below ends', () => {
+  const node = (node_id: string, parent: number | null) => ({ ...slice.nodes[0]!, node_id, parent, name: node_id, kind: 'dir' as const, depth: parent === null ? 0 : 1, size_bytes: '10', logical_bytes: '10', child_count: 1 });
+  const top = { ...slice, nodes: [node('top', null), node('inner', 0)], anchor_node_id: 'top' } as SliceLike;
+  const inner = { ...slice, nodes: [node('inner', null), node('leaf', 0)], anchor_node_id: 'inner' } as SliceLike;
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    draw(400, 400, inner, (sb) => {
+      let frame: ((at: number) => void) | null = null;
+      vi.stubGlobal('requestAnimationFrame', (next: (at: number) => void) => { frame = next; return 1; });
+      /** Whether another frame is wanted after this one: something still moves. */
+      const moves = (at: number) => { now = at; const run = frame!; frame = null; run(at); return frame !== null; };
+      sb.setSlice(inner);
+      expect(moves(0)).toBe(false);
+      sb.setSlice(top);
+      expect(moves(300)).toBe(true);
+      sb.setSlice(top);
+      expect(moves(600)).toBe(true);
+      sb.setSlice(top);
+      expect(moves(900)).toBe(false);
+    });
+  } finally { clock.mockRestore(); }
+});
