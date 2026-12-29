@@ -13,16 +13,13 @@ const LINES: usize = 50;
 /// The least folders of one kind that are worth a line however little they hold: they slow down what lists them.
 const CROWD: u64 = 1_000;
 
-/// A search that was cut says so and has no rows. `reader`'s deadline ends it, and `cut` is that deadline.
-pub(crate) fn search(
-    reader: &mut Reader,
-    root: &db::RootRow,
-    cut: Instant,
-) -> loomward_catalog::Result<RootLeftovers> {
-    match named(reader, root) {
-        Err(e) if detector_budget(&e, Some(cut)) => Ok(unfinished()),
-        found => found,
-    }
+/// A search that was cut says so and has no rows. One that failed has none either: other advice does not depend on it.
+pub(crate) fn search(reader: &mut Reader, root: &db::RootRow, cut: Instant) -> RootLeftovers {
+    reader.set_deadline(cut);
+    named(reader, root).unwrap_or_else(|e| RootLeftovers {
+        budget_hit: detector_budget(&e, Some(cut)),
+        ..unfinished()
+    })
 }
 
 pub(super) fn unfinished() -> RootLeftovers {

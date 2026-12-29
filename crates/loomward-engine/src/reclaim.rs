@@ -246,12 +246,15 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
     .map(|kind| (kind, BTreeMap::new()))
     .into();
     let mut rank_truncated = false;
+    // Candidates without a node can share every other part of the key.
+    let mut pushed = 0u32;
     let mut push = |kind: GroupKind, candidate: ReclaimCandidate| {
         let ranked = &mut groups
             .iter_mut()
             .find(|(k, _)| *k == kind)
             .expect("four groups")
             .1;
+        pushed += 1;
         ranked.insert(
             (
                 candidate.reclaimable_bytes.is_none(),
@@ -260,6 +263,7 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 Reverse(candidate.allocated_bytes),
                 candidate.node_id.clone(),
                 candidate.name.clone(),
+                pushed,
             ),
             candidate,
         );

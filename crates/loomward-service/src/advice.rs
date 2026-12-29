@@ -224,8 +224,7 @@ impl Inner {
         reader.set_deadline(Instant::now() + WALK);
         let machine = reader.machine_stores(root, DETECTOR_CAP).ok()?;
         let cut = Instant::now() + WALK;
-        reader.set_deadline(cut);
-        let leftovers = leftovers::search(&mut reader, &row, cut).ok()?;
+        let leftovers = leftovers::search(&mut reader, &row, cut);
         let after = reader.root_stamp(root).ok()?;
         Some(Kept {
             stamp: after.filter(|after| *after == before),

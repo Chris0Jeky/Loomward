@@ -48,6 +48,8 @@ fn cut_reached(cut: Option<Instant>) -> bool {
     cut.is_some_and(|end| Instant::now() >= end)
 }
 
+/// Time for all roots together to look for leftovers while `reclaim.observe` gathers its candidates.
+const OBSERVE_LEFTOVERS: Duration = Duration::from_secs(1);
 /// Steps per detector and root while `reclaim.observe` gathers its candidates.
 const OBSERVE_DETECTOR_STEPS: u64 = 2_000_000;
 
@@ -124,8 +126,8 @@ struct Gathered<'a> {
     roots: Vec<db::RootRow>,
     budget_hit: bool,
     online: bool,
-    /// Leftovers that an older walk had found in a root whose search was cut now. One may still be selected.
-    older: HashSet<NodeKey>,
+    /// Roots whose search for leftovers was cut, so that one selected before may be missing from `planner`.
+    unsearched: HashSet<i64>,
 }
 
 /// One candidate the observation job visits, in the plan's terms.
@@ -215,7 +217,15 @@ impl Inner {
             now + deadline.saturating_duration_since(now) / 2
         });
         let mut budget_hit = false;
-        let mut older = HashSet::new();
+        let mut unsearched = HashSet::new();
+        // `reclaim.observe` has little time for this, and its reader has no deadline that this may set.
+        let mut aside = match budgeted {
+            true => None,
+            false => Some((
+                self.read_reader(work)?.without_repairs(),
+                Instant::now() + OBSERVE_LEFTOVERS,
+            )),
+        };
         for (i, root) in roots.iter().enumerate() {
             // A large root cannot consume the later roots' whole share. Leave half of
             // this root's share for the machine detector after developer advice.
@@ -351,20 +361,18 @@ impl Inner {
                 advice::look_again(kept, &mut reader, root.root, stale, developer, machine);
             }
             let walked = !developer.budget_hit && !machine.budget_hit;
-            let end = root_cut.unwrap_or(deadline);
-            let mut left = if walked && !cut_reached(Some(end)) {
-                reader.set_deadline(end);
-                leftovers::search(&mut reader, root, end).map_err(catalog_error)?
-            } else {
-                leftovers::unfinished()
+            let mut left = match (&mut aside, root_cut) {
+                (Some((reader, end)), _) if !cut_reached(Some(*end)) => {
+                    leftovers::search(reader, root, *end)
+                }
+                (None, Some(end)) if walked && !cut_reached(root_cut) => {
+                    leftovers::search(&mut reader, root, end)
+                }
+                _ => leftovers::unfinished(),
             };
             left.stale = stale;
             if left.budget_hit {
-                older.extend(
-                    kept.iter()
-                        .flat_map(|k| &k.leftovers.rows)
-                        .filter_map(|r| r.node()),
-                );
+                unsearched.insert(root.root);
                 if budgeted {
                     self.advice_want(root.root);
                 }
@@ -397,7 +405,7 @@ impl Inner {
             roots,
             budget_hit,
             online,
-            older,
+            unsearched,
         })
     }
 
@@ -453,7 +461,7 @@ impl Inner {
             roots,
             mut budget_hit,
             online,
-            older: _,
+            unsearched: _,
         } = gathered;
         let mut bin_unknown = false;
         // When each shown verdict was observed (#1029), by the candidate's wire reference.

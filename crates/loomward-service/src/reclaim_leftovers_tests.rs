@@ -198,7 +198,7 @@ fn a_cut_search_says_so_and_ends_in_the_background() {
     use std::sync::atomic::Ordering::SeqCst;
     let tmp = temp_root();
     let svc = open(tmp.path(), DatasetClass::Synthetic);
-    let files = [("app.dmp", 500 * MIB)];
+    let files = [("app.dmp", 500 * MIB), ("letter.txt", 1)];
     let root = seen(&svc, &dir("", &files, vec![]));
     let row = svc.inner.root_row(&root).unwrap();
     let whole = reclaim(&svc);
@@ -211,6 +211,15 @@ fn a_cut_search_says_so_and_ends_in_the_background() {
         (&true.into(), &true.into())
     );
     assert_eq!(archive(&cut), [] as [Value; 0]);
+    // What the owner had selected before is no reason to refuse the plan, though another file still is.
+    let kept = json!(ok("reclaim.plan", select(&svc, json!([dump]))).0);
+    assert_eq!(kept["selection"]["members"], json!([dump]));
+    let letter = "SELECT id FROM main.file WHERE name='letter.txt'";
+    let letter: i64 = svc.inner.db().query_row(letter, [], |r| r.get(0)).unwrap();
+    let mut letter = json!({"node_id": format!("nd_file_{letter}")});
+    svc.inner.seal(&mut letter).unwrap();
+    let refused = err(select(&svc, json!([letter["node_id"]])));
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
 
     svc.inner.hooks.background_advice.store(true, SeqCst);
     reclaim(&svc);
@@ -227,4 +236,47 @@ fn a_cut_search_says_so_and_ends_in_the_background() {
     let after = json!(ok("reclaim.plan", select(&svc, json!([dump]))).0);
     assert_eq!(archive(&after), [] as [Value; 0]);
     assert_eq!(after["selection"]["members"], json!([dump]));
+}
+
+#[test]
+fn a_search_past_its_time_has_no_rows_and_says_so() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    // The clock is looked at before names are compared, so there have to be some.
+    let tree = vec![dir("tmp", &[], leaked("job-", vec![]))];
+    let root = seen(&svc, &dir("", &[], tree));
+    let row = svc.inner.root_row(&root).unwrap();
+    let roots = crate::db::roots(&svc.inner.db(), None).unwrap();
+    let root = roots.iter().find(|r| r.root == row).unwrap();
+    let mut reader = svc.inner.catalog.reader().unwrap().without_repairs();
+    let mut search = |cut| crate::reclaim::leftovers::search(&mut reader, root, cut);
+    let late = search(Instant::now());
+    assert!(late.budget_hit && late.partial && late.rows.is_empty());
+    let whole = search(Instant::now() + Duration::from_secs(60));
+    assert!(!whole.budget_hit && !whole.partial);
+    assert_eq!(whole.rows.len(), 1);
+}
+
+/// What a row for several counts can be a candidate by itself. Its bytes are told once.
+#[test]
+fn one_of_several_is_not_listed_beside_them() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let mut folders = leaked("job-", vec![]);
+    folders[3].files.push((".git", 10, Some(10)));
+    let dumps = [("MEMORY.DMP", 500 * MIB), ("app.dmp", 90 * MIB)];
+    let tree = vec![dir("tmp", &[], folders), dir("Windows", &dumps, vec![])];
+    seen(&svc, &dir("", &[], tree));
+    let plan = reclaim(&svc);
+    let all: Vec<_> = listed(&plan).into_iter().map(|row| row.1).collect();
+    assert_eq!(
+        all,
+        ["2 crash dumps in Windows", "25 folders named job-* in tmp"],
+        "{plan}"
+    );
+    for row in archive(&plan) {
+        let last = facts(&row).pop().unwrap().to_owned();
+        let once = "Contains 1 other recognised candidate, counted once here.";
+        assert_eq!(last, once);
+    }
 }

@@ -84,19 +84,19 @@ pub(crate) fn dedupe(
     };
     let node =
         |c: &reclaim::ReclaimCandidate| c.node_id.as_ref().and_then(|id| nodes.get(id)).copied();
-    // The candidate that a folder is, or is one of.
+    // The candidate that a folder is, and the one for several folders or files that counts it.
     let mut listed: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut counted: HashMap<(bool, i64), (usize, usize)> = HashMap::new();
     for at in all(plan) {
         let c = &plan.groups[at.0].candidates[at.1];
         if let Some(NodeKey::Dir(id)) = node(c) {
             listed.insert(id, at);
         } else if let Some(several) = &c.several {
-            for id in several.members.iter() {
-                listed.entry(*id).or_insert(at);
-            }
+            let members = several.members.iter();
+            counted.extend(members.map(|id| ((several.files, *id), at)));
         }
     }
-    if listed.is_empty() {
+    if listed.is_empty() && counted.is_empty() {
         return Ok(());
     }
     let mut inside: HashSet<(usize, usize)> = HashSet::new();
@@ -132,9 +132,17 @@ pub(crate) fn dedupe(
             unreadable = true;
             continue;
         }
-        // Nearest first, so the last listed ancestor is the outermost and is itself never nested.
-        let outer = chain.ids[strict_from..].iter().rev();
-        if let Some(outer) = outer.filter_map(|id| listed.get(id)).find(|o| **o != at) {
+        // Nearest first, so the last listed ancestor is the outermost and is itself never nested. A folder that is a
+        // candidate and one of several is counted with the several, and so is a file.
+        let above = chain.ids.iter().enumerate().rev().find_map(|(n, id)| {
+            let several = counted.get(&(false, *id));
+            several.or_else(|| listed.get(id).filter(|_| n >= strict_from))
+        });
+        let file = match node(c) {
+            Some(NodeKey::File(id)) => counted.get(&(true, id)),
+            _ => None,
+        };
+        if let Some(outer) = above.or(file) {
             inside.insert(at);
             let (count, told) = absorbed.entry(*outer).or_default();
             *count += 1;

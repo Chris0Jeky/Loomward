@@ -45,18 +45,17 @@ pub struct RootLeftovers {
 pub struct Several {
     /// The folder.
     pub folder: i64,
-    /// The generated folders that the candidate counts, in order. What stands in one is counted with it.
+    /// What the candidate counts, in order. What stands in one of the folders is counted with it.
     pub members: std::sync::Arc<[i64]>,
+    /// The members are files.
+    pub files: bool,
 }
 
 impl NamedLeftover {
-    /// The one file or folder the candidate is about, when it is about one.
+    /// The one file the candidate is about, when it is about one. Generated folders are never told one by one.
     pub fn node(&self) -> Option<NodeKey> {
-        let one = self.found.count == 1 && self.found.unsure.files == 0;
-        one.then_some(match self.found.kind {
-            LeftoverKind::Generated => NodeKey::Dir(self.found.largest),
-            _ => NodeKey::File(self.found.largest),
-        })
+        let one = self.found.count == 1 && self.found.kind != LeftoverKind::Generated;
+        one.then_some(NodeKey::File(self.found.largest))
     }
 
     fn title(&self) -> String {
@@ -106,7 +105,7 @@ impl NamedLeftover {
                     None => "Not all of them could be looked through for a version-control repository, whose work may exist nowhere else.".into(),
                     Some(0) => "No version-control repository was seen in them.".into(),
                     Some(n) => format!(
-                        "{}{n} of them hold a version-control repository or stand inside one, so they may hold work that exists nowhere else.",
+                        "{}{n} of the folders with such names hold a version-control repository or stand inside one, so they may hold work that exists nowhere else.",
                         if found.complete { "" } else { "At least " }
                     ),
                 });
@@ -121,9 +120,14 @@ impl NamedLeftover {
                 found.unsure.files
             ));
         }
+        // The dates are of all with such names, counted or not.
+        let all = match found.unsure.files {
+            0 => "Last changed",
+            _ => "All with such names were last changed",
+        };
         match &self.changed {
-            Some((first, last)) if first == last => facts.push(format!("Last changed on {last}.")),
-            Some((first, last)) => facts.push(format!("Last changed between {first} and {last}.")),
+            Some((first, last)) if first == last => facts.push(format!("{all} on {last}.")),
+            Some((first, last)) => facts.push(format!("{all} between {first} and {last}.")),
             None => facts.push("When they last changed is not known.".into()),
         }
         if found.changed_recently == Some(true) {
@@ -194,6 +198,7 @@ impl NamedLeftover {
             several: node.is_none().then(|| Several {
                 folder: found.dir,
                 members: found.members.clone(),
+                files: found.kind != LeftoverKind::Generated,
             }),
             summary: Some(summary),
         }
@@ -221,8 +226,10 @@ fn last(path: &str) -> String {
 fn size(bytes: u64) -> String {
     let (unit, name) = if bytes >= 1 << 30 {
         (1u64 << 30, "GiB")
-    } else {
+    } else if bytes >= 1 << 20 {
         (1 << 20, "MiB")
+    } else {
+        return format!("{bytes} bytes");
     };
     // In tenths, rounded down, without a float.
     let tenths = u128::from(bytes) * 10 / u128::from(unit);

@@ -1190,12 +1190,27 @@ fn reclaim_leftovers_are_facts_for_the_owner_to_judge() {
     );
     let said = several.evidence.join(" ");
     for fact in [
-        " 2 of them hold a version-control repository",
+        "2 of the folders with such names hold a version-control repository",
+        "All with such names were last changed between 2026-01-02 and 2026-03-04.",
         "3 more with such names are not counted",
         "a program may still be using it",
     ] {
         assert!(said.contains(fact), "{fact}: {said}");
     }
+}
+
+/// Two folders of one name may hold as many of the same: neither takes the other's place.
+#[test]
+fn reclaim_leftovers_with_equal_titles_are_both_listed() {
+    let mut one = leftover(LeftoverKind::Log, 8);
+    (one.found.count, one.found.allocated) = (2, None);
+    let mut two = one.clone();
+    (two.found.dir, two.path) = (6, r"X:\Other\Here".into());
+    let plan = plan_of(vec![one, two]);
+    let told = &plan.groups[2].candidates;
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0].name, told[1].name);
+    assert_ne!(told[0].evidence[0], told[1].evidence[0]);
 }
 
 /// Unknown is never zero, nor a number that looks exact.

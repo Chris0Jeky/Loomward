@@ -94,7 +94,7 @@ that parent is never counted as reclaimable, so the two do not double count.
 **What programs left behind (LW-161).** A row about one file or folder has its node, so it opens in Explorer, can be
 selected and is observed as any other. A row about several has none, because the folder they stand in holds other things
 too: its evidence gives the path. Folders that a person or another system may have named are never a row; a row says how
-many of them fit its pattern. What stands in one of the folders of a `generated_folders` row is counted with that row.
+many of them fit its pattern. What a row for several counts, and what stands in one of those folders, is not listed beside it.
 Leftovers inside another candidate (a user's `Temp`, say) are counted with it, and its evidence tells up to four of them.
 Sizes are null where a part was not read or has changed. The search needs the whole root at once, so it has no part of an
 answer: when it does not end in a root's share of the read, the plan says that its budget was reached, and the background
@@ -157,8 +157,8 @@ later walks stop. If a candidate's chain cannot be read to the root (depth cap, 
 it is **kept** and the plan is marked `partial`: dropping it would hide bytes, and keeping it
 silently would claim a dedupe that did not happen. `truncated` is left as the engine set it: the dedupe runs after
 each group is ranked and cut at `limit`, so a nested candidate whose outer candidate was cut stays listed (its outer is
-not in the plan, so nothing is counted twice). Candidates without a catalogue node (the Windows-reported Recycle Bin)
-are never touched. Candidates can still share bytes without nesting (hard links, for example a pnpm store linked from
+not in the plan, so nothing is counted twice). Candidates that stand nowhere in the catalogue (the Windows-reported Recycle Bin)
+are never touched; a row for several leftovers has no node but takes part (section 3). Candidates can still share bytes without nesting (hard links, for example a pnpm store linked from
 projects), so sizes across different candidates remain estimates, not an additive total.
 
 ### Proposed contract (view service, read-only)
