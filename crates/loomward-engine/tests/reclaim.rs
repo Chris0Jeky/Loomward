@@ -1095,3 +1095,176 @@ fn reclaim_overflowing_name_sizes_leave_relief_unknown() {
         (None, Some(RELIEF_UNOBSERVED))
     );
 }
+
+fn leftover(kind: LeftoverKind, largest: i64) -> NamedLeftover {
+    NamedLeftover {
+        found: Leftover {
+            kind,
+            root: 1,
+            dir: 5,
+            pattern: (kind == LeftoverKind::Generated).then(|| "job-*".into()),
+            largest,
+            members: Default::default(),
+            count: 1,
+            bytes: 3 << 30,
+            allocated: Some(3 << 30),
+            complete: true,
+            oldest_ft: None,
+            newest_ft: None,
+            changed_recently: Some(false),
+            temporary: true,
+            repositories: Some(0),
+            unsure: Default::default(),
+        },
+        largest: "largest.dmp".into(),
+        folder: "Here".into(),
+        path: r"X:\Synthetic\Here".into(),
+        changed: Some(("2026-01-02".into(), "2026-03-04".into())),
+    }
+}
+
+fn plan_of(rows: Vec<NamedLeftover>) -> ReclaimPlan {
+    let leftovers = vec![RootLeftovers {
+        rows,
+        ..Default::default()
+    }];
+    reclaim::plan(ReclaimInput {
+        leftovers,
+        limit: 200,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+/// LW-161: every kind is for the owner to look at, and none is on a clean-up list.
+#[test]
+fn reclaim_leftovers_are_facts_for_the_owner_to_judge() {
+    let part = LeftoverKind::PartialDownload {
+        program: "Opera",
+        goes_on: true,
+    };
+    let mut many = leftover(LeftoverKind::Generated, 9);
+    (many.found.count, many.found.repositories) = (4_000, Some(2));
+    many.found.unsure.files = 3;
+    many.found.changed_recently = Some(true);
+    let rows = vec![
+        leftover(LeftoverKind::CrashDump, 6),
+        leftover(part, 7),
+        leftover(LeftoverKind::Log, 8),
+        many,
+    ];
+    let plan = plan_of(rows);
+    assert!(!plan.partial && !plan.truncated && !plan.budget_hit);
+    let held: Vec<_> = plan.groups.iter().map(|g| g.candidates.len()).collect();
+    assert_eq!(held, [0, 0, 4, 0]);
+    assert_eq!(plan.groups[2].kind, GroupKind::ArchiveCandidates);
+    for c in &plan.groups[2].candidates {
+        assert_eq!(
+            (c.reclaimable_bytes, c.reclaimable_reason),
+            (None, Some(RELIEF_UNOBSERVED))
+        );
+        assert!(c.uncertainty.ends_with("never a disposability claim."));
+        assert_eq!(c.evidence[0], r"In X:\Synthetic\Here.");
+    }
+    for (id, class, provider) in [
+        (6, "crash_dump", "unknown"),
+        (7, "partial_download", "Opera"),
+        (8, "large_log", "unknown"),
+    ] {
+        let (_, c) = find(&plan, NodeKey::File(id));
+        assert_eq!((c.class, c.provider), (class, provider));
+        assert_eq!(c.name.as_deref(), Some("largest.dmp"));
+        assert!(c
+            .evidence
+            .contains(&"Last changed between 2026-01-02 and 2026-03-04.".into()));
+    }
+    // Several have no node: the folder they stand in holds other things too.
+    let several = plan.groups[2]
+        .candidates
+        .iter()
+        .find(|c| c.node_id.is_none());
+    let several = several.unwrap();
+    assert_eq!(
+        several.name.as_deref(),
+        Some("4000 folders named job-* in Here")
+    );
+    let said = several.evidence.join(" ");
+    for fact in [
+        "2 of the folders with such names hold a version-control repository",
+        "All with such names were last changed between 2026-01-02 and 2026-03-04.",
+        "3 more with such names are not counted",
+        "a program may still be using it",
+    ] {
+        assert!(said.contains(fact), "{fact}: {said}");
+    }
+}
+
+/// Two folders of one name may hold as many of the same: neither takes the other's place.
+#[test]
+fn reclaim_leftovers_with_equal_titles_are_both_listed() {
+    let mut one = leftover(LeftoverKind::Log, 8);
+    (one.found.count, one.found.allocated) = (2, None);
+    let mut two = one.clone();
+    (two.found.dir, two.path) = (6, r"X:\Other\Here".into());
+    let plan = plan_of(vec![one, two]);
+    let told = &plan.groups[2].candidates;
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0].name, told[1].name);
+    assert_ne!(told[0].evidence[0], told[1].evidence[0]);
+}
+
+/// Unknown is never zero, nor a number that looks exact.
+#[test]
+fn reclaim_leftovers_that_were_not_read_whole_have_no_sizes() {
+    let mut row = leftover(LeftoverKind::Generated, 9);
+    (row.found.count, row.found.complete, row.changed) = (30, false, None);
+    row.found.repositories = None;
+    let stale = RootLeftovers {
+        rows: vec![row.clone()],
+        stale: true,
+        ..Default::default()
+    };
+    let cut = RootLeftovers {
+        partial: true,
+        budget_hit: true,
+        ..Default::default()
+    };
+    let plan = reclaim::plan(ReclaimInput {
+        leftovers: vec![stale, cut],
+        limit: 200,
+        ..Default::default()
+    });
+    let stale = plan.unwrap();
+    assert!(stale.partial && stale.budget_hit);
+    let partial = plan_of(vec![row]);
+    for (plan, coverage, about) in [(&stale, "stale", false), (&partial, "partial", true)] {
+        let c = &plan.groups[2].candidates[0];
+        assert_eq!(c.coverage, coverage);
+        assert_eq!((c.logical_bytes, c.allocated_bytes), (None, None));
+        assert!(c.reclaimable_reason.unwrap().starts_with("sizes unknown"));
+        let said = c.evidence.join(" ");
+        assert_eq!(said.contains("About 3.0 GiB was seen"), about, "{said}");
+        assert!(said.contains("Not all of them could be looked through"));
+        assert!(said.contains("When they last changed is not known."));
+    }
+}
+
+/// Names and paths may have thousands of letters. The contract bounds what is told of them.
+#[test]
+fn reclaim_leftovers_with_long_names_stay_within_the_contract() {
+    let long = "\u{1F9F5}".repeat(255);
+    let mut row = leftover(LeftoverKind::Generated, 9);
+    row.found.count = u64::MAX;
+    row.found.pattern = Some(long.clone());
+    (row.largest, row.folder) = (long.clone(), long.clone());
+    row.path = format!(r"X:\{}\end", [long.as_str(); 100].join(r"\"));
+    let mut dumps = row.clone();
+    dumps.found.kind = LeftoverKind::CrashDump;
+    let plan = plan_of(vec![row, dumps]);
+    for c in &plan.groups[2].candidates {
+        assert!(c.name.as_ref().unwrap().chars().count() <= 260);
+        assert!(c.evidence.len() <= 10);
+        assert!(c.evidence.iter().all(|e| e.chars().count() <= 1024));
+        assert!(c.evidence[0].ends_with(r"\end."), "{}", c.evidence[0]);
+    }
+}
