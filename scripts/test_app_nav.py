@@ -38,7 +38,7 @@ def run_find(new_page, check) -> None:
     expect(field).to_be_focused()
     expect(nav.get_by_role('option')).to_have_count(23)
     page.keyboard.type('re')
-    check(chosen() == 'Reclaim', f'find: the best match is chosen ({chosen()})')
+    check(chosen() == 'Restore', f'find: the best match is chosen ({chosen()})')  # the first of the views that start with it
     check(lit() == 'workspace decisions', f'find: only the groups that hold a match light up ({lit()})')
     page.keyboard.type('c')
     expect(said).to_contain_text('Enter opens Reclaim.')
@@ -141,9 +141,8 @@ def run_overview(new_page, check) -> None:
         expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
         page.keyboard.press('ArrowDown')
         expect(wall.get_by_role('link', name='Make room', exact=True)).to_be_focused()
-        page.keyboard.press('ArrowRight')
-        page.keyboard.press('ArrowRight')
-        page.keyboard.press('ArrowRight')
+        for _ in range(4):
+            page.keyboard.press('ArrowRight')
         page.keyboard.press('Enter')
         expect(page.get_by_role('heading', name='Duplicates', level=1)).to_be_focused()
         expect(wall).to_have_count(0)
