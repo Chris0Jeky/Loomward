@@ -968,3 +968,17 @@ There is no restore of your files, and copying personal files stays closed. What
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
+
+## Deleted folders under a folder nobody may read, 29 December 2026
+
+An invariant changed (ADR-V3-18, amended; #1375). Rows of deleted folders used to wait for a scan without gaps. Under a
+root with one unreadable folder there never is one, so they stayed for good.
+
+- Now a scan of the whole root that ended with gaps deletes a hidden folder, if an earlier ended scan had not read it
+  either. A folder with a label or another durable reference anywhere in it still waits for a scan without gaps, and so
+  does one inside a folder that is excluded or could not be read whole.
+- Limit: a folder without a label that was away for two such scans and then comes back is a new row. A comparison across
+  that time lists it once as gone and once as new, and its files count as new.
+- `health.get` says that a damaged or missing catalogue was replaced, until the folders granted before that are read again.
+
+Not tried: the first clean-up of a large real catalogue, and a real Windows drive.

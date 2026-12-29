@@ -121,8 +121,8 @@ spike). Implements [41](41-v03-architecture.md) under the decisions in [42](42-v
     absent files; new row when a name's file ID changes; absent child directories become `absent_pending`.
     Incomplete listing: upsert only, never delete or mark absent. Directories match by `(root_id, file_id)` before
     name and are **reparented** on a new parent. `absent_pending` rows are deleted only at the end of a run whose
-    every listing was complete, or, without a reference in them, of a second run of the whole root that did not see them (ADR-V3-18, amended);
-    otherwise they stay as hidden tombstones. Depths fixed at finalise.
+    every listing was complete, or, without a reference in them, of a second run of the whole root that did not read
+    them (ADR-V3-18, amended); otherwise they stay as hidden tombstones. Depths fixed at finalise.
   - **Aggregate rules (ADR-V3-19).** `catalog_rev` per transaction; listing transactions set `dirty_rev`,
     `subtree_rev` and `dirty_run` along the ancestor chain; `DirFinal` applied only for the active run and
     matching `dirty_run`, setting `agg_valid_rev`; repair rollup for inconsistent regions; committed reads never
