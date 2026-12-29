@@ -75,7 +75,7 @@ fn machine_store_signature_produces_catalogue_advice() {
     lab.directory(cache, "content-v2", 100);
     lab.directory(cache, "index-v5", 23);
     let report = lab.report(200);
-    assert_eq!(report.rules_version, 6);
+    assert_eq!(report.rules_version, 7);
     assert!(!report.partial);
     assert!(!report.truncated);
     assert!(!report.budget_hit);
@@ -1746,7 +1746,7 @@ fn windows_leftover_rules_are_recognised_with_their_own_owner_steps() {
         ),
     ];
     let report = lab.report(200);
-    assert_eq!(report.rules_version, 6);
+    assert_eq!(report.rules_version, 7);
     assert!(!report.partial && !report.truncated && !report.budget_hit);
     assert_eq!(report.candidates.len(), expected.len());
     for (node, class, step) in expected {
@@ -2435,4 +2435,75 @@ fn unreal_project_files_must_not_be_shielded_or_stale() {
         .execute("UPDATE file SET seen_run=2 WHERE id=?1", [marker])
         .unwrap();
     assert_eq!(found(), both);
+}
+
+/// `pip cache dir` on Windows says `%LOCALAPPDATA%\pip\cache`: `http-v2` stands in `cache`, not in `pip`.
+#[test]
+fn the_pip_cache_is_found_where_windows_has_it() {
+    for (above, name, child, there) in [
+        ("pip", "cache", "http-v2", true),
+        ("pip", "Cache", "http", true),
+        ("pip", "cache", "wheels", true),
+        ("pip", "cache", "selfcheck", false),
+        ("somebody", "cache", "http-v2", false),
+        ("pip", "kept", "http-v2", false),
+    ] {
+        let lab = Lab::new();
+        let mut at = lab.dir;
+        for name in ["AppData", "Local", above, name] {
+            at = lab.directory(at, name, 5_000);
+        }
+        lab.directory(at, child, 1);
+        let found: Vec<_> = lab
+            .report(200)
+            .candidates
+            .iter()
+            .map(|c| (c.provider, c.name.clone()))
+            .collect();
+        let want: &[_] = if there {
+            &[("pip", name.to_owned())]
+        } else {
+            &[]
+        };
+        assert_eq!(found, want, "{above} {name} {child}");
+    }
+}
+
+/// The app names these folders as the ones to grant (docs/52, section 6). Their names alone say nothing.
+#[test]
+fn a_cache_granted_by_itself_is_known_by_what_is_in_it() {
+    let found = |root: &str, children: &[&str]| {
+        let lab = Lab::new();
+        lab.db
+            .execute("UPDATE dir SET name=?2 WHERE id=?1", params![lab.dir, root])
+            .unwrap();
+        for child in children {
+            let mut at = lab.dir;
+            for name in child.split('/') {
+                at = lab.directory(at, name, 5_000);
+            }
+        }
+        let report = lab.report(200);
+        report.candidates.first().map(|c| c.provider)
+    };
+    assert_eq!(found("cache", &["http-v2", "wheels"]), Some("pip"));
+    assert_eq!(found("Cache", &["http-v2"]), Some("pip"));
+    assert_eq!(found("cache", &["http", "wheels"]), None);
+    // Another tool's store in the same folder is not to be told as pip's.
+    assert_eq!(found("cache", &["http-v2", "somebody"]), None);
+    let index = "index/index.crates.io-6f17d22bba15001f";
+    assert_eq!(found("registry", &["cache", index, "src"]), Some("cargo"));
+    assert_eq!(found("registry", &["cache", "index"]), None);
+    assert_eq!(found("registry", &["cache", "index/customers"]), None);
+    assert_eq!(found("registry", &[index]), None);
+    assert_eq!(found("git", &["checkouts", "db"]), Some("cargo"));
+    assert_eq!(found("git", &["db"]), None);
+    assert_eq!(found("caches", &["8.10", "modules-2"]), Some("gradle"));
+    assert_eq!(found("caches", &["8.10"]), None);
+    // One level down the folder above is known, and it is asked.
+    let lab = Lab::new();
+    let registry = lab.directory(lab.dir, "registry", 1);
+    lab.directory(registry, "cache", 1);
+    lab.directory(registry, "index", 1);
+    assert_eq!(lab.report(200).candidates.len(), 0);
 }
