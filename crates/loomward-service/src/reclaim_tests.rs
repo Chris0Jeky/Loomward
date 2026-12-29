@@ -3,6 +3,9 @@
 use super::*;
 use loomward_catalog::NodeKey;
 
+#[path = "reclaim_leftovers_tests.rs"]
+mod leftovers_tests;
+
 fn fixture(svc: &Service) -> String {
     scanned(
         svc,
@@ -1145,6 +1148,8 @@ fn candidate(node: Option<NodeKey>, name: &str) -> loomward_engine::reclaim::Rec
         relocation: None,
         evidence: vec!["fact".into()],
         uncertainty: "",
+        several: None,
+        summary: None,
     }
 }
 

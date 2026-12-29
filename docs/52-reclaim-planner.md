@@ -46,6 +46,7 @@ statement of which tool owns the data and what its owner-run command is. Recogni
 | Virtual disks | `ext4.vhdx` under a WSL distro folder; `docker_data.vhdx` / `Docker.vhdx` | `docker system df -v` then targeted `docker ... prune`; WSL compaction by its documented offline procedure | Docker Desktop disk-image location; `wsl --manage <distro> --move` |
 | Agent worktrees | a directory with a `.git` **file**: a linked worktree, a submodule or a separate-git-dir checkout; names alone cannot tell which, so the owner step checks with `git worktree list` and `git submodule status` | check branch, HEAD and dirty state in the owning repository before removing anything | none |
 | Windows leftovers (rules v4) | names only. `Windows.old`, `$WINDOWS.~BT`, `$WINDOWS.~WS` directly under the granted root (`windows-old`); `Windows\MEMORY.DMP`, `Windows\Minidump`, `Windows\LiveKernelReports` (`memory-dump`); `ProgramData\Microsoft\Windows\WER\ReportArchive` and `ReportQueue` (`error-reports`); `Windows\Temp` and `AppData\Local\Temp` (`temp`); `AppData\Local\CrashDumps` (`crash-dumps`); `AppData\Local\D3DSCache`, `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\DxCache` under `AppData\Local` (`shader-cache`); `AMD` or `NVIDIA` directly under the root holding an installer payload (`driver-extract`, below); `Windows\SoftwareDistribution\DeliveryOptimization` and a `Cache` directory under `NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization` (`delivery-optimization`). Root-relative paths are matched from the granted root; `AppData` paths by the parent chain wherever `AppData` sits under the grant (a user-profile or volume-root grant), so a `Temp` outside `AppData\Local` or a `Windows.old` below the root is not recognised. All new Windows names compare ASCII case-insensitively (the v3 names keep their exact comparison) | Windows' own tool, named per rule: Settings > System > Storage > Temporary files ("Previous Windows installation(s)", Storage Sense); Disk Cleanup ("System error memory dump files" and "System error minidump files", "Windows Error Reports and Feedback Diagnostics", "DirectX Shader Cache", "Delivery Optimization Files"); by hand after review for `crash-dumps` and `driver-extract`. Class `windows_leftover` plans under Tool-owned cleanup; `crash-dumps` and `driver-extract` have no supported cleanup command, so their class `windows_manual_leftover` plans under Archive candidates; relief is the usual verified-relief rule, so unobserved sizes stay unknown | none |
+| What programs left behind (LW-161) | names, sizes and dates, by the rules of the catalogue's `leftovers` read: crash dumps by extension (`crash_dump`), parts of downloads by extension (`partial_download`), logs of 256 MiB and more (`large_log`), and folders with names that a program made up (`generated_folders`), below a folder called Temp or Tmp or as a known tool names them. One row for all of a kind in one folder, from 64 MiB or a thousand folders | by hand: the program that wrote them comes first (its list of downloads, its log settings, its own clean-up); all four plan under Archive candidates | none |
 | Installer caches (rules v4) | `ProgramData\Package Cache` and `Windows\Installer` directly under the granted root's `ProgramData` or `Windows` directory | informational (`system_managed`): never remove by hand, they back repair and uninstall; never summed as reclaimable | none |
 | Recycle Bin contents | `$Recycle.Bin` on the volume (per-volume, system-managed) | empty the Recycle Bin (owner, Explorer) | none |
 | System-managed space | `hiberfil.sys`, `pagefile.sys`, `swapfile.sys`, `WinSxS`, `SoftwareDistribution` | informational only: Disk Cleanup / `DISM /Online /Cleanup-Image /AnalyzeComponentStore`; never summed as reclaimable | none |
@@ -89,6 +90,16 @@ none of these, or below the root (`Program Files\NVIDIA Corporation`), is not re
 shields its subtree from the walk, so nothing inside `Windows.old`, `Windows\Temp` or a driver extract is reported twice.
 `Windows\SoftwareDistribution\DeliveryOptimization` sits inside the already-listed informational `SoftwareDistribution`;
 that parent is never counted as reclaimable, so the two do not double count.
+
+**What programs left behind (LW-161).** A row about one file or folder has its node, so it opens in Explorer, can be
+selected and is observed as any other. A row about several has none, because the folder they stand in holds other things
+too: its evidence gives the path. Folders that a person or another system may have named are never a row; a row says how
+many of them fit its pattern. What a row for several counts, and what stands in one of those folders, is not listed beside it.
+Leftovers inside another candidate (a user's `Temp`, say) are counted with it, and its evidence tells up to four of them.
+Sizes are null where a part was not read or has changed. The search needs the whole root at once, so it has no part of an
+answer: when it does not end in a root's share of the read, the plan says that its budget was reached, and the background
+walk (LW-155) finishes it for the next plan. These rows have no rules version of their own: `rules_version` stays that of
+the machine-store rules.
 
 Excluded by invariant 2 and never recognised: browser profiles and their caches, credential stores, sync-client
 folders, Loomward's own state directory.
@@ -146,8 +157,8 @@ later walks stop. If a candidate's chain cannot be read to the root (depth cap, 
 it is **kept** and the plan is marked `partial`: dropping it would hide bytes, and keeping it
 silently would claim a dedupe that did not happen. `truncated` is left as the engine set it: the dedupe runs after
 each group is ranked and cut at `limit`, so a nested candidate whose outer candidate was cut stays listed (its outer is
-not in the plan, so nothing is counted twice). Candidates without a catalogue node (the Windows-reported Recycle Bin)
-are never touched. Candidates can still share bytes without nesting (hard links, for example a pnpm store linked from
+not in the plan, so nothing is counted twice). Candidates that stand nowhere in the catalogue (the Windows-reported Recycle Bin)
+are never touched; a row for several leftovers has no node but takes part (section 3). Candidates can still share bytes without nesting (hard links, for example a pnpm store linked from
 projects), so sizes across different candidates remain estimates, not an additive total.
 
 ### Proposed contract (view service, read-only)

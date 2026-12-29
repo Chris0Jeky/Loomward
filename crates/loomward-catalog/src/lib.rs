@@ -46,7 +46,7 @@ mod leftovers;
 pub use duplicates::{CandidateSpace, DuplicateCandidate, DuplicateCandidates};
 pub use family::extension_family;
 pub use folder_copies::{CopiedFile, FileCopies, FolderCopies, FolderCopy, FolderSide, SAME_TIME};
-pub use leftovers::{Leftover, LeftoverKind, LeftoverRequest, Leftovers};
+pub use leftovers::{is_leftover_name, Leftover, LeftoverKind, LeftoverRequest, Leftovers};
 mod machine_stores;
 mod model;
 mod new_since;
