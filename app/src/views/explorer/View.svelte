@@ -511,6 +511,7 @@
   // forgets the applied value, so the same link followed again inspects again. A reconnect that aborts the
   // linked inspection before it settles un-applies it, so the link is not consumed unseen.
   let appliedQ: string | null = null;
+  let appliedOpen = route.opened; // the same words sent again from the Find box are a new search
   let appliedCollection: string | null = null;
   let appliedNode: string | null = null;
   let linkedPending: Promise<void> | null = null;
@@ -519,6 +520,7 @@
     void session.epoch;
     const connection = session.connectionEpoch;
     const params = new URLSearchParams(route.search);
+    const opened = route.opened;
     if (!session.client) return;
     let current = true;
     untrack(() => {
@@ -531,11 +533,12 @@
       }
       inspection++; inspectAbort?.abort(); detail = null;
       const linked = params.get('q');
-      if (linked && linked !== appliedQ) {
+      if (linked && (linked !== appliedQ || opened !== appliedOpen)) {
         appliedQ = linked;
         query = linked.slice(0, 256);
         if (!reconnectScopePending && !params.has('collection')) { rootChoice = ''; commit(); }
       }
+      appliedOpen = opened;
       const reconnecting = reconnectScopePending;
       reconnectScopePending = false;
       const collectionLink = params.get('collection');

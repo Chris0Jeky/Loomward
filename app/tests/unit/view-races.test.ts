@@ -852,6 +852,30 @@ describe('Health resources refresh independently', () => {
   });
 });
 
+it('Observatory keeps the last sample when only the folders changed, and drops it with the connection', () => {
+  const nav = { refresh: vi.fn() };
+  const state = { session: { client: {}, epoch: 1, connectionEpoch: 0 }, untrack, nav, tel: { sample_seq: 1 } as unknown, sampled: 0 };
+  const view = viewScript('observatory', state, 'nav.refresh()');
+  view.effect();
+  expect(state.tel).toEqual({ sample_seq: 1 });
+  expect(nav.refresh).toHaveBeenCalledTimes(1);
+  state.session.connectionEpoch++; view.effect();
+  expect(state.tel).toBeNull();
+});
+
+it('Atlas reads the open folder again when the engine says that data may be stale', () => {
+  const nav = { refresh: vi.fn() };
+  viewScript('atlas', { session: { client: {}, epoch: 1 }, untrack, nav }, 'nav.refresh()').effect();
+  expect(nav.refresh).toHaveBeenCalledTimes(1);
+});
+
+it('the Find box opens an address also when it is there already', () => {
+  const route = { name: 'explorer', open: vi.fn() };
+  const go = /function go\(href: string\): void \{([\s\S]*?)\n  \}/.exec(readFileSync(new URL('../../src/lib/shell/Spine.svelte', import.meta.url), 'utf8'))![1]!;
+  new Function('href', 'route', 'drawer', 'tick', 'onstay', go)('#/explorer?q=report', route, { close: () => {} }, () => Promise.resolve(), () => {});
+  expect(route.open).toHaveBeenCalledWith('#/explorer?q=report');
+});
+
 describe('map slice installation', () => {
   it.each(['atlas', 'observatory'])('%s drops revoked hover information while refreshing a surviving selection', view => {
     const revoked = { id: 'revoked', name: 'Revoked synthetic root' };
@@ -1031,6 +1055,28 @@ describe('Explorer live-index pagination', () => {
 
 const grantedA = { ...rootList.roots[0]!, root_id: 'rt_a', grant_state: 'active', display_path: { text: 'Synthetic A', truncated: false } } as Root;
 const grantedB = { ...grantedA, root_id: 'rt_b', display_path: { text: 'Synthetic B', truncated: false } };
+
+it('Explorer runs a search again when the same words come from the Find box again', async () => {
+  const call = vi.fn(async (command: string, _asked: { text?: string }) => ({ result: command === 'roots.list' ? { roots: [grantedA] }
+    : command === 'tree.slice' ? { nodes: [{ node_id: 'root_a', name: 'Synthetic A', kind: 'root' }] }
+    : command === 'search.query' ? { ...searchExample, next_cursor: null } : { generation: '1', items: [], next_cursor: null, total: 0, budget_hit: false } }));
+  const { state, code } = explorer(call as unknown as ReturnType<typeof vi.fn>);
+  const route = Object.assign(state.route, { opened: 0 });
+  Object.assign(state, { appliedOpen: 0 });
+  let cleanup: (() => void) | undefined;
+  const run = async () => { cleanup?.(); cleanup = code.effect() as unknown as () => void; await new Promise(resolve => setTimeout(resolve, 10)); };
+  const go = (search: string) => { route.search = search; route.opened++; return run(); };
+  const texts = () => call.mock.calls.filter(c => c[0] === 'search.query').map(c => c[1].text);
+  await run();
+  await go('q=report');
+  state.query = 'budget'; (code as typeof code & { search(): void }).search(); await new Promise(resolve => setTimeout(resolve, 10));
+  await go('q=report');
+  expect(texts()).toEqual(['report', 'budget', 'report']);
+  state.query = 'typed, not sent';
+  await run(); // an ordinary refresh is no new wish
+  expect(state.query).toBe('typed, not sent');
+  expect(texts()).toEqual(['report', 'budget', 'report', 'report']);
+});
 
 describe('Explorer submitted root scope', () => {
   it('freezes the chosen root for paging while a draft points at its same-named twin', async () => {
