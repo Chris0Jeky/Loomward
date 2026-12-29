@@ -191,7 +191,7 @@
         if (result.nodes[0]?.files) read[i] = { root, slice: result };
         if (empty && read.filter(Boolean).length > 1 && wanted()) show(); // the first look does not wait for the last of many folders. One alone would be cut into what is inside it
       }, wanted);
-      if (told && read.length) show();
+      if (told && read.length && wanted()) show();
     } finally { peeking = false; }
   }
   const full = (id: string) => { const v = volumes.items?.find((x) => x.volume_id === id && x.online); return (v && usedAfter(v, 0n)) ?? -1; };
