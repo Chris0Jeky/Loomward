@@ -588,7 +588,7 @@ mod live {
         assert_eq!(busy["result"]["isError"], true, "{busy}");
         assert_eq!(
             busy["result"]["content"][0]["text"],
-            "busy: the open Loomward app or another agent is using Loomward's data. An agent is done after some seconds, so try again; while the app is open, it stays busy"
+            "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again"
         );
         drop(lock);
         let find = server.tool("find", json!({"text":"report"}));
@@ -1853,7 +1853,7 @@ mod live {
         let v = server.tool("find", json!({"text":"report"}));
         assert_eq!(
             v["result"]["content"][0]["text"],
-            "busy: the open Loomward app or another agent is using Loomward's data. An agent is done after some seconds, so try again; while the app is open, it stays busy",
+            "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again",
             "{v}"
         );
     }
@@ -2245,7 +2245,7 @@ mod everywhere {
     const MIB: u64 = 1 << 20;
     const ALL: [&str; 5] = ["path", "size", "modified", "attributes", "volumes"];
 
-    use loomward_service::synthetic::{scanned, Dir};
+    use loomward_service::fixture_catalogue::{scanned, Dir};
 
     fn owner(state: &Path) -> Service {
         Service::open(Config {
@@ -2386,6 +2386,59 @@ mod everywhere {
         pause();
         let reply = one.tool("largest", json!({"reference":root}));
         assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    /// What another agent finds changed when it opens the catalogue is another view, and so is all that the owner does.
+    #[test]
+    fn what_changed_between_two_looks_costs_the_references() {
+        type Between = fn(&Path);
+        let sql = |state: &Path, sql: &str| {
+            let db = rusqlite::Connection::open(state.join("catalog.db")).unwrap();
+            db.execute_batch(sql).unwrap();
+        };
+        let tree = |name| Dir("dev", vec![], vec![Dir(name, vec![("a.bin", MIB)], vec![])]);
+        let cases: [(&str, Between); 7] = [
+            ("nothing", |_| {}),
+            ("the owner looked", |s| drop(owner(s))),
+            ("granted again", |s| grant(s, &["one"])),
+            ("revoked", |s| {
+                owner(s).revoke_client("mcp:one").unwrap();
+            }),
+            ("scanned again", |s| {
+                scanned(
+                    s,
+                    1,
+                    &[(99, Dir("dev", vec![], vec![Dir("sub", vec![], vec![])]))],
+                )
+            }),
+            ("a scan was cut", |_| {}),
+            ("a drive's file system", |_| {}),
+        ];
+        let idle = ["--idle-release-secs", "1"];
+        let pause = || std::thread::sleep(Duration::from_millis(2500));
+        for (what, between) in cases {
+            let (_tmp, state) = state();
+            scanned(&state, 1, &[(9, tree("sub"))]);
+            grant(&state, &["one", "two"]);
+            let mut one = Server::start_client(&state, true, "one", &idle);
+            let (_, sub) = folder(&mut one, "sub");
+            pause();
+            between(&state);
+            match what {
+                "a scan was cut" => sql(&state, "UPDATE scan_run SET state='running'"),
+                "a drive's file system" => sql(&state, "UPDATE volume SET filesystem='FAT'"),
+                _ => {}
+            }
+            let mut two = Server::start_client(&state, true, "two", &idle);
+            two.tool("roots", json!({}));
+            pause();
+            let reply = one.tool("describe", json!({"reference":sub}));
+            assert_eq!(
+                reply["result"]["isError"],
+                what != "nothing",
+                "{what}: {reply}"
+            );
+        }
     }
 
     /// The other process is an agent that asked a moment ago. The app is closed.

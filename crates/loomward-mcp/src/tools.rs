@@ -26,7 +26,7 @@ mod links;
 use links::LINKS;
 
 const UNKNOWN: &str = "unknown reference; call find again";
-const BUSY: &str = "busy: the open Loomward app or another agent is using Loomward's data. An agent is done after some seconds, so try again; while the app is open, it stays busy";
+const BUSY: &str = "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again";
 /// `growth`, `leftovers` and `clutter` look at a whole root.
 const WHOLE_ROOT: &str = "this reference is a folder inside a root, and this tool answers only for a whole root, by its reference from roots. For this folder alone, use largest or breakdown";
 const ONE_NAME: &str = "find looks for a part of one file or folder name: no path, and no * or ? to stand for others. Send the last part of the path, or the ending alone, such as .iso";
@@ -358,10 +358,15 @@ impl Host {
     }
 
     fn read(&mut self, command: &str, payload: Value) -> Result<Value, String> {
-        let request: RequestEnvelope = serde_json::from_value(json!({
+        let mut request = json!({
             "protocol":"loomward/3","request_id":"mcp_read","command":command,"payload":payload
-        }))
-        .map_err(|_| "invalid service request")?;
+        });
+        // It reads every file of the folder, some two million a second: the usual two seconds would refuse a full disk.
+        if command == "stats.breakdown" {
+            request["deadline_ms"] = json!(15_000);
+        }
+        let request: RequestEnvelope =
+            serde_json::from_value(request).map_err(|_| "invalid service request")?;
         let response = self
             .service()
             .call(request, &CallContext::client(&self.args.principal));

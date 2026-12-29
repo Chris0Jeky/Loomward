@@ -90,7 +90,10 @@ index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` r
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and
 the report does not. Dropping global config can make a file the owner ignores globally look untracked; that errs
-towards `keep`.
+towards `keep`. One command does load it, `config --get-regexp` for `core.autocrlf` and `core.eol`: without them
+`status` calls a file modified that only has the line ends the owner's own Git gives it, as Git for Windows is set up.
+Nothing else is taken from it, no trace is written, and it is waited for three seconds, since a settings file can
+include one on a drive that does not answer.
 
 ## Limits
 

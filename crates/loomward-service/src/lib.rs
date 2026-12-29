@@ -40,6 +40,8 @@ mod desktop;
 mod diagnostics;
 mod duplicates;
 mod feedback_history;
+#[cfg(feature = "test-support")]
+pub mod fixture_catalogue;
 mod freshness;
 mod gone;
 mod handlers;
@@ -59,8 +61,6 @@ mod projects;
 mod reclaim;
 mod restore;
 mod sink;
-#[cfg(feature = "test-support")]
-pub mod synthetic;
 #[cfg(test)]
 mod tests;
 mod web_notes;

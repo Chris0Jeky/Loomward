@@ -108,6 +108,16 @@ fn a_repository_named_by_two_of_its_checkouts_is_counted_once() {
     assert_eq!(once["totals"]["retire_candidate"], 1, "{once}");
     let both = report(&[&primary, &done], &[]);
     assert_eq!(both["totals"]["linked"], 1, "{}", both["totals"]);
+    assert_eq!(both["repos"].as_array().unwrap().len(), 1);
+    // A folder that is no checkout is told each time, and stands for nothing after it.
+    let mixed = report(&[temp.path(), &done, temp.path(), &primary], &[]);
+    let errors: Vec<bool> = mixed["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["error"].is_string())
+        .collect();
+    assert_eq!(errors, [true, false, true], "{mixed}");
 }
 
 /// Git for Windows is installed with `core.autocrlf=true` in its system settings.
@@ -143,6 +153,54 @@ fn a_worktree_that_git_calls_clean_is_not_called_modified_for_its_line_ends() {
     let after = report(&[&primary], &global);
     // Control: the owner's own Git sees nothing to commit.
     assert_eq!(mine(&["status", "--porcelain"]), "");
-    let row = &after["repos"][0]["worktrees"][1];
-    assert_ne!(row["dirty"], true, "{row}");
+    assert_eq!(after["totals"]["retire_candidate"], 1, "{after}");
+    // Another word in the file is a change, whatever its line ends.
+    std::fs::write(done.join("a.txt"), "one\r\nTWO\r\n").unwrap();
+    let edited = report(&[&primary], &global);
+    assert_eq!(
+        edited["repos"][0]["worktrees"][1]["dirty"], true,
+        "{edited}"
+    );
+    // A repository that says it otherwise is believed before the owner's settings: Git calls these line ends a change.
+    std::fs::write(done.join("a.txt"), "one\r\ntwo\r\n").unwrap();
+    git(&primary, &["config", "core.autocrlf", "false"]);
+    let own = report(&[&primary], &global);
+    assert_eq!(own["repos"][0]["worktrees"][1]["dirty"], true, "{own}");
+}
+
+/// The owner's settings can ask Git for a trace, and can include a file that never answers.
+#[cfg(unix)]
+#[test]
+fn the_owners_settings_neither_write_a_trace_nor_hold_the_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let (primary, _) = lab(temp.path());
+    git(
+        &primary,
+        &["worktree", "add", "-q", "-b", "more", "../more"],
+    );
+    let settings = temp.path().join("gitconfig");
+    let global = [("GIT_CONFIG_GLOBAL", settings.as_path())];
+    let trace = temp.path().join("trace");
+    let text = format!(
+        "[trace2]\n\tnormalTarget = {0}\n\teventTarget = {0}\n\tperfTarget = {0}\n",
+        trace.display()
+    );
+    std::fs::write(&settings, text).unwrap();
+    assert_eq!(report(&[&primary], &global)["totals"]["linked"], 2);
+    assert!(!trace.exists(), "{:?}", std::fs::read_to_string(&trace));
+    let silent = temp.path().join("silent");
+    assert!(Command::new("mkfifo")
+        .arg(&silent)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(
+        &settings,
+        format!("[include]\n\tpath = {}\n", silent.display()),
+    )
+    .unwrap();
+    let began = std::time::Instant::now();
+    let told = report(&[&primary], &global);
+    assert_eq!(told["totals"]["retire_candidate"], 2, "{told}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(30));
 }

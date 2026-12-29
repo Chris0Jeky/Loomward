@@ -27,6 +27,7 @@ pub const DEFAULT_IDLE_DAYS: f64 = 3.0;
 /// Entries visited per worktree when looking for links and nested checkouts; more is `unknown`, not clean.
 pub const DEFAULT_WALK_BUDGET: usize = 200_000;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_CAP: usize = 25;
 /// A real directory with one of these names is regenerable build or dependency output.
 const CACHE_NAMES: [&str; 2] = ["node_modules", "__pycache__"];
@@ -147,9 +148,20 @@ deletes the worktree's ignored files. Branches, folders outside the worktree and
 /// Assess every worktree of each repository (any checkout of it may be named).
 pub fn report(repos: &[PathBuf], options: Options) -> Report {
     let now = SystemTime::now();
-    let mut found: Vec<RepoReport> = Vec::with_capacity(repos.len());
+    // Each checkout names the whole repository, and looking at that takes seconds: by its own files it is known before.
+    // One that could not be read does not stand for the next.
+    let (mut known, mut found) = (Vec::new(), Vec::with_capacity(repos.len()));
     for repo in repos {
+        let key = (!elsewhere(repo, options.may_open))
+            .then(|| common_dir_of(repo).map(|common| same_path_key(&common)))
+            .flatten();
+        if key.as_ref().is_some_and(|key| known.contains(key)) {
+            continue;
+        }
         let assessed = assess_repo(repo, options, now);
+        if assessed.error.is_none() {
+            known.extend(key);
+        }
         if !asked_before(&found, &assessed) {
             found.push(assessed);
         }
@@ -277,6 +289,7 @@ fn assess_scoped(
         error: None,
         deadline_hit: false,
     };
+    SETTINGS_SILENT.with(|s| s.set(false));
     if elsewhere(repo, options.may_open) {
         out.error = Some(ELSEWHERE.into());
         return out;
@@ -1009,9 +1022,13 @@ fn status(worktree: &Path) -> Result<Vec<u8>, String> {
 
 /// How the owner's own Git turns line ends on this checkout. Git for Windows sets `core.autocrlf` for the whole PC, and
 /// without it `status` calls every file modified that a program saved again with the line ends it was checked out with.
-/// Only these two words are taken over from the PC's and the owner's settings. When they cannot be read, the
-/// repository's own hold, and at worst a clean checkout is called modified.
+/// Only these two words are taken over from the PC's and the owner's settings, and none of their traces is written. A
+/// settings file can name another one on a drive that does not answer, so this is waited for shortly, and once for a
+/// repository. When the words cannot be read, the repository's own hold, and at worst a clean checkout is called modified.
 fn line_ends(worktree: &Path) -> Vec<String> {
+    if SETTINGS_SILENT.with(|s| s.get()) {
+        return Vec::new();
+    }
     let mut cmd = git_command(
         worktree,
         &["config", "-z", "--get-regexp", r"^core\.(autocrlf|eol)$"],
@@ -1022,7 +1039,12 @@ fn line_ends(worktree: &Path) -> Vec<String> {
             None => cmd.env_remove(name),
         };
     }
-    let Ok((0, told, _)) = run_command(cmd) else {
+    for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
+        cmd.env(trace, "0");
+    }
+    let began = Instant::now();
+    let Ok((0, told, _)) = run_command(cmd, SETTINGS_TIMEOUT) else {
+        SETTINGS_SILENT.with(|s| s.set(began.elapsed() >= SETTINGS_TIMEOUT));
         return Vec::new();
     };
     let told = String::from_utf8_lossy(&told).to_lowercase();
@@ -1198,11 +1220,13 @@ fn same_path_key_raw(path: &Path) -> String {
 }
 
 thread_local! {
+    /// The owner's own Git settings did not answer: they are not asked for again in this repository.
+    static SETTINGS_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The current report's deadline, so no git call outlives it.
     static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// A read-only git with no system or global config, no hooks, no fsmonitor, no optional locks and no prompt.
+/// A read-only git with no system or global config (but see `line_ends`), no hooks, no fsmonitor, no optional locks and no prompt.
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     let nowhere = std::env::temp_dir().join("loomward-worktrees-no-config-does-not-exist");
@@ -1247,10 +1271,10 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
-    run_command(git_command(dir, args))
+    run_command(git_command(dir, args), GIT_TIMEOUT)
 }
 
-fn run_command(mut command: Command) -> Result<(i32, Vec<u8>, String), String> {
+fn run_command(mut command: Command, timeout: Duration) -> Result<(i32, Vec<u8>, String), String> {
     if past(DEADLINE.with(|d| d.get())) {
         return Err("stopped at the time budget".into());
     }
@@ -1277,14 +1301,14 @@ fn run_command(mut command: Command) -> Result<(i32, Vec<u8>, String), String> {
         let past_deadline = DEADLINE
             .with(|d| d.get())
             .is_some_and(|d| Instant::now() >= d);
-        if start.elapsed() > GIT_TIMEOUT || past_deadline {
+        if start.elapsed() > timeout || past_deadline {
             // Our own child, never a user process.
             let _ = child.kill();
             let _ = child.wait();
             return Err(if past_deadline {
                 "stopped at the time budget".to_string()
             } else {
-                format!("timed out after {}s", GIT_TIMEOUT.as_secs())
+                format!("timed out after {}s", timeout.as_secs())
             });
         }
         std::thread::sleep(Duration::from_millis(20));
