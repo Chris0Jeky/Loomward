@@ -36,19 +36,20 @@ fn named(reader: &mut Reader, root: &db::RootRow) -> loomward_catalog::Result<Ro
         log_floor: LOG_FLOOR,
         at_least: FEWEST,
         recent_days: RECENT_DAYS,
-        limit: LINES,
+        // What is no advice must not take the place of what is, so the lines are counted below.
+        limit: usize::MAX,
     };
     let found = reader.leftovers(&[root.root], &ask)?;
+    // Folders that a person may have named are for somebody who can ask about them, not for a list of advice.
+    let mut rows = found.rows;
+    rows.retain(|row| row.count > 0 && (row.bytes >= LEFTOVER_FLOOR || row.count >= CROWD));
+    rows.sort_by_key(|row| (std::cmp::Reverse(row.bytes), row.largest));
     let mut out = RootLeftovers {
         partial: found.partial,
-        truncated: found.more > 0,
+        truncated: rows.len() > LINES,
         ..Default::default()
     };
-    for row in found.rows {
-        // Folders that a person may have named are for somebody who can ask about them, not for a list of advice.
-        if row.count == 0 || row.bytes < LEFTOVER_FLOOR && row.count < CROWD {
-            continue;
-        }
+    for row in rows.into_iter().take(LINES) {
         let names = |reader: &mut Reader, key| match reader.entry_with_path(key) {
             Ok((entry, path)) => Ok(Some((entry.name, path))),
             // A scan took it away since the search.

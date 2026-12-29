@@ -280,3 +280,25 @@ fn one_of_several_is_not_listed_beside_them() {
         assert_eq!(last, once);
     }
 }
+
+/// Folders that a person may have named are never a row, and however many there are, they hide none.
+#[test]
+fn unsure_folders_take_no_place_from_what_is_told() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let mut tree: Vec<_> = (0..51)
+        .map(|at| {
+            dir(
+                format!("customers-{at}").leak(),
+                &[],
+                leaked("case-", vec![]),
+            )
+        })
+        .collect();
+    tree.push(dir("Game", &[("app.dmp", 90 * MIB)], vec![]));
+    seen(&svc, &dir("", &[], tree));
+    let plan = reclaim(&svc);
+    let rows = archive(&plan);
+    assert_eq!((rows.len(), &plan["truncated"]), (1, &false.into()));
+    assert_eq!(rows[0]["name"], "app.dmp");
+}
