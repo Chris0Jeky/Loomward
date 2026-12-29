@@ -128,7 +128,8 @@ Docs/46 limited MCP to `find` and `describe` until "a separate grant design". Th
 | `breakdown` | `stats.breakdown` | `size` (+ `modified` for age bands) | by extension family, extension or age band, 16 groups |
 | `clutter` | `clutter.developer` | `size` | build outputs and caches under granted roots |
 | `copies` | the catalogue, across granted roots | `size` (+ `path`, `volumes` for those fields) | folders and files that look like copies by name and size; content never compared (LW-158) |
-| `growth` | the sizes kept of earlier whole scans | `size` (+ `path` for that field) | which folders of a root grew or shrank since then (LW-159) |
+| `growth` | the sizes kept of earlier whole scans | `size` (+ `path`, `volumes` for those fields) | which folders of a root grew or shrank since then, with `volumes` also what the whole drive had free beside both scans (LW-159) |
+| `free_space` | notes the owner's sessions take about once an hour | `volumes` | what a drive had free over the last days, and when most of it went (LW-159) |
 | `leftovers` | names, sizes and dates in the catalogue | `size` (+ `path`, `modified` for those fields) | crash dumps, unfinished downloads, large logs and folders with made-up names under a root, one line per kind and folder (LW-161) |
 | `links` | what scans noted in junctions and symbolic links | none (+ `path`, `size` for those fields) | what links into a folder and where its own links lead; nothing opened (LW-157) |
 | `plan_archive` | composition of the reads above | `size`, `volumes` | pure; see 4.4 |

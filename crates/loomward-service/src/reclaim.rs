@@ -733,6 +733,8 @@ impl Inner {
         conn.execute("DELETE FROM st.reclaim_relief WHERE grant_id=?1", [grant])
             .map_err(sql_error)?;
         // The grant's state has already left `active`, so a volume with no other active grant loses its samples.
+        conn.execute(crate::space_history::PURGE_ORPHANS, [])
+            .map_err(sql_error)?;
         conn.execute(db::PURGE_ORPHAN_SAMPLES, [])
             .map(drop)
             .map_err(sql_error)

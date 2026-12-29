@@ -15,6 +15,8 @@ mod archive;
 #[path = "copies.rs"]
 mod copies;
 use copies::COPIES;
+#[path = "free_space.rs"]
+mod free_space;
 #[path = "growth.rs"]
 mod growth;
 use growth::{DAYS, GROWN};
@@ -49,6 +51,7 @@ const TOOLS: &[Tool] = &[
     Tool { name: "clutter", command: "clutter.developer", description: "Inspect at most 50 build-output/cache candidates under a granted root. Never deletion advice." },
     Tool { name: "copies", command: "", description: "List at most 15 sets of folders and 15 of single files that look like copies across the owner's grant, largest first. Same name and size only: no file is read, so none is known to be equal. Never deletion advice." },
     Tool { name: "growth", command: "", description: "Say which folders under a granted root account for its change in size since an earlier scan, at most 50, largest change first. With days, the newest scan at least that old, or the oldest kept: read earlier.scanned_at. Without, the scan before the newest. From recorded sizes; no scan or file read. Never deletion advice." },
+    Tool { name: "free_space", command: "", description: "Say how much room was free on a volume (a volume key from volumes) over the last days, 7 unless given, and between which moments most of it went. From notes the Loomward app takes about once an hour while it runs; nothing is measured now. To see what took the room, ask growth for a root on it." },
     Tool { name: "leftovers", command: "", description: "List what programs left behind under a granted root, at most 50 lines, largest first: crash dumps, downloads never finished, very large logs, and folders with made-up names such as leaked test folders, one line for all of a kind in one folder. By name, size and date; no file is opened. Never deletion advice." },
     Tool { name: "links", command: "", description: "Say which junctions and symbolic links in the owner's grant lead to a folder, and where the links in it lead, at most 50 each. Ask before calling a folder unused: programs may reach it through a link from another drive. From links that scans noted; none is opened or followed on the disk. None seen does not mean none. Never deletion advice." },
     Tool { name: "plan_archive", command: "", description: "Compose a read-only archive plan for 1 to 64 references and a volume key from volumes. No draft, file write, approval or copy." },
@@ -86,6 +89,10 @@ fn schema(name: &str) -> Value {
         "growth" => (
             json!({"root_reference":reference,"days":{"type":"integer","minimum":1,"maximum":DAYS},"limit":{"type":"integer","minimum":1,"maximum":GROWN}}),
             json!(["root_reference"]),
+        ),
+        "free_space" => (
+            json!({"volume":{"type":"string","minLength":1,"maxLength":260},"days":{"type":"integer","minimum":1,"maximum":DAYS}}),
+            json!(["volume"]),
         ),
         "leftovers" => (
             json!({"root_reference":reference,"limit":{"type":"integer","minimum":1,"maximum":LEFTOVERS}}),
@@ -176,6 +183,10 @@ fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
         "growth" => {
             string(args, "root_reference", 32)?;
             limit(args, GROWN)?;
+            growth::days(args)?;
+        }
+        "free_space" => {
+            string(args, "volume", 260)?;
             growth::days(args)?;
         }
         "leftovers" => {
@@ -419,9 +430,9 @@ impl Host {
             }
         }
         self.open()?;
-        // A new view may still answer a fresh find/roots/volumes call, but no old reference.
+        // A new view may still answer a call that takes no reference, but no old reference.
         let checked = self.check_stamp();
-        if name == "find" || name == "roots" || name == "volumes" {
+        if ["find", "roots", "volumes", "free_space"].contains(&name) {
             if let Err(error) = &checked {
                 if error != UNKNOWN {
                     return checked.map(|_| Value::Null);
@@ -434,6 +445,7 @@ impl Host {
         match name {
             "plan_archive" => return self.plan_archive(args),
             "growth" => return self.growth(args),
+            "free_space" => return self.free_space(args),
             "leftovers" => return self.leftovers(args),
             "links" => {
                 let reference = args["reference"].as_str().expect("checked");

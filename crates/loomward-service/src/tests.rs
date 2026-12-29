@@ -9717,6 +9717,8 @@ mod gone_tests;
 mod learning_tests;
 #[path = "links_tests.rs"]
 mod links_tests;
+#[path = "space_history_tests.rs"]
+mod space_history_tests;
 #[path = "worktrees_tests.rs"]
 mod worktrees_tests;
 
