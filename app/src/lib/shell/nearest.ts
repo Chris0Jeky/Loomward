@@ -10,13 +10,19 @@ export function nearest(key: string, at: number, tiles: readonly Box[]): number 
   if (key !== 'ArrowDown' && key !== 'ArrowUp') return null;
   const x = (from.left + from.right) / 2;
   let best: number | null = null;
-  let least = Infinity;
+  let leastAway = Infinity;
+  let leastAside = Infinity;
   tiles.forEach((t, i) => {
     const away = key === 'ArrowDown' ? t.top - from.bottom : from.top - t.bottom;
     if (away < 0) return;
     const aside = Math.max(t.left - x, x - t.right, 0);
-    const far = away * 1000 + aside; // the next row first, then the tile under (or over) this one
-    if (far < least) { least = far; best = i; }
+    if (!Number.isFinite(away) || !Number.isFinite(aside)) return;
+    // Select the nearest row first; compare horizontal distance only within it.
+    if (away < leastAway || (away === leastAway && aside < leastAside)) {
+      leastAway = away;
+      leastAside = aside;
+      best = i;
+    }
   });
   return best;
 }
