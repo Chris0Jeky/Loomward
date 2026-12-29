@@ -47,23 +47,18 @@
   let inspection = 0;
   let inspectAbort: AbortController | null = null;
   let detailGeneration = $state<string | undefined>();
-  /** The catalogue changed after `detail` was read. */
-  let detailOld = $state(false);
-  /** What is being read for the inspector, until it is there or failed. A refresh of the catalogue asks for it again. */
-  let inspecting: { node_id: NodeId; generation?: string } | null = null;
   async function inspect(node_id: NodeId, expectedGeneration?: string): Promise<void> {
     inspectAbort?.abort();
     const ctl = inspectAbort = new AbortController();
     const mine = ++inspection;
-    detail = null; inspectError = ''; detailOld = false;
+    detail = null; inspectError = '';
     detailGeneration = expectedGeneration;
-    inspecting = { node_id, generation: expectedGeneration };
     try {
       const { result } = await session.client!.call('node.inspect', { node_id }, { signal: ctl.signal, expectedGeneration });
       if (mine !== inspection) return;
-      detail = result; inspecting = null;
+      detail = result;
       await tick(); inspector?.focus();
-    } catch (e) { if (mine === inspection) { inspectError = session.handle(e); inspecting = null; } }
+    } catch (e) { if (mine === inspection) inspectError = session.handle(e); }
   }
   let starts = $state<Crumb[]>([]);
   let trail = $state<Crumb[]>(restored?.trail ?? []);
@@ -73,9 +68,6 @@
   let selectionConnection = session.connectionEpoch;
   let total = $state<number | null>(null);
   let next = $state<string | null>(null);
-  /** How many pages are on show, and whether the catalogue changed after they were read. */
-  let pages = 0;
-  let rowsOld = $state(false);
   let budgetHit = $state(false);
   let basis = $state<Basis>(restored?.basis ?? 'logical');
   let sort = $state<Sort>(restored?.sort ?? 'size_desc');
@@ -228,18 +220,13 @@
     } catch { /* unbound: recovery falls back to the unique name */ }
   }
 
-  /** Close the inspector, and drop what is being read for it. */
-  function closeInspector(): void {
-    inspection++; inspectAbort?.abort(); detail = null; inspectError = ''; inspecting = null;
-  }
-
-  /** `quiet` is a refresh that the reader did not ask for: what is on screen stays until the answer is there. */
-  async function show(append = false, restarted = false, recovery?: Recovery, quiet = false): Promise<void> {
+  async function show(append = false, restarted = false, recovery?: Recovery): Promise<void> {
     if (!session.client || (!searching && !here) || (searching && (scopeBlocked || ((submittedRootId || submittedCollectionId) && rootsLoading)))) return;
     if (!append) {
+      inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
       abort?.abort();
       gen++;
-      if (!quiet) { closeInspector(); if (searching) clearResults(); }
+      if (searching) clearResults();
     }
     const mine = gen;
     const epoch = session.epoch, connection = session.connectionEpoch;
@@ -287,8 +274,6 @@
       total = page.total;
       next = page.next_cursor;
       budgetHit = page.budget_hit;
-      pages = append ? pages + 1 : 1;
-      if (!append) rowsOld = false;
       if (!searching && here) seenIds.add(here.id);
       if (!searching && here && !rows.length) void whyEmpty(here.id, mine, page);
       if (!searching && trail[0] && !trail[0].root) void bindRoot(trail[0]);
@@ -459,8 +444,7 @@
 
   function clearResults() {
     rows = []; found = new Map(); scope = null; collectionProgress = null; total = null; next = null; budgetHit = false; pageGen = null;
-    pages = 0; rowsOld = false;
-    closeInspector();
+    inspection++; inspectAbort?.abort(); detail = null; inspectError = '';
   }
 
   async function loadRoots(): Promise<void> {
@@ -496,26 +480,16 @@
     }
   }
 
-  /**
-   * Validate search scope before refreshing results; the Atlas sample is only for folder navigation. A `quiet` one (a scan
-   * or the folder watch changed the catalogue, up to twice a second) leaves what the reader is at: the inspector and every
-   * page that was loaded stay, marked as read before the change. Nothing stays when a granted folder went away.
-   */
-  async function reload(quiet = false): Promise<void> {
+  /** Validate search scope before refreshing results; the Atlas sample is only for folder navigation. */
+  async function reload(): Promise<void> {
     const mine = ++gen;
     abort?.abort();
-    if (searching && !quiet) { clearResults(); busy = true; }
-    const before = rootChoices.map(r => r.root_id);
+    if (searching) { clearResults(); busy = true; }
     const starting = loadStarts(undefined, !!(trail.length || searching));
     const [loaded] = await Promise.all([starting, loadRoots()]);
     if (mine === gen && (trail.length || searching)) {
-      const blocked = searching ? scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem) : !loaded;
-      const kept = quiet && !blocked && before.every(id => rootChoices.some(r => r.root_id === id));
-      if (kept) detailOld = !!detail;
-      else if (quiet) { closeInspector(); if (searching) clearResults(); }
-      if (blocked) busy = false;
-      else if (kept && pages > 1 && rows.length) { rowsOld = true; busy = false; }
-      else await show(false, false, undefined, kept);
+      if (searching ? scopeBlocked || !!(submittedCollectionId ? collectionProblem : rootProblem) : !loaded) busy = false;
+      else await show();
     }
   }
 
@@ -537,11 +511,10 @@
   // forgets the applied value, so the same link followed again inspects again. A reconnect that aborts the
   // linked inspection before it settles un-applies it, so the link is not consumed unseen.
   let appliedQ: string | null = null;
+  let appliedOpen = route.opened; // the same words sent again from the Find box are a new search
   let appliedCollection: string | null = null;
   let appliedNode: string | null = null;
   let linkedPending: Promise<void> | null = null;
-  let refreshed = -1; // the connection of the last run: another run on it is no reason to clear the page
-  let appliedOpen = route.opened;
   let linkedAt = 0; // the inspection counter the linked inspection holds; any later inspect or navigation moves it
   $effect(() => {
     void session.epoch;
@@ -558,12 +531,9 @@
           gen++; abort?.abort(); clearResults();
         }
       }
-      let quiet = refreshed === connection;
-      refreshed = connection;
-      if (!quiet) closeInspector();
+      inspection++; inspectAbort?.abort(); detail = null;
       const linked = params.get('q');
       if (linked && (linked !== appliedQ || opened !== appliedOpen)) {
-        quiet = false;
         appliedQ = linked;
         query = linked.slice(0, 256);
         if (!reconnectScopePending && !params.has('collection')) { rootChoice = ''; commit(); }
@@ -574,14 +544,11 @@
       const collectionLink = params.get('collection');
       if (!collectionLink) appliedCollection = null;
       if (collectionLink && collectionLink !== appliedCollection) {
-        quiet = false;
         searching = true; scopeBlocked = true; scopedSearchOpen = true; clearResults();
       }
       const node = params.get('node'), observed = params.get('generation');
       if (!node) appliedNode = null;
-      // The refresh aborted what was being read for the inspector (below); a link asks for its own again.
-      if (quiet && inspecting && (!node || node === appliedNode)) void inspect(inspecting.node_id, inspecting.generation);
-      void reload(quiet).then(() => {
+      void reload().then(() => {
         // Stale identifiers were cleared above and the trail revalidated: the state now belongs to this connection.
         if (current && connection === session.connectionEpoch) contextConnection = connection;
         if (current && collectionLink && collectionLink !== appliedCollection) {
@@ -727,7 +694,7 @@
   {/if}
 
   {#if error}
-    <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={() => void reload()}>Try again</button></p>
+    <p class="bad" role="alert">{error} <button class="btn" type="button" onclick={reload}>Try again</button></p>
   {/if}
   <p id="explorer-notice" class="muted live" class:has={!!notice || !!gone} role="status" tabindex="-1" bind:this={noticeEl}>{#if gone}<q><VisibleName name={gone.lost} /></q> is no longer in the catalogue, so the view {#if gone.now}moved up to <q><VisibleName name={gone.now} /></q>, the nearest folder still there.{:else}went back to the top level.{/if}{/if}{notice ? (gone ? ` ${notice}` : notice) : ''}</p>
 
@@ -786,7 +753,6 @@
   <div class="foot">
     <span class="muted num" aria-live="polite" tabindex="-1" bind:this={countEl}>Showing {formatCount(rows.length)} of {formatCount(total)}{#if budgetHit} · the engine stopped at its work budget, so more may exist{/if}</span>
     {#if next}<button class="btn" type="button" aria-disabled={busy} bind:this={moreEl} onclick={() => { if (!busy) void show(true); }}>Load more</button>{/if}
-    {#if rowsOld}<span class="muted" role="status">The catalogue changed after these rows were read.</span> <button class="btn" type="button" onclick={() => void show()}>Read them again</button>{/if}
   </div>
 </section>
 
@@ -796,7 +762,6 @@
     <h2 tabindex="-1" bind:this={inspector}><VisibleName name={detail.row.name} /></h2>
     <p class="muted">Logical size {entryBytes(detail.row, detail.row.logical_bytes)} · {detail.row.kind}</p>
     <p class="muted small">Location: <VisibleName name={detail.display_path.text} />{#if detail.display_path.truncated} <span class="tag warn">path truncated</span>{/if}</p>
-    {#if detailOld}<p class="muted small">The catalogue changed after this was read. <button class="btn" type="button" onclick={() => void inspect(detail!.row.node_id)}>Read it again</button></p>{/if}
     <h3>What it is</h3>
     <NodeMeaning nodeId={detail.row.node_id} />
     {#if detail.identity.durable_reference === 'available'}

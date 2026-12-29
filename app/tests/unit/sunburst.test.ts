@@ -157,3 +157,26 @@ it('orbits without refitting long names, but refits after a resize, font or slic
     expect(drawn('Oth')).toMatch(/^Oth.*…$/);
   });
 });
+
+it('a zoom ends while the folder it goes into is read again and again', () => {
+  const node = (node_id: string, parent: number | null, size: string) => ({ ...slice.nodes[0]!, node_id, parent, name: node_id, kind: 'dir' as const, depth: parent === null ? 0 : 1, size_bytes: size, logical_bytes: size, child_count: 1 });
+  const outer = { ...slice, nodes: [node('top', null, '10'), node('inner', 0, '10')], anchor_node_id: 'top' } as SliceLike;
+  const inner = (child: string) => ({ ...slice, nodes: [node('inner', null, '10'), node(child, 0, '10')], anchor_node_id: 'inner' }) as SliceLike;
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  try {
+    draw(400, 400, outer, (sb) => {
+      let frame: ((at: number) => void) | undefined;
+      vi.stubGlobal('requestAnimationFrame', (next: (at: number) => void) => { frame = next; return 1; });
+      sb.setSlice(inner('first'));
+      for (const at of [300, 600, 900]) {
+        now = at;
+        frame!(at);
+        if (at < 900) sb.setSlice(inner(`read-${at}`));
+      }
+      expect(sb.info('top')).toBeNull();
+      expect(sb.info('first')).toBeNull();
+      expect(sb.info('read-600')).toMatchObject({ id: 'read-600' });
+    });
+  } finally { clock.mockRestore(); }
+});
