@@ -1165,46 +1165,6 @@ def main() -> None:
     ap.add_argument('--a11y', action='store_true', help='run the WCAG 2.2 AA leg alone (scripts/test_app_a11y.py, lane L18)')
     ap.add_argument('--live-serve', action='store_true', help='run the http leg against the real loomward-serve binary')
     a = ap.parse_args()
-    # Throwaway branch: the legs after the views, each on its own, so that one run names every failure.
-    if a.live_serve:
-        return
-    import test_app_nav as nav_legs
-    import traceback
-    DIST = ROOT / '.loomward/app-e2e'
-    build_app(DIST, development=True)
-    test_app_views.DIST = DIST
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    base, failed = f'http://127.0.0.1:{server.server_port}', []
-    with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=True, args=['--no-sandbox'])
-
-        def new_page(width, height, **kw):
-            p = browser.new_context(viewport={'width': width, 'height': height}, **kw).new_page()
-            p.set_default_timeout(8000)
-            p.goto(f'{base}/?transport=mock#/today')
-            expect(p.get_by_role('heading', name='Today', level=1)).to_be_visible()
-            return p
-
-        legs = [('overview', lambda: nav_legs.run_overview(new_page, check)), ('sway', lambda: nav_legs.run_sway(new_page, check)), ('nav', lambda: run_nav(browser, base, check)),
-                *((n, lambda f=f: f(browser, base, check)) for n, f in (('today', run_today), ('thread', run_thread), ('gone', run_gone), ('room', run_room), ('a11y', run_a11y)))]
-        for name, leg in legs:
-            try:
-                leg()
-                print('=====', name, 'ok', flush=True)
-            except Exception as e:
-                failed.append(name)
-                print('=====', name, 'FAILED', ''.join(traceback.format_exception(e))[-900:], flush=True)
-        page = new_page(1280, 800)
-        page.keyboard.press('m')
-        page.wait_for_timeout(1200)
-        import base64
-        text = base64.b64encode(page.screenshot()).decode()
-        for at in range(0, len(text), 4000):
-            print(f'@@PIC chromium-wall.png {text[at:at + 4000]}')
-    server.shutdown()
-    sys.exit(f'failed: {failed}' if failed else 0)
     if a.live_serve:
         # The live legs serve app/dist, which is gitignored and goes stale (e.g. after a merge): rebuild it first.
         print('live serve: rebuilding app/dist before the live legs', flush=True)
