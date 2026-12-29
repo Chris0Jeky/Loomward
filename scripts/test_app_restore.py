@@ -265,6 +265,7 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         engine.state = 'committed'
         expect(running.get_by_role('heading', name='Everything is back')).to_be_visible(timeout=8000)
         expect(running).to_contain_text('made in New disk')
+        expect(running).to_contain_text('Loomward has not looked at the new folder since.')
         expect(running).to_contain_text('Whether you chose this record yourself is not written down.')
         ok([n for n in engine.names() if n == 'copy.start'] == ['copy.start'] * begun, 'restore: loading the page again starts nothing')
         fits(page, 'an earlier restore', shots, 'restore-earlier')

@@ -156,6 +156,8 @@ export class RestoreFlow {
   lost = $state(false);
   /** A look at how it stands failed. The page stops looking by itself until the owner asks. */
   blind = $state(false);
+  /** Whether an earlier restore is still open is being looked up. */
+  recalling = $state(false);
   private recalled = false;
   private waited = $state(0);
   private ended = $state(false);
@@ -167,10 +169,10 @@ export class RestoreFlow {
   get asking(): boolean { return !!this.preview && this.preview.preview.state === 'draft'; }
   /** It ended, and its receipt is on the way. */
   get settling(): boolean { return !!this.status && !RUNNING.has(this.status.state) && !this.status.restored && this.status.state !== 'refused' && this.waited < LOOKS_FOR_RECEIPT; }
-  get running(): boolean { return !!this.begun && !this.lost && (this.starting || this.uncertain || !this.status || (RUNNING.has(this.status.state) && !this.status.restored) || this.settling); }
+  get running(): boolean { return !!this.begun && !this.lost && (this.starting || this.uncertain || (!!this.status && RUNNING.has(this.status.state) && !this.status.restored) || this.settling); }
   get stopping(): boolean { return this.status?.state === 'cancelling'; }
   /** Nothing else can be chosen while one is read or written. */
-  get locked(): boolean { return this.reading || this.running; }
+  get locked(): boolean { return this.reading || this.running || this.recalling; }
   get canCheck(): boolean { return !this.busy && !this.locked && !!this.archive && !!this.records; }
   get canCancel(): boolean { return this.running && !this.starting && !this.uncertain && ['preparing', 'copying', 'staged'].includes(this.status?.state ?? ''); }
   /** It stopped by itself and the engine still counts it as open. */
@@ -191,18 +193,18 @@ export class RestoreFlow {
   }
   /** Once for each page load: a restore that began before it, and may still run, is shown again. Only reads. */
   async recall(client: Client): Promise<void> {
-    if (this.recalled || this.begun || this.busy) return;
-    this.recalled = true;
-    const round = this.round;
+    if (this.recalled || this.recalling || this.locked || this.begun || this.busy) return;
+    // Nothing can be chosen meanwhile, so the answer pushes nothing aside, also when the owner looks at another view.
+    this.recalling = true;
     try {
       const { last } = (await client.call('restore.last', {})).result;
-      if (!last || round !== this.round || this.begun) return;
+      this.recalled = true;
+      if (!last) return;
       this.begun = { operation_id: last.operation_id, digest: last.digest, archive_name: last.archive_name, place: { name: last.destination_name }, record_named: null };
-      await this.poll(client);
-    } catch (error) {
-      this.recalled = false; // Asked again when the page is opened again.
-      if (round === this.round) { this.error = error; this.problem = `Whether an earlier restore is still open could not be read. ${words(error)}`; }
-    }
+      await this.lookAtRestore(client);
+    } catch (error) { // Asked again when the page is opened again.
+      this.error = error; this.problem = `Whether an earlier restore is still open could not be read. ${words(error)}`;
+    } finally { this.recalling = false; }
   }
   /** One action at a time. A look that is under way is waited for, so that no press is lost. */
   private async run(task: () => Promise<void>): Promise<boolean> {
@@ -244,8 +246,8 @@ export class RestoreFlow {
     });
   }
   /** One look at how it stands. Never starts or repeats anything, and never overlaps an action. */
-  poll(client: Client): Promise<void> {
-    if (this.busy || this.looking || !this.locked) return this.looking ?? Promise.resolve();
+  poll(client: Client, asked = false): Promise<void> {
+    if (this.busy || this.looking || this.recalling || !(this.locked || (asked && this.begun))) return this.looking ?? Promise.resolve();
     const task = this.reading ? this.lookAtCheck(client) : this.lookAtRestore(client);
     this.looking = task.finally(() => { this.looking = null; });
     return this.looking;
@@ -286,7 +288,7 @@ export class RestoreFlow {
     if (this.busy) return;
     this.waited = Math.min(this.waited, LOOKS_FOR_RECEIPT - 1);
     this.lost = false;
-    await this.poll(client);
+    await this.poll(client, true);
   }
   async stop(client: Client): Promise<void> {
     if (!this.reading) return;

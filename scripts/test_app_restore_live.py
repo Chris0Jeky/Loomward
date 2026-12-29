@@ -608,8 +608,8 @@ CASES = {
     'reloaded': (reloaded, 'Many', None),
     'killed': (killed, 'Many', None),
 }
-BULK = {f'{n:02}.bin': os.urandom(4 << 20) for n in range(50)}  # more than the small disk has above the 1 GiB that stays free
-ROOM = {f'{n % 9}/{n:04}.bin': os.urandom(20 << 10) for n in range(1200)}
+BULK = lambda: {f'{n:02}.bin': os.urandom(4 << 20) for n in range(50)}  # noqa: E731 - more than the small disk has above the 1 GiB that stays free
+ROOM = lambda: {f'{n % 9}/{n:04}.bin': os.urandom(20 << 10) for n in range(1200)}  # noqa: E731
 DISK_CASES = {
     'from_another_disk': (from_another_disk, 'Far', SMALL),
     'disk_too_small': (disk_too_small, 'Bulk', BULK),
@@ -638,7 +638,7 @@ def run(browser: Browser, only: list[str], shots: Path | None, keep_going: bool)
         made = {}
         for _, name, files in cases.values():
             if name and name not in made:
-                made[name] = lab.archive(name, files or many, disks.path('away') if 'far' in name.lower() else None)
+                made[name] = lab.archive(name, files() if callable(files) else files or many, disks.path('away') if 'far' in name.lower() else None)
         fill(lab.root / 'unrecorded/Loose', SMALL)
         for name in ('nothing', 'weaker', 'closed', 'stopped', 'killed', 'reloaded', 'gone', 'changing'):
             (lab.root / name).mkdir()

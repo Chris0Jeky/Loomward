@@ -485,15 +485,29 @@ describe('the restore page (scripted transport only; no file effects)', () => {
     expect(flow.begun).toBeNull();
   });
 
-  it('an earlier restore does not push aside what the owner does meanwhile', async () => {
+  it('nothing is chosen while an earlier restore is looked up, and leaving the view does not lose it', async () => {
     let answer!: (v: unknown) => void;
-    const s = scripted();
+    const s = scripted({ 'copy.status': [status('copying')] });
     const flow = new RestoreFlow();
-    const looking = flow.recall({ call: async (c: string) => ({ result: await (c === 'restore.last' ? new Promise((r) => { answer = r; }) : s.call(c)) }) } as unknown as Client);
-    flow.choose('archive', { node_id: 'nd_archive', name: 'Other' });
+    const looking = flow.recall({ call: async (c: string) => ({ result: await (c === 'restore.last' ? new Promise((r) => { answer = r; }) : s.call(c).then((r) => r.result)) }) } as unknown as Client);
+    expect(flow.choose('archive', { node_id: 'nd_archive', name: 'Other' })).toBe(false);
+    await flow.poll(s.client); // there is nothing to look at yet
+    flow.leave();
     answer({ last });
     await looking;
-    expect([flow.begun, flow.archive?.name]).toEqual([null, 'Other']);
+    expect([flow.running, flow.begun?.archive_name, flow.archive]).toEqual([true, 'Album', null]);
+    expect(s.names()).toEqual(['copy.status']);
+  });
+
+  it('an earlier restore that cannot be looked at is not said to run, and does not keep the owner from another', async () => {
+    const s = scripted({ 'restore.last': [{ last }], 'copy.status': [failure('internal_error'), status('committed', 'whole')] });
+    const flow = new RestoreFlow();
+    await flow.recall(s.client);
+    expect([flow.running, flow.locked, flow.blind, flow.status]).toEqual([false, false, true, null]);
+    await flow.again(s.client);
+    expect([flow.status?.restored?.answer, flow.blind, flow.problem]).toEqual(['whole', false, '']);
+    expect(flow.choose('archive', { node_id: 'nd_archive', name: 'Other' })).toBe(true);
+    expect(flow.begun).toBeNull();
   });
 
   it('a start that is refused because the archive changed drops what the check had said', async () => {

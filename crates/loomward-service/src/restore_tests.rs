@@ -660,6 +660,47 @@ mod lab_restore {
         );
     }
 
+    /// The archive is looked at once more after the yes. A page that is loaded again meanwhile must not hear of the
+    /// restore before that one, nor of none.
+    #[test]
+    fn a_restore_that_is_starting_is_the_last_one() {
+        let Some(set) = Set::with(|_| {}) else {
+            return;
+        };
+        let check = set.check();
+        let Some(first) = set.preview(&check, "whole") else {
+            return;
+        };
+        set.run(&first);
+        let check = set.check();
+        let seen = set.preview(&check, "whole").unwrap();
+        let (reached, wait) = std::sync::mpsc::channel::<()>();
+        let (go, on) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(Some((reached, on)));
+        *set.svc().inner.copies.gate.lock().unwrap() = Some(Arc::new(move |point: &str| {
+            if point == "prepared" {
+                if let Some((reached, on)) = held.lock().unwrap().take() {
+                    let _ = reached.send(());
+                    let _ = on.recv_timeout(Duration::from_secs(30));
+                }
+            }
+        }));
+        let (starting, status) = std::thread::scope(|scope| {
+            scope.spawn(|| set.run(&seen));
+            wait.recv_timeout(Duration::from_secs(30)).unwrap();
+            let starting = last(set.svc());
+            let of = json!({"operation_id": starting["operation_id"]});
+            let status = ok("copy.status", call(set.svc(), "copy.status", of)).0;
+            go.send(()).unwrap();
+            (starting, status)
+        });
+        assert_eq!(starting["operation_id"], seen["preview"]["operation_id"]);
+        assert_eq!(status["state"], "preparing");
+        assert_eq!(status["digest"], starting["digest"]);
+        // The journal says the same of it afterwards.
+        assert_eq!(starting, last(set.svc()));
+    }
+
     fn open_state(state: &Path) -> Service {
         Service::open(Config {
             state_dir: state.to_path_buf(),

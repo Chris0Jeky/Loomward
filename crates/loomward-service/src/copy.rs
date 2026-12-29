@@ -909,6 +909,51 @@ impl Drop for Moving<'_> {
     }
 }
 
+#[cfg(windows)]
+impl Copies {
+    /// A restore whose yes was taken and that is not journaled yet: the archive is being looked at again.
+    pub(crate) fn starting_restore(&self) -> Option<Value> {
+        let pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        let (id, p, checked) = pending
+            .iter()
+            .filter(|(_, p)| p.starting)
+            .filter_map(|(id, p)| Some((id, p, p.restore.as_ref()?)))
+            .max_by_key(|(_, p, _)| p.expires_ms)?;
+        let manifest = &p.preview.manifest;
+        begun_restore(
+            id,
+            manifest.digest(),
+            checked.basis(),
+            manifest,
+            Path::new(&p.question.to).parent()?,
+        )
+    }
+}
+
+/// `RestoreBegun`: what a page needs to follow a restore that it did not begin.
+#[cfg(windows)]
+pub(crate) fn begun_restore(
+    id: &str,
+    digest: [u8; 32],
+    basis: &loomward_operations::restore::Basis,
+    manifest: &loomward_operations::Manifest,
+    destination: &Path,
+) -> Option<Value> {
+    let what = match basis.is_of_what_is_still_good() {
+        true => RestoreWhat::StillGood,
+        false => RestoreWhat::Whole,
+    };
+    Some(json!({
+        "operation_id": id,
+        "digest": digest_text(digest),
+        "what": what,
+        // A restore copies one folder, so the manifest has it as its root.
+        "archive_name": manifest.root.as_ref()?.name,
+        "destination_name": destination.file_name()?.to_string_lossy(),
+        "folder_name": manifest.destination.folder_name,
+    }))
+}
+
 /// Marks a preview as no longer starting when `copy.start` returns without starting it.
 #[cfg(windows)]
 struct Starting<'a>(&'a Copies, &'a str);
