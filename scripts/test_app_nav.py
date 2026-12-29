@@ -36,7 +36,7 @@ def run_find(new_page, check) -> None:
     start.focus()
     page.keyboard.press('Control+k')
     expect(field).to_be_focused()
-    expect(nav.get_by_role('option')).to_have_count(22)
+    expect(nav.get_by_role('option')).to_have_count(23)
     page.keyboard.type('re')
     check(chosen() == 'Reclaim', f'find: the best match is chosen ({chosen()})')
     check(lit() == 'workspace decisions', f'find: only the groups that hold a match light up ({lit()})')
@@ -131,7 +131,7 @@ def run_overview(new_page, check) -> None:
         start = page.get_by_role('link', name='Files over 4 GiB', exact=True)
         start.focus()
         page.keyboard.press('m')
-        expect(wall.get_by_role('link')).to_have_count(22)
+        expect(wall.get_by_role('link')).to_have_count(23)
         expect(wall.get_by_role('link', name='Today', exact=True)).to_be_focused()
         expect(wall.get_by_role('link', name='Today', exact=True)).to_have_attribute('aria-current', 'page')
         page.keyboard.press('Escape')
@@ -297,7 +297,7 @@ def run_nav(browser: Browser, base: str, check) -> None:
 
     # a click opens, a second click closes, a click elsewhere closes
     decisions.click()
-    expect(nav.get_by_role('list', name='Decisions', exact=True).get_by_role('link')).to_have_count(7)
+    expect(nav.get_by_role('list', name='Decisions', exact=True).get_by_role('link')).to_have_count(8)
     expect(decisions).to_have_attribute('aria-expanded', 'true')
     expect(nav.get_by_role('link', name='Reclaim', exact=True)).to_have_accessible_description('Space on one volume, by possible next step')
     system.click()
@@ -443,7 +443,7 @@ def run_nav(browser: Browser, base: str, check) -> None:
             low.append(page.evaluate("document.querySelector('.group-btn').getBoundingClientRect().top - document.activeElement.getBoundingClientRect().bottom"))
             page.keyboard.press('ArrowDown')
         page.keyboard.press('Escape')
-    check(len(low) == 22 and min(low) >= 0, f'2.4.11 on a short phone no drawer link takes the focus under the bar ({len(low)} links, least {min(low):.0f}px above)')
+    check(len(low) == 23 and min(low) >= 0, f'2.4.11 on a short phone no drawer link takes the focus under the bar ({len(low)} links, least {min(low):.0f}px above)')
     page.context.close()
 
     # reduced motion: the drawer is there at once
