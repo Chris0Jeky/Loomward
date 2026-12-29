@@ -456,6 +456,49 @@ fn a_worktree_moved_onto_anothers_folder_is_no_candidate() {
     assert_eq!(listed.verdict, Verdict::Unknown, "{:?}", listed.reasons);
 }
 
+#[test]
+fn another_checkout_on_the_same_commit_is_no_candidate() {
+    let lab = Lab::new();
+    let unknown = |path: &Path| {
+        let again = recheck(path, now_ok());
+        assert!(
+            again
+                .as_ref()
+                .map_or(true, |w| w.verdict == Verdict::Unknown),
+            "{again:?}"
+        );
+        for listed in lab.report(now_ok()).worktrees {
+            if std::fs::canonicalize(&listed.path).ok() == std::fs::canonicalize(path).ok() {
+                assert_eq!(listed.verdict, Verdict::Unknown, "{:?}", listed.reasons);
+            }
+        }
+    };
+    let (old, work) = (lab.add("a-old"), lab.add("work"));
+    assert_eq!(
+        recheck(&old, now_ok()).unwrap().verdict,
+        Verdict::RetireCandidate
+    );
+    std::fs::remove_dir_all(&old).unwrap();
+    std::fs::rename(&work, &old).unwrap();
+    unknown(&old);
+    // `git worktree repair` notes the new place. Then Git lists two worktrees here.
+    let note = lab.primary.join(".git/worktrees/work/gitdir");
+    let place = std::fs::read_to_string(lab.primary.join(".git/worktrees/a-old/gitdir")).unwrap();
+    std::fs::write(note, place).unwrap();
+    unknown(&old);
+
+    // A clone of its own.
+    let cloned = lab.add("cloned");
+    std::fs::remove_dir_all(&cloned).unwrap();
+    sh(&lab.root, &["clone", "-q", "primary", "cloned"]);
+    let head = |at: &Path| sh(at, &["rev-parse", "HEAD"]);
+    assert_eq!(head(&cloned), head(&lab.primary));
+    let again = recheck(&cloned, now_ok());
+    assert!(again.map_or(true, |w| w.verdict != Verdict::RetireCandidate));
+    let listed = lab.find(&lab.report(now_ok()), &cloned);
+    assert_eq!(listed.verdict, Verdict::Unknown, "{:?}", listed.reasons);
+}
+
 /// Windows allows no backslash in a name.
 #[cfg(unix)]
 #[test]

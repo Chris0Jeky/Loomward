@@ -1760,6 +1760,36 @@ describe('Today over the desktop shell, which refuses a fifth call in flight', (
   });
 });
 
+/** A queue whose round is told as whole, but something happens before the page goes on with it. */
+const lateTurns = (told: unknown, before: () => void) => ({ read: () => Promise.resolve([{ status: 'fulfilled', value: { result: told } }]).then((r) => { before(); return r; }) }) as unknown as Turns;
+
+describe('Today when something happens between the last answer and the page', () => {
+  it('keeps the round of plans that started meanwhile, and does not show the older answer', async () => {
+    const { state, code } = today(vi.fn());
+    let newer: Promise<unknown> | undefined;
+    state.turns = lateTurns('older', () => {
+      state.turns = new Turns();
+      state.session.client = { call: async () => ({ result: 'newer' }) } as never;
+      newer = code.loadReclaim(['vo_b']);
+    });
+    await code.loadReclaim(['vo_a']);
+    expect(state.reclaim.size).toBe(0);
+    await newer;
+    expect([...state.reclaim]).toEqual([['vo_b', 'newer']]);
+  });
+
+  it.each([
+    ['the page was left', (s: ReturnType<typeof today>['state']) => { s.alive = false; }],
+    ['the connection is a new one', (s: ReturnType<typeof today>['state']) => { s.session.connectionEpoch++; }],
+  ])('shows neither plans nor what is new once %s', async (_, change) => {
+    const { state, code } = today(vi.fn());
+    state.turns = lateTurns('older', () => change(state));
+    await code.loadReclaim(['vo_a']);
+    await code.loadNewSince(['rt_a']);
+    expect([state.reclaim.size, state.newSince.size, state.newSinceRead]).toEqual([0, 0, false]);
+  });
+});
+
 describe('Explorer submitted collection scope', () => {
   const collection = (id: string): Collection => ({ collection_id: id, name: 'Reading', kind: 'human', member_count: 100, logical_bytes: null, created_at: '2026-10-01T00:00:00Z' });
   const result = (id = 'co_1', cursor: string | null = 'next') => ({ collection_id: id, hits: searchExample.hits.slice(0, 1), total_members: 100, examined_members: 50, unavailable_members: 2, partial: true, budget_hit: false, next_cursor: cursor });
@@ -1896,6 +1926,16 @@ describe('Make room while many folders are read for the first time', () => {
     change(state);
     await vi.advanceTimersByTimeAsync(5000);
     expect(sent).toHaveLength(2);
+    expect(state.early).toBeNull();
+    expect(state.peeking).toBe(false);
+  });
+
+  it('shows no sums so far once the plan came between the last answer and the page', async () => {
+    const { state, peek } = await room(1);
+    const { read } = state.turns;
+    state.turns.read = ((...a: Parameters<Turns['read']>) => read.apply(state.turns, a).then((told) => { state.what = {}; return told; })) as Turns['read'];
+    peek();
+    await vi.advanceTimersByTimeAsync(5000);
     expect(state.early).toBeNull();
     expect(state.peeking).toBe(false);
   });

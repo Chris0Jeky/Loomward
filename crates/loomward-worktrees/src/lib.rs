@@ -310,11 +310,14 @@ fn assess_scoped(
     };
     let primary_path = first.path.clone();
     out.repo = primary_path.clone();
-    if let Ok(common) = git(
+    let common = git(
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    ) {
-        out.last_fetch_epoch = mtime(&Path::new(common.trim()).join("FETCH_HEAD"))
+    )
+    .ok()
+    .map(|common| PathBuf::from(common.trim()));
+    if let Some(common) = &common {
+        out.last_fetch_epoch = mtime(&common.join("FETCH_HEAD"))
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
     }
@@ -338,10 +341,12 @@ fn assess_scoped(
             } else if outside || (late && index > 0) {
                 unassessed(entry, index == 0, outside)
             } else {
+                let twice = entries.iter().filter(|e| e.path == entry.path).count() > 1;
                 let mut wt = assess_worktree(
                     entry,
                     index == 0,
                     &primary_path,
+                    common.as_deref().filter(|_| !twice),
                     out.default_ref.as_deref(),
                     options,
                     now,
@@ -405,6 +410,7 @@ fn assess_worktree(
     entry: &ListEntry,
     primary: bool,
     primary_path: &str,
+    common: Option<&Path>,
     default_ref: Option<&str>,
     options: Options,
     now: SystemTime,
@@ -476,6 +482,13 @@ fn assess_worktree(
     // A folder that was moved, replaced or linked holds another checkout than the one Git lists here.
     if entry.head.is_some() && head_in(&path) != entry.head {
         unknown.push("its folder is not on the commit Git lists for it: moved or replaced?".into());
+    } else if gitdir
+        .as_deref()
+        .is_some_and(|dir| !is_listed_as(dir, &entry.path, common))
+    {
+        unknown.push(
+            "its folder holds another checkout than Git lists here: moved or replaced?".into(),
+        );
     }
     // Pushed and merged, from refs as of the last fetch (never fetched here).
     match entry.head.as_deref() {
@@ -632,6 +645,27 @@ fn assess_worktree(
         ));
     }
     wt
+}
+
+/// Whether a checkout with this git dir is the linked worktree that the repository at `common` lists at `path`, and no
+/// clone or other worktree that was put there. Git lists what the file `gitdir` in there says, so the two are the same
+/// text; the place it names may be on a drive that is away, and is not looked at. `common` is `None` when Git lists more
+/// than one worktree there, or did not say where the repository is.
+fn is_listed_as(gitdir: &Path, path: &str, common: Option<&Path>) -> bool {
+    let (Some(common), Ok(file)) = (common, std::fs::read(gitdir.join("gitdir"))) else {
+        return false;
+    };
+    let file = String::from_utf8_lossy(&file);
+    let said = file.trim_end_matches(['\r', '\n']);
+    let said = said.strip_suffix("/.git").unwrap_or(said);
+    // A path from here, as Git writes it when told to (`worktree.useRelativePaths`).
+    let from_here = || {
+        !Path::new(said).is_absolute()
+            && same_path_key(&gitdir.join(said)) == same_path_key(Path::new(path))
+    };
+    let repository = gitdir.parent().and_then(Path::parent);
+    (said == path || from_here())
+        && repository.is_some_and(|r| same_path_key(r) == same_path_key(common))
 }
 
 fn head_in(folder: &Path) -> Option<String> {
@@ -1290,6 +1324,31 @@ pub fn render_text(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_dir_is_the_listed_worktrees_only_when_both_say_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (common, folder) = (tmp.path().join("r/.git"), tmp.path().join("wt"));
+        let dir = common.join("worktrees/wt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.to_string_lossy().replace('\\', "/");
+        let says = |text: &str| std::fs::write(dir.join("gitdir"), text).unwrap();
+        assert!(!is_listed_as(&dir, &path, Some(&common))); // a clone's git dir names no folder
+        says(&format!("{path}/.git\n"));
+        assert!(is_listed_as(&dir, &path, Some(&common)));
+        assert!(!is_listed_as(&dir, &path, None));
+        assert!(!is_listed_as(
+            &dir,
+            &path,
+            Some(&tmp.path().join("other/.git"))
+        ));
+        assert!(!is_listed_as(&dir, &format!("{path}2"), Some(&common)));
+        says("../../../../wt/.git\n");
+        assert!(is_listed_as(&dir, &path, Some(&common)));
+        says("../../../../elsewhere/.git\n");
+        assert!(!is_listed_as(&dir, &path, Some(&common)));
+    }
 
     #[test]
     fn parses_porcelain_records() {
