@@ -852,6 +852,17 @@ describe('Health resources refresh independently', () => {
   });
 });
 
+it('Observatory keeps the last sample when only the folders changed, and drops it with the connection', () => {
+  const nav = { refresh: vi.fn() };
+  const state = { session: { client: {}, epoch: 1, connectionEpoch: 0 }, untrack, nav, tel: { sample_seq: 1 } as unknown, sampled: 0 };
+  const view = viewScript('observatory', state, 'nav.refresh()');
+  view.effect();
+  expect(state.tel).toEqual({ sample_seq: 1 });
+  expect(nav.refresh).toHaveBeenCalledTimes(1);
+  state.session.connectionEpoch++; view.effect();
+  expect(state.tel).toBeNull();
+});
+
 describe('map slice installation', () => {
   it.each(['atlas', 'observatory'])('%s drops revoked hover information while refreshing a surviving selection', view => {
     const revoked = { id: 'revoked', name: 'Revoked synthetic root' };
@@ -1031,6 +1042,103 @@ describe('Explorer live-index pagination', () => {
 
 const grantedA = { ...rootList.roots[0]!, root_id: 'rt_a', grant_state: 'active', display_path: { text: 'Synthetic A', truncated: false } } as Root;
 const grantedB = { ...grantedA, root_id: 'rt_b', display_path: { text: 'Synthetic B', truncated: false } };
+
+describe('Explorer while the catalogue changes behind it', () => {
+  const hit = searchExample.hits[0]!;
+  const page = (n: number, next: string | null) => ({ ...searchExample, hits: [{ ...hit, row: { ...hit.row, node_id: `nd_${n}` } }], next_cursor: next });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+  type Asked = { node_id?: string; cursor?: string | null; text?: string };
+  /** One granted folder, two pages of results, and an entry to inspect. */
+  function open() {
+    let granted = [grantedA, grantedB];
+    const call = vi.fn(async (command: string, asked: Asked) => ({ result: command === 'roots.list' ? { roots: granted }
+      : command === 'tree.slice' ? { nodes: [{ node_id: 'root_a', name: 'Synthetic A', kind: 'root' }] }
+      : command === 'search.query' ? (asked.cursor ? page(2, null) : page(1, 'more'))
+      : command === 'node.inspect' ? { row: hit.row, display_path: { text: `synthetic/${asked.node_id}`, truncated: false } }
+      : { generation: '1', items: [hit.row], next_cursor: null, total: 1, budget_hit: false } }));
+    const { state, code } = explorer(call as unknown as ReturnType<typeof vi.fn>);
+    const view = state as typeof state & { detail: unknown; detailOld: boolean; rowsOld: boolean; pages: number; refreshed: number; inspecting: unknown };
+    Object.assign(view, { detail: null, detailOld: false, rowsOld: false, pages: 0, refreshed: -1, inspecting: null });
+    let cleanup: (() => void) | undefined;
+    const run = async () => { cleanup?.(); cleanup = code.effect() as unknown as () => void; await settle(); };
+    const count = (command: string) => call.mock.calls.filter(c => c[0] === command).length;
+    return { state: view, code: code as typeof code & { search(): void }, call, run, count,
+      changed: () => { state.session.epoch++; return run(); }, revoke: () => { granted = [grantedA]; } };
+  }
+
+  it('keeps the inspector open and says that it was read before', async () => {
+    const { state, code, run, changed, count } = open();
+    await run();
+    await code.evaluate("inspect('nd_a')");
+    const detail = state.detail, asked = count('node.inspect');
+    await changed();
+    expect(state.detail).toBe(detail);
+    expect(state.detailOld).toBe(true);
+    expect(count('node.inspect')).toBe(asked);
+    await code.evaluate("inspect('nd_a')");
+    expect(state.detailOld).toBe(false);
+  });
+
+  it('asks again for what was still being read for the inspector', async () => {
+    const { state, code, run, changed } = open();
+    await run();
+    const first = code.evaluate("inspect('nd_a')");
+    await changed();
+    await first;
+    expect(state.detail).toMatchObject({ display_path: { text: 'synthetic/nd_a' } });
+    expect(state.inspecting).toBeNull();
+  });
+
+  it('keeps every page that was loaded, and reads a single page again', async () => {
+    const { state, code, run, changed, count } = open();
+    await run();
+    state.query = 'report'; code.search(); await settle();
+    await changed();
+    expect(count('search.query')).toBe(2);
+    expect(state.rowsOld).toBe(false);
+    await code.show(true);
+    const ids = () => state.rows.map(r => r.node_id);
+    expect(ids()).toEqual(['nd_1', 'nd_2']);
+    await changed();
+    expect(ids()).toEqual(['nd_1', 'nd_2']);
+    expect(state.rowsOld).toBe(true);
+    expect(state.busy).toBe(false);
+    await code.show(); // Read them again
+    expect(ids()).toEqual(['nd_1']);
+    expect(state.rowsOld).toBe(false);
+  });
+
+  it('keeps nothing when a granted folder went away, nor over another connection', async () => {
+    for (const gone of ['folder', 'connection']) {
+      const { state, code, run, changed, revoke } = open();
+      await run();
+      state.query = 'report'; code.search(); await settle();
+      await code.show(true);
+      await code.evaluate("inspect('nd_a')");
+      if (gone === 'folder') revoke(); else state.session.connectionEpoch++;
+      await changed();
+      expect(state.detail, gone).toBeNull();
+      expect(state.rows.map(r => r.node_id), gone).toEqual(['nd_1']);
+      expect(state.rowsOld, gone).toBe(false);
+    }
+  });
+
+  it('runs a search again that was typed again in the Find box', async () => {
+    const { state, code, call, run } = open();
+    const route = Object.assign(state.route, { opened: 0 });
+    Object.assign(state, { appliedOpen: 0 });
+    const go = (search: string) => { route.search = search; route.opened++; return run(); };
+    const texts = () => call.mock.calls.filter(c => c[0] === 'search.query').map(c => c[1].text);
+    await run();
+    await go('q=report');
+    state.query = 'budget'; code.search(); await settle();
+    await go('q=report');
+    expect(texts()).toEqual(['report', 'budget', 'report']);
+    await run(); // an ordinary refresh is no new wish
+    expect(state.query).toBe('report');
+    expect(texts()).toEqual(['report', 'budget', 'report', 'report']);
+  });
+});
 
 describe('Explorer submitted root scope', () => {
   it('freezes the chosen root for paging while a draft points at its same-named twin', async () => {
