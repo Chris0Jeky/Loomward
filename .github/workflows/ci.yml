@@ -11,7 +11,16 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  probe:
+    if: inputs.extra == 'probe'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - shell: pwsh
+        run: ./scripts/tmp_probe.ps1
   restore-live:
+    if: inputs.extra != 'probe'
     runs-on: windows-latest
     timeout-minutes: 45
     env:
