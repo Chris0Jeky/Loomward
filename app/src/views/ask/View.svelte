@@ -37,6 +37,8 @@
   let turnGen = 0;
   /** The question that is asked for until it is answered. */
   let following = '';
+  /** What the last look at it failed with: it goes with the next one that is answered. */
+  let lost = '';
   /** The summary's own counter: a question does not cancel it, a grant change or a resync does. */
   let summaryGen = 0;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -54,14 +56,17 @@
     if (afresh) { dropSummary(); turnGen++; following = ''; clearTimeout(pollTimer); error = ''; }
     const mine = ++generation;
     loading = afresh || !status;
-    const was = readable(status, roots);
+    const was = readable(status, roots), turnWas = turnGen;
     try {
       const [s, r] = await Promise.all([session.client.call('ask.status', {}), session.client.call('roots.list', {})]);
       if (mine !== generation) return;
-      status = s.result; roots = r.result.roots; unread = '';
+      // A question that was asked meanwhile is newer than what this answer calls the last one.
+      const newer = turnGen !== turnWas;
+      status = newer ? { ...s.result, last_turn: status?.last_turn ?? null } : s.result;
+      roots = r.result.roots; unread = '';
       if (readable(status, roots) !== was) dropSummary();
       const last = s.result.last_turn;
-      if (last && !sending && following !== last && (turn?.turn_id !== last || turn?.state === 'running')) await read(last, ++turnGen);
+      if (last && !newer && !sending && following !== last && (turn?.turn_id !== last || turn?.state === 'running')) await read(last, ++turnGen);
     } catch (e) {
       if (mine === generation) { unread = session.handle(e); status = null; dropSummary(); }
     } finally { if (mine === generation) loading = false; }
@@ -83,9 +88,11 @@
       const { result } = await session.client!.call('ask.result', { turn_id: turnId });
       if (mine !== turnGen) return;
       turn = result;
+      if (lost && error === lost) error = '';
+      lost = '';
       if (result.state === 'running') pollTimer = setTimeout(() => void read(turnId, mine), POLL_MS);
       else { following = ''; notice = result.state === 'completed' ? 'Answer ready.' : 'The question could not be answered.'; }
-    } catch (e) { if (mine === turnGen) { following = ''; error = session.handle(e); } }
+    } catch (e) { if (mine === turnGen) { following = ''; error = lost = session.handle(e); } }
   }
 
   async function ask(): Promise<void> {

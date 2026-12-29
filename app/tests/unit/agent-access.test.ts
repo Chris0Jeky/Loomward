@@ -44,7 +44,7 @@ describe('Agent access model', () => {
     await refreshAccess(s, c, e => (e as Error).message);
     vi.spyOn(c, 'call').mockRejectedValue(new Error('service says synthetic refusal'));
     await refreshAccess(s, c, e => (e as Error).message);
-    expect(s.error).toBe('service says synthetic refusal');
+    expect(s.unread).toBe('service says synthetic refusal');
     expect(s.list).toBeNull();
     expect(s.roots).toBeNull();
     await grantAccess(s, c, { name: 'synthetic', roots: ['rt_1'], fields: ['path'], expiry: '' }, e => (e as Error).message);

@@ -26,11 +26,14 @@ export interface AccessState {
   list: ClientGrantList | null;
   roots: Root[] | null;
   busy: boolean;
+  /** What the owner did went wrong: it stays until the next step. */
   error: string;
+  /** Grants or folders could not be read: it goes with the next reading that could. */
+  unread: string;
   notice: string;
   pendingRevoke: string | null;
 }
-export const accessState = (): AccessState => ({ list: null, roots: null, busy: false, error: '', notice: '', pendingRevoke: null });
+export const accessState = (): AccessState => ({ list: null, roots: null, busy: false, error: '', unread: '', notice: '', pendingRevoke: null });
 type ShowError = (e: unknown) => string;
 
 /** Only the newest reading is shown: a quiet one that was asked for before a grant or a revocation is older than either. */
@@ -42,23 +45,22 @@ async function load(s: AccessState, c: Client): Promise<void> {
   if (newest.get(s) !== mine) return;
   s.list = list.result;
   s.roots = roots.result.roots;
+  s.unread = '';
 }
 
 export async function refreshAccess(s: AccessState, c: Client, showError: ShowError): Promise<void> {
-  s.busy = true; s.error = ''; s.list = null; s.roots = null; s.pendingRevoke = null;
+  s.busy = true; s.error = ''; s.unread = ''; s.list = null; s.roots = null; s.pendingRevoke = null;
   try { await load(s, c); }
-  catch (e) { s.error = showError(e); }
+  catch (e) { s.unread = showError(e); }
   finally { s.busy = false; }
 }
 
 /** The catalogue changed: grants and folders are read again behind what is on show, and what the owner is filling in stays. */
 export async function followAccess(s: AccessState, c: Client, showError: ShowError): Promise<void> {
-  if (s.busy) return; // that step reads them again itself
-  if (!s.list || !s.roots) return refreshAccess(s, c, showError);
   try {
     await load(s, c);
-    if (s.pendingRevoke && !s.list.grants.some(g => g.client === s.pendingRevoke && !g.revoked_at)) s.pendingRevoke = null;
-  } catch (e) { showError(e); /* what is on show stays; the next step says what is wrong */ }
+    if (s.pendingRevoke && s.list && !s.list.grants.some(g => g.client === s.pendingRevoke && !g.revoked_at)) s.pendingRevoke = null;
+  } catch (e) { s.unread = showError(e); }
 }
 
 export async function grantAccess(s: AccessState, c: Client, draft: GrantDraft, showError: ShowError): Promise<void> {
@@ -67,9 +69,9 @@ export async function grantAccess(s: AccessState, c: Client, draft: GrantDraft, 
     await c.call('clients.grant', createPayload(draft));
     s.list = null; s.roots = null;
     s.notice = 'Grant saved. Any earlier grant for this client was replaced.';
-    await load(s, c);
   } catch (e) { s.list = null; s.roots = null; s.error = showError(e); }
-  finally { s.busy = false; }
+  if (!s.error) try { await load(s, c); } catch (e) { s.unread = showError(e); }
+  s.busy = false;
 }
 
 export async function revokeAccess(s: AccessState, c: Client, showError: ShowError): Promise<void> {
@@ -79,7 +81,7 @@ export async function revokeAccess(s: AccessState, c: Client, showError: ShowErr
     await c.call('clients.revoke', { client: s.pendingRevoke });
     s.pendingRevoke = null; s.list = null; s.roots = null;
     s.notice = 'Access revoked. The agent is refused from its next call.';
-    await load(s, c);
   } catch (e) { s.list = null; s.roots = null; s.error = showError(e); }
-  finally { s.busy = false; }
+  if (!s.error) try { await load(s, c); } catch (e) { s.unread = showError(e); }
+  s.busy = false;
 }

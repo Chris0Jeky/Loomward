@@ -70,6 +70,7 @@
     if ('error' in parsed) { error = parsed.error; invalidField = parsed.field; return; }
     // Shares load()'s generation: a reply superseded by a newer load or save is dropped, so it cannot show older thresholds.
     const mine = ++generation;
+    if (request) { request.abort(); request = null; missed = true; } // what it was to show is read after the save
     saving = true;
     try {
       const { result } = await session.client.call('alerts.configure', parsed.settings);

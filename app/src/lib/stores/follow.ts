@@ -7,12 +7,14 @@ export class Follow {
   private at: unknown = Follow;
   private running: object | null = null;
   private again = false;
+  private left = false;
 
   /** `read` is told whether the page starts afresh: then nothing on it holds any more. It must not reject. */
   constructor(private connection: () => unknown, private read: (afresh: boolean) => Promise<unknown>) {}
 
   /** For an effect that reads `session.epoch`, and for a step of the reader that changes what is on show. */
   changed(): void {
+    if (this.left) return;
     const connection = this.connection(), afresh = connection !== this.at;
     this.at = connection;
     if (!afresh && this.running) { this.again = true; return; }
@@ -25,6 +27,6 @@ export class Follow {
     });
   }
 
-  /** The page is left. */
-  stop(): void { this.running = null; this.again = false; this.at = Follow; }
+  /** The page is left, for good: a step that still runs reads nothing more. */
+  stop(): void { this.left = true; this.running = null; }
 }

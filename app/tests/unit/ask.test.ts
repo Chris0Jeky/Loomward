@@ -158,7 +158,7 @@ describe('ask view resync', () => {
       let reads = 0;
       const session = { client: { call: vi.fn(async (command: string) => ({ result: command === 'ask.status' ? { last_turn: 'at_1' } : command === 'roots.list' ? { roots: [] } : { turn_id: 'at_1', state: ++reads >= 3 ? 'completed' : 'running' } })) }, handle: String };
       const view = new Function('session', `
-        let generation = 0, turnGen = 0, following = '', sending = false, unread = '', pollTimer, turn = null, status, roots = [], loading, error, notice, summaryGen = 0, summary = null, summarising = false, opened = null;
+        let generation = 0, turnGen = 0, following = '', lost = '', sending = false, unread = '', pollTimer, turn = null, status, roots = [], loading, error, notice, summaryGen = 0, summary = null, summarising = false, opened = null;
         const POLL_MS = 400;
         ${js}
         return { load, state: () => turn?.state };

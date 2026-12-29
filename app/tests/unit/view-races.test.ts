@@ -348,7 +348,7 @@ describe('Learning resources fail independently', () => {
     }));
     await code.load();
     expect(state.status).toBeNull();
-    expect(state.error).toBe('Status unavailable');
+    expect(code.evaluate('unread')).toBe('Status unavailable');
   });
 });
 

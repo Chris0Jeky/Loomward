@@ -27,11 +27,18 @@
   async function read(afresh: boolean): Promise<void> {
     const c = session.client;
     if (!c) return;
-    if (afresh) { selectedRoots = []; selectedFields = []; return refreshAccess(access, c, showError); }
+    if (!afresh && access.busy) { missed = true; return; }
+    if (afresh) { missed = false; selectedRoots = []; selectedFields = []; return refreshAccess(access, c, showError); }
     await followAccess(access, c, showError);
     if (!access.list || !access.roots) return;
     selectedRoots = selectedRoots.filter(id => activeRoots.some(r => r.root_id === id));
     selectedFields = selectedFields.filter(f => options.some(o => o.field === f));
+  }
+  /** The catalogue changed during a step of the owner, which may have read the grants before that. */
+  let missed = false;
+  async function step(run: Promise<void>): Promise<void> {
+    await run;
+    if (missed || !access.list) { missed = false; follow.changed(); } // also after a step that failed: what holds now is read
   }
   $effect(() => { void session.epoch; untrack(() => follow.changed()); });
   onDestroy(() => follow.stop());
@@ -42,7 +49,7 @@
   }
   async function revoke() {
     if (!session.client) return;
-    await revokeAccess(access, session.client, showError);
+    await step(revokeAccess(access, session.client, showError));
     await tick(); heading?.focus();
   }
 </script>
@@ -50,9 +57,9 @@
 <header class="view-head">
   <div><h1 tabindex="-1" bind:this={heading}>Agent access</h1>
     <p class="muted">Choose what each connected agent may read. Revoke access at any time.</p></div>
-  <button class="btn" disabled={access.busy} onclick={() => session.client && refreshAccess(access, session.client, showError)}>Refresh access</button>
+  <button class="btn" disabled={access.busy} onclick={() => session.client && void step(refreshAccess(access, session.client, showError))}>Refresh access</button>
 </header>
-<p class="live bad" class:has={!!access.error} role="alert">{access.error}</p>
+<p class="live bad" class:has={!!(access.error || access.unread)} role="alert">{[access.error, access.unread].filter(Boolean).join(' ')}</p>
 <p class="live muted" class:has={!!access.notice} role="status">{access.notice}</p>
 
 <section class="panel" aria-labelledby="access-grants">
@@ -95,7 +102,7 @@
   <h2 id="access-create">Create or replace a grant</h2>
   <p class="muted">A new grant replaces this client's earlier grant. It gives the agent read access within your chosen folders; it cannot move or delete files through Loomward.</p>
   {#if access.list && access.roots}
-    <form onsubmit={(e) => { e.preventDefault(); if (session.client) void grantAccess(access, session.client, { name, roots: selectedRoots, fields: selectedFields, expiry }, showError); }}>
+    <form onsubmit={(e) => { e.preventDefault(); if (session.client) void step(grantAccess(access, session.client, { name, roots: selectedRoots, fields: selectedFields, expiry }, showError)); }}>
       <fieldset disabled={access.busy}>
         <legend>Agent scope</legend>
         <label class="lw-field"><span class="lbl">Client name</span><input type="text" bind:value={name} required pattern={'[A-Za-z0-9._\\-]{1,64}'} maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="client-name-help" /></label>

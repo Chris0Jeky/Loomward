@@ -187,13 +187,19 @@ describe('Follow: one read at a time, and one more for all that changed meanwhil
     reads[1]!.done(); await flush();
     expect(reads).toHaveLength(3);
   });
-  it('ends when the page is left, and starts afresh when it is opened again', async () => {
+  it('ends when the page is left, also for a step that ends later', async () => {
     const { it: page, reads } = follow();
     page.changed(); page.changed(); page.stop();
     reads[0]!.done(); await flush();
-    expect(reads).toHaveLength(1);
     page.changed();
-    expect(reads.map((r) => r.afresh)).toEqual([true, true]);
+    expect(reads).toHaveLength(1);
+  });
+  it('is stopped by every page that uses it', () => {
+    for (const view of ['agent-access', 'alerts', 'ask', 'backups', 'clutter', 'health', 'reclaim', 'review']) {
+      const source = readFileSync(new URL(`../../src/views/${view}/View.svelte`, import.meta.url), 'utf8');
+      expect(source, view).toMatch(/new Follow\(/);
+      expect(source, view).toMatch(/(onDestroy|onMount)\(\(\) => .*follow\.stop\(\)/);
+    }
   });
 });
 
@@ -523,6 +529,79 @@ describe('what no longer holds goes, also while a scan runs', () => {
   });
 });
 
+describe('a step of the owner while a scan runs', () => {
+  it('Agent access keeps a failed revocation, its question and its reason, and reads the grants again', async () => {
+    const roots = { roots: rootList.roots.map((r) => ({ ...r, grant_state: 'active' })) };
+    const call = vi.fn(async (c: string) => { if (c === 'clients.revoke') throw refusal('internal', 'Could not revoke.'); return { result: c === 'clients.list' ? clientList : roots }; });
+    const state: any = { ...access, session: fakeSession(call), untrack, tick, access: access.accessState(), name: '', selectedRoots: [], selectedFields: [], expiry: '', showError: (e: Error) => e.message };
+    const { code } = component('views/agent-access/View.svelte', state);
+    const page = mount(state, code.effect('session.epoch'));
+    await flush();
+    await code.confirm!('mcp:synthetic-reader');
+    await code.revoke!(); await flush();
+    page.bump(); await flush();
+    expect([state.access.error, state.access.pendingRevoke, state.access.busy]).toEqual(['Could not revoke.', 'mcp:synthetic-reader', false]);
+    expect(state.access.list).toEqual(clientList);
+  });
+
+  it('Agent access reads again after a step that a change came into', async () => {
+    const slow = deferred();
+    let lists = 0;
+    const call = vi.fn(async (c: string) => (c === 'clients.list' ? (++lists === 2 ? slow.promise : { result: clientList }) : { result: rootList }));
+    const state: any = { ...access, session: fakeSession(call), untrack, tick, access: access.accessState(), name: '', selectedRoots: [], selectedFields: [], expiry: '', showError: String };
+    const { code } = component('views/agent-access/View.svelte', state);
+    const page = mount(state, code.effect('session.epoch'));
+    await flush();
+    const refreshing = code.step!(access.refreshAccess(state.access, state.session.client, String));
+    page.bump(); await flush();
+    expect(lists).toBe(2); // control
+    slow.resolve({ result: clientList });
+    await refreshing; await flush();
+    expect(lists).toBe(3);
+  });
+
+  it('Ask goes on with a new question when an older status still names the one before', async () => {
+    vi.useFakeTimers();
+    try {
+      const slow = deferred();
+      let statuses = 0, polls = 0;
+      const call = vi.fn(async (c: string, p: any) => {
+        if (c === 'ask.status') return ++statuses === 2 ? slow.promise : { result: { last_turn: statuses === 1 ? 'old' : 'new', grant: null } };
+        if (c === 'ask.turn') return { result: { turn_id: 'new', state: 'running' } };
+        if (c === 'ask.result') return { result: { turn_id: p.turn_id, state: p.turn_id === 'old' || ++polls > 3 ? 'completed' : 'running' } };
+        return { result: { roots: [] } };
+      });
+      const state: any = { session: fakeSession(call), untrack, tick, generation: 0, summaryGen: 0, POLL_MS: 400, status: null, roots: [], turn: null, summary: null, opened: null, question: 'Where?', error: '', notice: '', loading: false, sending: false };
+      const { code } = component('views/ask/View.svelte', state);
+      const page = mount(state, code.effect('session.epoch'));
+      await flush();
+      expect(state.turn.turn_id).toBe('old'); // control
+      page.bump(); await flush();
+      await code.ask!();
+      slow.resolve({ result: { last_turn: 'old', grant: null } }); await flush();
+      expect([state.turn.turn_id, state.status.last_turn]).toEqual(['new', 'new']);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(state.turn).toEqual({ turn_id: 'new', state: 'completed' });
+      expect(polls).toBe(4);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('Ask reads nothing more when the page was left during a step', async () => {
+    const answer = deferred();
+    const call = vi.fn(async (c: string) => (c === 'ask.configure' ? answer.promise : { result: c === 'ask.status' ? { last_turn: null, grant: null } : { roots: [] } }));
+    const state: any = { session: fakeSession(call), untrack, tick, generation: 0, summaryGen: 0, status: null, roots: [], turn: null, summary: null, opened: null, question: '', error: '', notice: '', loading: false, sending: false };
+    const { code } = component('views/ask/View.svelte', state);
+    mount(state, code.effect('session.epoch'));
+    await flush();
+    const step = code.owner!(() => call('ask.configure'), 'Done');
+    state.follow.stop();
+    call.mockClear();
+    answer.resolve({ result: { last_turn: 'running', grant: null } });
+    await step; await flush();
+    expect(call).not.toHaveBeenCalled();
+  });
+});
+
 describe('Learning review while a scan runs', () => {
   function review() {
     const queue = (cursor: string | null) => ({ ...learningQueue, next_cursor: 'two', items: learningQueue.items.map((i) => ({ ...i, row: { ...i.row, node_id: cursor ? 'nd_second' : i.row.node_id } })) });
@@ -556,5 +635,40 @@ describe('Learning review while a scan runs', () => {
     await code.record!();
     expect(state.message).toContain('Human feedback recorded');
     expect(state.selected).toBe('');
+  });
+  it('shows an answer that takes longer than the changes come, and the page that was asked for', async () => {
+    vi.useFakeTimers();
+    try {
+      const { state, code, page } = review();
+      const call = state.session.client.call.getMockImplementation();
+      state.session.client.call.mockImplementation(async (c: string, p: any) => { await later(700, null); return call(c, p); });
+      let seen = false;
+      for (let i = 0; i < 10; i++) { page.bump(); await vi.advanceTimersByTimeAsync(499); seen ||= !!state.review.page && !!state.status && !!state.history.page; }
+      expect(seen).toBe(true);
+      const next = code.step!(code.load!('two'));
+      await vi.advanceTimersByTimeAsync(100);
+      for (let i = 0; i < 6; i++) { page.bump(); await vi.advanceTimersByTimeAsync(499); }
+      await next;
+      expect(state.review.page.items[0].row.node_id).toBe('nd_second');
+      expect(state.review.loading).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+  it('keeps why a preference or a refit was refused', async () => {
+    for (const answer of [refusal('stale_generation', 'It changed.'), refusal('deadline_exceeded', 'Out of time.')]) {
+      const { state, code, page } = review();
+      await flush();
+      state.session.client.call.mockImplementationOnce(async () => { throw answer; });
+      await code.defer!('nd_x', true);
+      expect(state.review.problem).toBe(answer.message); // control
+      page.bump(); await flush(); page.bump(); await flush();
+      expect(state.review.problem).toBe(answer.message);
+      expect(state.review.page).not.toBeNull();
+    }
+    const { state, code, page } = review();
+    await flush();
+    state.session.client.call.mockImplementationOnce(async () => { throw refusal('busy', 'Another refit runs.'); });
+    await code.refit!();
+    page.bump(); await flush();
+    expect(state.error).toBe('Another refit runs.');
   });
 });

@@ -52,6 +52,12 @@
     } finally { if (mine === generation) loading = false; }
   }
 
+  /** A candidate keeps its row, and the reader their place in it, when the order changes. One without a node, or told twice, goes by its place. */
+  const rowKey = (all: { node_id: string | null }[], index: number): string | number => {
+    const id = all[index]!.node_id;
+    return id !== null && all.findIndex((c) => c.node_id === id) === index ? id : index;
+  };
+
   function toggle(id: string, checked: boolean): void {
     members = checked ? [...members, id] : members.filter((m) => m !== id);
     selectionResult = null;
@@ -235,7 +241,7 @@
           <p class="empty">{report.partial || report.budget_hit ? 'None found in the evidence reached. That is not a clean result.' : 'No candidates recorded in this group.'}</p>
         {:else}
           <ul class="candidates">
-            {#each group.candidates as candidate, index}
+            {#each group.candidates as candidate, index (rowKey(group.candidates, index))}
               <li>
                 <h3><VisibleName name={candidate.name ?? 'Name unknown'} /></h3>
                 {#if explorerHref(candidate.node_id)}

@@ -12,6 +12,8 @@ export class ReviewQueue {
   pending = $state<{ payload: LearningDeferredRequest; expectedStateRev: string } | null>(null);
   /** A page after the first is on show. */
   later = false;
+  /** `problem` is about the reading of the queue, not about a preference that was refused. */
+  private unread = false;
   private revision: string | null = null;
   private generation = 0;
 
@@ -57,9 +59,10 @@ export class ReviewQueue {
       this.page = response.result;
       this.revision = response.meta.state_rev;
       this.later = cursor !== null;
-      this.problem = '';
+      if (this.unread) this.problem = '';
+      this.unread = false;
     } catch (e) {
-      if (mine === this.generation) this.problem = handle(e);
+      if (mine === this.generation && (!this.problem || this.unread)) { this.problem = handle(e); this.unread = true; }
     } finally {
       if (mine === this.generation) this.loading = false;
     }
@@ -75,6 +78,7 @@ export class ReviewQueue {
     const mine = ++this.generation;
     this.saving = true;
     this.problem = this.notice = '';
+    this.unread = false;
     this.page = null;
     try {
       const response = await client.call('learning.set_deferred', this.pending.payload, { expectedStateRev: this.pending.expectedStateRev });
@@ -92,6 +96,6 @@ export class ReviewQueue {
     if (mine !== this.generation || this.pending) return;
     const problem = this.problem;
     await this.load(client, handle);
-    if (problem && !this.problem) this.problem = problem;
+    if (problem && !this.problem) { this.problem = problem; this.unread = false; }
   }
 }
