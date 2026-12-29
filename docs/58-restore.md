@@ -208,9 +208,10 @@ These need more than that and are not claimed until they ran:
    without the right to write; Cancel; the page loaded again; the engine killed half-way. With virtual disks (Storage
    Spaces on VHDX files): from one disk to another, a disk that is too small, one that fills up, one that is read-only
    or becomes it, the archive's disk taken away in both kinds of restore, and the new disk taken away. In none of them
-   did anything stand under the new name that was not proven, and the restore changed nothing in the archive.
-   `scripts/test_app.py` runs it on Windows when the engine is built; no hosted check does so yet, and the cases with
-   disks need `LOOMWARD_RESTORE_DISKS`.
+   did anything stand under the new name that was not proven, and where the archive was compared before and after,
+   nothing in it had changed.
+   `scripts/test_app.py --live-serve` runs it on Windows for a standard user; no hosted check does so yet, and the cases
+   with disks need `LOOMWARD_RESTORE_DISKS`.
    What that changed: `restore.last` names the restore that began last, so that a page that is loaded again, also after
    the engine was started again, shows it instead of nothing. The receipt names the unfinished working folder while the
    restore is still open (`working_folder`). A read-only disk is refused before the question. The page says that 1 GiB,

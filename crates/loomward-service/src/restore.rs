@@ -746,12 +746,21 @@ impl Inner {
         Ok(self.restores.current(request.check_id.as_str())?.report())
     }
 
-    /// The restore that began last, also in an earlier session. Reads the journal and nothing on a disk.
+    /// The restore that began last, also in an earlier session or while it is still starting. Reads the journal and
+    /// nothing on a disk.
     pub(crate) fn restore_last(&self) -> Result<Out, ErrorBody> {
         self.restores_here()?;
         #[cfg(windows)]
         {
             let store = self.copies_store()?;
+            // First, because a start leaves this list only once the journal has it.
+            if let Some(starting) = self.copies.starting_restore() {
+                return Ok(Out {
+                    result: json!({ "last": starting }),
+                    catalog_rev: None,
+                    state_rev: None,
+                });
+            }
             let newest = store
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -786,21 +795,7 @@ impl Inner {
             let store = store.lock().unwrap_or_else(|e| e.into_inner());
             store.replay(op).ok()?.ok()?.digest
         };
-        let last_part = |path: &Path| Some(path.file_name()?.to_string_lossy().into_owned());
-        // A restore copies one folder, so the manifest has it as its root.
-        let archive = plan.manifest.root.as_ref()?.name.clone();
-        let what = match basis.is_of_what_is_still_good() {
-            true => RestoreWhat::StillGood,
-            false => RestoreWhat::Whole,
-        };
-        Some(json!({
-            "operation_id": id,
-            "digest": crate::copy::digest_text(digest),
-            "what": what,
-            "archive_name": archive,
-            "destination_name": last_part(&plan.destination)?,
-            "folder_name": plan.manifest.destination.folder_name,
-        }))
+        crate::copy::begun_restore(id, digest, basis, &plan.manifest, &plan.destination)
     }
 
     pub(crate) fn restore_stop(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {
