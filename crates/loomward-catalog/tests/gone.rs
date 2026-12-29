@@ -517,4 +517,5 @@ fn a_copy_in_the_recycle_bin_vouches_for_nothing() {
     let gone = f.gone(&[a]);
     let vouchers: usize = gone.claims.iter().map(|c| c.copies.len()).sum();
     assert_eq!(vouchers, 0, "{:?} {:?}", gone.folders, gone.claims);
+    assert_eq!(gone.folders[0].only_here.files, 1);
 }

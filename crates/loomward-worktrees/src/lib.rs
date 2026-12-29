@@ -534,7 +534,7 @@ fn assess_worktree(
             ],
         ) {
             Ok(raw) => {
-                let mut dirty = Vec::new();
+                let (mut dirty, mut strangers) = (Vec::new(), Vec::new());
                 let mut fields = raw.split(|b| *b == 0);
                 while let Some(item) = fields.next() {
                     if item.len() < 4 {
@@ -548,15 +548,13 @@ fn assess_worktree(
                     if code == b"!!" {
                         let dir = path.join(rel.trim_end_matches('/'));
                         if is_cache_dir(&dir) {
-                            // A removal takes these with the cache, and a build brings none of them back.
-                            let strangers = caches::kind_of(&dir, &path).strangers;
-                            if !strangers.is_empty() {
-                                review.push(format!(
-                                    "{} holds what the build did not make: {}",
-                                    rel.trim_end_matches('/'),
-                                    strangers.join(", ")
-                                ));
-                            }
+                            // Also in a `target` that has the cache tag and nothing else of Cargo's.
+                            let found = match dir.file_name() {
+                                Some(name) if name == "target" => caches::strangers(&dir),
+                                _ => caches::kind_of(&dir, &path).strangers,
+                            };
+                            let cache = rel.trim_end_matches('/');
+                            strangers.extend(found.iter().map(|s| format!("{cache}/{s}")));
                             wt.ignored_caches.push(rel);
                         } else {
                             wt.ignored_other.push(rel);
@@ -574,6 +572,20 @@ fn assess_worktree(
                     review.push(format!(
                         "{} ignored entries that are not caches; removal would delete them",
                         wt.ignored_other.len()
+                    ));
+                }
+                // A removal takes these with the cache, and a build brings none of them back.
+                if !strangers.is_empty() {
+                    let more = strangers.len().saturating_sub(LIST_CAP);
+                    strangers.truncate(LIST_CAP);
+                    review.push(format!(
+                        "recognised caches hold what the build did not make: {}{}",
+                        strangers.join(", "),
+                        if more > 0 {
+                            format!(" and {more} more")
+                        } else {
+                            String::new()
+                        }
                     ));
                 }
             }

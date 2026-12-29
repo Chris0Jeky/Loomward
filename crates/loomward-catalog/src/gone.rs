@@ -25,7 +25,7 @@ pub enum NotKnown {
 /// What one chosen folder holds. Every file is in exactly one place, claims included.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GoneFolder {
-    /// In none of the folders Loomward has read: gone for good. Equal files are counted once.
+    /// In none of the folders Loomward has read, a Recycle Bin not counted: gone for good. Equal files are counted once.
     pub only_here: Tally,
     /// Equal to one counted in `only_here`, or a further name of it.
     pub again: Tally,

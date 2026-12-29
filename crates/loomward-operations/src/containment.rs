@@ -845,6 +845,8 @@ mod tests {
             ("$Recycle.Bin/S-1-5-21-1", dir()),
             ("$Recycle.Bin/S-1-5-21-1/$R1A2B3C.jpg", file(5, 1)),
         ]);
-        assert_eq!(containment(&a, &b).totals().covered.files, 0);
+        let report = containment(&a, &b);
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].coverage, Coverage::NotCovered);
     }
 }

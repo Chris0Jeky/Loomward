@@ -500,8 +500,8 @@ fn own_dir(path: &Path) -> bool {
 
 /// What lies at the top of a Cargo target folder and is not Cargo's: evidence, logs, settings, a program's own data, a
 /// link. What a person put among the built programs of a profile cannot be told from those.
-fn strangers(target: &Path) -> Vec<String> {
-    const CARGOS: [&str; 13] = [
+pub(crate) fn strangers(target: &Path) -> Vec<String> {
+    const CARGOS: [&str; 14] = [
         "debug",
         "release",
         "doc",
@@ -512,6 +512,7 @@ fn strangers(target: &Path) -> Vec<String> {
         "CACHEDIR.TAG",
         ".rustc_info.json",
         ".future-incompat-report.json",
+        ".rustdoc_fingerprint.json",
         ".cargo-lock",
         ".cargo-build-lock",
         ".cargo-artifact-lock",
@@ -534,6 +535,14 @@ fn strangers(target: &Path) -> Vec<String> {
             };
             // Its files are the ones with a dot in their name.
             if CARGOS.contains(&name.as_str()) && meta.is_dir() != name.contains('.') {
+                continue;
+            }
+            // What rust-analyzer writes beside them: `flycheck0`, with the output of its last check.
+            if meta.is_dir()
+                && name
+                    .strip_prefix("flycheck")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            {
                 continue;
             }
             if profile(&p.join("debug"))
