@@ -216,7 +216,7 @@ class Owner:
 
     def ends(self, heading: str, timeout: int = 120000) -> str:
         """The end that the page tells, once it tells one."""
-        expect(self.answer).not_to_have_text(re.compile('Starting|Bringing it back|Finishing|Stopping|It stopped|No answer yet'), timeout=timeout)
+        expect(self.answer).not_to_have_text(re.compile('Starting|Bringing it back|Finishing|Stopping|It stopped|No answer yet|Looking at an earlier'), timeout=timeout)
         said = self.run.inner_text()
         check(self.answer.inner_text() == heading, f'the page says "{heading}" ({self.answer.inner_text()!r})')
         return said
@@ -331,7 +331,8 @@ def half_way(o: Owner) -> None:
         if m and 0 < int(m[1].replace(',', '')) < int(m[2].replace(',', '')):
             print('half-way:', m[0], flush=True)
             return
-        assert 'back' in o.answer.inner_text() and 'Everything' not in o.answer.inner_text() or 'Starting' in o.answer.inner_text(), f'it ended before it was met half-way: {o.answer.inner_text()}'
+        heading = o.answer.inner_text()  # read once: it may change between two looks
+        assert re.search('Starting|Bringing it back|Looking at an earlier', heading), f'it ended before it was met half-way: {heading}'
         o.page.wait_for_timeout(100)
     raise AssertionError('it was never met half-way')
 
