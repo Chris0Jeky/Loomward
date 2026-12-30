@@ -38,6 +38,7 @@ function curation(props: Record<string, any> = {}, transport?: ReturnType<typeof
   const change = source.match(/<select bind:value=\{selected\} onchange=\{([\s\S]*?)\} disabled=/)![1]!;
   const api = new Function('state', `with (state) { ${compile(`${functions.join('\n')}\nreturn { ${names.join(',')}, changeCollection: (${change}), effects: [${effects.join(',')}] };`)} }`)(state) as {
     remove(member?: { member_id: string }): Promise<void>; load(append?: boolean, restarted?: boolean): Promise<boolean>;
+    selectionDisabled(id: string): boolean;
     changeCollection(event: { currentTarget: { value: string } }): void;
     invalidate(): void; effects: (() => void)[];
   };
@@ -53,6 +54,24 @@ const page = (id = 'co_1', items: any[] = [], next: string | null = null) => ({ 
 const refused = (code: 'stale_generation' | 'deadline_exceeded') => new LoomwardError({ code, message: code, retryable: true, detail: null });
 
 describe('collection curation', () => {
+  it('stops unchecked rows at 500 without trapping checked rows, and unlocks after deselection', () => {
+    const ids = Array.from({ length: 500 }, (_, i) => `om_${i + 1}`);
+    const { api, state } = curation({ selectedMembers: ids.slice(0, -1) });
+    expect(api.selectionDisabled('om_550')).toBe(false);
+    state.selectedMembers = ids;
+    expect(api.selectionDisabled('om_1')).toBe(false);
+    expect(api.selectionDisabled('om_500')).toBe(false);
+    expect(api.selectionDisabled('om_550')).toBe(true);
+    state.loading = true;
+    expect(api.selectionDisabled('om_1')).toBe(true);
+    state.loading = false;
+    state.stateRev = null;
+    expect(api.selectionDisabled('om_1')).toBe(true);
+    state.stateRev = '5';
+    state.selectedMembers = ids.slice(1);
+    expect(api.selectionDisabled('om_550')).toBe(false);
+  });
+
   it('removes the exact selected durable IDs with the displayed state revision', async () => {
     const { api, call } = curation();
     await api.remove();

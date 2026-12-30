@@ -38,6 +38,12 @@
   let abort: AbortController | null = null;
   const current = $derived(collections.find((c) => c.collection_id === selected));
 
+  // Below the cap no row needs a membership lookup. At the cap, build one index for the visible rows.
+  const cappedSelection = $derived(selectedMembers.length >= 500 ? new Set(selectedMembers) : null);
+  function selectionDisabled(id: string): boolean {
+    return loading || removing || needsReread || stateRev === null || (cappedSelection !== null && !cappedSelection.has(id));
+  }
+
   function invalidate(): void {
     generation++; abort?.abort(); abort = null;
     if (sending) uncertain = `An earlier removal from “${pendingName}” may already have been saved. Refresh and check its members before trying again.`;
@@ -191,7 +197,7 @@
             <td>{#if current?.kind === 'human'}
               <label><input type="checkbox" value={member.member_id} bind:group={selectedMembers}
                 aria-label={`Select member ${member.member_id}${member.entry ? `: ${escapedName(member.entry.name)}` : ''}`}
-                disabled={loading || removing || needsReread || stateRev === null || (selectedMembers.length >= 500 && !selectedMembers.includes(member.member_id))} /> Select</label>
+                disabled={selectionDisabled(member.member_id)} /> Select</label>
               <button class="btn" type="button" aria-label={`Remove member ${member.member_id}`} aria-disabled={loading || removing || needsReread || stateRev === null} onclick={() => void remove(member)}>Remove</button>
             {/if}</td>
           </tr>
