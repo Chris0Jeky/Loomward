@@ -341,6 +341,11 @@ impl Inner {
         let (candidates, eligible) = reader
             .read_with(|conn| queue_files(conn, root, deferred))
             .map_err(|e| match e {
+                loomward_catalog::Error::Sql(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+                {
+                    fail(ErrorCode::DeadlineExceeded, "the read deadline expired")
+                }
                 loomward_catalog::Error::Sql(e) => sql_error(e),
                 e => catalog_error(e),
             })?;

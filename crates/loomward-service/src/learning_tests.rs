@@ -1158,6 +1158,56 @@ fn learning_queue_filters_before_its_candidate_budget() {
     );
 }
 
+/// ReFS identifies a file by the long kind of identity only, and a queue can be about one granted folder.
+#[test]
+fn the_queue_takes_the_files_of_the_folder_asked_for_with_an_identity_its_volume_can_give() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let (root, _) = fixture(&svc, 4);
+    let conn = svc.inner.db();
+    conn.execute_batch(
+        "UPDATE main.file SET created_ft=1,file_id=cast(printf('%016d',id) AS BLOB);
+         UPDATE main.file SET file_id=cast(printf('%08d',id) AS BLOB) WHERE id%2=0",
+    )
+    .unwrap();
+    let eligible = |root| {
+        let mut reader = svc.inner.catalog.reader().unwrap();
+        reader
+            .read_with(|conn| crate::learning::queue_files(conn, root, false))
+            .unwrap()
+            .1
+    };
+    assert_eq!([eligible(None), eligible(Some(root))], [4, 4]);
+    assert_eq!(eligible(Some(root + 1)), 0);
+    for (filesystem, files) in [("ReFS", 2), ("FAT32", 0), ("NTFS", 4)] {
+        conn.execute("UPDATE main.volume SET filesystem=?1", [filesystem])
+            .unwrap();
+        assert_eq!(eligible(None), files, "{filesystem}");
+    }
+}
+
+/// A pass that runs out of time stops, and leaves the reader fit for another question.
+#[test]
+fn a_read_past_its_deadline_stops_and_the_reader_goes_on() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    fixture(&svc, 3);
+    let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<100000)
+                 SELECT count(*) FROM n";
+    let mut reader = svc.inner.catalog.reader().unwrap();
+    let mut ask = |deadline| {
+        reader.set_deadline(deadline);
+        reader.read_with(|conn| conn.query_row(count, [], |r| r.get::<_, i64>(0)))
+    };
+    let now = Instant::now();
+    assert!(matches!(
+        ask(now),
+        Err(loomward_catalog::Error::Sql(rusqlite::Error::SqliteFailure(e, _)))
+            if e.code == rusqlite::ErrorCode::OperationInterrupted
+    ));
+    assert_eq!(ask(now + Duration::from_secs(60)).unwrap(), 100_000);
+}
+
 /// Even steps give each folder its share only if a folder's files stand together, whenever they were found.
 #[test]
 fn the_queue_goes_through_the_files_folder_by_folder() {
