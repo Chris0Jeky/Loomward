@@ -5,7 +5,6 @@ use loomward_catalog::{NodeDetail, NodeKey, Reader, WriteCommand, WriteReply};
 use loomward_engine::learning::FeedbackReplay;
 use loomward_protocol::*;
 use serde_json::{json, Value};
-use std::time::{Duration, Instant};
 
 #[path = "review_deferral.rs"]
 mod deferral;
@@ -89,6 +88,23 @@ fn eligible(references: &str) -> String {
              JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))
          ORDER BY d.id,f.id"
     )
+}
+
+/// The files that one queue ranks, with what the student sees of each, and how many there were to choose from.
+pub(super) fn queue_files(
+    conn: &rusqlite::Connection,
+    root: Option<i64>,
+    deferred: bool,
+) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
+    let ids = conn
+        .prepare(&eligible(deferral::CURRENT_REFERENCES))?
+        .query_map(rusqlite::params![root, deferred], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<i64>>>()?;
+    let mut file = conn.prepare(FILE_FEATURES)?;
+    let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
+        .map(|i| Ok((ids[i], file.query_row([ids[i]], stored_features)?)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((files, ids.len()))
 }
 
 impl Inner {
@@ -303,43 +319,29 @@ impl Inner {
         work: Option<&crate::ReadWork>,
     ) -> Result<Out, ErrorBody> {
         let root = r.root_id.as_ref().map(|id| self.root_row(id)).transpose()?;
-        let deadline = work.map_or_else(|| Instant::now() + Duration::from_secs(2), |w| w.deadline);
-        // One snapshot of its own: a pass over every file must not hold up the other reads.
-        let read = crate::placement::Input::open(self, deadline, work).map_err(ErrorBody::from)?;
-        let sql = |e: rusqlite::Error| ErrorBody::from(crate::placement::sql(e));
-        let revs = read.revisions;
-        let ids = read
-            .conn
-            .prepare(&eligible(deferral::CURRENT_REFERENCES))
-            .map_err(sql)?
-            .query_map(
-                rusqlite::params![root, r.mode == Some(LearningQueueMode::Deferred)],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(sql)?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(sql)?;
-        let ranked = ids.len().min(QUEUE_FILES);
-        let mut candidates = Vec::with_capacity(ranked);
-        {
-            let mut file = read.conn.prepare(FILE_FEATURES).map_err(sql)?;
-            for i in spread(ids.len(), ranked) {
-                let id = ids[i];
-                let features = file.query_row([id], stored_features).map_err(sql)?;
-                let node = NodeId::new(NodeKey::File(id).reference())
-                    .map_err(|_| fail(ErrorCode::InternalError, "learning row"))?;
-                candidates.push((node, features));
-            }
-        }
-        drop(read);
-        let page = self
-            .engine
-            .learning_queue(&r, candidates, revs)
-            .map_err(ErrorBody::from)?;
+        let revs = self.revisions()?;
+        // A reader of its own: a pass over every file must not hold up the other reads.
         let mut reader = match work {
             Some(w) => w.reader(&self.catalog)?,
             None => self.catalog.reader().map_err(catalog_error)?,
         };
+        let deferred = r.mode == Some(LearningQueueMode::Deferred);
+        let (candidates, eligible) = reader
+            .read_with(|conn| queue_files(conn, root, deferred))
+            .map_err(|e| match e {
+                loomward_catalog::Error::Sql(e) => sql_error(e),
+                e => catalog_error(e),
+            })?;
+        let ranked = candidates.len();
+        let candidates = candidates
+            .into_iter()
+            .map(|(id, features)| Ok((NodeId::new(NodeKey::File(id).reference())?, features)))
+            .collect::<Result<Vec<_>, Invalid>>()
+            .map_err(|_| fail(ErrorCode::InternalError, "learning row"))?;
+        let page = self
+            .engine
+            .learning_queue(&r, candidates, revs)
+            .map_err(ErrorBody::from)?;
         let items = page
             .suggestions
             .into_iter()
@@ -359,7 +361,7 @@ impl Inner {
             ));
         }
         let items = items?;
-        let sample = (ids.len() > ranked).then(|| json!({"ranked":ranked,"eligible":ids.len()}));
+        let sample = (eligible > ranked).then(|| json!({"ranked":ranked,"eligible":eligible}));
         let mut result = json!({
             "model_id": page.model_id,
             "items": items,
