@@ -96,10 +96,12 @@ pub(super) fn queue_files(
     root: Option<i64>,
     deferred: bool,
 ) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
+    let t = std::time::Instant::now();
     let ids = conn
         .prepare(&eligible(deferral::CURRENT_REFERENCES))?
         .query_map(rusqlite::params![root, deferred], |row| row.get(0))?
         .collect::<rusqlite::Result<Vec<i64>>>()?;
+    eprintln!("TIMING ids {:?}", t.elapsed());
     let mut file = conn.prepare(FILE_FEATURES)?;
     let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
         .map(|i| Ok((ids[i], file.query_row([ids[i]], stored_features)?)))
@@ -326,6 +328,7 @@ impl Inner {
             None => self.catalog.reader().map_err(catalog_error)?,
         };
         let deferred = r.mode == Some(LearningQueueMode::Deferred);
+        let t0 = std::time::Instant::now();
         let (candidates, eligible) = reader
             .read_with(|conn| queue_files(conn, root, deferred))
             .map_err(|e| match e {
@@ -333,6 +336,7 @@ impl Inner {
                 e => catalog_error(e),
             })?;
         let ranked = candidates.len();
+        eprintln!("TIMING read {:?}", t0.elapsed());
         let candidates = candidates
             .into_iter()
             .map(|(id, features)| Ok((NodeId::new(NodeKey::File(id).reference())?, features)))
@@ -342,6 +346,7 @@ impl Inner {
             .engine
             .learning_queue(&r, candidates, revs)
             .map_err(ErrorBody::from)?;
+        eprintln!("TIMING engine {:?}", t0.elapsed());
         let items = page
             .suggestions
             .into_iter()
@@ -361,6 +366,7 @@ impl Inner {
             ));
         }
         let items = items?;
+        eprintln!("TIMING rows {:?}", t0.elapsed());
         let sample = (eligible > ranked).then(|| json!({"ranked":ranked,"eligible":eligible}));
         let mut result = json!({
             "model_id": page.model_id,

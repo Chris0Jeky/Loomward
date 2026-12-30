@@ -138,7 +138,7 @@ def main() -> int:
             print('ROOM LATER', visit('room', 'room-after-second')[:700].replace('\n', ' | '), flush=True)
             b.close()
         proc.kill(); proc.wait()
-        log.close(); print((base / 'serve.log').read_text(errors='replace')[-1500:])
+        log.close(); print((base / 'serve.log').read_text(errors="replace")[-3000:])
     return 0
 
 
