@@ -69,13 +69,13 @@ pub(super) fn stored_features(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value
     Ok(feature_value(&text(0)?, &text(1)?, &around, size))
 }
 
-/// Files that the owner can be asked about, a folder at a time. A folder that is going takes all under it along.
+/// Files that the owner can be asked about, each after its folder. A folder that is going takes all under it along.
 fn eligible(references: &str) -> String {
     format!(
         "{references}, going(id) AS (
            SELECT id FROM main.dir WHERE listing_state='absent_pending'
            UNION SELECT d.id FROM main.dir d JOIN going ON d.parent_id=going.id)
-         SELECT f.id FROM main.file f
+         SELECT d.id,f.id FROM main.file f
          JOIN main.dir d ON d.id=f.dir_id
          JOIN main.root rt ON rt.id=d.root_id
          JOIN st.root_grant g ON g.id=rt.grant_id
@@ -85,8 +85,7 @@ fn eligible(references: &str) -> String {
            AND v.filesystem IN ('NTFS','ReFS') AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
            AND (v.filesystem!='ReFS' OR length(f.file_id)=16)
            AND ?2 = (f.id IN (SELECT r.node_row FROM review_references r
-             JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))
-         ORDER BY d.id,f.id"
+             JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))"
     )
 }
 
@@ -96,15 +95,17 @@ pub(super) fn queue_files(
     root: Option<i64>,
     deferred: bool,
 ) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
-    let t = std::time::Instant::now();
-    let ids = conn
+    let mut ids = conn
         .prepare(&eligible(deferral::CURRENT_REFERENCES))?
-        .query_map(rusqlite::params![root, deferred], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    eprintln!("TIMING ids {:?}", t.elapsed());
+        .query_map(rusqlite::params![root, deferred], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
+    // Folder by folder. Here, because SQLite sorts so many rows through a file: a second on Windows.
+    ids.sort_unstable();
     let mut file = conn.prepare(FILE_FEATURES)?;
     let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
-        .map(|i| Ok((ids[i], file.query_row([ids[i]], stored_features)?)))
+        .map(|i| Ok((ids[i].1, file.query_row([ids[i].1], stored_features)?)))
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((files, ids.len()))
 }
@@ -328,7 +329,6 @@ impl Inner {
             None => self.catalog.reader().map_err(catalog_error)?,
         };
         let deferred = r.mode == Some(LearningQueueMode::Deferred);
-        let t0 = std::time::Instant::now();
         let (candidates, eligible) = reader
             .read_with(|conn| queue_files(conn, root, deferred))
             .map_err(|e| match e {
@@ -336,7 +336,6 @@ impl Inner {
                 e => catalog_error(e),
             })?;
         let ranked = candidates.len();
-        eprintln!("TIMING read {:?}", t0.elapsed());
         let candidates = candidates
             .into_iter()
             .map(|(id, features)| Ok((NodeId::new(NodeKey::File(id).reference())?, features)))
@@ -346,7 +345,6 @@ impl Inner {
             .engine
             .learning_queue(&r, candidates, revs)
             .map_err(ErrorBody::from)?;
-        eprintln!("TIMING engine {:?}", t0.elapsed());
         let items = page
             .suggestions
             .into_iter()
@@ -366,7 +364,6 @@ impl Inner {
             ));
         }
         let items = items?;
-        eprintln!("TIMING rows {:?}", t0.elapsed());
         let sample = (eligible > ranked).then(|| json!({"ranked":ranked,"eligible":eligible}));
         let mut result = json!({
             "model_id": page.model_id,
