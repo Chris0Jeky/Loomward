@@ -33,6 +33,17 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+/// One page of the ranked review queue. The service adds the row of each file on it.
+#[derive(Debug, serde::Serialize)]
+pub struct QueuePage {
+    /// `None` while nothing current is fitted.
+    pub model_id: Option<ModelId>,
+    /// Highest review priority first.
+    pub suggestions: Vec<Suggestion>,
+    /// Where the next page begins.
+    pub next_cursor: Option<Cursor>,
+}
+
 /// Durable human-only learning store installed by the service after catalogue recovery.
 pub struct Store {
     db: Mutex<Connection>,
@@ -443,9 +454,9 @@ impl Engine {
     pub fn learning_queue(
         &self,
         r: &LearningQueueRequest,
-        candidates: Vec<(EntryRow, Value)>,
+        candidates: Vec<(NodeId, Value)>,
         revisions: (i64, i64),
-    ) -> EngineResult<LearningQueue> {
+    ) -> EngineResult<QueuePage> {
         let store = self.learning_store()?;
         let db = store.db.lock().unwrap();
         Store::redact(&db)?;
@@ -483,20 +494,14 @@ impl Engine {
             }
             None => 0,
         };
-        let mut items = Vec::new();
-        for (row, features) in candidates {
-            let prediction = student.predict(&features).map_err(learned)?;
-            let suggestion = decode(
-                json!({"node_id":row.node_id,"model_id":model_id,"ranked":prediction.to_value()["suggestions"],"abstain":prediction.abstain,"reasons":prediction.reasons,"feature_coverage":prediction.feature_coverage,"review_priority":prediction.review_priority,"calibrated":false,"autonomy_allowed":false,"teacher":null}),
-            )?;
-            items.push(LearningQueueItem { row, suggestion });
+        let mut items = Vec::with_capacity(candidates.len());
+        for (node, features) in candidates {
+            items.push((node, student.predict(&features).map_err(learned)?));
         }
-        items.sort_by(|a, b| {
-            b.suggestion
-                .review_priority
-                .get()
-                .total_cmp(&a.suggestion.review_priority.get())
-                .then_with(|| a.row.node_id.as_str().cmp(b.row.node_id.as_str()))
+        items.sort_by(|(a_id, a), (b_id, b)| {
+            b.review_priority
+                .total_cmp(&a.review_priority)
+                .then_with(|| a_id.as_str().cmp(b_id.as_str()))
         });
         let end = (offset + r.limit.get() as usize).min(items.len());
         let next = if end < items.len() {
@@ -518,9 +523,19 @@ impl Engine {
         } else {
             None
         };
-        decode(
-            json!({"model_id":model_id,"items":items.into_iter().skip(offset).take(end.saturating_sub(offset)).collect::<Vec<_>>(),"next_cursor":next}),
-        )
+        let suggestions = items
+            .iter()
+            .skip(offset)
+            .take(r.limit.get() as usize)
+            .map(|(node, prediction)| {
+                decode(json!({"node_id":node,"model_id":model_id,"ranked":prediction.to_value()["suggestions"],"abstain":prediction.abstain,"reasons":prediction.reasons,"feature_coverage":prediction.feature_coverage,"review_priority":prediction.review_priority,"calibrated":false,"autonomy_allowed":false,"teacher":null}))
+            })
+            .collect::<EngineResult<Vec<Suggestion>>>()?;
+        Ok(QueuePage {
+            model_id: decode(json!(model_id))?,
+            suggestions,
+            next_cursor: next,
+        })
     }
 
     /// Starts a cancellable human-only refit job; the registry excludes concurrent refits.
@@ -714,7 +729,7 @@ mod tests {
             json!(engine
                 .learning_queue(
                     &decode(json!({"root_id":null,"limit":20,"cursor":null})).unwrap(),
-                    vec![(row.clone(), features.clone())],
+                    vec![(row.node_id.clone(), features.clone())],
                     (1, state),
                 )
                 .unwrap())
@@ -723,7 +738,7 @@ mod tests {
             assert!(engine.learning_status().unwrap().model_id.is_none());
             let queue = queue();
             assert_eq!(queue["model_id"], Value::Null);
-            let suggestion = &queue["items"][0]["suggestion"];
+            let suggestion = &queue["suggestions"][0];
             assert_eq!(suggestion["model_id"], Value::Null);
             assert_eq!(suggestion["abstain"], true);
             assert!(suggestion["reasons"]
@@ -749,7 +764,7 @@ mod tests {
         let fitted_queue = queue();
         assert_eq!(fitted_queue["model_id"], status["model_id"]);
         assert_eq!(
-            fitted_queue["items"][0]["suggestion"]["model_id"],
+            fitted_queue["suggestions"][0]["model_id"],
             status["model_id"]
         );
 

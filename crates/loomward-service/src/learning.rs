@@ -5,16 +5,12 @@ use loomward_catalog::{NodeDetail, NodeKey, Reader, WriteCommand, WriteReply};
 use loomward_engine::learning::FeedbackReplay;
 use loomward_protocol::*;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 #[path = "review_deferral.rs"]
 mod deferral;
 
-pub(super) fn features(reader: &mut Reader, key: NodeKey) -> Result<(EntryRow, Value), ErrorBody> {
-    let detail = reader.inspect(key).map_err(catalog_error)?;
-    features_of(reader, key, detail)
-}
-
-/// `features` for a caller that already inspected the node.
+/// The row of a node that the caller has inspected, and what the student sees of it.
 pub(super) fn features_of(
     reader: &mut Reader,
     key: NodeKey,
@@ -27,6 +23,7 @@ pub(super) fn features_of(
             "Learning root changed while reading features; retry.",
         ));
     }
+    // The two folders around it, the outer one first.
     let context = path
         .ancestors
         .iter()
@@ -34,18 +31,92 @@ pub(super) fn features_of(
         .skip(1)
         .take(2)
         .map(|p| p.name.as_str())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect::<Vec<_>>()
-        .join(" ");
+        .collect::<Vec<_>>();
     let row: EntryRow = serde_json::from_value(json!(detail.row))
         .map_err(|_| fail(ErrorCode::InternalError, "learning row"))?;
     let size = row
         .logical_bytes
         .ok_or_else(|| fail(ErrorCode::PartialCoverage, "unsettled folder size"))?;
-    let features = json!({"name":row.name.as_str().chars().take(256).collect::<String>(),"extension":row.extension.as_ref().map_or("",|e|e.as_str()),"context":context.chars().take(512).collect::<String>(),"size_bytes":size.get().min((1<<53)-1)});
+    let extension = row.extension.as_ref().map_or("", |e| e.as_str());
+    let features = feature_value(row.name.as_str(), extension, &context, size.get());
     Ok((row, features))
+}
+
+/// What the student sees of a file. `around` names the folder it is in, then the one around that.
+fn feature_value(name: &str, extension: &str, around: &[&str], size: u64) -> Value {
+    let context = around.iter().rev().copied().collect::<Vec<_>>().join(" ");
+    json!({"name":name.chars().take(256).collect::<String>(),"extension":extension,"context":context.chars().take(512).collect::<String>(),"size_bytes":size.min((1<<53)-1)})
+}
+
+/// So many files are ranked for one queue. Where more are eligible, an even spread of them is.
+const QUEUE_FILES: usize = 10_000;
+
+/// `ranked` places among `of`, evenly apart. In an order that keeps a folder together each folder gives its share.
+pub(super) fn spread(of: usize, ranked: usize) -> impl Iterator<Item = usize> {
+    (0..ranked).map(move |i| i * of / ranked)
+}
+
+/// The same features as [`features_of`], without the detail read: ten thousand of those take seconds.
+pub(super) const FILE_FEATURES: &str =
+    "SELECT f.name,coalesce(e.ext,''),f.logical,d.name,p.name FROM main.file f
+ JOIN main.dir d ON d.id=f.dir_id LEFT JOIN main.dir p ON p.id=d.parent_id
+ LEFT JOIN main.ext e ON e.id=f.ext_id WHERE f.id=?1";
+pub(super) fn stored_features(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let text = |i| row.get::<_, String>(i);
+    let (parent, outer) = (text(3)?, row.get::<_, Option<String>>(4)?);
+    let around = [Some(parent.as_str()), outer.as_deref()];
+    let around = around.into_iter().flatten().collect::<Vec<_>>();
+    let size = u64::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
+    Ok(feature_value(&text(0)?, &text(1)?, &around, size))
+}
+
+/// The folders whose files the owner can be asked about, and whether their volume needs the long kind of file
+/// identity. A folder that is going takes all under it along.
+const ASKED_FOLDERS: &str = "WITH going(id) AS (
+   SELECT id FROM main.dir WHERE listing_state='absent_pending'
+   UNION SELECT d.id FROM main.dir d JOIN going ON d.parent_id=going.id)
+ SELECT d.id,v.filesystem='ReFS' FROM main.dir d
+ JOIN main.root rt ON rt.id=d.root_id
+ JOIN st.root_grant g ON g.id=rt.grant_id
+ JOIN main.volume v ON v.id=rt.volume_id
+ WHERE g.state='active' AND (?1 IS NULL OR rt.id=?1) AND d.listing_state!='excluded'
+   AND d.id NOT IN (SELECT id FROM going) AND v.filesystem IN ('NTFS','ReFS')";
+
+/// The files that one queue ranks, with what the student sees of each, and how many there were to choose from.
+pub(super) fn queue_files(
+    conn: &rusqlite::Connection,
+    root: Option<i64>,
+    deferred: bool,
+) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
+    let folders = conn
+        .prepare(ASKED_FOLDERS)?
+        .query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<HashMap<i64, bool>>>()?;
+    // The files alone, from first to last. Through the index of identities, which SQLite can pick for
+    // `file_id IS NOT NULL`, each file is a page somewhere else.
+    let mut ids = Vec::new();
+    let mut files = conn.prepare(&format!(
+        "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f NOT INDEXED
+         WHERE f.flags=0 AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
+           AND ?1 = (f.id IN (SELECT r.node_row FROM review_references r
+             JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))",
+        deferral::CURRENT_REFERENCES
+    ))?;
+    let mut rows = files.query([deferred])?;
+    while let Some(row) = rows.next()? {
+        let (folder, id): (i64, i64) = (row.get(0)?, row.get(1)?);
+        if let Some(&long) = folders.get(&folder) {
+            if !long || row.get(2)? {
+                ids.push((folder, id));
+            }
+        }
+    }
+    ids.sort_unstable(); // Folder by folder.
+    let mut file = conn.prepare(FILE_FEATURES)?;
+    let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
+        .map(|i| Ok((ids[i].1, file.query_row([ids[i].1], stored_features)?)))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok((files, ids.len()))
 }
 
 impl Inner {
@@ -261,53 +332,59 @@ impl Inner {
     ) -> Result<Out, ErrorBody> {
         let root = r.root_id.as_ref().map(|id| self.root_row(id)).transpose()?;
         let revs = self.revisions()?;
-        let ids = {
-            let db = self.db();
-            let sql = format!("{} SELECT f.id FROM main.file f JOIN main.dir d ON d.id=f.dir_id JOIN main.root rt ON rt.id=d.root_id JOIN st.root_grant g ON g.id=rt.grant_id JOIN main.volume v ON v.id=rt.volume_id WHERE g.state='active' AND (?1 IS NULL OR rt.id=?1) AND f.flags=0 AND d.listing_state NOT IN ('excluded','absent_pending') AND v.filesystem IN ('NTFS','ReFS') AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL AND (v.filesystem!='ReFS' OR length(f.file_id)=16)
-                AND ?2 = (f.id IN (SELECT r.node_row FROM review_references r JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))
-                ORDER BY f.id LIMIT 10001", deferral::CURRENT_REFERENCES);
-            let ids = db
-                .prepare(&sql)
-                .map_err(sql_error)?
-                .query_map(
-                    rusqlite::params![root, r.mode == Some(LearningQueueMode::Deferred)],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map_err(sql_error)?
-                .collect::<rusqlite::Result<Vec<_>>>()
-                .map_err(sql_error)?;
-            ids
-        };
-        if ids.len() > 10000 {
-            return Err(fail(
-                ErrorCode::ResourceBudget,
-                "Review queue supports at most 10000 candidates.",
-            ));
-        }
+        // A reader of its own: a pass over every file must not hold up the other reads.
         let mut reader = match work {
             Some(w) => w.reader(&self.catalog)?,
             None => self.catalog.reader().map_err(catalog_error)?,
         };
-        let mut candidates = Vec::new();
-        for id in ids {
-            let key = NodeKey::File(id);
-            let detail = reader.inspect(key).map_err(catalog_error)?;
-            if detail.identity.durable_reference == "available" && detail.exclusions.is_empty() {
-                candidates.push(features(&mut reader, key)?);
-            }
-        }
+        let deferred = r.mode == Some(LearningQueueMode::Deferred);
+        let (candidates, eligible) = reader
+            .read_with(|conn| queue_files(conn, root, deferred))
+            .map_err(|e| match e {
+                loomward_catalog::Error::Sql(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::OperationInterrupted =>
+                {
+                    fail(ErrorCode::DeadlineExceeded, "the read deadline expired")
+                }
+                loomward_catalog::Error::Sql(e) => sql_error(e),
+                e => catalog_error(e),
+            })?;
+        let ranked = candidates.len();
+        let candidates = candidates
+            .into_iter()
+            .map(|(id, features)| Ok((NodeId::new(NodeKey::File(id).reference())?, features)))
+            .collect::<Result<Vec<_>, Invalid>>()
+            .map_err(|_| fail(ErrorCode::InternalError, "learning row"))?;
+        let page = self
+            .engine
+            .learning_queue(&r, candidates, revs)
+            .map_err(ErrorBody::from)?;
+        let items = page
+            .suggestions
+            .into_iter()
+            .map(|suggestion| {
+                let key = crate::internal(suggestion.node_id.as_str())
+                    .ok_or_else(|| fail(ErrorCode::InternalError, "learning row"))?;
+                let (row, _) = reader.entry_with_path(key).map_err(catalog_error)?;
+                Ok(json!({"row":row,"suggestion":suggestion}))
+            })
+            .collect::<Result<Vec<_>, ErrorBody>>();
         drop(reader);
+        // First, because a file that went meanwhile is no more than that.
         if self.revisions()? != revs {
             return Err(fail(
                 ErrorCode::StaleGeneration,
                 "Catalogue or feedback changed during review.",
             ));
         }
-        let result = self
-            .engine
-            .learning_queue(&r, candidates, revs)
-            .map_err(ErrorBody::from)?;
-        let mut result = json!(result);
+        let items = items?;
+        let sample = (eligible > ranked).then(|| json!({"ranked":ranked,"eligible":eligible}));
+        let mut result = json!({
+            "model_id": page.model_id,
+            "items": items,
+            "next_cursor": page.next_cursor,
+            "sample": sample,
+        });
         self.seal(&mut result)?;
         Ok(Out {
             result,

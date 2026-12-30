@@ -1451,6 +1451,14 @@ export interface LearningQueue {
     suggestion: Suggestion;
   }[];
   next_cursor: Cursor | null;
+  /** Null when every eligible file was ranked. */
+  sample: LearningQueueSample | null;
+}
+
+/** There were more eligible files than one queue ranks: only this many of them were looked at. */
+export interface LearningQueueSample {
+  ranked: Count;
+  eligible: Count;
 }
 
 /** Virtual membership in Loomward's own database. Never moves, links or renames a file. */

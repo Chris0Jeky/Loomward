@@ -17,6 +17,8 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 pub mod caches;
@@ -26,6 +28,8 @@ pub const SCHEMA: &str = "loomward.worktrees/1";
 pub const DEFAULT_IDLE_DAYS: f64 = 3.0;
 /// Entries visited per worktree when looking for links and nested checkouts; more is `unknown`, not clean.
 pub const DEFAULT_WALK_BUDGET: usize = 200_000;
+/// The most worktrees judged at once.
+pub const MAX_JOBS: usize = 8;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const LIST_CAP: usize = 25;
 /// A real directory with one of these names is regenerable build or dependency output.
@@ -43,6 +47,11 @@ pub struct Options {
     /// Asked before a folder is opened, when set: a checkout, its git folder or a listed worktree it says no to is
     /// not read. For a caller that must not reach over the network.
     pub may_open: Option<fn(&Path) -> bool>,
+    /// Stop looking at a worktree once something says `keep`: the verdict is the same, and what was not looked at
+    /// (its size, often its dirty state) is None.
+    pub brief: bool,
+    /// How many worktrees to judge at once, 1 to `MAX_JOBS`.
+    pub jobs: usize,
 }
 
 impl Default for Options {
@@ -52,6 +61,8 @@ impl Default for Options {
             walk_budget: DEFAULT_WALK_BUDGET,
             deadline: None,
             may_open: None,
+            brief: false,
+            jobs: 1,
         }
     }
 }
@@ -79,7 +90,8 @@ pub struct Worktree {
     pub orphaned: bool,
     /// Outside the granted folder the report was asked about: listed by Git, never opened or inspected.
     pub outside_scope: bool,
-    /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD` and its root folder changed.
+    /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD`, its root folder and, where its files
+    /// were walked, anything in it changed.
     pub idle_days: Option<f64>,
     /// HEAD is reachable from a remote-tracking ref, as of the last fetch.
     pub pushed: Option<bool>,
@@ -323,33 +335,50 @@ fn assess_scoped(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let only = only.map(same_path_key);
-    for (index, entry) in entries.iter().enumerate() {
-        let other = |want: &String| same_path_key(Path::new(&entry.path)) != *want;
-        if entry.bare || only.as_ref().is_some_and(other) {
-            continue;
-        }
+    let other = |entry: &ListEntry, want: &String| same_path_key(Path::new(&entry.path)) != *want;
+    let wanted: Vec<(usize, &ListEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.bare && !only.as_ref().is_some_and(|want| other(e, want)))
+        .collect();
+    let default_ref = out.default_ref.as_deref();
+    let judge = |index: usize, entry: &ListEntry| {
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
-        out.worktrees
-            .push(if elsewhere(Path::new(&entry.path), options.may_open) {
-                let mut wt = unassessed(entry, index == 0, true);
-                wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
-                wt
-            } else if outside || (late && index > 0) {
-                unassessed(entry, index == 0, outside)
-            } else {
-                let mut wt = assess_worktree(
-                    entry,
-                    index == 0,
-                    &primary_path,
-                    out.default_ref.as_deref(),
-                    options,
-                    now,
-                );
-                wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
-                wt
+        if elsewhere(Path::new(&entry.path), options.may_open) {
+            let mut wt = unassessed(entry, index == 0, true);
+            wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
+            wt
+        } else if outside || (late && index > 0) {
+            unassessed(entry, index == 0, outside)
+        } else {
+            let primary = index == 0;
+            let mut wt = assess_worktree(entry, primary, &primary_path, default_ref, options, now);
+            wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
+            wt
+        }
+    };
+    // Each thread takes the next one nobody has; the answers keep Git's order.
+    let answers: Vec<OnceLock<Worktree>> = wanted.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..options.jobs.clamp(1, MAX_JOBS).min(wanted.len()) {
+            threads.spawn(|| {
+                DEADLINE.with(|d| d.set(options.deadline));
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((index, entry)) = wanted.get(at) else {
+                        break;
+                    };
+                    let _ = answers[at].set(judge(*index, entry));
+                }
             });
-    }
+        }
+    });
+    out.worktrees = answers
+        .into_iter()
+        .filter_map(OnceLock::into_inner)
+        .collect();
     out
 }
 
@@ -472,6 +501,9 @@ fn assess_worktree(
         None => unknown.push("last activity unreadable".to_string()),
         _ => {}
     }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
 
     // A folder that was moved, replaced or linked holds another checkout than the one Git lists here.
     if entry.head.is_some() && head_in(&path) != entry.head {
@@ -480,18 +512,25 @@ fn assess_worktree(
     // Pushed and merged, from refs as of the last fetch (never fetched here).
     match entry.head.as_deref() {
         Some(head) if is_hex_id(head) => {
+            // Nothing left of it beside the remote branches. `for-each-ref --contains` says the same, several times
+            // slower where there are thousands of them. Without `^{commit}` a HEAD that is no commit has nothing left.
+            // Counted, so that an answer that got lost is not taken for "nothing left".
             wt.pushed = git(
                 &path,
                 &[
-                    "for-each-ref",
-                    "--contains",
-                    head,
-                    "--format=%(refname)",
-                    "refs/remotes",
+                    "rev-list",
+                    "--count",
+                    "--max-count=1",
+                    &format!("{head}^{{commit}}"),
+                    "--not",
+                    "--exclude=HEAD",
+                    "--exclude=*/HEAD",
+                    "--remotes",
                 ],
             )
             .ok()
-            .map(|s| s.lines().any(|l| !l.ends_with("/HEAD")));
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|left| left == 0);
             wt.merged_into_default = default_ref.and_then(|d| {
                 git_status_code(&path, &["merge-base", "--is-ancestor", head, d])
                     .ok()
@@ -509,11 +548,17 @@ fn assess_worktree(
         None => unknown.push("could not tell whether HEAD is pushed".into()),
         Some(true) => {}
     }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
     // Removal deletes the worktree's git dir: its HEAD reflog, `refs/worktree/*`, `refs/bisect/*` and any
     // operation in progress. Commits only they reach would be lost.
     match only_here(&path, gitdir.as_deref()) {
         Ok(found) => keep.extend(found),
         Err(e) => unknown.push(e),
+    }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
     }
 
     // Dirty and ignored, through one status that runs no configured command.
@@ -571,6 +616,9 @@ fn assess_worktree(
         },
     }
 
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
     match hidden_from_status(&path) {
         Ok(0) => {}
         Ok(n) => review.push(format!(
@@ -579,8 +627,37 @@ fn assess_worktree(
         Err(e) => unknown.push(format!("git ls-files: {e}")),
     }
 
+    // A removal takes these with the packages, and no install brings them back.
+    let mut own = Vec::new();
+    for cache in &wt.ignored_caches {
+        let cache = cache.trim_end_matches('/');
+        let found = caches::beside_packages(&path.join(cache));
+        own.extend(found.into_iter().map(|name| format!("{cache}/{name}")));
+    }
+    if !own.is_empty() {
+        cap(&mut own);
+        review.push(format!(
+            "installed packages have something beside them that no install made, such as {}",
+            own.join(", ")
+        ));
+    }
+
     // Links and nested checkouts, without following any link.
     let walk = walk(&path, options.walk_budget);
+    // Git's records and the folder itself do not move when a build or a test writes further down.
+    let written = walk
+        .newest
+        .map(|t| now.duration_since(t).unwrap_or_default().as_secs_f64() / 86_400.0);
+    if let (Some(idle), Some(d)) = (wt.idle_days, written) {
+        if d < options.idle_days && idle >= options.idle_days {
+            keep.push(format!(
+                "something in it was written {:.1} days ago (under {} days): it may be in use",
+                (d * 10.0).floor() / 10.0,
+                options.idle_days
+            ));
+        }
+        wt.idle_days = Some(d.min(idle));
+    }
     wt.links_inside = walk.links;
     wt.nested_checkouts = walk.nested;
     if !walk.incomplete {
@@ -634,6 +711,16 @@ fn assess_worktree(
     wt
 }
 
+/// `keep` outranks every other verdict, so nothing that is still to be looked at could change it.
+fn kept_early(mut wt: Worktree, mut keep: Vec<String>) -> Worktree {
+    keep.push("not looked at any further (brief)".into());
+    cap(&mut wt.ignored_caches);
+    cap(&mut wt.ignored_other);
+    wt.verdict = Verdict::Keep;
+    wt.reasons = keep;
+    wt
+}
+
 fn head_in(folder: &Path) -> Option<String> {
     let id = git(folder, &["rev-parse", "HEAD"]).ok()?;
     Some(id.trim().to_string())
@@ -672,8 +759,9 @@ fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, Stri
             "{refs} worktree-only refs (refs/worktree, refs/bisect)"
         ));
     }
-    // The HEAD reflog of a linked worktree lives in its own git dir.
-    let mut ids: Vec<String> = match git(
+    // The HEAD reflog of a linked worktree lives in its own git dir. Git answers nothing, and no error, where there is
+    // none, so an error is never taken for that.
+    let text = git(
         worktree,
         &[
             "log",
@@ -683,15 +771,13 @@ fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, Stri
             "HEAD",
             "--",
         ],
-    ) {
-        Ok(text) => text
-            .lines()
-            .filter(|l| is_hex_id(l))
-            .map(str::to_string)
-            .collect(),
-        Err(_) if !gitdir.join("logs/HEAD").exists() => Vec::new(),
-        Err(e) => return Err(format!("HEAD reflog unreadable: {e}")),
-    };
+    )
+    .map_err(|e| format!("HEAD reflog unreadable: {e}"))?;
+    let mut ids: Vec<String> = text
+        .lines()
+        .filter(|l| is_hex_id(l))
+        .map(str::to_string)
+        .collect();
     ids.sort();
     ids.dedup();
     for chunk in ids.chunks(200) {
@@ -1039,6 +1125,8 @@ pub struct Walk {
     pub nested: Vec<String>,
     pub bytes: u64,
     pub cache_bytes: u64,
+    /// When the newest entry was last written, or came here: a copied file keeps its old time of writing.
+    pub newest: Option<SystemTime>,
     pub incomplete: bool,
 }
 
@@ -1093,6 +1181,10 @@ pub fn walk(root: &Path, budget: usize) -> Walk {
                 out.incomplete = true;
                 continue;
             };
+            out.newest = out
+                .newest
+                .max(meta.modified().ok())
+                .max(meta.created().ok());
             if is_link(&meta) {
                 out.links.push(rel());
             } else if meta.is_dir() {
@@ -1187,6 +1279,14 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// All of git's answer or an error: an answer cut short would pass for "nothing changed" or "nothing left".
+fn read_whole(from: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut whole = Vec::new();
+    from.read_to_end(&mut whole)
+        .map_err(|e| format!("reading git's answer failed: {e}"))?;
+    Ok(whole)
+}
+
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
     if past(DEADLINE.with(|d| d.get())) {
         return Err("stopped at the time budget".into());
@@ -1196,11 +1296,7 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         .map_err(|e| format!("git did not start: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");
-    let out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stdout.read_to_end(&mut b);
-        b
-    });
+    let out = std::thread::spawn(move || read_whole(&mut stdout));
     let err = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = stderr.read_to_string(&mut s);
@@ -1226,7 +1322,9 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = out.join().unwrap_or_default();
+    let stdout = out
+        .join()
+        .unwrap_or_else(|_| Err("reading git's answer failed".into()))?;
     let stderr = err.join().unwrap_or_default();
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
@@ -1325,5 +1423,21 @@ worktree /odd\nname\0HEAD 2222222222222222222222222222222222222222\0detached\0\0
     fn hex_ids_only() {
         assert!(is_hex_id(&"a".repeat(40)));
         assert!(!is_hex_id("--output=x"));
+    }
+
+    #[test]
+    fn an_answer_cut_short_is_an_error_and_not_an_empty_answer() {
+        struct Breaks;
+        impl Read for Breaks {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe broke"))
+            }
+        }
+        assert_eq!(read_whole(&mut &b""[..]), Ok(Vec::new()));
+        assert_eq!(read_whole(&mut &b"abc\n"[..]), Ok(b"abc\n".to_vec()));
+        for before in [&b""[..], b"half an ans"] {
+            let cut = read_whole(&mut before.chain(Breaks));
+            assert!(cut.unwrap_err().contains("pipe broke"));
+        }
     }
 }

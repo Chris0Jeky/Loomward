@@ -1,12 +1,12 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
 use loomward_worktrees::{
-    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
-    Worktree,
+    assess_repo, assess_repo_in, discover, recheck, relative_to, walk, Options, RepoReport,
+    Verdict, Worktree,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -307,6 +307,7 @@ fn caches_pass_but_other_ignored_files_need_review() {
     let wt = lab.add("ignored");
     std::fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
     std::fs::write(wt.join("node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(wt.join("node_modules/pkg/package.json"), "{}").unwrap();
     let w = lab.find(&lab.report(now_ok()), &wt);
     assert_eq!(w.ignored_caches, vec!["node_modules/".to_string()]);
     assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
@@ -316,6 +317,120 @@ fn caches_pass_but_other_ignored_files_need_review() {
     assert_eq!(w.ignored_other, vec![".env".to_string()]);
     assert_eq!(w.verdict, Verdict::Review);
     assert!(w.owner_step.is_none());
+}
+
+#[test]
+fn a_file_of_ones_own_beside_installed_packages_needs_review() {
+    let lab = Lab::new();
+    let wt = lab.add("packages");
+    let file = |path: &str| {
+        let path = wt.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    };
+    let ignore = "node_modules/\n.venv/\n";
+    std::fs::write(lab.primary.join(".git/info/exclude"), ignore).unwrap();
+    // Control: what the tools put there is a candidate, and so is a folder that an uninstall left empty.
+    for made in [
+        "node_modules/.package-lock.json",
+        "node_modules/.bin/pkg.cmd",
+        "node_modules/pkg/package.json",
+        "node_modules/@scope/pkg/package.json",
+        ".venv/pyvenv.cfg",
+        ".venv/.lock",
+        ".venv/CACHEDIR.TAG",
+        ".venv/Lib/site-packages/pkg.py",
+        ".venv/Scripts/python.exe",
+    ] {
+        file(made);
+    }
+    std::fs::create_dir(wt.join("node_modules/gone")).unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    assert_eq!(w.ignored_caches.len(), 2, "{:?}", w.ignored_caches);
+
+    for (own, named) in [
+        ("node_modules/my-notes.md", "node_modules/my-notes.md"),
+        ("node_modules/results/bench.json", "node_modules/results"),
+        (
+            "node_modules/@scope/patched/index.js",
+            "node_modules/@scope/patched",
+        ),
+        (".venv/results/bench.json", ".venv/results"),
+        (".venv/notes.txt", ".venv/notes.txt"),
+    ] {
+        file(own);
+        let w = lab.find(&lab.report(now_ok()), &wt);
+        assert_eq!(w.verdict, Verdict::Review, "{own}: {:?}", w.reasons);
+        assert!(w.owner_step.is_none());
+        assert!(
+            w.reasons
+                .iter()
+                .any(|r| r.ends_with(&format!("such as {named}"))),
+            "{own}: {:?}",
+            w.reasons
+        );
+        let top = wt.join(named);
+        if top.is_dir() {
+            std::fs::remove_dir_all(top).unwrap();
+        } else {
+            std::fs::remove_file(top).unwrap();
+        }
+    }
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+}
+
+/// A copy keeps the time its original was written, and says by its own birth that somebody was here.
+#[test]
+fn a_file_copied_in_with_an_old_time_is_new_here() {
+    let lab = Lab::new();
+    let folder = lab.root.join("copied");
+    std::fs::create_dir(&folder).unwrap();
+    let before = SystemTime::now() - Duration::from_secs(60);
+    let copied = std::fs::File::create(folder.join("old.txt")).unwrap();
+    copied.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    // Not every file system knows when a file came.
+    if copied.metadata().unwrap().created().is_ok() {
+        assert!(walk(&folder, 10).newest.unwrap() > before);
+    }
+}
+
+/// Git's records and the folder itself stay as they were while a build or a test writes further down.
+#[test]
+fn a_file_written_anywhere_in_it_is_activity() {
+    const DAY: Duration = Duration::from_secs(86_400);
+    let lab = Lab::new();
+    let wt = lab.add("built");
+    let cached = wt.join("node_modules/pkg/package.json");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "{}").unwrap();
+    let later = SystemTime::now() + 20 * DAY;
+    let look = || {
+        let report = assess_repo_in(&lab.primary, Options::default(), later, None);
+        lab.find(&report, &wt)
+    };
+    // Control: nobody was in it for twenty days.
+    let w = look();
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    assert!(w.idle_days.unwrap() > 19.0);
+
+    for (written, verdict) in [
+        (later - DAY, Verdict::Keep),
+        (later - 4 * DAY, Verdict::RetireCandidate),
+    ] {
+        let file = std::fs::File::options().write(true).open(&cached).unwrap();
+        file.set_modified(written).unwrap();
+        let w = look();
+        let idle = later.duration_since(written).unwrap().as_secs_f64() / 86_400.0;
+        assert_eq!(w.verdict, verdict, "{:?}", w.reasons);
+        assert!(
+            (w.idle_days.unwrap() - idle).abs() < 0.01,
+            "{:?}",
+            w.idle_days
+        );
+        assert_eq!(w.owner_step.is_some(), verdict == Verdict::RetireCandidate);
+    }
 }
 
 #[test]
@@ -517,6 +632,34 @@ fn commits_only_the_worktree_history_reaches_keep_it() {
 }
 
 #[test]
+fn a_history_that_cannot_be_read_is_unknown_and_a_missing_one_is_empty() {
+    let lab = Lab::new();
+    let wt = lab.add("no-history");
+    let log = sh(
+        &wt,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "logs/HEAD",
+        ],
+    );
+    std::fs::remove_file(log.trim()).unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+
+    // Only `git log` stops at a date format it does not know.
+    sh(&lab.primary, &["config", "log.date", "no-such-format"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Unknown, "{:?}", w.reasons);
+    assert!(
+        w.reasons.iter().any(|r| r.contains("HEAD reflog")),
+        "{:?}",
+        w.reasons
+    );
+}
+
+#[test]
 fn worktree_only_refs_keep_it() {
     let lab = Lab::new();
     let wt = lab.add("bisecting");
@@ -695,6 +838,133 @@ fn a_spent_deadline_leaves_worktrees_unknown_not_clean() {
     );
     assert!(r.worktrees.is_empty());
     let _ = wt;
+}
+
+#[test]
+fn a_deadline_midway_keeps_what_was_judged_before_it() {
+    static ENDS: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    /// Asked before each worktree is opened: at the second one it waits until the time is over.
+    fn slow(path: &Path) -> bool {
+        if path.ends_with("second") {
+            let left = ENDS
+                .get()
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            std::thread::sleep(left + Duration::from_millis(50));
+        }
+        true
+    }
+    let lab = Lab::new();
+    let (first, second, third) = (lab.add("first"), lab.add("second"), lab.add("third"));
+    let deadline = *ENDS.get_or_init(|| Instant::now() + Duration::from_secs(20));
+    let r = lab.report(Options {
+        deadline: Some(deadline),
+        may_open: Some(slow),
+        ..now_ok()
+    });
+    let judged = lab.find(&r, &first);
+    assert_eq!(judged.verdict, Verdict::RetireCandidate, "{judged:?}");
+    assert!(!judged.deadline_hit);
+    for path in [&second, &third] {
+        let wt = lab.find(&r, path);
+        assert_eq!(wt.verdict, Verdict::Unknown, "{wt:?}");
+        assert!(wt.deadline_hit && wt.owner_step.is_none(), "{wt:?}");
+    }
+}
+
+/// One worktree in each state that decides a verdict, all else being clean, pushed and idle.
+fn one_of_each(lab: &Lab) -> Vec<PathBuf> {
+    let paths: Vec<PathBuf> = ["clean", "locked", "unpushed", "dirty", "ignored", "nested"]
+        .iter()
+        .map(|name| lab.add(name))
+        .collect();
+    let [_, locked, unpushed, dirty, ignored, nested] = &paths[..] else {
+        unreachable!()
+    };
+    sh(
+        &lab.primary,
+        &["worktree", "lock", locked.to_str().unwrap()],
+    );
+    sh(unpushed, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    std::fs::write(dirty.join("new.txt"), "x").unwrap();
+    std::fs::write(ignored.join(".env"), "x").unwrap();
+    std::fs::create_dir_all(nested.join("node_modules/inner/.git")).unwrap();
+    paths
+}
+
+#[test]
+fn a_brief_report_gives_the_same_verdicts_and_the_same_candidates() {
+    let lab = Lab::new();
+    let paths = one_of_each(&lab);
+    let whole = lab.report(now_ok());
+    let brief = lab.report(Options {
+        brief: true,
+        ..now_ok()
+    });
+    let verdicts =
+        |r: &RepoReport| -> Vec<Verdict> { r.worktrees.iter().map(|w| w.verdict).collect() };
+    assert_eq!(verdicts(&brief), verdicts(&whole));
+    // A candidate, or one a person should look at, was looked at to the end in both.
+    for path in [&paths[0], &paths[4]] {
+        let told = |r| {
+            let mut wt = lab.find(r, path);
+            wt.idle_days = None;
+            serde_json::to_string(&wt).unwrap()
+        };
+        assert_eq!(told(&brief), told(&whole));
+    }
+    // What is kept early says why, and what was not looked at is not known.
+    for (path, why) in [(&paths[1], "locked"), (&paths[2], "unpushed")] {
+        let wt = lab.find(&brief, path);
+        assert!(wt.reasons[0].contains(why), "{wt:?}");
+        assert!(wt.reasons.last().unwrap().contains("brief"), "{wt:?}");
+        assert_eq!((wt.dirty, wt.size_bytes), (None, None));
+    }
+    let recent = lab.report(Options {
+        brief: true,
+        ..Options::default()
+    });
+    let wt = lab.find(&recent, &paths[0]);
+    assert_eq!((wt.verdict, wt.pushed), (Verdict::Keep, None), "{wt:?}");
+}
+
+#[test]
+fn several_at_once_say_the_same_in_the_same_order() {
+    let lab = Lab::new();
+    one_of_each(&lab);
+    let told = |jobs| {
+        let mut r = lab.report(Options { jobs, ..now_ok() });
+        r.worktrees.iter_mut().for_each(|w| w.idle_days = None);
+        serde_json::to_string(&r).unwrap()
+    };
+    assert_eq!(told(4), told(1));
+    assert_eq!(told(0), told(1));
+}
+
+#[test]
+fn only_a_remote_branch_counts_as_pushed_not_a_remote_head() {
+    let lab = Lab::new();
+    let wt = lab.add("mine");
+    sh(&wt, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let at = |name: &str| {
+        sh(&wt, &["update-ref", "--no-deref", name, "HEAD"]);
+        lab.find(&lab.report(now_ok()), &wt).pushed
+    };
+    assert_eq!(at("refs/remotes/HEAD"), Some(false));
+    assert_eq!(at("refs/remotes/other/HEAD"), Some(false));
+    assert_eq!(at("refs/remotes/other/topic"), Some(true));
+}
+
+#[test]
+fn a_head_that_is_no_commit_is_unknown_not_pushed() {
+    let lab = Lab::new();
+    let wt = lab.add("odd");
+    let tree = sh(&wt, &["rev-parse", "HEAD^{tree}"]);
+    let gitdir = sh(&wt, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(gitdir.trim()).join("HEAD"), &tree).unwrap();
+    let found = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(found.pushed, None, "{found:?}");
+    assert_ne!(found.verdict, Verdict::RetireCandidate);
 }
 
 #[test]

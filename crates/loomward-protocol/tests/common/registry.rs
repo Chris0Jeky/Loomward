@@ -359,6 +359,7 @@ pub fn roundtrip(def: &str, v: &Value) -> Option<Result<Value, String>> {
         "LearningDeferredRequest" => rt::<LearningDeferredRequest>(v),
         "LearningDeferredResult" => rt::<LearningDeferredResult>(v),
         "LearningQueue" => rt::<LearningQueue>(v),
+        "LearningQueueSample" => rt::<LearningQueueSample>(v),
         "Collection" => rt::<Collection>(v),
         "CollectionSearchRequest" => rt::<CollectionSearchRequest>(v),
         "CollectionSearchPage" => rt::<CollectionSearchPage>(v),
