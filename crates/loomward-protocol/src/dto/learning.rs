@@ -161,6 +161,17 @@ pub struct LearningQueue {
     pub items: BoundedVec<LearningQueueItem, 0, 100>,
     #[serde(deserialize_with = "crate::types::required_nullable")]
     pub next_cursor: Option<Cursor>,
+    /// `null` when every eligible file was ranked.
+    #[serde(deserialize_with = "crate::types::required_nullable")]
+    pub sample: Option<LearningQueueSample>,
+}
+
+/// There were more eligible files than one queue ranks: only this many of them were looked at.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LearningQueueSample {
+    pub ranked: Count,
+    pub eligible: Count,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

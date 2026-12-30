@@ -644,6 +644,19 @@ impl Reader {
         )?)
     }
 
+    /// One read of the caller's own, in one snapshot and under this reader's deadline: for a question that joins the
+    /// catalogue with state only the caller knows. It repairs nothing, and the connection cannot write.
+    pub fn read_with<T>(
+        &mut self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let deadline = self.deadline;
+        self.read_observations(|conn| {
+            let _guard = WorkGuard::new(conn, u64::MAX, deadline)?;
+            Ok(f(conn)?)
+        })
+    }
+
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         if !self.held {
             self.repair_committed()?;

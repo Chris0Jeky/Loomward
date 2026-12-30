@@ -56,5 +56,9 @@
       }
     }
   ],
-  "next_cursor": null
+  "next_cursor": null,
+  "sample": {
+    "ranked": 10000,
+    "eligible": 300000
+  }
 }

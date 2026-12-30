@@ -14,7 +14,7 @@ mod restore_check;
 mod verify_tree;
 mod worktrees;
 
-const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] [--max-seconds N] | scan-summary ROOT [MAX_ENTRIES] [--max-seconds N] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] [--archive-manifest] [--keep-record DIR] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | restore-check ARCHIVE ORIGINAL (--manifest FILE | --kept DIR) --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--text] | worktrees recheck WORKTREE [--idle-days N] | link [--idle-seconds N]";
+const USAGE: &str = "Usage: loomward-native capabilities | scan ROOT [MAX_ENTRIES] [--max-seconds N] | scan-summary ROOT [MAX_ENTRIES] [--max-seconds N] | plan SCENARIO.json | plan-from-scan SPEC.json | receipt (copy.status JSON on stdin) | verify-tree SOURCE DESTINATION --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] [--only LIST] [--manifest-roots] [--archive-manifest] [--keep-record DIR] | covers A B --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | restore-check ARCHIVE ORIGINAL (--manifest FILE | --kept DIR) --state-dir DIR [--max-entries N] [--budget-bytes N] [--budget-secs N] | worktrees report REPO... [--idle-days N] [--max-seconds N] [--brief] [--jobs N] [--text] | worktrees recheck WORKTREE [--idle-days N] | link [--idle-seconds N]";
 
 fn execute(args: &[String]) -> Result<serde_json::Value, String> {
     match args.first().map(String::as_str) {

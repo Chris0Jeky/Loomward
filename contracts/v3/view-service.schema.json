@@ -1879,7 +1879,7 @@
     "LearningQueue": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["model_id", "items", "next_cursor"],
+      "required": ["model_id", "items", "next_cursor", "sample"],
       "properties": {
         "model_id": { "anyOf": [{ "$ref": "#/$defs/ModelId" }, { "type": "null" }] },
         "items": {
@@ -1892,8 +1892,16 @@
             "properties": { "row": { "$ref": "#/$defs/EntryRow" }, "suggestion": { "$ref": "#/$defs/Suggestion" } }
           }
         },
-        "next_cursor": { "anyOf": [{ "$ref": "#/$defs/Cursor" }, { "type": "null" }] }
+        "next_cursor": { "anyOf": [{ "$ref": "#/$defs/Cursor" }, { "type": "null" }] },
+        "sample": { "anyOf": [{ "$ref": "#/$defs/LearningQueueSample" }, { "type": "null" }], "$comment": "Null when every eligible file was ranked." }
       }
+    },
+    "LearningQueueSample": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ranked", "eligible"],
+      "properties": { "ranked": { "$ref": "#/$defs/Count" }, "eligible": { "$ref": "#/$defs/Count" } },
+      "$comment": "There were more eligible files than one queue ranks: only this many of them were looked at."
     },
     "Collection": {
       "type": "object",
