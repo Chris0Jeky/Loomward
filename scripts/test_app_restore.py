@@ -145,8 +145,11 @@ def run_restore(page: Page, base: str, shots: Path | None = None) -> None:
         engine.outcome = {'stays_out': three, 'stays_out_count': 3, 'files_out': 3, 'record_named': True}
         engine.preview = {'stays_out_count': 3, 'files_out': 3, 'record_named': True}
         engine.receipt = {'stayed_out': three, 'stayed_out_count': 3}
-        found.get_by_role('button', name='Go by record 2, kept on 14 February 2026').click()
-        ok(engine.calls[-1]['payload']['record_id'] == NEEDED['record_files'][1]['record_id'], 'restore: the record that was pressed is the one that is sent')
+        with page.expect_request(lambda request: request.method == 'POST'
+                                 and request.url == f'{engine.base}/api/v3/call'
+                                 and request.post_data_json.get('command') == 'restore.check') as record_check:
+            found.get_by_role('button', name='Go by record 2, kept on 14 February 2026').click()
+        ok(record_check.value.post_data_json['payload']['record_id'] == NEEDED['record_files'][1]['record_id'], 'restore: the record that was pressed is the one that is sent')
 
         # What cannot come back is named before anything can be asked for.
         expect(found.get_by_role('heading', name='3 files cannot come back')).to_be_visible()
