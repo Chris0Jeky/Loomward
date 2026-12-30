@@ -8,6 +8,7 @@
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatDuration, formatTime } from '../../lib/format/time';
   import { grantPicker as picker } from '../../lib/stores/grant.svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { scans } from '../../lib/stores/scan.svelte';
   import { forget } from '../../lib/stores/forget.svelte';
   import { session } from '../../lib/stores/session.svelte';
@@ -40,7 +41,9 @@
   let grants = $state<GrantList | null>(null);
   let health = $state<Health | null>(null);
   let loadError = $state('');
-  const error = $derived(forget.problem || loadError);
+  /** A revocation that failed: said until the next one is asked for. */
+  let refused = $state('');
+  const error = $derived([forget.problem || refused, loadError].filter(Boolean).join(' '));
   let revocation = $state<Pending | null>(null);
   const pending = $derived(forget.pending ?? revocation);
   let purge = $state(false);
@@ -69,7 +72,7 @@
     loadError = [r, g, h, s].filter(result => result.status === 'rejected').map(result => session.handle(result.reason)).join(' ');
   }
 
-  onMount(() => () => { alive = false; ticket++; forget.dismiss(); }); // requests in stores can finish offscreen
+  onMount(() => () => { alive = false; ticket++; follow.stop(); forget.dismiss(); }); // requests in stores can finish offscreen
 
   // `scans.settled` moves when a scan ends: the roots are read again for their totals and coverage.
   // A stream generation change can leave Health mounted. Resume before loading, so a forget on
@@ -78,8 +81,9 @@
     void session.epoch;
     void session.info;
     void scans.settled;
-    untrack(() => { forget.resume(); void load(); });
+    untrack(() => { forget.resume(); follow.changed(); });
   });
+  const follow = new Follow(() => session.connectionEpoch, load);
   $effect(() => {
     if (!scans.anyActive) return;
     now = Date.now();
@@ -104,7 +108,7 @@
     if (p.kind === 'forget') { revocation = null; forget.ask(p); }
     else { forget.cancel(); revocation = p; forget.done = ''; forget.problem = ''; forget.stopped = false; }
     purge = false;
-    revoked = '';
+    revoked = ''; refused = '';
     await tick();
     confirmEl?.focus();
   }
@@ -113,7 +117,7 @@
   async function cancel() {
     if (working || forget.unknown) return;
     forget.cancel();
-    revocation = null;
+    revocation = null; refused = '';
     await tick();
     if (opener?.isConnected) opener.focus();
     opener = null;
@@ -134,7 +138,7 @@
       if (alive && !forget.pending) { await load(); await tick(); doneEl?.focus(); }
       return;
     }
-    revoking = true;
+    revoking = true; refused = '';
     try {
       if (p.kind === 'root') {
         const { result } = await c.call('roots.revoke', { root_id: p.id, purge_catalog: purge });
@@ -149,7 +153,7 @@
       await tick();
       doneEl?.focus();
     } catch (e) {
-      loadError = session.handle(e);
+      refused = session.handle(e);
     } finally {
       revoking = false;
     }
