@@ -70,6 +70,38 @@ export function zeroCounts(v) {
   return { denied, unmeasured, empty };
 }
 
+/** Bound the search to a horizontal band for wide layouts, retaining reverse paint order.
+ * @param {Cell[]} cells @param {number} height
+ */
+function makePicker(cells, height) {
+  /** @type {Cell[][] | null} */
+  let bands = null;
+  let probes = 0;
+  const N = 32;
+  const band = (/** @type {number} */ y) => Math.min(N - 1, Math.max(0, Math.floor(y / height * N)));
+  return (/** @type {number} */ px, /** @type {number} */ py) => {
+    if (++probes === 12 && Number.isFinite(height) && height > 0) {
+      /** @type {Cell[][]} */
+      const bins = Array.from({ length: N }, () => []);
+      let refs = 0;
+      for (const c of cells) {
+        if (!(c.h > 0 && c.w > 0)) continue;
+        const first = band(c.y), last = band(c.y + c.h);
+        refs += last - first + 1;
+        if (refs > 3 * cells.length) break;
+        for (let i = first; i <= last; i++) bins[i]?.push(c);
+      }
+      if (refs <= 3 * cells.length) bands = bins;
+    }
+    const scan = bands && Number.isFinite(py) ? bands[band(py)] ?? cells : cells;
+    for (let i = scan.length - 1; i >= 0; i--) {
+      const c = /** @type {Cell} */ (scan[i]);
+      if (px >= c.x && px < c.x + c.w && py >= c.y && py < c.y + c.h) return c;
+    }
+    return null;
+  };
+}
+
 /** @param {HTMLCanvasElement} canvas @param {TreemapOptions} options */
 export function createWovenTreemap(canvas, options) {
   const ctxOrNull = canvas.getContext('2d');
@@ -182,21 +214,21 @@ export function createWovenTreemap(canvas, options) {
         }
       }
       // labels
-      const size = fmt(v.size);
       if (folded) {
+        if (!(w > 70 && h > 22)) continue;
         const name = v.synthetic === 'fold' ? v.label : v.folded === null ? 'Some smaller' : `${v.folded.toLocaleString('en-GB')} smaller`;
-        if (w > 70 && h > 22) labels.push({ cell: c, x, y, w, h, kind: 'fold', name, size, note: '', text: null, sizeText: null });
+        labels.push({ cell: c, x, y, w, h, kind: 'fold', name, size: fmt(v.size), note: '', text: null, sizeText: null });
       } else if (v.synthetic === 'remainder') {
-        if (w > 70 && h > 26) labels.push({ cell: c, x, y, w, h, kind: 'rest', name: v.label, size, note: '', text: null, sizeText: null });
+        if (w > 70 && h > 26) labels.push({ cell: c, x, y, w, h, kind: 'rest', name: v.label, size: fmt(v.size), note: '', text: null, sizeText: null });
       } else if (!c.leaf && c.header) {
         const z = zeroCounts(v);
         const parts = [];
         if (z.denied) parts.push(`${z.denied} could not be read`);
         if (z.unmeasured) parts.push(`${z.unmeasured} not measured`);
         if (basis === 'allocated' && src && src.size_unknown_files > 0) parts.push(`${src.size_unknown_files} sizes not known`);
-        labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 ? 'head0' : 'head', name: v.label, size, note: parts.join(' · '), text: null, sizeText: null });
+        labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 ? 'head0' : 'head', name: v.label, size: fmt(v.size), note: parts.join(' · '), text: null, sizeText: null });
       } else if (c.leaf && w > 54 && h > 26) {
-        labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 && w > 190 && h > 110 ? 'display' : 'leaf', name: v.label, size, note: '', text: null, sizeText: null });
+        labels.push({ cell: c, x, y, w, h, kind: c.depth === 0 && w > 190 && h > 110 ? 'display' : 'leaf', name: v.label, size: fmt(v.size), note: '', text: null, sizeText: null });
       }
     }
     /** @param {string} k */
@@ -218,7 +250,7 @@ export function createWovenTreemap(canvas, options) {
         l.sizeText = l.h > (l.kind === 'display' ? 60 : 36) && sizeW < room ? l.size : null;
       }
     }
-    return { focus, cells, byId, woven, flat, under, stitches, fold, rest, heads, frames, hatch, labels, provisional, layoutMs: performance.now() - t0 };
+    return { focus, cells, pick: cells.length >= 192 ? makePicker(cells, H) : null, byId, woven, flat, under, stitches, fold, rest, heads, frames, hatch, labels, provisional, layoutMs: performance.now() - t0 };
   }
 
   /** @param {CanvasRenderingContext2D} g @param {string} text @param {number} max */
@@ -409,6 +441,7 @@ export function createWovenTreemap(canvas, options) {
   /** @param {number} px @param {number} py */
   function hitTest(px, py) {
     if (!view) return null;
+    if (view.pick) return view.pick(px, py);
     for (let i = view.cells.length - 1; i >= 0; i--) {
       const c = /** @type {Cell} */ (view.cells[i]);
       if (px >= c.x && px < c.x + c.w && py >= c.y && py < c.y + c.h) return c;
@@ -592,7 +625,12 @@ export function createWovenTreemap(canvas, options) {
     /** Layout time for the current slice, ms. */
     timeLayout() { if (!view) return 0; const v = build(view.focus); view = v; return v.layoutMs; },
     /** Only nodes with drawn cells; folded and off-screen descendants are not inference candidates. */
-    get visibleNodeIds() { return view ? view.cells.flatMap(c => c.node.src ? [c.node.src.node_id] : []) : []; },
+    get visibleNodeIds() {
+      /** @type {string[]} */
+      const ids = [];
+      if (view) for (const c of view.cells) if (c.node.src) ids.push(c.node.src.node_id);
+      return ids;
+    },
     get cellCount() { return view ? view.cells.length : 0; },
     destroy() { ro.disconnect(); cancelAnimationFrame(raf); canvas.removeEventListener('pointermove', onMove); canvas.removeEventListener('pointerleave', onLeave); canvas.removeEventListener('click', onClick); canvas.removeEventListener('keydown', onKey); canvas.removeEventListener('focus', onFocus); canvas.removeEventListener('blur', onBlur); handlers.clear(); },
   };
