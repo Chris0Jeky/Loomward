@@ -807,8 +807,21 @@ fn only_a_remote_branch_counts_as_pushed_not_a_remote_head() {
         sh(&wt, &["update-ref", "--no-deref", name, "HEAD"]);
         lab.find(&lab.report(now_ok()), &wt).pushed
     };
+    assert_eq!(at("refs/remotes/HEAD"), Some(false));
     assert_eq!(at("refs/remotes/other/HEAD"), Some(false));
     assert_eq!(at("refs/remotes/other/topic"), Some(true));
+}
+
+#[test]
+fn a_head_that_is_no_commit_is_unknown_not_pushed() {
+    let lab = Lab::new();
+    let wt = lab.add("odd");
+    let tree = sh(&wt, &["rev-parse", "HEAD^{tree}"]);
+    let gitdir = sh(&wt, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(gitdir.trim()).join("HEAD"), &tree).unwrap();
+    let found = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(found.pushed, None, "{found:?}");
+    assert_ne!(found.verdict, Verdict::RetireCandidate);
 }
 
 #[test]

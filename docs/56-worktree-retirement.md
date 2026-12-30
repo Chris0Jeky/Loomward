@@ -29,8 +29,9 @@ Three options are for a repository with hundreds of worktrees. None changes a ve
 - `--max-seconds N` (1 to 86400, for the whole report) ends the work and tells what was judged by then. Every worktree
   not reached is `unknown` with `deadline_hit`, and a repository whose listing was cut off has an `error`. The exit
   status is still 0, so read those two before calling an answer whole.
-- `--brief` stops looking at a worktree once something says `keep`. Its size, and often its dirty state, is then null,
-  and `reasons` ends with "not looked at any further (brief)". Candidates are looked at in full.
+- `--brief` stops looking at a worktree once something says `keep`. Where that is before its files are walked, its size
+  and often its dirty state are null, and `reasons` ends with "not looked at any further (brief)". Candidates are
+  looked at in full.
 - `--jobs N` (1 to 8, default 1) judges several worktrees at once. The order of the answer stays Git's.
 
 ## In the app

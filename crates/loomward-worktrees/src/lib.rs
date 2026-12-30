@@ -512,14 +512,15 @@ fn assess_worktree(
     match entry.head.as_deref() {
         Some(head) if is_hex_id(head) => {
             // Nothing left of it beside the remote branches. `for-each-ref --contains` says the same, several times
-            // slower where there are thousands of them.
+            // slower where there are thousands of them. Without `^{commit}` a HEAD that is no commit has nothing left.
             wt.pushed = git(
                 &path,
                 &[
                     "rev-list",
                     "--max-count=1",
-                    head,
+                    &format!("{head}^{{commit}}"),
                     "--not",
+                    "--exclude=HEAD",
                     "--exclude=*/HEAD",
                     "--remotes",
                 ],
