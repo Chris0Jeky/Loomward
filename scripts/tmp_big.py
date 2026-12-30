@@ -120,8 +120,15 @@ def main() -> int:
             for v in VIEWS:
                 try:
                     text = visit(v)
-                    if v in ('room', 'explorer', 'atlas', 'gone', 'clutter', 'duplicates', 'reclaim'): print('  ', text[:1100].replace('\n', ' | '), flush=True)
+                    if v in ('room', 'explorer', 'atlas', 'gone', 'clutter', 'duplicates', 'reclaim', 'review'): print('  ', text[:1100].replace('\n', ' | '), flush=True)
                 except Exception as e: print(f'== {v} FAILED {e!r}'[:600], flush=True)
+            visit('review', 'review-again')
+            for turn in ('Next review page', 'Next review page', 'Not now', 'Deferred', 'Review now'):
+                began = time.monotonic(); calls.clear()
+                page.locator('main').get_by_role('button', name=re.compile('^' + turn)).first.click()
+                page.wait_for_timeout(300)
+                page.locator('main table.tbl').first.wait_for(timeout=15000)
+                print(f'review: {turn}:', [(c, round(ms), e) for c, ms, e, _ in calls], page.get_by_role('region', name='Learning review queue').inner_text()[:420].replace('\n', ' | '), flush=True)
             print('peak MB', memory(), flush=True)
             calls.clear(); page.evaluate("location.hash = '#/health'")
             page.wait_for_timeout(1500)
