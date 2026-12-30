@@ -399,8 +399,6 @@ fn review_deferral_filters_before_the_candidate_budget() {
             .len(),
         1
     );
-    assert_eq!(
-        err(queue(&svc, "deferred", 100, Value::Null)).code,
-        ErrorCode::ResourceBudget
-    );
+    let deferred = ok("learning.queue", queue(&svc, "deferred", 1, Value::Null)).0;
+    assert_eq!(deferred["sample"], json!({"ranked":10000,"eligible":10001}));
 }

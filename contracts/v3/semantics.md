@@ -179,7 +179,10 @@ queue and every queue suggestion return `model_id: null`; the cold student absta
 monotonic counter for freshness, independent of the wall clock. Older stored candidates retain
 their timestamp guard until explicitly refitted; no feature history is removed by this change.
 Queue order is descending review priority with a node
-ID tie-break. The synthetic smoke queue is bounded to 10,000 eligible files; refits accept at most
+ID tie-break. One queue ranks at most 10,000 files. Where more are eligible it ranks that many of them, evenly apart in
+an order that keeps each folder together, so that a folder is represented by its share of the files. The choice is the
+same until the catalogue or a deferral changes. `sample` then says how many were ranked and how many were eligible; it is
+`null` when all of them were. Refits accept at most
 the latest unretracted human labels for at most 10,000 resolved objects, newest event first. Human history and durable replay receipts remain intact; older objects fall outside this explicit training window.
 Feedback changed during a refit is `stale_generation`; retry explicitly. Cancellation is available
 through `jobs.cancel` for any retained job kind; `scan.cancel` remains scan-only. Cancellation
