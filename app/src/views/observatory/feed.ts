@@ -16,23 +16,37 @@ const PROCESS_METRICS = new Set<TrendMetric>(['private_commit_bytes', 'private_w
  * `joinTrends` shows each once.
  */
 function splitTrends(t: TelemetryTrends) {
-  const part = (keep: boolean): TelemetryTrends => {
-    const at = new Map<number, number>();
-    const series = t.series.filter((s, i) => PROCESS_METRICS.has(s.metric) === keep && (at.set(i, at.size), true));
-    const candidates = t.candidates.flatMap((c) => { const n = at.get(c.series_index); return n === undefined ? [] : [{ ...c, series_index: n }]; });
-    return { series, candidates, candidates_truncated: t.candidates_truncated, unknowns: t.unknowns };
-  };
-  return { rest: part(false), processes: part(true) };
+  const part = (): TelemetryTrends => ({
+    series: [], candidates: [], candidates_truncated: t.candidates_truncated, unknowns: t.unknowns,
+  });
+  const rest = part(), processes = part();
+  // The indices belong to the incoming report. Keep the new position in each stable partition.
+  const at = t.candidates.length ? new Array<number>(t.series.length) : null;
+  t.series.forEach((s, index) => {
+    const group = PROCESS_METRICS.has(s.metric) ? processes : rest;
+    // A negative one-based position marks a process series; 0 and -1 distinguish the two groups' first items.
+    if (at) at[index] = group === processes ? -group.series.length - 1 : group.series.length;
+    group.series.push(s);
+  });
+  for (const candidate of t.candidates) {
+    const i = candidate.series_index;
+    if (!Number.isInteger(i) || i < 0 || i >= t.series.length) continue;
+    const position = at?.[i];
+    if (position === undefined) continue;
+    const group = position < 0 ? processes : rest;
+    group.candidates.push({ ...candidate, series_index: position < 0 ? -position - 1 : position });
+  }
+  return { rest, processes };
 }
 
 /** Machine and disk trends first, then the process trends from the last poll that asked for them. */
 function joinTrends(rest: TelemetryTrends, p: TelemetryTrends): TelemetryTrends {
   const room = Math.max(0, CANDIDATE_CAP - rest.candidates.length);
-  const carried: TrendCandidate[] = p.candidates.map((c) => ({ ...c, series_index: c.series_index + rest.series.length }));
+  const carried: TrendCandidate[] = p.candidates.slice(0, room).map((c) => ({ ...c, series_index: c.series_index + rest.series.length }));
   return {
     series: [...rest.series, ...p.series],
-    candidates: [...rest.candidates, ...carried.slice(0, room)],
-    candidates_truncated: rest.candidates_truncated || p.candidates_truncated || carried.length > room,
+    candidates: [...rest.candidates, ...carried],
+    candidates_truncated: rest.candidates_truncated || p.candidates_truncated || p.candidates.length > room,
     unknowns: [...new Set([...rest.unknowns, ...p.unknowns])],
   };
 }
