@@ -88,11 +88,13 @@ pub(super) fn queue_files(
     root: Option<i64>,
     deferred: bool,
 ) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
+    let t = std::time::Instant::now();
     let folders = conn
         .prepare(ASKED_FOLDERS)?
         .query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<HashMap<i64, bool>>>()?;
     // The files alone, and not joined with the folders: that takes about half the time.
+    eprintln!("TIMING folders {} {:?}", folders.len(), t.elapsed());
     let mut ids = Vec::new();
     let mut files = conn.prepare(&format!(
         "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f
@@ -110,7 +112,22 @@ pub(super) fn queue_files(
             }
         }
     }
+    eprintln!("TIMING files {} {:?}", ids.len(), t.elapsed());
     ids.sort_unstable(); // Folder by folder.
+    eprintln!("TIMING sorted {:?}", t.elapsed());
+    for (what, q) in [
+        ("files only", "SELECT f.dir_id,f.id FROM main.file f"),
+        ("files, created", "SELECT f.dir_id,f.id FROM main.file f WHERE f.created_ft IS NOT NULL"),
+        ("folder by rowid", "SELECT d.id,f.id FROM main.file f CROSS JOIN main.dir d ON d.id=f.dir_id"),
+        ("folder and its state", "SELECT d.id,f.id FROM main.file f CROSS JOIN main.dir d ON d.id=f.dir_id WHERE d.listing_state!='excluded'"),
+        ("and root", "SELECT d.id,f.id FROM main.file f CROSS JOIN main.dir d ON d.id=f.dir_id CROSS JOIN main.root rt ON rt.id=d.root_id"),
+        ("and grant", "SELECT d.id,f.id FROM main.file f CROSS JOIN main.dir d ON d.id=f.dir_id CROSS JOIN main.root rt ON rt.id=d.root_id CROSS JOIN st.root_grant g ON g.id=rt.grant_id"),
+    ] {
+        let t = std::time::Instant::now();
+        let mut s = conn.prepare(q)?;
+        let n = s.query_map([], |r| r.get::<_, i64>(1))?.count();
+        eprintln!("TIMING {what} {n} {:?}", t.elapsed());
+    }
     let mut file = conn.prepare(FILE_FEATURES)?;
     let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
         .map(|i| Ok((ids[i].1, file.query_row([ids[i].1], stored_features)?)))
@@ -344,6 +361,8 @@ impl Inner {
                 e => catalog_error(e),
             })?;
         let ranked = candidates.len();
+        eprintln!("TIMING read done");
+        let t = std::time::Instant::now();
         let candidates = candidates
             .into_iter()
             .map(|(id, features)| Ok((NodeId::new(NodeKey::File(id).reference())?, features)))
@@ -372,6 +391,7 @@ impl Inner {
             ));
         }
         let items = items?;
+        eprintln!("TIMING rank and rows {:?}", t.elapsed());
         let sample = (eligible > ranked).then(|| json!({"ranked":ranked,"eligible":eligible}));
         let mut result = json!({
             "model_id": page.model_id,
