@@ -267,7 +267,7 @@ or deadline interruption leaves the count unknown and is never cached. Hardlink
 suspicion bookkeeping does not change this size-based eligibility. Synthetic
 SQL work and parity evidence are in [the count/cache receipt](../../evidence/v3/duplicate-space-1104-1105.md).
 
-## Machine store advice (rules v6)
+## Machine store advice (rules v7)
 
 `Reader::machine_stores(root, cap)` recognises machine-level build outputs, package caches,
 model stores, virtual disks, worktree-shaped directories, the Recycle Bin and Windows-managed

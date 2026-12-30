@@ -190,8 +190,8 @@ impl Inner {
                 ),
                 capacity_bytes: observed.volume.capacity_bytes.map(Bytes::get),
                 free_bytes: observed.volume.free_bytes.map(Bytes::get),
-                // Placement's zero is an assumption; no reserve preference is recorded yet.
-                reserve_bytes: None,
+                // As recorded for this volume, else unknown: placement's zero is an assumption.
+                reserve_bytes: volume.reserve_bytes,
                 volume_serial: observed.volume_serial,
                 ntfs: volume
                     .filesystem
