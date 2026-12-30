@@ -64,4 +64,41 @@ fn recheck_runs_no_git_in_another_worktree() {
     std::fs::write(asked.join("late.txt"), "written after the report\n").unwrap();
     let (out, _) = worktrees("recheck", &asked, &temp.path().join("dirty.trace"));
     assert_eq!(out.status.code(), Some(1));
+
+    // The options that make a report shorter belong to it alone, and a wrong one is refused.
+    let ask = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_loomward-native"))
+            .arg("worktrees")
+            .args(args)
+            .arg(&primary)
+            .output()
+            .unwrap()
+    };
+    let out = ask(&[
+        "report",
+        "--max-seconds",
+        "600",
+        "--brief",
+        "--jobs",
+        "2",
+        "--idle-days",
+        "0",
+    ]);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(report["totals"]["linked"], 2, "{report}");
+    assert_eq!(report["totals"]["retire_candidate"], 1, "{report}");
+    for wrong in [
+        &["report", "--max-seconds", "0"][..],
+        &["report", "--max-seconds", "86401"],
+        &["report", "--jobs", "0"],
+        &["report", "--jobs", "9"],
+        &["recheck", "--max-seconds", "5"],
+        &["recheck", "--brief"],
+        &["recheck", "--jobs", "2"],
+    ] {
+        let out = ask(wrong);
+        assert_eq!(out.status.code(), Some(2), "{wrong:?}");
+        assert!(out.stdout.is_empty(), "{wrong:?}");
+    }
 }

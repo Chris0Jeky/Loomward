@@ -17,6 +17,8 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime};
 
 pub mod caches;
@@ -26,6 +28,8 @@ pub const SCHEMA: &str = "loomward.worktrees/1";
 pub const DEFAULT_IDLE_DAYS: f64 = 3.0;
 /// Entries visited per worktree when looking for links and nested checkouts; more is `unknown`, not clean.
 pub const DEFAULT_WALK_BUDGET: usize = 200_000;
+/// The most worktrees judged at once.
+pub const MAX_JOBS: usize = 8;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const LIST_CAP: usize = 25;
 /// A real directory with one of these names is regenerable build or dependency output.
@@ -43,6 +47,11 @@ pub struct Options {
     /// Asked before a folder is opened, when set: a checkout, its git folder or a listed worktree it says no to is
     /// not read. For a caller that must not reach over the network.
     pub may_open: Option<fn(&Path) -> bool>,
+    /// Stop looking at a worktree once something says `keep`: the verdict is the same, and what was not looked at
+    /// (its size, often its dirty state) is None.
+    pub brief: bool,
+    /// How many worktrees to judge at once, 1 to `MAX_JOBS`.
+    pub jobs: usize,
 }
 
 impl Default for Options {
@@ -52,6 +61,8 @@ impl Default for Options {
             walk_budget: DEFAULT_WALK_BUDGET,
             deadline: None,
             may_open: None,
+            brief: false,
+            jobs: 1,
         }
     }
 }
@@ -323,33 +334,50 @@ fn assess_scoped(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let only = only.map(same_path_key);
-    for (index, entry) in entries.iter().enumerate() {
-        let other = |want: &String| same_path_key(Path::new(&entry.path)) != *want;
-        if entry.bare || only.as_ref().is_some_and(other) {
-            continue;
-        }
+    let other = |entry: &ListEntry, want: &String| same_path_key(Path::new(&entry.path)) != *want;
+    let wanted: Vec<(usize, &ListEntry)> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.bare && !only.as_ref().is_some_and(|want| other(e, want)))
+        .collect();
+    let default_ref = out.default_ref.as_deref();
+    let judge = |index: usize, entry: &ListEntry| {
         let late = past(options.deadline);
         let outside = scope.is_some_and(|s| !inside(Path::new(&entry.path), s));
-        out.worktrees
-            .push(if elsewhere(Path::new(&entry.path), options.may_open) {
-                let mut wt = unassessed(entry, index == 0, true);
-                wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
-                wt
-            } else if outside || (late && index > 0) {
-                unassessed(entry, index == 0, outside)
-            } else {
-                let mut wt = assess_worktree(
-                    entry,
-                    index == 0,
-                    &primary_path,
-                    out.default_ref.as_deref(),
-                    options,
-                    now,
-                );
-                wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
-                wt
+        if elsewhere(Path::new(&entry.path), options.may_open) {
+            let mut wt = unassessed(entry, index == 0, true);
+            wt.reasons = vec!["not on a drive of this PC: not inspected".into()];
+            wt
+        } else if outside || (late && index > 0) {
+            unassessed(entry, index == 0, outside)
+        } else {
+            let primary = index == 0;
+            let mut wt = assess_worktree(entry, primary, &primary_path, default_ref, options, now);
+            wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
+            wt
+        }
+    };
+    // Each thread takes the next one nobody has; the answers keep Git's order.
+    let answers: Vec<OnceLock<Worktree>> = wanted.iter().map(|_| OnceLock::new()).collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|threads| {
+        for _ in 0..options.jobs.clamp(1, MAX_JOBS).min(wanted.len()) {
+            threads.spawn(|| {
+                DEADLINE.with(|d| d.set(options.deadline));
+                loop {
+                    let at = next.fetch_add(1, Ordering::Relaxed);
+                    let Some((index, entry)) = wanted.get(at) else {
+                        break;
+                    };
+                    let _ = answers[at].set(judge(*index, entry));
+                }
             });
-    }
+        }
+    });
+    out.worktrees = answers
+        .into_iter()
+        .filter_map(OnceLock::into_inner)
+        .collect();
     out
 }
 
@@ -472,6 +500,9 @@ fn assess_worktree(
         None => unknown.push("last activity unreadable".to_string()),
         _ => {}
     }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
 
     // A folder that was moved, replaced or linked holds another checkout than the one Git lists here.
     if entry.head.is_some() && head_in(&path) != entry.head {
@@ -480,18 +511,21 @@ fn assess_worktree(
     // Pushed and merged, from refs as of the last fetch (never fetched here).
     match entry.head.as_deref() {
         Some(head) if is_hex_id(head) => {
+            // Nothing left of it beside the remote branches. `for-each-ref --contains` says the same, several times
+            // slower where there are thousands of them.
             wt.pushed = git(
                 &path,
                 &[
-                    "for-each-ref",
-                    "--contains",
+                    "rev-list",
+                    "--max-count=1",
                     head,
-                    "--format=%(refname)",
-                    "refs/remotes",
+                    "--not",
+                    "--exclude=*/HEAD",
+                    "--remotes",
                 ],
             )
             .ok()
-            .map(|s| s.lines().any(|l| !l.ends_with("/HEAD")));
+            .map(|s| s.trim().is_empty());
             wt.merged_into_default = default_ref.and_then(|d| {
                 git_status_code(&path, &["merge-base", "--is-ancestor", head, d])
                     .ok()
@@ -509,11 +543,17 @@ fn assess_worktree(
         None => unknown.push("could not tell whether HEAD is pushed".into()),
         Some(true) => {}
     }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
     // Removal deletes the worktree's git dir: its HEAD reflog, `refs/worktree/*`, `refs/bisect/*` and any
     // operation in progress. Commits only they reach would be lost.
     match only_here(&path, gitdir.as_deref()) {
         Ok(found) => keep.extend(found),
         Err(e) => unknown.push(e),
+    }
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
     }
 
     // Dirty and ignored, through one status that runs no configured command.
@@ -571,6 +611,9 @@ fn assess_worktree(
         },
     }
 
+    if options.brief && !keep.is_empty() {
+        return kept_early(wt, keep);
+    }
     match hidden_from_status(&path) {
         Ok(0) => {}
         Ok(n) => review.push(format!(
@@ -631,6 +674,16 @@ fn assess_worktree(
             entry.path
         ));
     }
+    wt
+}
+
+/// `keep` outranks every other verdict, so nothing that is still to be looked at could change it.
+fn kept_early(mut wt: Worktree, mut keep: Vec<String>) -> Worktree {
+    keep.push("not looked at any further (brief)".into());
+    cap(&mut wt.ignored_caches);
+    cap(&mut wt.ignored_other);
+    wt.verdict = Verdict::Keep;
+    wt.reasons = keep;
     wt
 }
 
