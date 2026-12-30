@@ -4,7 +4,7 @@
 use crate::compared::{by_size, comparable, newest, Row};
 use crate::{NodeKey, Reader, Result, Tally, EXCLUDED_FLAGS};
 use rusqlite::params;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// The most equal files outside that are kept to vouch for one inside.
 const VOUCHERS: usize = 4;
@@ -234,7 +234,15 @@ impl Reader {
                 }
             }
             let mut lost: HashMap<i64, (Tally, Vec<i64>)> = HashMap::new();
-            by_size(conn, None, |size, rows| {
+            // Only a file of the same size can stand for one of these.
+            let mut sizes = BTreeSet::new();
+            let mut inside = conn.prepare("SELECT DISTINCT logical FROM file WHERE dir_id=?1")?;
+            for dir in whose.keys() {
+                for size in inside.query_map([dir], |r| r.get::<_, i64>(0))? {
+                    sizes.insert(size?);
+                }
+            }
+            by_size(conn, None, Some(&sizes), |size, rows| {
                 let inside: Vec<usize> = (0..rows.len())
                     .filter(|&i| whose.contains_key(&rows[i].dir))
                     .filter(|&i| {

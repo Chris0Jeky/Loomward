@@ -91,29 +91,35 @@ pub(crate) struct Row {
     pub refusal: Option<String>,
 }
 
-/// Walk every visible file once, largest first, one size at a time.
+/// Every visible file once, in the catalogue's own order. ?2: these roots only; ?3: these sizes only.
+/// The folders are settled first, so that the files, which are many more, are read once from front to back.
+const FILES: &str = "WITH RECURSIVE shielded(id) AS (
+        SELECT id FROM dir WHERE listing_state='excluded' OR flags & ?1 != 0
+        UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id),
+    folder(id,root_id,volume_key,shielded) AS MATERIALIZED (
+        SELECT d.id,d.root_id,g.volume_key,d.id IN (SELECT id FROM shielded)
+        FROM visible_dir v JOIN dir d ON d.id=v.id JOIN root_grant g ON g.id=d.root_id
+        WHERE ?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2)))
+    SELECT f.id, f.logical,
+        f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
+            AND f.changed_ft IS NOT NULL AND NOT d.shielded,
+        d.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
+        f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
+    FROM file f CROSS JOIN folder d ON d.id=f.dir_id
+    LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
+        AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
+    WHERE ?3 IS NULL OR f.logical IN (SELECT value FROM json_each(?3))";
+/// Walk the visible files, largest first, one size at a time: those of `roots` or all, those of `sizes` or all.
 pub(crate) fn by_size(
     conn: &Connection,
     roots: Option<&[i64]>,
+    sizes: Option<&BTreeSet<i64>>,
     mut group: impl FnMut(u64, &[Row]),
 ) -> Result<()> {
     let roots = roots.map(|r| serde_json::to_string(r).expect("integers"));
-    let mut stmt = conn.prepare(
-        "WITH RECURSIVE shielded(id) AS (
-            SELECT id FROM dir WHERE listing_state='excluded' OR flags & ?1 != 0
-            UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)
-        SELECT f.id, f.logical,
-            f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
-                AND f.changed_ft IS NOT NULL AND f.dir_id NOT IN (SELECT id FROM shielded),
-            g.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
-            f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
-        FROM file f JOIN visible_dir v ON v.id=f.dir_id JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
-        LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
-            AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
-        WHERE ?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2))
-        ORDER BY f.logical DESC, f.id",
-    )?;
-    let mut rows = stmt.query(params![NEVER_READ, roots])?;
+    let sizes = sizes.map(|s| serde_json::to_string(s).expect("integers"));
+    let mut stmt = conn.prepare(&format!("{FILES} ORDER BY f.logical DESC, f.id"))?;
+    let mut rows = stmt.query(params![NEVER_READ, roots, sizes])?;
     let mut held: Vec<Row> = Vec::new();
     while let Some(r) = rows.next()? {
         let row = Row {
@@ -142,13 +148,28 @@ pub(crate) fn by_size(
 pub(crate) fn newest(rows: &[Row]) -> Option<i64> {
     rows.iter().filter_map(|r| r.round).max()
 }
-fn objects(rows: &[Row]) -> usize {
-    rows.iter()
-        .map(|r| &r.object)
-        .collect::<BTreeSet<_>>()
-        .len()
+/// One file, whatever its name: its volume, by its place in a list, and its ID there.
+type Object = (u32, Option<([u8; 16], u8)>);
+/// What the files of one size come to, told one file at a time and in any order: sorting every file of
+/// a disk by its size takes far longer than reading them all.
+#[derive(Default)]
+struct OneSize {
+    /// Not to be read, and to be read.
+    left_out: u32,
+    readable: u32,
+    first: Option<Object>,
+    first_readable: Option<Object>,
+    /// There is a second file besides the first; there is a second one to be read.
+    several: bool,
+    comparable: bool,
 }
-
+/// What the newest round of one size settled.
+#[derive(Default)]
+struct Round {
+    round: i64,
+    compared: u32,
+    refused: BTreeMap<String, u32>,
+}
 /// Two different files of these can be read. Without that no comparison will ever settle one, so none is waiting.
 pub(crate) fn comparable(rows: &[Row]) -> bool {
     let mut readable = rows.iter().filter(|r| r.readable).map(|r| &r.object);
@@ -161,7 +182,7 @@ impl Reader {
     pub fn compare_work(&mut self, roots: &[i64]) -> Result<Vec<SizeGroup>> {
         self.read(|conn| {
             let mut work = Vec::new();
-            by_size(conn, Some(roots), |size, rows| {
+            by_size(conn, Some(roots), None, |size, rows| {
                 if size == 0 {
                     return;
                 }
@@ -255,34 +276,69 @@ impl Reader {
     pub fn compare_summary(&mut self) -> Result<CompareSummary> {
         self.read(|conn| {
             let mut sum = CompareSummary::default();
-            by_size(conn, None, |size, rows| {
+            let mut sizes: HashMap<i64, OneSize> = HashMap::new();
+            let mut rounds: HashMap<i64, Round> = HashMap::new();
+            let mut volumes: Vec<String> = Vec::new();
+            let mut stmt = conn.prepare(FILES)?;
+            let mut rows = stmt.query(params![NEVER_READ, None::<String>, None::<String>])?;
+            while let Some(r) = rows.next()? {
+                let size: i64 = r.get(1)?;
                 if size == 0 {
-                    sum.empty_files += rows.len() as u64;
-                    return;
+                    sum.empty_files += 1;
+                    continue;
                 }
-                let round = newest(rows);
-                let alone = objects(rows) == 1;
-                let mut named = false;
-                let comparable = comparable(rows);
-                for row in rows {
-                    if !row.readable {
-                        sum.left_out.add(1, size);
-                    } else if alone {
-                        // Its further names are not further files.
-                        if !std::mem::replace(&mut named, true) {
-                            sum.lone.add(1, size);
+                let volume = r.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                let volume = volumes.iter().position(|v| v == volume).unwrap_or_else(|| {
+                    volumes.push(volume.to_owned());
+                    volumes.len() - 1
+                });
+                let id = r.get_ref(4)?.as_blob_or_null().map_err(rusqlite::Error::from)?.map(|id| {
+                    let mut held = [0; 16];
+                    held[..id.len()].copy_from_slice(id);
+                    (held, id.len() as u8)
+                });
+                let object: Object = (volume as u32, id);
+                let readable: bool = r.get(2)?;
+                let one = sizes.entry(size).or_default();
+                one.several |= *one.first.get_or_insert(object) != object;
+                if readable {
+                    one.readable += 1;
+                    one.comparable |= *one.first_readable.get_or_insert(object) != object;
+                } else {
+                    one.left_out += 1;
+                }
+                // The round that speaks for a size is its newest, whichever of its files is in it.
+                if let Some(round) = r.get::<_, Option<i64>>(5)? {
+                    let newest = rounds.entry(size).or_default();
+                    if round > newest.round {
+                        *newest = Round { round, ..Round::default() };
+                    }
+                    if readable && round == newest.round {
+                        match r.get::<_, Option<String>>(7)? {
+                            Some(why) => *newest.refused.entry(why).or_default() += 1,
+                            None => newest.compared += 1,
                         }
-                    } else if row.round.is_none() || row.round != round {
-                        let left = if comparable { &mut sum.waiting } else { &mut sum.left_out };
-                        left.add(1, size);
-                    } else if let Some(why) = &row.refusal {
-                        sum.refused.add(1, size);
-                        *sum.refusals.entry(why.clone()).or_default() += 1;
-                    } else {
-                        sum.compared.add(1, size);
                     }
                 }
-            })?;
+            }
+            for (size, one) in sizes {
+                let bytes = size as u64;
+                sum.left_out.add(one.left_out as usize, bytes);
+                if !one.several {
+                    // Its further names are not further files.
+                    sum.lone.add(usize::from(one.readable > 0), bytes);
+                    continue;
+                }
+                let settled = rounds.remove(&size).unwrap_or_default();
+                let refused: u32 = settled.refused.values().sum();
+                sum.compared.add(settled.compared as usize, bytes);
+                sum.refused.add(refused as usize, bytes);
+                for (why, files) in settled.refused {
+                    *sum.refusals.entry(why).or_default() += u64::from(files);
+                }
+                let left = if one.comparable { &mut sum.waiting } else { &mut sum.left_out };
+                left.add((one.readable - settled.compared - refused) as usize, bytes);
+            }
             (sum.listed, sum.last_at_ns) = conn.query_row(
                 "SELECT (SELECT coalesce(min(d.sub_complete),0) FROM dir d JOIN root_grant g ON g.id=d.root_id
                         WHERE d.parent_id IS NULL AND g.state='active'),
@@ -343,4 +399,126 @@ pub(crate) fn record(
         }
     }
     Ok(round)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Catalog, RootObservation, WriteCommand, WriteReply};
+
+    /// The summary as its words say it, one whole size at a time.
+    fn by_the_book(conn: &Connection) -> CompareSummary {
+        let mut sum = CompareSummary::default();
+        by_size(conn, None, None, |size, rows| {
+            if size == 0 {
+                sum.empty_files += rows.len() as u64;
+                return;
+            }
+            let round = newest(rows);
+            let files: BTreeSet<_> = rows.iter().map(|r| &r.object).collect();
+            let mut named = false;
+            for row in rows {
+                if !row.readable {
+                    sum.left_out.add(1, size);
+                } else if files.len() == 1 {
+                    if !std::mem::replace(&mut named, true) {
+                        sum.lone.add(1, size);
+                    }
+                } else if row.round.is_none() || row.round != round {
+                    let left = if comparable(rows) {
+                        &mut sum.waiting
+                    } else {
+                        &mut sum.left_out
+                    };
+                    left.add(1, size);
+                } else if let Some(why) = &row.refusal {
+                    sum.refused.add(1, size);
+                    *sum.refusals.entry(why.clone()).or_default() += 1;
+                } else {
+                    sum.compared.add(1, size);
+                }
+            }
+        })
+        .unwrap();
+        sum
+    }
+
+    #[test]
+    fn the_summary_in_any_order_is_the_summary_size_by_size() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        for id in 1..=3u8 {
+            let root = WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: format!("volume {}", id.min(2)),
+                display_name: format!("Root {id}"),
+                display_path: format!(r"C:\Synthetic\{id}"),
+                root_file_id: Some(vec![id; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 1,
+            });
+            assert!(matches!(
+                catalog.writer().call(root).unwrap(),
+                WriteReply::Root { .. }
+            ));
+        }
+        let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+        let mut n = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = |of: u64| {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n % of
+        };
+        let mut kinds = [false; 6];
+        for turn in 0..60 {
+            db.execute_batch("DELETE FROM file; DELETE FROM compared")
+                .unwrap();
+            for name in 0..below(60) {
+                let (root, id) = (1 + below(3) as i64, below(9) as u8);
+                let id = (id > 0).then(|| vec![id; if id == 8 { 8 } else { 16 }]);
+                let size = below(5) as i64 * 7;
+                // Sometimes a private name, which is never read.
+                let flags = i64::from(below(6) == 0);
+                db.execute("INSERT INTO file(dir_id,name,file_id,logical,allocated,created_ft,modified_ft,changed_ft,attrs,flags,born_run,seen_run)
+                    SELECT id,?2,?3,?4,1,1,2,3,0,?5,1,1 FROM dir WHERE root_id=?1",
+                    params![root, name.to_string(), id, size, flags]).unwrap();
+                if let (Some(id), true) =
+                    (id.filter(|id| id.len() == 16), size > 0 && below(2) == 0)
+                {
+                    let refused = below(3);
+                    db.execute(
+                        "INSERT OR REPLACE INTO compared VALUES(?1,?2,?3,2,3,?4,?5,?6,9)",
+                        params![
+                            root,
+                            id,
+                            size,
+                            1 + below(2) as i64,
+                            (refused > 0).then_some(1),
+                            (refused == 0).then_some(["busy", "denied"][below(2) as usize])
+                        ],
+                    )
+                    .unwrap();
+                }
+            }
+            let mut reader = catalog.reader().unwrap();
+            let mut expected = reader.read(|conn| Ok(by_the_book(conn))).unwrap();
+            let told = reader.compare_summary().unwrap();
+            (expected.listed, expected.last_at_ns) = (told.listed, told.last_at_ns);
+            assert_eq!(told, expected, "turn {turn}");
+            for (kind, files) in kinds.iter_mut().zip([
+                told.lone.files,
+                told.compared.files,
+                told.refused.files,
+                told.waiting.files,
+                told.left_out.files,
+                told.empty_files,
+            ]) {
+                *kind |= files > 0;
+            }
+        }
+        assert_eq!(kinds, [true; 6], "every kind came up");
+    }
 }

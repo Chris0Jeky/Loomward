@@ -406,6 +406,7 @@ pub(crate) fn open_pair_validated(
         if tx.execute("UPDATE st.object_ref SET state='unresolved',retired=1 WHERE state='resolved' AND catalog_instance IS NOT ?1",[instance])?>0{tx.execute("UPDATE st.revision SET state_rev=state_rev+1",[])?;}
         tx.commit()?;
     }
+    grant_view(&conn)?;
     let mut tx = conn.transaction()?;
     let grants = {
         let mut s = tx
@@ -428,6 +429,7 @@ pub(crate) fn open_pair_validated(
     for root in interrupted {
         tx.execute("UPDATE root SET state='repairing' WHERE id=?1", [root])?;
         let repair = tx.savepoint()?;
+        crate::writer::rebuild_multilink(&repair, root)?;
         match crate::writer::rollup(&repair, root, false) {
             Ok(()) => {
                 repair.execute(
@@ -490,7 +492,6 @@ pub(crate) fn open_pair_validated(
     bulk_tables(&tx, false)?;
     tx.execute("UPDATE revision SET catalog_rev=catalog_rev+1", [])?;
     tx.commit()?;
-    grant_view(&conn)?;
     // A forget committed its state half and stopped before the catalogue half: finish it.
     let tx = conn.transaction()?;
     let forgotten = {
