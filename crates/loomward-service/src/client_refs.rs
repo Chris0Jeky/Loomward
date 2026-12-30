@@ -22,12 +22,14 @@ pub struct ClientReference {
 pub struct ClientReferenceIds {
     pub node_id: Option<String>,
     pub root_id: Option<String>,
+    /// The reference is a root or its top folder: what is told of the whole root is told of this reference.
+    pub whole_root: bool,
     /// Volume identity is absent unless the live grant discloses `volumes`.
     pub volume_key: Option<String>,
 }
 
-/// The catalogue advances its revision on open, including a no-op open. Only discount that
-/// exact increment, with unchanged instance and root generations (never recovery or a scan).
+/// An owner's open advances the catalogue revision, even a no-op one. A client's advances it only when the open itself
+/// changed a row. Only discount that one increment, with unchanged instance and root generations (never recovery or a scan).
 pub(crate) struct OpenWitness {
     revision: i64,
     instance: String,
@@ -45,7 +47,7 @@ impl OpenWitness {
 }
 
 impl Service {
-    /// A host may carry references over its own no-op open only, not an intervening owner open.
+    /// A host may carry references over its own open and over other clients', not over an intervening owner open.
     pub fn resume_client_view(
         &self,
         client: &str,
@@ -59,7 +61,7 @@ impl Service {
             .is_some_and(|(before, after)| {
                 before.revision == previous.catalog_rev
                     && after.revision == current.catalog_rev
-                    && before.revision.checked_add(1) == Some(after.revision)
+                    && (0..=1).contains(&(after.revision - before.revision))
                     && before.instance == after.instance
                     && before.generations == after.generations
                     && previous.epoch == current.epoch
@@ -124,6 +126,7 @@ impl Service {
         }
         let grant = self.inner.client_grant(client)?;
         let mut node = None;
+        let mut whole_root = false;
         let root = match reference.target {
             Target::Node(key, born) => {
                 let mut reader = self.inner.read_reader(None)?.without_repairs();
@@ -135,9 +138,12 @@ impl Service {
                     .node_root(key)?
                     .ok_or_else(|| fail(ErrorCode::NotFound, "unknown node"))?;
                 node = Some(self.inner.ids.seal(key, born, &self.inner.instance));
+                let top = db::active_root_dir(&self.inner.db(), root).map_err(sql_error)?;
+                whole_root = top.is_some_and(|dir| key == NodeKey::Dir(dir));
                 Some(root)
             }
             Target::Root(root) => {
+                whole_root = true;
                 let dir = db::active_root_dir(&self.inner.db(), root).map_err(sql_error)?;
                 if let Some(dir) = dir {
                     let mut reader = self.inner.read_reader(None)?.without_repairs();
@@ -207,6 +213,7 @@ impl Service {
         Ok(ClientReferenceIds {
             node_id: node,
             root_id: root.map(|root| self.inner.root_id(root)),
+            whole_root,
             volume_key,
         })
     }

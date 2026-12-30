@@ -260,7 +260,7 @@ pub(crate) fn derive_root(
         .and_then(|o| o.filesystem.as_deref())
         .or(stored_filesystem.as_deref());
     let at = observation.map_or(0, |o| o.observed_at_ns);
-    conn.execute("INSERT INTO volume(volume_key,display_name,filesystem,identity_json,capabilities_json,device_json,online,observed_at_ns) VALUES(?1,?2,?3,'{}','{}','{}',1,?4) ON CONFLICT(volume_key) DO UPDATE SET filesystem=coalesce(excluded.filesystem,volume.filesystem)",rusqlite::params![key,name,filesystem,at])?;
+    conn.execute("INSERT INTO volume(volume_key,display_name,filesystem,identity_json,capabilities_json,device_json,online,observed_at_ns) VALUES(?1,?2,?3,'{}','{}','{}',1,?4) ON CONFLICT(volume_key) DO UPDATE SET filesystem=excluded.filesystem WHERE excluded.filesystem IS NOT NULL AND excluded.filesystem IS NOT volume.filesystem",rusqlite::params![key,name,filesystem,at])?;
     let volume: i64 = conn.query_row("SELECT id FROM volume WHERE volume_key=?1", [key], |r| {
         r.get(0)
     })?;
@@ -312,13 +312,14 @@ pub(crate) fn open_pair(dir: &Path, dataset: &str) -> Result<Connection> {
 /// `ranked`: create the ranked-search token index if the store lacks it (a store that has it keeps it).
 #[cfg(test)]
 pub(crate) fn open_pair_with(dir: &Path, dataset: &str, ranked: bool) -> Result<Connection> {
-    open_pair_validated(dir, dataset, ranked, false)
+    open_pair_validated(dir, dataset, ranked, false, false)
 }
 pub(crate) fn open_pair_validated(
     dir: &Path,
     dataset: &str,
     ranked: bool,
     state_validated: bool,
+    client: bool,
 ) -> Result<Connection> {
     let state = dir.join("state.db");
     let catalog = dir.join("catalog.db");
@@ -407,6 +408,7 @@ pub(crate) fn open_pair_validated(
         tx.commit()?;
     }
     let mut tx = conn.transaction()?;
+    let before = tx.total_changes();
     let grants = {
         let mut s = tx
             .prepare("SELECT id FROM st.root_grant WHERE state IN ('active','identity_changed')")?;
@@ -488,7 +490,9 @@ pub(crate) fn open_pair_validated(
     }
     search_index(&tx, ranked)?;
     bulk_tables(&tx, false)?;
-    tx.execute("UPDATE revision SET catalog_rev=catalog_rev+1", [])?;
+    if !client || tx.total_changes() != before {
+        tx.execute("UPDATE revision SET catalog_rev=catalog_rev+1", [])?;
+    }
     tx.commit()?;
     grant_view(&conn)?;
     // A forget committed its state half and stopped before the catalogue half: finish it.

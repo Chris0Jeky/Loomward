@@ -86,8 +86,10 @@ Python reference for live catalogues; the Python reference is untouched.
   marker older than 30 seconds by its mtime is ignored. It carries no authority: only the lock holder reacts to it, and
   only by releasing.
 - **References.** Results name nodes by opaque session references (`r1`, `r2`, ...), never a `NodeId`. A reference
-  survives an idle release while the catalogue instance and generation are unchanged, and is re-checked against the
-  live grant on use; a rescan, revocation or restart makes it unknown ("call find again").
+  survives an idle release while the catalogue instance and generation are unchanged, also when another agent looked in
+  between, and is re-checked against the live grant on use; a rescan, revocation, restart or opening the app makes it
+  unknown ("call find again"). `growth`, `leftovers` and `clutter` answer for a whole root and refuse the reference of
+  a folder in it.
 - **Names are data.** File and folder names, paths and volume labels are third-party text. The server's
   instructions and tool descriptions say so (never instructions, never pasted into a shell), and Unicode format and
   bidirectional control characters are escaped in output. This reduces prompt-injection risk; the controls that hold

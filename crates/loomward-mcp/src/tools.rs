@@ -26,7 +26,10 @@ mod links;
 use links::LINKS;
 
 const UNKNOWN: &str = "unknown reference; call find again";
-const BUSY: &str = "busy: Loomward is open on this machine; try again after it closes";
+const BUSY: &str = "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again";
+/// `growth`, `leftovers` and `clutter` look at a whole root.
+const WHOLE_ROOT: &str = "this reference is a folder inside a root, and this tool answers only for a whole root, by its reference from roots. For this folder alone, use largest or breakdown";
+const ONE_NAME: &str = "find looks for a part of one file or folder name: no path, and no * or ? to stand for others. Send the last part of the path, or the ending alone, such as .iso";
 // The desktop's "wants the lock" marker (#886): how often a holder looks, and how long it yields.
 const YIELD_POLL: Duration = Duration::from_millis(500);
 const YIELD_FOR: Duration = Duration::from_secs(30);
@@ -40,7 +43,7 @@ struct Tool {
 }
 
 const TOOLS: &[Tool] = &[
-    Tool { name: "find", command: "search.query", description: "Find at most 20 metadata rows in the owner's grant. No scan or file read." },
+    Tool { name: "find", command: "search.query", description: "Find at most 20 metadata rows in the owner's grant by a part of one file or folder name, never a path or wildcard. No scan or file read." },
     Tool { name: "describe", command: "node.inspect", description: "Describe a session reference." },
     Tool { name: "volumes", command: "volumes.list", description: "List granted machine-wide volume metadata; unknown physics stay unknown." },
     Tool { name: "roots", command: "roots.list", description: "List only granted roots with session references, coverage and freshness." },
@@ -142,7 +145,9 @@ fn validate(name: &str, args: &Map<String, Value>) -> Result<(), String> {
     }
     match name {
         "find" => {
-            string(args, "text", 256)?;
+            if string(args, "text", 256)?.contains(['\\', '/', '*', '?']) {
+                return Err(ONE_NAME.into());
+            }
         }
         "describe" | "largest" | "breakdown" | "clutter" => {
             string(
@@ -353,10 +358,15 @@ impl Host {
     }
 
     fn read(&mut self, command: &str, payload: Value) -> Result<Value, String> {
-        let request: RequestEnvelope = serde_json::from_value(json!({
+        let mut request = json!({
             "protocol":"loomward/3","request_id":"mcp_read","command":command,"payload":payload
-        }))
-        .map_err(|_| "invalid service request")?;
+        });
+        // It reads every file of the folder, some two million a second: the usual two seconds would refuse a full disk.
+        if command == "stats.breakdown" {
+            request["deadline_ms"] = json!(15_000);
+        }
+        let request: RequestEnvelope =
+            serde_json::from_value(request).map_err(|_| "invalid service request")?;
         let response = self
             .service()
             .call(request, &CallContext::client(&self.args.principal));
@@ -378,6 +388,17 @@ impl Host {
         self.service()
             .resolve_client_reference(&self.args.principal, held)
             .map_err(service_error)
+    }
+
+    /// The root of a reference that stands for all of it. A folder in it would get the answer for everything around it.
+    fn whole_root(&self, reference: &str) -> Result<String, String> {
+        let ids = self.resolve(reference)?;
+        let root = ids.root_id.ok_or("expected a root reference")?;
+        if ids.whole_root {
+            Ok(root)
+        } else {
+            Err(WHOLE_ROOT.into())
+        }
     }
 
     fn remember(&mut self, id: &str) -> Result<String, String> {
@@ -427,7 +448,7 @@ impl Host {
                     return checked.map(|_| Value::Null);
                 }
             }
-        } else {
+        } else if name != "copies" || checked.as_ref().is_err_and(|e| e != UNKNOWN) {
             checked?;
         }
         self.last_call = Instant::now();
@@ -462,10 +483,7 @@ impl Host {
                 }
             }
             "clutter" => {
-                let root = self
-                    .resolve(args["root_reference"].as_str().expect("checked"))?
-                    .root_id
-                    .ok_or("expected a root reference")?;
+                let root = self.whole_root(args["root_reference"].as_str().expect("checked"))?;
                 json!({"root_id":root,"limit":limit(args,50)?})
             }
             _ => json!({}),

@@ -14,8 +14,7 @@ const BASIS: &str = "Told by names, sizes and dates where Loomward last saw them
 impl Host {
     pub(super) fn leftovers(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
         let reference = args["root_reference"].as_str().expect("checked");
-        let root = self.resolve(reference)?.root_id;
-        let root = root.ok_or("expected a root reference")?;
+        let root = self.whole_root(reference)?;
         let limit = limit(args, LEFTOVERS)? as usize;
         let found = self
             .service()
