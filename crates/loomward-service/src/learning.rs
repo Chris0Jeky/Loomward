@@ -70,16 +70,18 @@ pub(super) fn stored_features(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value
 }
 
 /// Files that the owner can be asked about, each after its folder. A folder that is going takes all under it along.
+/// `CROSS JOIN` keeps the files outermost: from first to last each page of them is read once. Folder by folder the
+/// same pages are fetched again and again, which took a second for 300,000 files on Windows.
 fn eligible(references: &str) -> String {
     format!(
         "{references}, going(id) AS (
            SELECT id FROM main.dir WHERE listing_state='absent_pending'
            UNION SELECT d.id FROM main.dir d JOIN going ON d.parent_id=going.id)
          SELECT d.id,f.id FROM main.file f
-         JOIN main.dir d ON d.id=f.dir_id
-         JOIN main.root rt ON rt.id=d.root_id
-         JOIN st.root_grant g ON g.id=rt.grant_id
-         JOIN main.volume v ON v.id=rt.volume_id
+         CROSS JOIN main.dir d ON d.id=f.dir_id
+         CROSS JOIN main.root rt ON rt.id=d.root_id
+         CROSS JOIN st.root_grant g ON g.id=rt.grant_id
+         CROSS JOIN main.volume v ON v.id=rt.volume_id
          WHERE g.state='active' AND (?1 IS NULL OR rt.id=?1) AND f.flags=0
            AND d.listing_state!='excluded' AND d.id NOT IN (SELECT id FROM going)
            AND v.filesystem IN ('NTFS','ReFS') AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
@@ -101,7 +103,7 @@ pub(super) fn queue_files(
             Ok((row.get(0)?, row.get(1)?))
         })?
         .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
-    // Folder by folder. Here, because SQLite sorts so many rows through a file: a second on Windows.
+    // Folder by folder.
     ids.sort_unstable();
     let mut file = conn.prepare(FILE_FEATURES)?;
     let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
