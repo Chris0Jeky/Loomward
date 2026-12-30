@@ -16,13 +16,25 @@ reaper's good ideas come along.
 ## Commands
 
 ```
-loomward-native worktrees report REPO... [--idle-days N] [--text]
+loomward-native worktrees report REPO... [--idle-days N] [--max-seconds N] [--brief] [--jobs N] [--text]
 loomward-native worktrees recheck WORKTREE [--idle-days N]
 ```
 
 `report` lists every worktree of each named repository (any checkout of it may be named) with a verdict and its
 reasons, grouped by repository, as JSON (`loomward.worktrees/1`) or `--text`. `recheck` re-proves one worktree
 from scratch and exits 0 only when it is still a retire candidate (1 otherwise, 2 on error).
+
+Three options are for a repository with hundreds of worktrees. None changes a verdict that is given:
+
+- `--max-seconds N` (1 to 86400, for the whole report) ends the work and tells what was judged by then. Every worktree
+  not reached is `unknown` with `deadline_hit`, and a repository whose listing was cut off has an `error`. The exit
+  status is still 0, so read those two before calling an answer whole. A worktree already found to be `keep` stays
+  `keep` when a later check is cut: its `reasons` say so and what was not read is null. Reading a folder's files looks
+  at the clock every 1,024 entries, so a report can end a little after the limit.
+- `--brief` stops looking at a worktree once something says `keep`. Where that is before its files are walked, its size
+  and often its dirty state are null, and `reasons` ends with "not looked at any further (brief)". Candidates are
+  looked at in full.
+- `--jobs N` (1 to 8, default 1) judges several worktrees at once. The order of the answer stays Git's.
 
 ## In the app
 
@@ -86,7 +98,7 @@ deletion, the move-aside rename, a scheduler and an act mode.
 Loomward has no Git library; it runs the `git` on `PATH` with system and global config not loaded
 (`GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_GLOBAL` pointed at nothing), `GIT_OPTIONAL_LOCKS=0` (status never rewrites the
 index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` runs), `GIT_NO_LAZY_FETCH=1`, hooks pointed at nothing, no prompt and a 120 s timeout. Commands: `worktree list`,
-`rev-parse`, `log -g`, `rev-list`, `ls-files -v`, `symbolic-ref`, `for-each-ref --contains`, `merge-base --is-ancestor`, `config --list` and `status`.
+`rev-parse`, `log -g`, `rev-list`, `ls-files -v`, `symbolic-ref`, `for-each-ref`, `merge-base --is-ancestor`, `config --list` and `status`.
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and
 the report does not. Dropping global config can make a file the owner ignores globally look untracked; that errs
