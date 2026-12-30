@@ -6,7 +6,7 @@ use loomward_worktrees::{
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 fn sh(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -517,6 +517,34 @@ fn commits_only_the_worktree_history_reaches_keep_it() {
 }
 
 #[test]
+fn a_history_that_cannot_be_read_is_unknown_and_a_missing_one_is_empty() {
+    let lab = Lab::new();
+    let wt = lab.add("no-history");
+    let log = sh(
+        &wt,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "logs/HEAD",
+        ],
+    );
+    std::fs::remove_file(log.trim()).unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+
+    // Only `git log` stops at a date format it does not know.
+    sh(&lab.primary, &["config", "log.date", "no-such-format"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Unknown, "{:?}", w.reasons);
+    assert!(
+        w.reasons.iter().any(|r| r.contains("HEAD reflog")),
+        "{:?}",
+        w.reasons
+    );
+}
+
+#[test]
 fn worktree_only_refs_keep_it() {
     let lab = Lab::new();
     let wt = lab.add("bisecting");
@@ -695,6 +723,133 @@ fn a_spent_deadline_leaves_worktrees_unknown_not_clean() {
     );
     assert!(r.worktrees.is_empty());
     let _ = wt;
+}
+
+#[test]
+fn a_deadline_midway_keeps_what_was_judged_before_it() {
+    static ENDS: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    /// Asked before each worktree is opened: at the second one it waits until the time is over.
+    fn slow(path: &Path) -> bool {
+        if path.ends_with("second") {
+            let left = ENDS
+                .get()
+                .unwrap()
+                .saturating_duration_since(Instant::now());
+            std::thread::sleep(left + Duration::from_millis(50));
+        }
+        true
+    }
+    let lab = Lab::new();
+    let (first, second, third) = (lab.add("first"), lab.add("second"), lab.add("third"));
+    let deadline = *ENDS.get_or_init(|| Instant::now() + Duration::from_secs(20));
+    let r = lab.report(Options {
+        deadline: Some(deadline),
+        may_open: Some(slow),
+        ..now_ok()
+    });
+    let judged = lab.find(&r, &first);
+    assert_eq!(judged.verdict, Verdict::RetireCandidate, "{judged:?}");
+    assert!(!judged.deadline_hit);
+    for path in [&second, &third] {
+        let wt = lab.find(&r, path);
+        assert_eq!(wt.verdict, Verdict::Unknown, "{wt:?}");
+        assert!(wt.deadline_hit && wt.owner_step.is_none(), "{wt:?}");
+    }
+}
+
+/// One worktree in each state that decides a verdict, all else being clean, pushed and idle.
+fn one_of_each(lab: &Lab) -> Vec<PathBuf> {
+    let paths: Vec<PathBuf> = ["clean", "locked", "unpushed", "dirty", "ignored", "nested"]
+        .iter()
+        .map(|name| lab.add(name))
+        .collect();
+    let [_, locked, unpushed, dirty, ignored, nested] = &paths[..] else {
+        unreachable!()
+    };
+    sh(
+        &lab.primary,
+        &["worktree", "lock", locked.to_str().unwrap()],
+    );
+    sh(unpushed, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    std::fs::write(dirty.join("new.txt"), "x").unwrap();
+    std::fs::write(ignored.join(".env"), "x").unwrap();
+    std::fs::create_dir_all(nested.join("node_modules/inner/.git")).unwrap();
+    paths
+}
+
+#[test]
+fn a_brief_report_gives_the_same_verdicts_and_the_same_candidates() {
+    let lab = Lab::new();
+    let paths = one_of_each(&lab);
+    let whole = lab.report(now_ok());
+    let brief = lab.report(Options {
+        brief: true,
+        ..now_ok()
+    });
+    let verdicts =
+        |r: &RepoReport| -> Vec<Verdict> { r.worktrees.iter().map(|w| w.verdict).collect() };
+    assert_eq!(verdicts(&brief), verdicts(&whole));
+    // A candidate, or one a person should look at, was looked at to the end in both.
+    for path in [&paths[0], &paths[4]] {
+        let told = |r| {
+            let mut wt = lab.find(r, path);
+            wt.idle_days = None;
+            serde_json::to_string(&wt).unwrap()
+        };
+        assert_eq!(told(&brief), told(&whole));
+    }
+    // What is kept early says why, and what was not looked at is not known.
+    for (path, why) in [(&paths[1], "locked"), (&paths[2], "unpushed")] {
+        let wt = lab.find(&brief, path);
+        assert!(wt.reasons[0].contains(why), "{wt:?}");
+        assert!(wt.reasons.last().unwrap().contains("brief"), "{wt:?}");
+        assert_eq!((wt.dirty, wt.size_bytes), (None, None));
+    }
+    let recent = lab.report(Options {
+        brief: true,
+        ..Options::default()
+    });
+    let wt = lab.find(&recent, &paths[0]);
+    assert_eq!((wt.verdict, wt.pushed), (Verdict::Keep, None), "{wt:?}");
+}
+
+#[test]
+fn several_at_once_say_the_same_in_the_same_order() {
+    let lab = Lab::new();
+    one_of_each(&lab);
+    let told = |jobs| {
+        let mut r = lab.report(Options { jobs, ..now_ok() });
+        r.worktrees.iter_mut().for_each(|w| w.idle_days = None);
+        serde_json::to_string(&r).unwrap()
+    };
+    assert_eq!(told(4), told(1));
+    assert_eq!(told(0), told(1));
+}
+
+#[test]
+fn only_a_remote_branch_counts_as_pushed_not_a_remote_head() {
+    let lab = Lab::new();
+    let wt = lab.add("mine");
+    sh(&wt, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+    let at = |name: &str| {
+        sh(&wt, &["update-ref", "--no-deref", name, "HEAD"]);
+        lab.find(&lab.report(now_ok()), &wt).pushed
+    };
+    assert_eq!(at("refs/remotes/HEAD"), Some(false));
+    assert_eq!(at("refs/remotes/other/HEAD"), Some(false));
+    assert_eq!(at("refs/remotes/other/topic"), Some(true));
+}
+
+#[test]
+fn a_head_that_is_no_commit_is_unknown_not_pushed() {
+    let lab = Lab::new();
+    let wt = lab.add("odd");
+    let tree = sh(&wt, &["rev-parse", "HEAD^{tree}"]);
+    let gitdir = sh(&wt, &["rev-parse", "--absolute-git-dir"]);
+    std::fs::write(Path::new(gitdir.trim()).join("HEAD"), &tree).unwrap();
+    let found = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(found.pushed, None, "{found:?}");
+    assert_ne!(found.verdict, Verdict::RetireCandidate);
 }
 
 #[test]
