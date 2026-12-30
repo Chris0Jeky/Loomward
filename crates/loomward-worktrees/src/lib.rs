@@ -90,7 +90,8 @@ pub struct Worktree {
     pub orphaned: bool,
     /// Outside the granted folder the report was asked about: listed by Git, never opened or inspected.
     pub outside_scope: bool,
-    /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD` and its root folder changed.
+    /// Days since the newest of the worktree's git-dir `HEAD`, `index`, `logs/HEAD`, its root folder and, where its files
+    /// were walked, anything in it changed.
     pub idle_days: Option<f64>,
     /// HEAD is reachable from a remote-tracking ref, as of the last fetch.
     pub pushed: Option<bool>,
@@ -626,8 +627,37 @@ fn assess_worktree(
         Err(e) => unknown.push(format!("git ls-files: {e}")),
     }
 
+    // A removal takes these with the packages, and no install brings them back.
+    let mut own = Vec::new();
+    for cache in &wt.ignored_caches {
+        let cache = cache.trim_end_matches('/');
+        let found = caches::beside_packages(&path.join(cache));
+        own.extend(found.into_iter().map(|name| format!("{cache}/{name}")));
+    }
+    if !own.is_empty() {
+        cap(&mut own);
+        review.push(format!(
+            "installed packages have something beside them that no install made, such as {}",
+            own.join(", ")
+        ));
+    }
+
     // Links and nested checkouts, without following any link.
     let walk = walk(&path, options.walk_budget);
+    // Git's records and the folder itself do not move when a build or a test writes further down.
+    let written = walk
+        .newest
+        .map(|t| now.duration_since(t).unwrap_or_default().as_secs_f64() / 86_400.0);
+    if let (Some(idle), Some(d)) = (wt.idle_days, written) {
+        if d < options.idle_days && idle >= options.idle_days {
+            keep.push(format!(
+                "something in it was written {:.1} days ago (under {} days): it may be in use",
+                (d * 10.0).floor() / 10.0,
+                options.idle_days
+            ));
+        }
+        wt.idle_days = Some(d.min(idle));
+    }
     wt.links_inside = walk.links;
     wt.nested_checkouts = walk.nested;
     if !walk.incomplete {
@@ -1095,6 +1125,8 @@ pub struct Walk {
     pub nested: Vec<String>,
     pub bytes: u64,
     pub cache_bytes: u64,
+    /// When the newest entry was last written, or came here: a copied file keeps its old time of writing.
+    pub newest: Option<SystemTime>,
     pub incomplete: bool,
 }
 
@@ -1149,6 +1181,10 @@ pub fn walk(root: &Path, budget: usize) -> Walk {
                 out.incomplete = true;
                 continue;
             };
+            out.newest = out
+                .newest
+                .max(meta.modified().ok())
+                .max(meta.created().ok());
             if is_link(&meta) {
                 out.links.push(rel());
             } else if meta.is_dir() {

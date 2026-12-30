@@ -1,8 +1,8 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
 use loomward_worktrees::{
-    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
-    Worktree,
+    assess_repo, assess_repo_in, discover, recheck, relative_to, walk, Options, RepoReport,
+    Verdict, Worktree,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -307,6 +307,7 @@ fn caches_pass_but_other_ignored_files_need_review() {
     let wt = lab.add("ignored");
     std::fs::create_dir_all(wt.join("node_modules/pkg")).unwrap();
     std::fs::write(wt.join("node_modules/pkg/index.js"), "x").unwrap();
+    std::fs::write(wt.join("node_modules/pkg/package.json"), "{}").unwrap();
     let w = lab.find(&lab.report(now_ok()), &wt);
     assert_eq!(w.ignored_caches, vec!["node_modules/".to_string()]);
     assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
@@ -316,6 +317,120 @@ fn caches_pass_but_other_ignored_files_need_review() {
     assert_eq!(w.ignored_other, vec![".env".to_string()]);
     assert_eq!(w.verdict, Verdict::Review);
     assert!(w.owner_step.is_none());
+}
+
+#[test]
+fn a_file_of_ones_own_beside_installed_packages_needs_review() {
+    let lab = Lab::new();
+    let wt = lab.add("packages");
+    let file = |path: &str| {
+        let path = wt.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    };
+    let ignore = "node_modules/\n.venv/\n";
+    std::fs::write(lab.primary.join(".git/info/exclude"), ignore).unwrap();
+    // Control: what the tools put there is a candidate, and so is a folder that an uninstall left empty.
+    for made in [
+        "node_modules/.package-lock.json",
+        "node_modules/.bin/pkg.cmd",
+        "node_modules/pkg/package.json",
+        "node_modules/@scope/pkg/package.json",
+        ".venv/pyvenv.cfg",
+        ".venv/.lock",
+        ".venv/CACHEDIR.TAG",
+        ".venv/Lib/site-packages/pkg.py",
+        ".venv/Scripts/python.exe",
+    ] {
+        file(made);
+    }
+    std::fs::create_dir(wt.join("node_modules/gone")).unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    assert_eq!(w.ignored_caches.len(), 2, "{:?}", w.ignored_caches);
+
+    for (own, named) in [
+        ("node_modules/my-notes.md", "node_modules/my-notes.md"),
+        ("node_modules/results/bench.json", "node_modules/results"),
+        (
+            "node_modules/@scope/patched/index.js",
+            "node_modules/@scope/patched",
+        ),
+        (".venv/results/bench.json", ".venv/results"),
+        (".venv/notes.txt", ".venv/notes.txt"),
+    ] {
+        file(own);
+        let w = lab.find(&lab.report(now_ok()), &wt);
+        assert_eq!(w.verdict, Verdict::Review, "{own}: {:?}", w.reasons);
+        assert!(w.owner_step.is_none());
+        assert!(
+            w.reasons
+                .iter()
+                .any(|r| r.ends_with(&format!("such as {named}"))),
+            "{own}: {:?}",
+            w.reasons
+        );
+        let top = wt.join(named);
+        if top.is_dir() {
+            std::fs::remove_dir_all(top).unwrap();
+        } else {
+            std::fs::remove_file(top).unwrap();
+        }
+    }
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+}
+
+/// A copy keeps the time its original was written, and says by its own birth that somebody was here.
+#[test]
+fn a_file_copied_in_with_an_old_time_is_new_here() {
+    let lab = Lab::new();
+    let folder = lab.root.join("copied");
+    std::fs::create_dir(&folder).unwrap();
+    let before = SystemTime::now() - Duration::from_secs(60);
+    let copied = std::fs::File::create(folder.join("old.txt")).unwrap();
+    copied.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    // Not every file system knows when a file came.
+    if copied.metadata().unwrap().created().is_ok() {
+        assert!(walk(&folder, 10).newest.unwrap() > before);
+    }
+}
+
+/// Git's records and the folder itself stay as they were while a build or a test writes further down.
+#[test]
+fn a_file_written_anywhere_in_it_is_activity() {
+    const DAY: Duration = Duration::from_secs(86_400);
+    let lab = Lab::new();
+    let wt = lab.add("built");
+    let cached = wt.join("node_modules/pkg/package.json");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::write(&cached, "{}").unwrap();
+    let later = SystemTime::now() + 20 * DAY;
+    let look = || {
+        let report = assess_repo_in(&lab.primary, Options::default(), later, None);
+        lab.find(&report, &wt)
+    };
+    // Control: nobody was in it for twenty days.
+    let w = look();
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+    assert!(w.idle_days.unwrap() > 19.0);
+
+    for (written, verdict) in [
+        (later - DAY, Verdict::Keep),
+        (later - 4 * DAY, Verdict::RetireCandidate),
+    ] {
+        let file = std::fs::File::options().write(true).open(&cached).unwrap();
+        file.set_modified(written).unwrap();
+        let w = look();
+        let idle = later.duration_since(written).unwrap().as_secs_f64() / 86_400.0;
+        assert_eq!(w.verdict, verdict, "{:?}", w.reasons);
+        assert!(
+            (w.idle_days.unwrap() - idle).abs() < 0.01,
+            "{:?}",
+            w.idle_days
+        );
+        assert_eq!(w.owner_step.is_some(), verdict == Verdict::RetireCandidate);
+    }
 }
 
 #[test]

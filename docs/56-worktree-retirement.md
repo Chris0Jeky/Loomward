@@ -63,6 +63,15 @@ with a one-minute deadline:
 | `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
 | `unknown` | anything unreadable: HEAD, push state, activity, a status the guard refused to run, a walk over budget |
 
+Two things more are looked at in a worktree that would be a candidate:
+
+- **Installed packages.** A file or folder at the top of `node_modules`, or of a Python environment, that no install
+  made is a `review`. Not seen: a name with a dot in front, since the tools keep records under such names, a folder
+  with a `package.json` of its own, what lies in an environment's usual folders, and a change inside a package.
+- **The newest time of anything in it.** A build or a test that runs there writes further down and leaves Git's records
+  and the folder itself alone. A file or folder written, or copied in, within `--idle-days` is recent activity: `keep`.
+  Where the files were not walked (`--brief`), `idle_days` is by the records alone.
+
 Only a candidate gets an owner step, always `git -C "<primary>" worktree remove "<path>"`: no `--force` (so Git
 itself still refuses a dirty tree), and the branch is kept. A candidate is never called safe.
 
