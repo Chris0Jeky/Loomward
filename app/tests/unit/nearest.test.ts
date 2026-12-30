@@ -19,3 +19,17 @@ it('reads on to the next row with left and right, and jumps to the ends', () => 
   expect(nearest('x', 0, wall)).toBeNull();
   expect(nearest('ArrowDown', -1, wall)).toBeNull();
 });
+
+it('does not skip a nearer row on a wide tile wall', () => {
+  const down = [box(0, 0, 20), box(1100, 41, 20), box(0, 42, 40)];
+  expect(nearest('ArrowDown', 0, down)).toBe(1);
+  const up = [box(0, 82, 20), box(1100, 41, 20), box(0, 40, 40)];
+  expect(nearest('ArrowUp', 0, up)).toBe(1);
+});
+
+it('uses horizontal distance only within the same row, keeping stable ties', () => {
+  const sameRow = [box(100, 0, 20), box(0, 41, 20), box(200, 41, 20), box(105, 41, 20)];
+  expect(nearest('ArrowDown', 0, sameRow)).toBe(3);
+  expect(nearest('ArrowDown', 0, sameRow.slice(0, 3))).toBe(1);
+  expect(nearest('ArrowDown', 0, [sameRow[0]!, box(NaN, 41, 20), box(105, 42, 20)])).toBe(2);
+});
