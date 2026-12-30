@@ -1,8 +1,8 @@
 //! LW-160 fixtures on real git, in temporary synthetic repositories: pushed, unpushed, dirty, detached,
 //! orphaned, locked, ignored, linked, nested and filtered worktrees.
 use loomward_worktrees::{
-    assess_repo, assess_repo_in, discover, recheck, relative_to, Options, RepoReport, Verdict,
-    Worktree,
+    assess_repo, assess_repo_in, discover, recheck, relative_to, walk, Options, RepoReport,
+    Verdict, Worktree,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -338,6 +338,7 @@ fn a_file_of_ones_own_beside_installed_packages_needs_review() {
         "node_modules/@scope/pkg/package.json",
         ".venv/pyvenv.cfg",
         ".venv/.lock",
+        ".venv/CACHEDIR.TAG",
         ".venv/Lib/site-packages/pkg.py",
         ".venv/Scripts/python.exe",
     ] {
@@ -378,6 +379,21 @@ fn a_file_of_ones_own_beside_installed_packages_needs_review() {
     }
     let w = lab.find(&lab.report(now_ok()), &wt);
     assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+}
+
+/// A copy keeps the time its original was written, and says by its own birth that somebody was here.
+#[test]
+fn a_file_copied_in_with_an_old_time_is_new_here() {
+    let lab = Lab::new();
+    let folder = lab.root.join("copied");
+    std::fs::create_dir(&folder).unwrap();
+    let before = SystemTime::now() - Duration::from_secs(60);
+    let copied = std::fs::File::create(folder.join("old.txt")).unwrap();
+    copied.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    // Not every file system knows when a file came.
+    if copied.metadata().unwrap().created().is_ok() {
+        assert!(walk(&folder, 10).newest.unwrap() > before);
+    }
 }
 
 /// Git's records and the folder itself stay as they were while a build or a test writes further down.

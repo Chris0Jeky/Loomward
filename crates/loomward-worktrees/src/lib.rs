@@ -651,12 +651,15 @@ fn assess_worktree(
     if let (Some(idle), Some(d)) = (wt.idle_days, written) {
         if d < options.idle_days && idle >= options.idle_days {
             keep.push(format!(
-                "something in it was written {d:.1} days ago (under {} days): it may be in use",
+                "something in it was written {:.1} days ago (under {} days): it may be in use",
+                (d * 10.0).floor() / 10.0,
                 options.idle_days
             ));
         }
         wt.idle_days = Some(d.min(idle));
     }
+    wt.links_inside = walk.links;
+    wt.nested_checkouts = walk.nested;
     if !walk.incomplete {
         (wt.size_bytes, wt.cache_bytes) = (Some(walk.bytes), Some(walk.cache_bytes));
     }

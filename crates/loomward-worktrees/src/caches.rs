@@ -557,13 +557,15 @@ fn strangers(target: &Path) -> Vec<String> {
 /// What lies beside the packages in `node_modules` or a Python environment and no install put there. Only the top is
 /// looked at: what a person changed inside a package cannot be told from the package.
 pub(crate) fn beside_packages(dir: &Path) -> Vec<String> {
-    const ENVIRONMENTS: [&str; 10] = [
+    const ENVIRONMENTS: [&str; 12] = [
         "bin",
+        "cachedir.tag",
         "doc",
         "etc",
         "include",
         "lib",
         "lib64",
+        "library",
         "man",
         "pyvenv.cfg",
         "scripts",

@@ -59,9 +59,18 @@ with a one-minute deadline:
 | Verdict | When |
 |---|---|
 | `retire_candidate` | linked (not primary), not locked, folder present, idle at least `--idle-days` (default 3), HEAD reachable from a remote-tracking ref as of the last fetch, no modified, staged or untracked entry, ignored entries only recognised caches, no link or junction inside, no nested checkout, walk complete |
-| `keep` | locked; recent activity, also of any file or folder in it, caches included; unpushed HEAD; commits only the worktree's own HEAD reflog reaches (a plain remove deletes that reflog); `refs/worktree/*` or `refs/bisect/*`; a rebase, merge, cherry-pick, revert or bisect in progress; dirty; a nested checkout inside |
-| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); a file or folder at the top of `node_modules` or of a Python environment that no install made (what was changed inside a package is not seen); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
+| `keep` | locked; recent activity; unpushed HEAD; commits only the worktree's own HEAD reflog reaches (a plain remove deletes that reflog); `refs/worktree/*` or `refs/bisect/*`; a rebase, merge, cherry-pick, revert or bisect in progress; dirty; a nested checkout inside |
+| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
 | `unknown` | anything unreadable: HEAD, push state, activity, a status the guard refused to run, a walk over budget |
+
+Two things more are looked at in a worktree that would be a candidate:
+
+- **Installed packages.** A file or folder at the top of `node_modules`, or of a Python environment, that no install
+  made is a `review`. Not seen: a name with a dot in front, since the tools keep records under such names, a folder
+  with a `package.json` of its own, what lies in an environment's usual folders, and a change inside a package.
+- **The newest time of anything in it.** A build or a test that runs there writes further down and leaves Git's records
+  and the folder itself alone. A file or folder written, or copied in, within `--idle-days` is recent activity: `keep`.
+  Where the files were not walked (`--brief`), `idle_days` is by the records alone.
 
 Only a candidate gets an owner step, always `git -C "<primary>" worktree remove "<path>"`: no `--force` (so Git
 itself still refuses a dirty tree), and the branch is kept. A candidate is never called safe.
@@ -70,7 +79,7 @@ itself still refuses a dirty tree), and the branch is kept. A candidate is never
 
 | Reaper idea (claude-config#1522, #1552) | Here |
 |---|---|
-| Idle clock from the git-dir `HEAD`, `index`, `logs/HEAD` mtimes, floor 3 days | the same, plus the worktree folder's own mtime and the newest time of anything in it: a build or a test that runs there now writes further down and leaves Git's records alone |
+| Idle clock from the git-dir `HEAD`, `index`, `logs/HEAD` mtimes, floor 3 days | the same, plus the worktree folder's own mtime |
 | Pushed means reachable from a live remote-tracking ref | the same, stated as "as of the last fetch" with `FETCH_HEAD`'s time; Loomward does not fetch |
 | Re-prove everything right before each removal | `recheck`, which the owner runs right before the remove; the fixture shows a file written after the report flips it to `keep` |
 | Plain `git worktree remove`, never `--force`; locked and prunable worktrees only reported | the same |
