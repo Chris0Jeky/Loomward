@@ -28,7 +28,9 @@ Three options are for a repository with hundreds of worktrees. None changes a ve
 
 - `--max-seconds N` (1 to 86400, for the whole report) ends the work and tells what was judged by then. Every worktree
   not reached is `unknown` with `deadline_hit`, and a repository whose listing was cut off has an `error`. The exit
-  status is still 0, so read those two before calling an answer whole.
+  status is still 0, so read those two before calling an answer whole. A worktree already found to be `keep` stays
+  `keep` when a later check is cut: its `reasons` say so and what was not read is null. Reading a folder's files looks
+  at the clock every 1,024 entries, so a report can end a little after the limit.
 - `--brief` stops looking at a worktree once something says `keep`. Where that is before its files are walked, its size
   and often its dirty state are null, and `reasons` ends with "not looked at any further (brief)". Candidates are
   looked at in full.

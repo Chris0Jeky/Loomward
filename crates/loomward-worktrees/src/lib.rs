@@ -513,10 +513,12 @@ fn assess_worktree(
         Some(head) if is_hex_id(head) => {
             // Nothing left of it beside the remote branches. `for-each-ref --contains` says the same, several times
             // slower where there are thousands of them. Without `^{commit}` a HEAD that is no commit has nothing left.
+            // Counted, so that an answer that got lost is not taken for "nothing left".
             wt.pushed = git(
                 &path,
                 &[
                     "rev-list",
+                    "--count",
                     "--max-count=1",
                     &format!("{head}^{{commit}}"),
                     "--not",
@@ -526,7 +528,8 @@ fn assess_worktree(
                 ],
             )
             .ok()
-            .map(|s| s.trim().is_empty());
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .map(|left| left == 0);
             wt.merged_into_default = default_ref.and_then(|d| {
                 git_status_code(&path, &["merge-base", "--is-ancestor", head, d])
                     .ok()
@@ -1241,6 +1244,14 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
     cmd
 }
 
+/// All of git's answer or an error: an answer cut short would pass for "nothing changed" or "nothing left".
+fn read_whole(from: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut whole = Vec::new();
+    from.read_to_end(&mut whole)
+        .map_err(|e| format!("reading git's answer failed: {e}"))?;
+    Ok(whole)
+}
+
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
     if past(DEADLINE.with(|d| d.get())) {
         return Err("stopped at the time budget".into());
@@ -1250,11 +1261,7 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         .map_err(|e| format!("git did not start: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");
-    let out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stdout.read_to_end(&mut b);
-        b
-    });
+    let out = std::thread::spawn(move || read_whole(&mut stdout));
     let err = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = stderr.read_to_string(&mut s);
@@ -1280,7 +1287,9 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         }
         std::thread::sleep(Duration::from_millis(20));
     };
-    let stdout = out.join().unwrap_or_default();
+    let stdout = out
+        .join()
+        .unwrap_or_else(|_| Err("reading git's answer failed".into()))?;
     let stderr = err.join().unwrap_or_default();
     Ok((status.code().unwrap_or(-1), stdout, stderr))
 }
@@ -1379,5 +1388,21 @@ worktree /odd\nname\0HEAD 2222222222222222222222222222222222222222\0detached\0\0
     fn hex_ids_only() {
         assert!(is_hex_id(&"a".repeat(40)));
         assert!(!is_hex_id("--output=x"));
+    }
+
+    #[test]
+    fn an_answer_cut_short_is_an_error_and_not_an_empty_answer() {
+        struct Breaks;
+        impl Read for Breaks {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("pipe broke"))
+            }
+        }
+        assert_eq!(read_whole(&mut &b""[..]), Ok(Vec::new()));
+        assert_eq!(read_whole(&mut &b"abc\n"[..]), Ok(b"abc\n".to_vec()));
+        for before in [&b""[..], b"half an ans"] {
+            let cut = read_whole(&mut before.chain(Breaks));
+            assert!(cut.unwrap_err().contains("pipe broke"));
+        }
     }
 }
