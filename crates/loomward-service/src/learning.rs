@@ -94,6 +94,7 @@ pub(super) fn queue_files(
         .collect::<rusqlite::Result<HashMap<i64, bool>>>()?;
     // The files alone, from first to last. Through the index of identities, which SQLite can pick for
     // `file_id IS NOT NULL`, each file is a page somewhere else.
+    let t = std::time::Instant::now();
     let mut ids = Vec::new();
     let mut files = conn.prepare(&format!(
         "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f NOT INDEXED
@@ -110,6 +111,14 @@ pub(super) fn queue_files(
                 ids.push((folder, id));
             }
         }
+    }
+    eprintln!("TIMING files {} {:?}", ids.len(), t.elapsed());
+    for how in ["NOT INDEXED", ""] {
+        let q = format!("{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f {how} WHERE f.flags=0 AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL AND ?1 = (f.id IN (SELECT r.node_row FROM review_references r JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))", deferral::CURRENT_REFERENCES);
+        let plan = conn.prepare(&format!("EXPLAIN QUERY PLAN {q}"))?.query_map([deferred], |r| r.get::<_, String>(3))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let t = std::time::Instant::now();
+        let n = conn.prepare(&q)?.query_map([deferred], |r| r.get::<_, i64>(1))?.count();
+        eprintln!("TIMING plan [{how}] {n} {:?} {:?}", t.elapsed(), &plan[..2]);
     }
     ids.sort_unstable(); // Folder by folder.
     let mut file = conn.prepare(FILE_FEATURES)?;
