@@ -1129,20 +1129,106 @@ fn learning_queue_filters_before_its_candidate_budget() {
     );
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
     assert_eq!(page["next_cursor"], Value::Null);
-    // A genuinely eligible overflow must still be refused.
+    assert_eq!(
+        page["sample"],
+        Value::Null,
+        "all that is eligible was ranked"
+    );
+    // More than one queue ranks: an even spread of them is, and the answer says so.
     svc.inner
         .db()
         .execute_batch("UPDATE main.file SET file_id=cast(printf('%016d',id) AS BLOB),created_ft=1")
         .unwrap();
+    let ask = json!({"root_id":null,"limit":1,"cursor":null});
+    let (page, _) = ok("learning.queue", call(&svc, "learning.queue", ask));
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["sample"], json!({"ranked":10000,"eligible":10002}));
+    assert!(page["next_cursor"].is_string());
+}
+
+#[test]
+fn a_spread_gives_each_folder_its_share_and_takes_no_file_twice() {
+    for (of, ranked) in [(10_001, 10_000), (300_000, 10_000), (7, 7), (0, 0)] {
+        let taken = crate::learning::spread(of, ranked).collect::<Vec<_>>();
+        assert_eq!(taken.len(), ranked);
+        assert!(taken.windows(2).all(|w| w[0] < w[1]), "{of}");
+        assert!(taken.last().is_none_or(|&last| last < of));
+    }
+    // Folders one after the other with 37,500, 30 and 262,470 files.
+    let taken = crate::learning::spread(300_000, 10_000).collect::<Vec<_>>();
+    let share = |from, to| taken.iter().filter(|&&i| (from..to).contains(&i)).count();
     assert_eq!(
-        err(call(
-            &svc,
-            "learning.queue",
-            json!({"root_id":null,"limit":1,"cursor":null})
-        ))
-        .code,
-        ErrorCode::ResourceBudget
+        [
+            share(0, 37_500),
+            share(37_500, 37_530),
+            share(37_530, 300_000)
+        ],
+        [1250, 1, 8749]
     );
+}
+
+/// The queue reads its features in bulk. They have to be those that a label is stored with.
+#[test]
+fn the_queue_sees_a_file_as_a_label_does_and_nothing_under_a_folder_that_is_going() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    learning_node(&svc);
+    let conn = svc.inner.db();
+    // Files directly in the root, one folder down and two folders down.
+    conn.execute_batch(
+        "UPDATE main.file SET dir_id=(SELECT id FROM main.dir WHERE parent_id IS NOT NULL) WHERE id=(SELECT max(id) FROM main.file);
+         INSERT INTO main.dir(root_id,parent_id,name,file_id,id_quality,id_basis,depth,attrs,listing_state,listing_outcome,born_run,seen_run)
+           SELECT root_id,id,'two \u{e9} down',cast('dddddddddddddddd' AS BLOB),id_quality,id_basis,depth+1,attrs,'complete','complete',born_run,seen_run FROM main.dir WHERE parent_id IS NOT NULL;
+         UPDATE main.file SET dir_id=(SELECT max(id) FROM main.dir) WHERE id=(SELECT min(id) FROM main.file)",
+    )
+    .unwrap();
+    let ids = conn
+        .prepare("SELECT id FROM main.file")
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    let mut contexts = Vec::new();
+    for id in ids {
+        let bulk = conn
+            .query_row(
+                crate::learning::FILE_FEATURES,
+                [id],
+                crate::learning::stored_features,
+            )
+            .unwrap();
+        let mut reader = svc.inner.catalog.reader().unwrap();
+        let key = loomward_catalog::NodeKey::File(id);
+        let detail = reader.inspect(key).unwrap();
+        let (_, one) = crate::learning::features_of(&mut reader, key, detail).unwrap();
+        assert_eq!(bulk, one);
+        contexts.push(bulk["context"].as_str().unwrap().to_owned());
+    }
+    contexts.sort();
+    assert_eq!(contexts.len(), 3);
+    assert!(
+        contexts.contains(&"sub two \u{e9} down".to_owned()),
+        "{contexts:?}"
+    );
+    drop(conn);
+    let names = || {
+        let ask = json!({"root_id":null,"limit":100,"cursor":null});
+        ok("learning.queue", call(&svc, "learning.queue", ask)).0["items"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(names(), 3);
+    // Going takes the folder two down along, which is not marked itself.
+    svc.inner
+        .db()
+        .execute(
+            "UPDATE main.dir SET listing_state='absent_pending' WHERE name='sub'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(names(), 1);
 }
 
 #[test]

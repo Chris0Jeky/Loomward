@@ -968,3 +968,12 @@ There is no restore of your files, and copying personal files stays closed. What
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
+
+## A very large tree, 29 and 30 December 2026
+
+300,000 invented files in 28,000 folders, on a hosted Windows machine with a release build: the first scan took 24 s,
+the engine stayed under 250 MB, and every page but one opened. The Learning review refused more than 10,000 files, and
+ran into the page's limit of 5 s well before that. It now ranks at most 10,000 of them, spread evenly over the folders,
+says so on the page, and answers in 0.2 s (1.3 s for three million files, measured on Linux).
+
+Not tried: millions of files on a real disk, and a network drive.
