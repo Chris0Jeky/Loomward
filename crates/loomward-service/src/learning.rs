@@ -92,10 +92,11 @@ pub(super) fn queue_files(
         .prepare(ASKED_FOLDERS)?
         .query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<HashMap<i64, bool>>>()?;
-    // The files alone, and not joined with the folders: that takes about half the time.
+    // The files alone, from first to last. Through the index of identities, which SQLite can pick for
+    // `file_id IS NOT NULL`, each file is a page somewhere else.
     let mut ids = Vec::new();
     let mut files = conn.prepare(&format!(
-        "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f
+        "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f NOT INDEXED
          WHERE f.flags=0 AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
            AND ?1 = (f.id IN (SELECT r.node_row FROM review_references r
              JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))",
