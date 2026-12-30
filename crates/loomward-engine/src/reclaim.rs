@@ -24,8 +24,11 @@ use std::{
     time::Instant,
 };
 
+mod leftovers;
+pub use leftovers::{NamedLeftover, RootLeftovers, Several};
+
 /// The plan's recogniser rules version (docs/52 section 3).
-pub const RULES_VERSION: u32 = 6;
+pub const RULES_VERSION: u32 = 7;
 /// Reason for unknown relief when the link-count pass did not verify every identity.
 pub const RELIEF_UNOBSERVED: &str = "hard links outside the candidate, or not observed";
 const SIZES_UNKNOWN: &str =
@@ -97,6 +100,8 @@ pub struct ReclaimInput {
     pub developer: Vec<DeveloperClutter>,
     /// `Reader::machine_stores` per covered root.
     pub machine: Vec<MachineStores>,
+    /// `Reader::leftovers` per covered root, with names; empty where it was not asked for.
+    pub leftovers: Vec<RootLeftovers>,
     /// Link-count pass per candidate node; a missing entry means the pass has not run.
     pub files: HashMap<NodeKey, CandidateFiles>,
     /// Verified relief `reclaim.observe` stored for this catalogue generation (docs/52 section 6.1),
@@ -166,6 +171,12 @@ pub struct ReclaimCandidate {
     pub evidence: Vec<String>,
     /// What stays unverified.
     pub uncertainty: &'static str,
+    /// Where several leftovers stand, for a candidate that has no node because it is about all of them.
+    #[serde(skip)]
+    pub several: Option<Several>,
+    /// The candidate in a few words, for the one it is counted under when it stands inside another.
+    #[serde(skip)]
+    pub summary: Option<String>,
 }
 
 /// One group, ranked by reclaimable bytes with unknowns last.
@@ -235,12 +246,15 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
     .map(|kind| (kind, BTreeMap::new()))
     .into();
     let mut rank_truncated = false;
+    // Candidates without a node can share every other part of the key.
+    let mut pushed = 0u32;
     let mut push = |kind: GroupKind, candidate: ReclaimCandidate| {
         let ranked = &mut groups
             .iter_mut()
             .find(|(k, _)| *k == kind)
             .expect("four groups")
             .1;
+        pushed += 1;
         ranked.insert(
             (
                 candidate.reclaimable_bytes.is_none(),
@@ -249,6 +263,7 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 Reverse(candidate.allocated_bytes),
                 candidate.node_id.clone(),
                 candidate.name.clone(),
+                pushed,
             ),
             candidate,
         );
@@ -312,6 +327,8 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                         format!("Regeneration cost: {}.", c.regeneration_cost),
                     ],
                     uncertainty: DEVELOPER_UNCERTAINTY,
+                    several: None,
+                    summary: None,
                 },
             );
         }
@@ -385,6 +402,8 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                     relocation: c.relocation.map(relocation),
                     evidence,
                     uncertainty: c.uncertainty,
+                    several: None,
+                    summary: None,
                 },
             );
         }
@@ -424,8 +443,36 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                     if roots == 1 { " has" } else { "s have" }
                 )],
                 uncertainty: LAYOUT_UNCERTAINTY,
+                several: None,
+                summary: None,
             },
         );
+    }
+    'leftovers: for report in &input.leftovers {
+        partial |= report.partial || report.budget_hit;
+        truncated |= report.truncated;
+        budget_hit |= report.budget_hit;
+        for row in &report.rows {
+            if deadline.is_some_and(|end| Instant::now() >= end) {
+                budget_hit = true;
+                break 'leftovers;
+            }
+            let node = row.node();
+            if node.is_some_and(|node| !seen.insert(node)) {
+                continue;
+            }
+            let mut c = row.candidate(report.stale);
+            (c.reclaimable_bytes, c.reclaimable_reason) = reclaimable_until(
+                c.class,
+                c.logical_bytes,
+                c.allocated_bytes,
+                node.and_then(|node| input.files.get(&node)),
+                node.and_then(|node| input.observed.get(&node).copied()),
+                &input.volume,
+                deadline,
+            )?;
+            push(GroupKind::ArchiveCandidates, c);
+        }
     }
     if let (false, Some(bin)) = (bin_listed, input.recycle_bin) {
         push(
@@ -445,6 +492,8 @@ pub fn plan_until(input: ReclaimInput, deadline: Option<Instant>) -> EngineResul
                 relocation: None,
                 evidence: vec![bin_fact(bin)],
                 uncertainty: BIN_UNCERTAINTY,
+                several: None,
+                summary: None,
             },
         );
     }

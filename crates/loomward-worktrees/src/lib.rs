@@ -31,6 +31,7 @@ pub const DEFAULT_WALK_BUDGET: usize = 200_000;
 /// The most worktrees judged at once.
 pub const MAX_JOBS: usize = 8;
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+const SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
 const LIST_CAP: usize = 25;
 /// A real directory with one of these names is regenerable build or dependency output.
 const CACHE_NAMES: [&str; 2] = ["node_modules", "__pycache__"];
@@ -159,7 +160,25 @@ deletes the worktree's ignored files. Branches, folders outside the worktree and
 /// Assess every worktree of each repository (any checkout of it may be named).
 pub fn report(repos: &[PathBuf], options: Options) -> Report {
     let now = SystemTime::now();
-    let repos: Vec<RepoReport> = repos.iter().map(|r| assess_repo(r, options, now)).collect();
+    // Each checkout names the whole repository, and looking at that takes seconds: by its own files it is known before.
+    // One that could not be read does not stand for the next.
+    let (mut known, mut found) = (Vec::new(), Vec::with_capacity(repos.len()));
+    for repo in repos {
+        let key = (!elsewhere(repo, options.may_open))
+            .then(|| common_dir_of(repo).map(|common| same_path_key(&common)))
+            .flatten();
+        if key.as_ref().is_some_and(|key| known.contains(key)) {
+            continue;
+        }
+        let assessed = assess_repo(repo, options, now);
+        if assessed.error.is_none() {
+            known.extend(key);
+        }
+        if !asked_before(&found, &assessed) {
+            found.push(assessed);
+        }
+    }
+    let repos = found;
     let totals = tally(&repos);
     Report {
         schema: SCHEMA,
@@ -170,12 +189,23 @@ pub fn report(repos: &[PathBuf], options: Options) -> Report {
     }
 }
 
-/// How many linked worktrees got each verdict. A primary checkout is never counted.
+/// `D:\dev\*` names a repository once for each of its checkouts.
+fn asked_before(before: &[RepoReport], repo: &RepoReport) -> bool {
+    repo.error.is_none()
+        && before
+            .iter()
+            .any(|b| b.error.is_none() && b.repo == repo.repo)
+}
+
+/// How many linked worktrees got each verdict. A primary checkout is never counted, and a repository that was asked for
+/// by two of its checkouts counts once.
 pub fn tally(repos: &[RepoReport]) -> Totals {
     let mut totals = Totals::default();
     for wt in repos
         .iter()
-        .flat_map(|r| &r.worktrees)
+        .enumerate()
+        .filter(|(n, r)| !asked_before(&repos[..*n], r))
+        .flat_map(|(_, r)| &r.worktrees)
         .filter(|w| !w.primary)
     {
         totals.linked += 1;
@@ -271,6 +301,7 @@ fn assess_scoped(
         error: None,
         deadline_hit: false,
     };
+    SETTINGS_SILENT.with(|s| s.set(false));
     if elsewhere(repo, options.may_open) {
         out.error = Some(ELSEWHERE.into());
         return out;
@@ -322,11 +353,14 @@ fn assess_scoped(
     };
     let primary_path = first.path.clone();
     out.repo = primary_path.clone();
-    if let Ok(common) = git(
+    let common = git(
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    ) {
-        out.last_fetch_epoch = mtime(&Path::new(common.trim()).join("FETCH_HEAD"))
+    )
+    .ok()
+    .map(|common| PathBuf::from(common.trim()));
+    if let Some(common) = &common {
+        out.last_fetch_epoch = mtime(&common.join("FETCH_HEAD"))
             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
             .map(|d| d.as_secs());
     }
@@ -353,7 +387,17 @@ fn assess_scoped(
             unassessed(entry, index == 0, outside)
         } else {
             let primary = index == 0;
-            let mut wt = assess_worktree(entry, primary, &primary_path, default_ref, options, now);
+            let twice = entries.iter().filter(|e| e.path == entry.path).count() > 1;
+            let common = common.as_deref().filter(|_| !twice);
+            let mut wt = assess_worktree(
+                entry,
+                primary,
+                &primary_path,
+                common,
+                default_ref,
+                options,
+                now,
+            );
             wt.deadline_hit = wt.verdict == Verdict::Unknown && past(options.deadline);
             wt
         }
@@ -434,6 +478,7 @@ fn assess_worktree(
     entry: &ListEntry,
     primary: bool,
     primary_path: &str,
+    common: Option<&Path>,
     default_ref: Option<&str>,
     options: Options,
     now: SystemTime,
@@ -508,6 +553,13 @@ fn assess_worktree(
     // A folder that was moved, replaced or linked holds another checkout than the one Git lists here.
     if entry.head.is_some() && head_in(&path) != entry.head {
         unknown.push("its folder is not on the commit Git lists for it: moved or replaced?".into());
+    } else if gitdir
+        .as_deref()
+        .is_some_and(|dir| !is_listed_as(dir, &entry.path, common))
+    {
+        unknown.push(
+            "its folder holds another checkout than Git lists here: moved or replaced?".into(),
+        );
     }
     // Pushed and merged, from refs as of the last fetch (never fetched here).
     match entry.head.as_deref() {
@@ -567,19 +619,9 @@ fn assess_worktree(
     }
     match status_blockers(&path) {
         Some(why) => unknown.push(why),
-        None => match git_bytes(
-            &path,
-            &[
-                "status",
-                "--porcelain=v1",
-                "-z",
-                "--untracked-files=all",
-                "--ignored=matching",
-                "--ignore-submodules=all",
-            ],
-        ) {
+        None => match status(&path) {
             Ok(raw) => {
-                let mut dirty = Vec::new();
+                let (mut dirty, mut strangers) = (Vec::new(), Vec::new());
                 let mut fields = raw.split(|b| *b == 0);
                 while let Some(item) = fields.next() {
                     if item.len() < 4 {
@@ -591,7 +633,15 @@ fn assess_worktree(
                     }
                     let rel = String::from_utf8_lossy(&item[3..]).into_owned();
                     if code == b"!!" {
-                        if is_cache_dir(&path.join(rel.trim_end_matches('/'))) {
+                        let dir = path.join(rel.trim_end_matches('/'));
+                        if is_cache_dir(&dir) {
+                            // Also in a `target` that has the cache tag and nothing else of Cargo's.
+                            let found = match dir.file_name() {
+                                Some(name) if name == "target" => caches::strangers(&dir),
+                                _ => caches::kind_of(&dir, &path).strangers,
+                            };
+                            let cache = rel.trim_end_matches('/');
+                            strangers.extend(found.iter().map(|s| format!("{cache}/{s}")));
                             wt.ignored_caches.push(rel);
                         } else {
                             wt.ignored_other.push(rel);
@@ -609,6 +659,14 @@ fn assess_worktree(
                     review.push(format!(
                         "{} ignored entries that are not caches; removal would delete them",
                         wt.ignored_other.len()
+                    ));
+                }
+                // A removal takes these with the cache, and a build brings none of them back.
+                if !strangers.is_empty() {
+                    strangers.truncate(LIST_CAP);
+                    review.push(format!(
+                        "recognised caches hold things the build did not make, such as {}",
+                        strangers.join(", ")
                     ));
                 }
             }
@@ -709,6 +767,27 @@ fn assess_worktree(
         ));
     }
     wt
+}
+
+/// Whether a checkout with this git dir is the linked worktree that the repository at `common` lists at `path`, and no
+/// clone or other worktree that was put there. Git lists what the file `gitdir` in there says, so the two are the same
+/// text; the place it names may be on a drive that is away, and is not looked at. `common` is `None` when Git lists more
+/// than one worktree there, or did not say where the repository is.
+fn is_listed_as(gitdir: &Path, path: &str, common: Option<&Path>) -> bool {
+    let (Some(common), Ok(file)) = (common, std::fs::read(gitdir.join("gitdir"))) else {
+        return false;
+    };
+    let file = String::from_utf8_lossy(&file);
+    let said = file.trim_end_matches(['\r', '\n']);
+    let said = said.strip_suffix("/.git").unwrap_or(said);
+    // A path from here, as Git writes it when told to (`worktree.useRelativePaths`).
+    let from_here = || {
+        !Path::new(said).is_absolute()
+            && same_path_key(&gitdir.join(said)) == same_path_key(Path::new(path))
+    };
+    let repository = gitdir.parent().and_then(Path::parent);
+    (said == path || from_here())
+        && repository.is_some_and(|r| same_path_key(r) == same_path_key(common))
 }
 
 /// `keep` outranks every other verdict, so nothing that is still to be looked at could change it.
@@ -1071,6 +1150,66 @@ fn is_hex_id(s: &str) -> bool {
     (40..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn status(worktree: &Path) -> Result<Vec<u8>, String> {
+    let line_ends = line_ends(worktree);
+    let mut args: Vec<&str> = line_ends.iter().flat_map(|s| ["-c", s.as_str()]).collect();
+    args.extend([
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--ignored=matching",
+        "--ignore-submodules=all",
+    ]);
+    git_bytes(worktree, &args)
+}
+
+/// How the owner's own Git turns line ends on this checkout. Git for Windows sets `core.autocrlf` for the whole PC, and
+/// without it `status` calls every file modified that a program saved again with the line ends it was checked out with.
+/// Only these two words are taken over from the PC's and the owner's settings, and none of their traces is written. A
+/// settings file can name another one on a drive that does not answer, so this is waited for shortly, and once for a
+/// repository. When the words cannot be read, the repository's own hold, and at worst a clean checkout is called modified.
+fn line_ends(worktree: &Path) -> Vec<String> {
+    if SETTINGS_SILENT.with(|s| s.get()) {
+        return Vec::new();
+    }
+    let mut cmd = git_command(
+        worktree,
+        &["config", "-z", "--get-regexp", r"^core\.(autocrlf|eol)$"],
+    );
+    for name in ["GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"] {
+        match std::env::var_os(name) {
+            Some(own) => cmd.env(name, own),
+            None => cmd.env_remove(name),
+        };
+    }
+    for trace in ["GIT_TRACE2", "GIT_TRACE2_EVENT", "GIT_TRACE2_PERF"] {
+        cmd.env(trace, "0");
+    }
+    let began = Instant::now();
+    let Ok((0, told, _)) = run_command(cmd, SETTINGS_TIMEOUT) else {
+        SETTINGS_SILENT.with(|s| s.set(began.elapsed() >= SETTINGS_TIMEOUT));
+        return Vec::new();
+    };
+    let told = String::from_utf8_lossy(&told).to_lowercase();
+    let word = |key: &str, known: &[&str]| {
+        // The last one told is the one that holds. A name alone stands for true.
+        let value = told.split('\0').rev().find_map(|line| {
+            let (name, value) = line.split_once('\n').unwrap_or((line, "true"));
+            (name == key).then_some(value)
+        })?;
+        known.contains(&value).then(|| format!("{key}={value}"))
+    };
+    let truth = [
+        "true", "false", "input", "yes", "no", "on", "off", "1", "0", "",
+    ];
+    let ends = ["lf", "crlf", "native"];
+    [word("core.autocrlf", &truth), word("core.eol", &ends)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// Why `git status` must not run here: the repository's own config names a filter or fsmonitor command.
 fn status_blockers(worktree: &Path) -> Option<String> {
     let config = match git(worktree, &["config", "--list", "--show-scope"]) {
@@ -1231,11 +1370,13 @@ fn same_path_key_raw(path: &Path) -> String {
 }
 
 thread_local! {
+    /// The owner's own Git settings did not answer: they are not asked for again in this repository.
+    static SETTINGS_SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The current report's deadline, so no git call outlives it.
     static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
 }
 
-/// A read-only git with no system or global config, no hooks, no fsmonitor, no optional locks and no prompt.
+/// A read-only git with no system or global config (but see `line_ends`), no hooks, no fsmonitor, no optional locks and no prompt.
 fn git_command(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
     let nowhere = std::env::temp_dir().join("loomward-worktrees-no-config-does-not-exist");
@@ -1288,10 +1429,14 @@ fn read_whole(from: &mut impl Read) -> Result<Vec<u8>, String> {
 }
 
 fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
+    run_command(git_command(dir, args), GIT_TIMEOUT)
+}
+
+fn run_command(mut command: Command, timeout: Duration) -> Result<(i32, Vec<u8>, String), String> {
     if past(DEADLINE.with(|d| d.get())) {
         return Err("stopped at the time budget".into());
     }
-    let mut child = git_command(dir, args)
+    let mut child = command
         .spawn()
         .map_err(|e| format!("git did not start: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");
@@ -1310,14 +1455,14 @@ fn run(dir: &Path, args: &[&str]) -> Result<(i32, Vec<u8>, String), String> {
         let past_deadline = DEADLINE
             .with(|d| d.get())
             .is_some_and(|d| Instant::now() >= d);
-        if start.elapsed() > GIT_TIMEOUT || past_deadline {
+        if start.elapsed() > timeout || past_deadline {
             // Our own child, never a user process.
             let _ = child.kill();
             let _ = child.wait();
             return Err(if past_deadline {
                 "stopped at the time budget".to_string()
             } else {
-                format!("timed out after {}s", GIT_TIMEOUT.as_secs())
+                format!("timed out after {}s", timeout.as_secs())
             });
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -1388,6 +1533,31 @@ pub fn render_text(report: &Report) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_git_dir_is_the_listed_worktrees_only_when_both_say_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (common, folder) = (tmp.path().join("r/.git"), tmp.path().join("wt"));
+        let dir = common.join("worktrees/wt");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.to_string_lossy().replace('\\', "/");
+        let says = |text: &str| std::fs::write(dir.join("gitdir"), text).unwrap();
+        assert!(!is_listed_as(&dir, &path, Some(&common))); // a clone's git dir names no folder
+        says(&format!("{path}/.git\n"));
+        assert!(is_listed_as(&dir, &path, Some(&common)));
+        assert!(!is_listed_as(&dir, &path, None));
+        assert!(!is_listed_as(
+            &dir,
+            &path,
+            Some(&tmp.path().join("other/.git"))
+        ));
+        assert!(!is_listed_as(&dir, &format!("{path}2"), Some(&common)));
+        says("../../../../wt/.git\n");
+        assert!(is_listed_as(&dir, &path, Some(&common)));
+        says("../../../../elsewhere/.git\n");
+        assert!(!is_listed_as(&dir, &path, Some(&common)));
+    }
 
     #[test]
     fn parses_porcelain_records() {

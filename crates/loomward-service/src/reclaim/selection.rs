@@ -25,6 +25,26 @@ impl Binding {
     }
 }
 
+/// A file that the owner selected as a leftover, in a root whose search was cut this time: by its name it still is one.
+fn unlisted_leftover(
+    gathered: &Gathered<'_>,
+    conn: &Connection,
+    node: NodeKey,
+) -> Result<bool, ErrorBody> {
+    let NodeKey::File(id) = node else {
+        return Ok(false);
+    };
+    let sql =
+        "SELECT d.root_id,f.name FROM main.file f JOIN main.dir d ON d.id=f.dir_id WHERE f.id=?1";
+    let file: Option<(i64, String)> = conn
+        .query_row(sql, [id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(sql_error)?;
+    Ok(file.is_some_and(|(root, name)| {
+        gathered.unsearched.contains(&root) && loomward_catalog::is_leftover_name(&name)
+    }))
+}
+
 pub(super) fn prepare(
     inner: &Inner,
     gathered: &Gathered<'_>,
@@ -53,14 +73,23 @@ pub(super) fn prepare(
                 .iter()
                 .flat_map(|r| r.candidates.iter().map(|c| c.node)),
         )
+        .chain(
+            planner
+                .leftovers
+                .iter()
+                .flat_map(|r| &r.rows)
+                .filter_map(|r| r.node()),
+        )
         .collect();
-    if nodes.iter().any(|n| !candidates.contains(n)) {
-        return Err(fail(
-            ErrorCode::InvalidRequest,
-            "Select current candidates on this volume.",
-        ));
-    }
     let conn = &gathered.input.conn;
+    for node in nodes.iter().filter(|n| !candidates.contains(n)) {
+        if !unlisted_leftover(gathered, conn, *node)? {
+            return Err(fail(
+                ErrorCode::InvalidRequest,
+                "Select current candidates on this volume.",
+            ));
+        }
+    }
     let mut members = Vec::new();
     for node in &nodes {
         let (kind, id) = node_parts(*node);

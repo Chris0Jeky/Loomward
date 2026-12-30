@@ -1,7 +1,7 @@
 //! Which folders of a root grew since an earlier scan, for an in-process client host (LW-159). A read beside the
 //! commands of `clients::open_to_clients`, as `client_copies` is; it checks the live grant the same way.
 use crate::client_copies::last_chars;
-use crate::{catalog_error, db, fail, now_ns, sql_error, ts_ns, Service};
+use crate::{catalog_error, db, fail, now_ns, sql_error, ts_ns, Service, SpaceSample};
 use loomward_catalog::{Between, NodeKey, SizeChangeKind, SizeSample};
 use loomward_protocol::{ErrorBody, ErrorCode};
 use std::time::{Duration, Instant};
@@ -43,6 +43,8 @@ pub struct ClientGrowth {
     pub total: Option<i64>,
     pub unexplained: Option<Between>,
     pub not_compared: u64,
+    /// What the whole volume had free around the two scans, only with `volumes` and where it was noted.
+    pub drive: Option<(SpaceSample, SpaceSample)>,
 }
 
 impl Service {
@@ -108,7 +110,14 @@ impl Service {
                 left_out: row.left_out,
             });
         }
+        let drive = if grant.has("volumes") {
+            let (one, two) = (found.before.finished_at_ns, found.after.finished_at_ns);
+            crate::space_history::around(&self.inner.db(), root, one, two).map_err(sql_error)?
+        } else {
+            None
+        };
         Ok(Some(ClientGrowth {
+            drive,
             before: scan(&found.before),
             after: scan(&found.after),
             folders,

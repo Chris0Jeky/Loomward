@@ -248,3 +248,98 @@ fn low_space_alert_evaluates_for_an_active_personal_grant_volume() {
     assert_eq!(low["status"], "alert", "{:?}", low);
     assert!(low["measured_bytes"].is_string(), "{:?}", low);
 }
+
+/// What the folder watch does after a change: it reads the changed folders again as a `targeted` run, which by
+/// design never claims the whole root (docs/46, F3).
+fn watcher_refresh(svc: &Service, grant: i64, root: i64, bytes: u64, at_ns: i64) {
+    let dir: i64 = svc
+        .inner
+        .db()
+        .query_row(
+            "SELECT id FROM main.dir WHERE root_id=?1 AND parent_id IS NULL",
+            [root],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let w = svc.inner.catalog.writer();
+    let WriteReply::Run(run) = w
+        .call(WriteCommand::BeginRun {
+            grant_id: grant,
+            mode: "targeted".into(),
+            strategy: "fixture".into(),
+            started_at_ns: 0,
+        })
+        .unwrap()
+    else {
+        panic!("run receipt")
+    };
+    w.call(WriteCommand::DirListing(DirListing {
+        run_id: run,
+        dir_id: dir,
+        files: vec![file("data.bin", bytes)],
+        dirs: vec![],
+        state: "complete".into(),
+        skipped: 0,
+        errors: 0,
+    }))
+    .unwrap();
+    w.call(WriteCommand::EndRun {
+        run_id: run,
+        state: "completed".into(),
+        finished_at_ns: at_ns,
+    })
+    .unwrap();
+}
+
+/// A folder grew 7 GiB between two complete scans of the week. Between them the watch read changed folders again
+/// 64 times, one busy day at most. The earlier complete scan is still inside the window.
+#[test]
+fn watcher_refreshes_do_not_push_a_complete_scan_out_of_the_growth_window() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let (a, grant) = register(&svc, 1);
+    scan(&svc, grant, a, GIB, 5, 0);
+    for n in 0..64 {
+        let at = crate::now_ns() - 4 * DAY_NS + n * 15 * 60 * 1_000_000_000;
+        watcher_refresh(&svc, grant, a, GIB, at);
+    }
+    scan(&svc, grant, a, 8 * GIB, 1, 0);
+    let r = report(&svc);
+    let growth = &r["items"][1];
+    assert_eq!(growth["status"], "alert", "{growth}");
+    assert_eq!(growth["measured_bytes"], (7 * GIB).to_string());
+}
+
+/// Two complete scans a few days apart say the folder grew 7 GiB. One changed file later the watch reads one folder
+/// again; that is no scan of the root and takes nothing back.
+#[test]
+fn one_watcher_refresh_does_not_silence_the_growth_alert() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let (a, grant) = register(&svc, 1);
+    scan(&svc, grant, a, GIB, 5, 0);
+    scan(&svc, grant, a, 8 * GIB, 1, 0);
+    assert_eq!(report(&svc)["items"][1]["status"], "alert");
+    watcher_refresh(&svc, grant, a, 8 * GIB, crate::now_ns());
+    let r = report(&svc);
+    let growth = &r["items"][1];
+    assert_eq!(growth["status"], "alert", "{growth}");
+}
+
+/// A busy folder that is scanned whole every fifteen minutes: the growth is still measured from the oldest scan.
+#[test]
+fn growth_is_measured_from_the_oldest_scan_in_the_window_however_many_there_are() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    let (root, grant) = register(&svc, 1);
+    // Older than the window, partial, and then the first that counts.
+    scan(&svc, grant, root, 4 * GIB, 9, 0);
+    scan(&svc, grant, root, 2 * GIB, 6, 1);
+    scan(&svc, grant, root, GIB, 5, 0);
+    for _ in 0..70 {
+        scan(&svc, grant, root, 9 * GIB, 0, 0);
+    }
+    let growth = report(&svc)["items"][1].clone();
+    assert_eq!(growth["measured_bytes"], (8 * GIB).to_string(), "{growth}");
+    assert_eq!(growth["status"], "alert", "{growth}");
+}

@@ -202,7 +202,8 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     const n = nodeFor(p.node_id);
     const basis: Basis = p.basis === 'allocated' ? 'allocated' : 'logical';
     const kids = n.children.map((i) => tree.nodes[i]!);
-    if (p.sort === 'name_asc') kids.sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : x.index - y.index));
+    const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+    if (p.sort === 'name_asc') kids.sort((x, y) => order(x.name.toLowerCase(), y.name.toLowerCase()) || order(x.name, y.name) || x.index - y.index);
     else if (p.sort === 'modified_desc') kids.sort((x, y) => ((y.modified ?? '') < (x.modified ?? '') ? -1 : (y.modified ?? '') > (x.modified ?? '') ? 1 : x.index - y.index));
     else kids.sort((x, y) => (sizeOf(y, basis) > sizeOf(x, basis) ? 1 : sizeOf(y, basis) < sizeOf(x, basis) ? -1 : x.index - y.index));
     return page(n.id, kids, offsetOf(p.cursor), int(p.limit, 'limit', 1, 200), false);

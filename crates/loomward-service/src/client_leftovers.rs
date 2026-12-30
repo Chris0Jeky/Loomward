@@ -12,7 +12,7 @@ pub const LEFTOVER_FLOOR: u64 = 64 << 20;
 pub const LOG_FLOOR: u64 = 256 << 20;
 /// Something written so many days before the scan changed recently.
 pub const RECENT_DAYS: u32 = 7;
-const FEWEST: usize = 20;
+pub(crate) const FEWEST: usize = 20;
 const TIME: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]

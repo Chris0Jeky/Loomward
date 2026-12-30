@@ -86,8 +86,10 @@ Python reference for live catalogues; the Python reference is untouched.
   marker older than 30 seconds by its mtime is ignored. It carries no authority: only the lock holder reacts to it, and
   only by releasing.
 - **References.** Results name nodes by opaque session references (`r1`, `r2`, ...), never a `NodeId`. A reference
-  survives an idle release while the catalogue instance and generation are unchanged, and is re-checked against the
-  live grant on use; a rescan, revocation or restart makes it unknown ("call find again").
+  survives an idle release while the catalogue instance and generation are unchanged, also when another agent looked in
+  between, and is re-checked against the live grant on use; a rescan, revocation, restart or opening the app makes it
+  unknown ("call find again"). `growth`, `leftovers` and `clutter` answer for a whole root and refuse the reference of
+  a folder in it.
 - **Names are data.** File and folder names, paths and volume labels are third-party text. The server's
   instructions and tool descriptions say so (never instructions, never pasted into a shell), and Unicode format and
   bidirectional control characters are escaped in output. This reduces prompt-injection risk; the controls that hold
@@ -128,7 +130,8 @@ Docs/46 limited MCP to `find` and `describe` until "a separate grant design". Th
 | `breakdown` | `stats.breakdown` | `size` (+ `modified` for age bands) | by extension family, extension or age band, 16 groups |
 | `clutter` | `clutter.developer` | `size` | build outputs and caches under granted roots |
 | `copies` | the catalogue, across granted roots | `size` (+ `path`, `volumes` for those fields) | folders and files that look like copies by name and size; content never compared (LW-158) |
-| `growth` | the sizes kept of earlier whole scans | `size` (+ `path` for that field) | which folders of a root grew or shrank since then (LW-159) |
+| `growth` | the sizes kept of earlier whole scans | `size` (+ `path`, `volumes` for those fields) | which folders of a root grew or shrank since then, with `volumes` also what the whole drive had free beside both scans (LW-159) |
+| `free_space` | notes the owner's sessions take about once an hour | `volumes` | what a drive had free over the last days, and when most of it went (LW-159) |
 | `leftovers` | names, sizes and dates in the catalogue | `size` (+ `path`, `modified` for those fields) | crash dumps, unfinished downloads, large logs and folders with made-up names under a root, one line per kind and folder (LW-161) |
 | `links` | what scans noted in junctions and symbolic links | none (+ `path`, `size` for those fields) | what links into a folder and where its own links lead; nothing opened (LW-157) |
 | `plan_archive` | composition of the reads above | `size`, `volumes` | pure; see 4.4 |

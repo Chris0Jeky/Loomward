@@ -75,7 +75,7 @@
   function go(href: string): void {
     const same = href.slice(2).split('?')[0] === route.name;
     drawer.close();
-    location.hash = href;
+    route.open(href);
     if (same) void tick().then(onstay);
   }
   function shortcuts(e: KeyboardEvent): void {

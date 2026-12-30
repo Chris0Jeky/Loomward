@@ -18,11 +18,13 @@ export class HistoryPanel {
     this.older = false;
   }
 
-  async load(client: Client | null, handle: (error: unknown) => string, cursor: string | null = null): Promise<void> {
-    this.clear();
+  async load(client: Client | null, handle: (error: unknown) => string, cursor: string | null = null, quiet = false): Promise<void> {
+    if (quiet && this.loading) return;
+    if (quiet) this.generation++;
+    else this.clear();
     if (!client) return;
     const mine = this.generation;
-    this.loading = true;
+    if (!quiet) this.loading = true;
     try {
       let response;
       try {
@@ -36,6 +38,7 @@ export class HistoryPanel {
       }
       if (mine !== this.generation) return;
       this.page = response.result;
+      this.problem = '';
       this.older = cursor !== null;
     } catch (e) {
       if (mine === this.generation) this.problem = handle(e);

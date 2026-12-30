@@ -3,6 +3,9 @@
 use super::*;
 use loomward_catalog::NodeKey;
 
+#[path = "reclaim_leftovers_tests.rs"]
+mod leftovers_tests;
+
 fn fixture(svc: &Service) -> String {
     scanned(
         svc,
@@ -1145,6 +1148,8 @@ fn candidate(node: Option<NodeKey>, name: &str) -> loomward_engine::reclaim::Rec
         relocation: None,
         evidence: vec!["fact".into()],
         uncertainty: "",
+        several: None,
+        summary: None,
     }
 }
 
@@ -2931,4 +2936,31 @@ fn reclaim_plan_says_when_a_granted_folder_can_only_be_judged_by_its_parent() {
         .execute("UPDATE main.root SET generation=NULL", [])
         .unwrap();
     assert!(notes().is_empty());
+}
+
+/// The Reclaim page shows a "Reserve" for the drive. The owner recorded one in Tiers.
+#[test]
+fn reclaim_shows_the_reserve_the_owner_recorded() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    fixture(&svc);
+    let volume = volume_id(&svc);
+    assert!(reclaim(&svc)["volume"]["reserve_bytes"].is_null());
+    let mut declare = request(
+        "volumes.declare_reserve",
+        json!({"volume_id": volume, "reserve_bytes": "50000000000"}),
+    );
+    let rev = svc.inner.revisions().unwrap().1;
+    declare.expected_state_rev = Some(Generation(rev as u64));
+    ok(
+        "volumes.declare_reserve",
+        svc.call(declare, &CallContext::http()),
+    );
+    let model = json!(ok("tiers.model", call(&svc, "tiers.model", json!({}))).0);
+    assert_eq!(model["volumes"][0]["declared_reserve_bytes"], "50000000000");
+    assert_eq!(
+        reclaim(&svc)["volume"]["reserve_bytes"],
+        "50000000000",
+        "Reclaim and Tiers disagree"
+    );
 }

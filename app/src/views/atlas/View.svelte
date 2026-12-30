@@ -87,10 +87,10 @@
     return () => { off.forEach((f) => f()); t.destroy(); tm = null; };
   });
 
-  // (Re)start whenever the session starts or the engine says data may be stale.
+  // Start with the session. When the engine says that data may be stale, the folder on show is read again and stays.
   $effect(() => {
     void session.epoch;
-    if (session.client) untrack(() => void nav.start());
+    if (session.client) untrack(() => void nav.refresh());
   });
 
   // Hand every new slice to the renderer; the first one is woven in.

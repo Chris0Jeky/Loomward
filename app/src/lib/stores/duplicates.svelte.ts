@@ -8,6 +8,8 @@ export class Duplicates {
   book = $state<Record<string, Job>>({});
   pending = $state(false);
   problem = $state('');
+  /** What the last look at a running inspection failed with: it goes with the next look that is answered. */
+  private unanswered = '';
   private epoch: string | null = null;
   /** Bumped when the engine restarts: an answer requested before that belongs to the previous lifetime and is dropped (as Explorer's generation does). */
   private generation = 0;
@@ -58,10 +60,13 @@ export class Duplicates {
     const current = this.capture();
     try {
       const { result } = await session.client.call('jobs.get', { job_id: job.job_id });
-      if (current()) this.apply(result.job);
+      if (!current()) return;
+      this.apply(result.job);
+      if (this.unanswered && this.problem === this.unanswered) this.problem = '';
+      this.unanswered = '';
     } catch (e) {
       const message = session.handle(e); // a transport fault is still a fault; the problem text only for this lifetime
-      if (current()) this.problem = message;
+      if (current()) this.problem = this.unanswered = message;
     }
   }
   async start(rootId: string): Promise<void> {

@@ -60,7 +60,7 @@ with a one-minute deadline:
 |---|---|
 | `retire_candidate` | linked (not primary), not locked, folder present, idle at least `--idle-days` (default 3), HEAD reachable from a remote-tracking ref as of the last fetch, no modified, staged or untracked entry, ignored entries only recognised caches, no link or junction inside, no nested checkout, walk complete |
 | `keep` | locked; recent activity; unpushed HEAD; commits only the worktree's own HEAD reflog reaches (a plain remove deletes that reflog); `refs/worktree/*` or `refs/bisect/*`; a rebase, merge, cherry-pick, revert or bisect in progress; dirty; a nested checkout inside |
-| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
+| `review` | orphaned (folder missing, perhaps on a disconnected drive); ignored files that are not caches (removal deletes them); a file or folder at the top of a `target`, or in a `__pycache__`, that the tool did not make (installed packages and virtual environments are not looked into); files marked assume-unchanged, or skip-worktree and present, whose edits status cannot see; links or junctions inside; submodules; a path a shell could expand inside double quotes |
 | `unknown` | anything unreadable: HEAD, push state, activity, a status the guard refused to run, a walk over budget |
 
 Two things more are looked at in a worktree that would be a candidate:
@@ -111,7 +111,10 @@ index), `core.fsmonitor=false`, `log.showSignature=false` (so no `gpg.program` r
 `status` is skipped (dirty `unknown`) when the repository's own config names a filter driver or an fsmonitor,
 since status may run a clean filter on a changed file; a fixture proves an ordinary status runs the filter and
 the report does not. Dropping global config can make a file the owner ignores globally look untracked; that errs
-towards `keep`.
+towards `keep`. One command does load it, `config --get-regexp` for `core.autocrlf` and `core.eol`: without them
+`status` calls a file modified that only has the line ends the owner's own Git gives it, as Git for Windows is set up.
+Nothing else is taken from it, no trace is written, and it is waited for three seconds, since a settings file can
+include one on a drive that does not answer.
 
 ## Limits
 

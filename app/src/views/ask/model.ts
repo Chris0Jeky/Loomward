@@ -46,7 +46,9 @@ export function providerOf(status: AskStatus | null, last: AskTurnRecord | null)
     return { tone: 'unk', label: 'Not configured', detail: 'No model is set up, so nothing is ever sent anywhere.' };
   }
   const where = `${status.profile.model} at ${status.profile.base_url}`;
-  if (last?.failure && (last.failure.kind === 'unreachable' || last.failure.kind === 'timeout')) {
+  // Another address since then has not been tried yet.
+  const tried = last?.rounds?.at(-1)?.profile_digest;
+  if (last?.failure && (!tried || tried === status.profile_digest) && (last.failure.kind === 'unreachable' || last.failure.kind === 'timeout')) {
     return { tone: 'bad', label: `Local · ${status.profile.model} · unreachable`, detail: `The last question could not reach ${where}.` };
   }
   return { tone: 'ok', label: `Local · ${status.profile.model}`, detail: `A model on this machine (${where}): loopback only.` };

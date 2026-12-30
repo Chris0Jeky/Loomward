@@ -108,7 +108,7 @@ describe('the answer in words', () => {
   it('adds up several folders', () => {
     const v = verdict(report('some_lost', [folder({ only_here: t(60), again: t(0) }), folder({ only_here: t(1), again: t(300) })]));
     expect(v.strong).toBe('61 files');
-    expect(v.notes[0]).toBe('They are in none of the other folders Loomward has read; 300 more files are copies of them.');
+    expect(v.notes[0]).toBe('They are in none of the other folders Loomward has read, not counting a Recycle Bin; 300 more files are copies of them.');
   });
 });
 
