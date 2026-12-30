@@ -5,6 +5,7 @@ use loomward_catalog::{NodeDetail, NodeKey, Reader, WriteCommand, WriteReply};
 use loomward_engine::learning::FeedbackReplay;
 use loomward_protocol::*;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 #[path = "review_deferral.rs"]
 mod deferral;
@@ -69,27 +70,17 @@ pub(super) fn stored_features(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value
     Ok(feature_value(&text(0)?, &text(1)?, &around, size))
 }
 
-/// Files that the owner can be asked about, each after its folder. A folder that is going takes all under it along.
-/// `CROSS JOIN` keeps the files outermost: from first to last each page of them is read once. Folder by folder the
-/// same pages are fetched again and again, which took a second for 300,000 files on Windows.
-fn eligible(references: &str) -> String {
-    format!(
-        "{references}, going(id) AS (
-           SELECT id FROM main.dir WHERE listing_state='absent_pending'
-           UNION SELECT d.id FROM main.dir d JOIN going ON d.parent_id=going.id)
-         SELECT d.id,f.id FROM main.file f
-         CROSS JOIN main.dir d ON d.id=f.dir_id
-         CROSS JOIN main.root rt ON rt.id=d.root_id
-         CROSS JOIN st.root_grant g ON g.id=rt.grant_id
-         CROSS JOIN main.volume v ON v.id=rt.volume_id
-         WHERE g.state='active' AND (?1 IS NULL OR rt.id=?1) AND f.flags=0
-           AND d.listing_state!='excluded' AND d.id NOT IN (SELECT id FROM going)
-           AND v.filesystem IN ('NTFS','ReFS') AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
-           AND (v.filesystem!='ReFS' OR length(f.file_id)=16)
-           AND ?2 = (f.id IN (SELECT r.node_row FROM review_references r
-             JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))"
-    )
-}
+/// The folders whose files the owner can be asked about, and whether their volume needs the long kind of file
+/// identity. A folder that is going takes all under it along.
+const ASKED_FOLDERS: &str = "WITH going(id) AS (
+   SELECT id FROM main.dir WHERE listing_state='absent_pending'
+   UNION SELECT d.id FROM main.dir d JOIN going ON d.parent_id=going.id)
+ SELECT d.id,v.filesystem='ReFS' FROM main.dir d
+ JOIN main.root rt ON rt.id=d.root_id
+ JOIN st.root_grant g ON g.id=rt.grant_id
+ JOIN main.volume v ON v.id=rt.volume_id
+ WHERE g.state='active' AND (?1 IS NULL OR rt.id=?1) AND d.listing_state!='excluded'
+   AND d.id NOT IN (SELECT id FROM going) AND v.filesystem IN ('NTFS','ReFS')";
 
 /// The files that one queue ranks, with what the student sees of each, and how many there were to choose from.
 pub(super) fn queue_files(
@@ -97,14 +88,29 @@ pub(super) fn queue_files(
     root: Option<i64>,
     deferred: bool,
 ) -> rusqlite::Result<(Vec<(i64, Value)>, usize)> {
-    let mut ids = conn
-        .prepare(&eligible(deferral::CURRENT_REFERENCES))?
-        .query_map(rusqlite::params![root, deferred], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<(i64, i64)>>>()?;
-    // Folder by folder.
-    ids.sort_unstable();
+    let folders = conn
+        .prepare(ASKED_FOLDERS)?
+        .query_map([root], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<HashMap<i64, bool>>>()?;
+    // The files alone, and not joined with the folders: that takes about half the time.
+    let mut ids = Vec::new();
+    let mut files = conn.prepare(&format!(
+        "{} SELECT f.dir_id,f.id,length(f.file_id)=16 FROM main.file f
+         WHERE f.flags=0 AND f.created_ft IS NOT NULL AND f.file_id IS NOT NULL
+           AND ?1 = (f.id IN (SELECT r.node_row FROM review_references r
+             JOIN st.learning_deferred p ON p.object_ref_id=r.reference_id AND p.grant_id=r.grant_id))",
+        deferral::CURRENT_REFERENCES
+    ))?;
+    let mut rows = files.query([deferred])?;
+    while let Some(row) = rows.next()? {
+        let (folder, id): (i64, i64) = (row.get(0)?, row.get(1)?);
+        if let Some(&long) = folders.get(&folder) {
+            if !long || row.get(2)? {
+                ids.push((folder, id));
+            }
+        }
+    }
+    ids.sort_unstable(); // Folder by folder.
     let mut file = conn.prepare(FILE_FEATURES)?;
     let files = spread(ids.len(), ids.len().min(QUEUE_FILES))
         .map(|i| Ok((ids[i].1, file.query_row([ids[i].1], stored_features)?)))
