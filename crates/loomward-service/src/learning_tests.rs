@@ -1139,11 +1139,50 @@ fn learning_queue_filters_before_its_candidate_budget() {
         .db()
         .execute_batch("UPDATE main.file SET file_id=cast(printf('%016d',id) AS BLOB),created_ft=1")
         .unwrap();
-    let ask = json!({"root_id":null,"limit":1,"cursor":null});
-    let (page, _) = ok("learning.queue", call(&svc, "learning.queue", ask));
-    assert_eq!(page["items"].as_array().unwrap().len(), 1);
-    assert_eq!(page["sample"], json!({"ranked":10000,"eligible":10002}));
-    assert!(page["next_cursor"].is_string());
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor = Value::Null;
+    for _ in 0..3 {
+        let ask = json!({"root_id":null,"limit":100,"cursor":cursor});
+        let (page, _) = ok("learning.queue", call(&svc, "learning.queue", ask));
+        assert_eq!(page["sample"], json!({"ranked":10000,"eligible":10002}));
+        for item in page["items"].as_array().unwrap() {
+            assert!(seen.insert(item["row"]["name"].as_str().unwrap().to_owned()));
+        }
+        cursor = page["next_cursor"].clone();
+        assert!(cursor.is_string());
+    }
+    assert_eq!(
+        seen.len(),
+        300,
+        "each page goes on where the one before ended"
+    );
+}
+
+/// Even steps give each folder its share only if a folder's files stand together, whenever they were found.
+#[test]
+fn the_queue_goes_through_the_files_folder_by_folder() {
+    let tmp = temp_root();
+    let svc = open(tmp.path(), DatasetClass::Synthetic);
+    fixture(&svc, 9);
+    let conn = svc.inner.db();
+    conn.execute_batch(
+        "UPDATE main.file SET file_id=cast(printf('%016d',id) AS BLOB),created_ft=1;
+         UPDATE main.file SET dir_id=(SELECT id FROM main.dir WHERE parent_id IS NOT NULL) WHERE id%2=0",
+    )
+    .unwrap();
+    let (files, eligible) = crate::learning::queue_files(&conn, None, false).unwrap();
+    assert_eq!((files.len(), eligible), (9, 9));
+    let folders = files
+        .iter()
+        .map(|(id, _)| {
+            conn.query_row("SELECT dir_id FROM main.file WHERE id=?1", [id], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert!(folders.is_sorted(), "{folders:?}");
+    assert_ne!(folders.first(), folders.last());
 }
 
 #[test]

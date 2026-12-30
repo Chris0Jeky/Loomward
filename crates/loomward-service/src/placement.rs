@@ -48,7 +48,7 @@ fn uint(r: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<u64> {
         )
     })
 }
-pub(crate) fn sql(e: rusqlite::Error) -> EngineError {
+fn sql(e: rusqlite::Error) -> EngineError {
     if matches!(e, rusqlite::Error::SqliteFailure(ref code, _) if code.code == rusqlite::ErrorCode::OperationInterrupted)
     {
         EngineError::DeadlineExceeded {
