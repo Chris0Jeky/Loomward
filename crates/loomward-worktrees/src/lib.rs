@@ -729,8 +729,9 @@ fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, Stri
             "{refs} worktree-only refs (refs/worktree, refs/bisect)"
         ));
     }
-    // The HEAD reflog of a linked worktree lives in its own git dir.
-    let mut ids: Vec<String> = match git(
+    // The HEAD reflog of a linked worktree lives in its own git dir. Git answers nothing, and no error, where there is
+    // none, so an error is never taken for that.
+    let text = git(
         worktree,
         &[
             "log",
@@ -740,15 +741,13 @@ fn only_here(worktree: &Path, gitdir: Option<&Path>) -> Result<Vec<String>, Stri
             "HEAD",
             "--",
         ],
-    ) {
-        Ok(text) => text
-            .lines()
-            .filter(|l| is_hex_id(l))
-            .map(str::to_string)
-            .collect(),
-        Err(_) if !gitdir.join("logs/HEAD").exists() => Vec::new(),
-        Err(e) => return Err(format!("HEAD reflog unreadable: {e}")),
-    };
+    )
+    .map_err(|e| format!("HEAD reflog unreadable: {e}"))?;
+    let mut ids: Vec<String> = text
+        .lines()
+        .filter(|l| is_hex_id(l))
+        .map(str::to_string)
+        .collect();
     ids.sort();
     ids.dedup();
     for chunk in ids.chunks(200) {

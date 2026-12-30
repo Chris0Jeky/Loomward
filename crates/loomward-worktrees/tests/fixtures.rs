@@ -517,6 +517,34 @@ fn commits_only_the_worktree_history_reaches_keep_it() {
 }
 
 #[test]
+fn a_history_that_cannot_be_read_is_unknown_and_a_missing_one_is_empty() {
+    let lab = Lab::new();
+    let wt = lab.add("no-history");
+    let log = sh(
+        &wt,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "logs/HEAD",
+        ],
+    );
+    std::fs::remove_file(log.trim()).unwrap();
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::RetireCandidate, "{:?}", w.reasons);
+
+    // Only `git log` stops at a date format it does not know.
+    sh(&lab.primary, &["config", "log.date", "no-such-format"]);
+    let w = lab.find(&lab.report(now_ok()), &wt);
+    assert_eq!(w.verdict, Verdict::Unknown, "{:?}", w.reasons);
+    assert!(
+        w.reasons.iter().any(|r| r.contains("HEAD reflog")),
+        "{:?}",
+        w.reasons
+    );
+}
+
+#[test]
 fn worktree_only_refs_keep_it() {
     let lab = Lab::new();
     let wt = lab.add("bisecting");
