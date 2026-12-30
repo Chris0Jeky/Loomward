@@ -260,6 +260,35 @@ describe('Observatory shared telemetry feed', () => {
       feed.close();
     });
 
+    it('partitions a wide report in one classification pass and preserves the original candidate targets', async () => {
+      let reads = 0;
+      const rows = Array.from({ length: 192 }, (_, i) => {
+        const metric = i % 3 ? 'cpu_fraction' : 'cpu_busy_fraction';
+        const row = make('series_' + i, metric, 'fraction', 'at');
+        Object.defineProperty(row, 'metric', { get() { reads++; return metric; } });
+        return row;
+      });
+      const indices = [83, 189, 1, 0, 83, -1, rows.length, 1.5];
+      const input = { series: rows, candidates: indices.map(i => candidate('growth', i)), candidates_truncated: false, unknowns: ['missing'] };
+      const t = trendSetup(() => input);
+      const feed = new ObservatoryFeed(t.client, true, t.now);
+      try {
+        // The fixture records its serialized size once. On this second due poll, only the feed reads the metrics.
+        await feed.read('cpu_desc');
+        t.advance(15000);
+        reads = 0;
+        const report = (await feed.read('cpu_desc')).result.trends;
+        expect(reads).toBe(rows.length);
+        expect(report.series.map(s => s.key)).toEqual([...rows.filter((_, i) => i % 3 === 0), ...rows.filter((_, i) => i % 3 !== 0)].map(s => s.key));
+        const targets = report.candidates.map(c => report.series[c.series_index]);
+        expect(targets).toHaveLength(5);
+        [189, 0, 83, 1, 83].forEach((i, n) => expect(targets[n]).toBe(rows[i]));
+        expect(input.candidates.map(c => c.series_index)).toEqual(indices);
+        expect(report.unknowns).toEqual(['missing']);
+      } finally { feed.close(); }
+    });
+
+
     it('never exceeds the engine candidate cap when carried candidates join fresh ones', async () => {
       // The due report held 2 machine + 62 process candidates; a later machine-only poll finds 4 machine ones.
       const procs = [make('system', 'cpu_busy_fraction', 'fraction', 'x'), make('pc_00000', 'cpu_fraction', 'fraction', 'x')];
