@@ -866,7 +866,7 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
             let totals = &root["totals"];
             assert_eq!(totals["files"], files, "stored aggregates stay exact");
             match totals["unique_objects"].as_u64() {
-                Some(n) => assert_eq!(n, files),
+                Some(n) => assert_eq!(n, files / 2),
                 None => {
                     cut += 1;
                     assert!(totals["unique_allocated_bytes"].is_null());
@@ -874,7 +874,7 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
             }
         }
         assert!(cut >= 1, "at least one large root must exceed its share");
-        small_is_exact = roots[0]["totals"]["unique_objects"] == 200;
+        small_is_exact = roots[0]["totals"]["unique_objects"] == 100;
         if small_is_exact {
             break;
         }
@@ -882,8 +882,8 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
     assert!(small_is_exact, "the small root is exact");
 }
 
-/// One registered root per size, scanned with that many files carrying file IDs, so unique totals
-/// are measurable.
+/// One registered root per size, scanned with that many files. Every two are names of one object:
+/// only those have to be read for the unique totals, so these take time to measure.
 fn seed_measured_roots(svc: &Service, sizes: &[u64]) {
     for (i, &files) in sizes.iter().enumerate() {
         let (root, grant) = register(svc, i as u8 + 1);
@@ -942,7 +942,7 @@ fn seed_measured_roots(svc: &Service, sizes: &[u64]) {
             let listed = (d as u64 * 1000..files.min((d as u64 + 1) * 1000))
                 .map(|n| {
                     let mut o = file(&format!("report-{n}.txt"), 1000);
-                    o.file_id = Some(((n + 1) as u128).to_le_bytes().to_vec());
+                    o.file_id = Some(((n / 2 + 1) as u128).to_le_bytes().to_vec());
                     o
                 })
                 .collect();
@@ -975,7 +975,7 @@ fn post_mutation_listing_bounds_unique_totals_and_completes() {
     seed_measured_roots(&svc, &[200]);
     let presence = svc.inner.cached_root_presence();
     let listed = svc.inner.root_list_observed(&presence).unwrap();
-    assert_eq!(listed["roots"][0]["totals"]["unique_objects"], 200);
+    assert_eq!(listed["roots"][0]["totals"]["unique_objects"], 100);
     *svc.inner.hooks.post_mutation_totals.lock().unwrap() = Some(Duration::ZERO);
     let listed = svc.inner.root_list_observed(&presence).unwrap();
     let totals = &listed["roots"][0]["totals"];
