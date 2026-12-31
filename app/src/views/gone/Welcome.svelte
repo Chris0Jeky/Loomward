@@ -1,5 +1,7 @@
 <script lang="ts">
   import type { NodeId, Root } from '../../lib/contracts.gen';
+  import { formatBytes } from '../../lib/format/bytes';
+  import { formatCount } from '../../lib/format/time';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
   import { EXAMPLE, EXAMPLE_FIRST, exampleAnswer } from './example';
   import { outlook, verdict } from './model';
@@ -10,21 +12,21 @@
   let id = $state<NodeId | null>(EXAMPLE_FIRST);
   const report = $derived(id ? exampleAnswer(id) : null);
   const said = $derived(report && verdict(report));
-  const name = $derived(EXAMPLE.tiles.find((t) => t.id === id)?.name);
+  const tile = $derived(EXAMPLE.tiles.find((t) => t.id === id));
   const own = new Map(EXAMPLE.tiles.map((t) => [t.id, outlook(exampleAnswer(t.id))]));
 </script>
 
 <div class="welcome">
   <div class="words">
-    {#if first}<h2>What fills your disk, and what could move?</h2>
-    <p>Choose a folder, such as Pictures or Downloads. Loomward shows what takes the room and what could go to another drive. It also finds what you would lose if a folder were gone.</p>
+    {#if first}<h2>Is your disk full?</h2>
+    <p>Choose a folder, such as Pictures or Downloads. Loomward shows what takes the room and what could go to another drive, and you move it yourself.</p>
     {:else}<h2>What would you lose if a folder were gone?</h2>
     <p>Choose a folder. Loomward finds the files in it that exist only once, and the ones that have an equal copy.</p>{/if}
     <AddFolder {roots} {reload} label="Choose a folder…" />
     <p class="muted">It only reads. Nothing is moved, changed or deleted, and nothing leaves this PC. It starts with names, sizes and dates, and opens files only when you ask it to compare them.</p>
   </div>
   <figure>
-    <figcaption><strong>Made-up example</strong> <span role="status">{#if said}Without {name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}Press a folder to pull it out.{/if}</span></figcaption>
+    <figcaption><strong>Made-up example</strong> <span role="status">{#if !tile || !report || !said}Press a folder to pull it out.{:else if !first}Without {tile.name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}{tile.name} takes {formatBytes(tile.bytes)}. {#if said.tone === 'safe'}<em class="safe">It could go</em>: every file in it has an equal copy elsewhere.{:else}<em class="lost">It should not be deleted</em>: {formatCount(report.folders[0]!.only_here.files)} files exist only there.{/if}{/if}</span></figcaption>
     <div class="picture"><Stage plan={EXAMPLE} out={new Set(id ? [id] : [])} all={false} {report} answered={id ? [id] : []} {own} name="Example with invented folders. Press one to pull it out." press={(t) => { id = id === t.id ? null : t.id; }} /></div>
     <p class="muted">These folders are invented. Press another one.</p>
   </figure>

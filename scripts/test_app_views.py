@@ -2419,7 +2419,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.grant_mode, engine.grant_delay = 'granted', 0.3
     fresh()
     page.evaluate("location.hash = '#/today'")
-    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.get_by_role('heading', name='Is your disk full?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('It only reads.')
     choose = page.get_by_role('button', name='Choose a folder…', exact=True)
     box = choose.bounding_box()
@@ -2581,7 +2581,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.roots[0]['grant_state'] = 'identity_changed'
     page.evaluate("location.hash = '#/today'")
     page.reload()
-    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.get_by_role('heading', name='Is your disk full?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('now looks like a different folder')
 
     # no picker: the button is gone and the page says where folders are added
