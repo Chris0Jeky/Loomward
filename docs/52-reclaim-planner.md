@@ -22,7 +22,7 @@ owner remove or relocate, how much would that really free, how sure are we, and 
 
 | Need | Existing piece | Gap the planner fills |
 |---|---|---|
-| Project build outputs and dependency trees | `clutter.developer` (LW-119): Cargo `target`, `node_modules`, `.venv`/`venv`/`__pycache__`, .NET `bin`/`obj`, Gradle `build`/`.gradle`, beside a recorded manifest, with logical and allocated bytes, coverage and an uncertainty note | only inside project roots; `regeneration_cost` is always `unknown` (LW-087); no machine-level stores |
+| Project build outputs and dependency trees | `clutter.developer` (LW-119): Cargo `target`, `node_modules`, `.venv`/`venv`/`__pycache__`, .NET `bin`/`obj`, Gradle `build`/`.gradle`, beside a recorded manifest, with logical and allocated bytes, coverage and an uncertainty note; one with a repository in its first folders, or a script, source file or document directly in it, is left out | only inside project roots; `regeneration_cost` is always `unknown` (LW-087); no machine-level stores |
 | Hard-link-aware relief | placement "verified relief" (LW-108): counts allocation only when every identity-matched link name is inside the group (`placement/mod.rs`, `linkcount.rs`) | not offered per clutter candidate |
 | Placeholders | `linkcount::is_placeholder` (offline, recall-on-open, recall-on-data-access) | none |
 | Volume capacity, bus type, tier | `volumes.list`, `volumes.declare_tier`, `tiers.model` | none |
