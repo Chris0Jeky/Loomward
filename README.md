@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/assets/Loomward-loop.svg" alt="Loomward workflow, animated" width="100%"></p>
 
-Loomward is a local-first Windows workspace memory that keeps what your files mean apart from where they live and what is allowed to act on them. You pick the folders. It shows what fills a drive, which files have the same content, and what you would lose if a folder were gone.
+Is your disk full? Loomward is a local-first Windows app that shows what fills a drive. You pick the folders. It shows which folders take the room and what could move to another drive, which files have the same content, and what you would lose if a folder were gone. You move things yourself: Loomward does not move or delete your files. It also keeps what your files mean apart from where they live and what is allowed to act on them.
 
 [![CI](https://github.com/Chris0Jeky/Loomward/actions/workflows/ci.yml/badge.svg)](https://github.com/Chris0Jeky/Loomward/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/Chris0Jeky/Loomward)](LICENSE)
