@@ -19,6 +19,8 @@ export const EXAMPLE: Pieces = {
   tiles, small: [], more: 0, loose: 0, tileOf: new Map(tiles.map((t) => [t.id, t.id])),
 };
 export const EXAMPLE_FIRST = tiles[0]!.id;
+/** The folder whose every file has an equal copy: the one that could go. */
+export const EXAMPLE_COPY = tiles[2]!.id;
 
 export function exampleAnswer(id: NodeId): GoneReport {
   const [, files, mb, lost, twin] = FOLDERS[tiles.findIndex((t) => t.id === id)]!;

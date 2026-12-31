@@ -3,13 +3,14 @@
   import { formatBytes } from '../../lib/format/bytes';
   import { formatCount } from '../../lib/format/time';
   import AddFolder from '../../lib/ui/AddFolder.svelte';
-  import { EXAMPLE, EXAMPLE_FIRST, exampleAnswer } from './example';
+  import { EXAMPLE, EXAMPLE_COPY, EXAMPLE_FIRST, exampleAnswer } from './example';
   import { outlook, verdict } from './model';
   import Stage from './Stage.svelte';
 
   /** The first screen: what the app is for, shown on invented folders until there is a real one. */
   let { roots, reload, first = false }: { roots: Root[] | null; reload: () => Promise<void>; first?: boolean } = $props();
-  let id = $state<NodeId | null>(EXAMPLE_FIRST);
+  let pressed = $state<NodeId | null>();
+  const id = $derived(pressed === undefined ? (first ? EXAMPLE_COPY : EXAMPLE_FIRST) : pressed);
   const report = $derived(id ? exampleAnswer(id) : null);
   const said = $derived(report && verdict(report));
   const tile = $derived(EXAMPLE.tiles.find((t) => t.id === id));
@@ -27,7 +28,7 @@
   </div>
   <figure>
     <figcaption><strong>Made-up example</strong> <span role="status">{#if !tile || !report || !said}Press a folder to pull it out.{:else if !first}Without {tile.name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}{tile.name} takes {formatBytes(tile.bytes)}. {#if said.tone === 'safe'}<em class="safe">It could go</em>: every file in it has an equal copy elsewhere.{:else}<em class="lost">It should not be deleted</em>: {formatCount(report.folders[0]!.only_here.files)} files exist only there.{/if}{/if}</span></figcaption>
-    <div class="picture"><Stage plan={EXAMPLE} out={new Set(id ? [id] : [])} all={false} {report} answered={id ? [id] : []} {own} name="Example with invented folders. Press one to pull it out." press={(t) => { id = id === t.id ? null : t.id; }} /></div>
+    <div class="picture"><Stage plan={EXAMPLE} out={new Set(id ? [id] : [])} all={false} {report} answered={id ? [id] : []} {own} name="Example with invented folders. Press one to pull it out." press={(t) => { pressed = id === t.id ? null : t.id; }} /></div>
     <p class="muted">These folders are invented. Press another one.</p>
   </figure>
 </div>
