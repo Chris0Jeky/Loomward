@@ -725,3 +725,44 @@ fn older_child_sort_indexes_use_one_copy_of_the_rowid_and_keep_covering_plans() 
         assert!(!plan.contains("TEMP B-TREE"), "{plan}");
     }
 }
+
+/// After a damaged catalogue was replaced, a root is known only by its grant's path. An older build named it by all of it.
+#[test]
+fn a_root_without_an_observation_is_named_by_the_end_of_its_path() {
+    for (path, name) in [
+        (r"S:\Synthetic\dev", "dev"),
+        (r"S:\", r"S:\"),
+        ("/srv/dev", "dev"),
+        ("Synthetic", "Synthetic"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(dir.path(), "synthetic").unwrap();
+        let root = loomward_catalog::RootObservation {
+            volume_guid: None,
+            volume_key: "fixture".into(),
+            display_name: "as granted".into(),
+            display_path: path.into(),
+            root_file_id: Some(vec![1; 16]),
+            filesystem: Some("NTFS".into()),
+            origin: "fixture".into(),
+            granted_via: "fixture".into(),
+            observed_at_ns: 0,
+        };
+        let register = loomward_catalog::WriteCommand::RegisterRoot(root);
+        catalog.writer().call(register).unwrap();
+        let named = |dir: &std::path::Path| -> String {
+            drop(Catalog::open(dir, "synthetic").unwrap());
+            let db = Connection::open(dir.join("catalog.db")).unwrap();
+            let sql = "SELECT name FROM dir WHERE parent_id IS NULL";
+            db.query_row(sql, [], |r| r.get(0)).unwrap()
+        };
+        drop(catalog);
+        assert_eq!(named(dir.path()), "as granted", "a known name stays");
+        let db = Connection::open(dir.path().join("catalog.db")).unwrap();
+        db.execute("UPDATE dir SET name=?1", [path]).unwrap();
+        drop(db);
+        assert_eq!(named(dir.path()), name);
+        std::fs::remove_file(dir.path().join("catalog.db")).unwrap();
+        assert_eq!(named(dir.path()), name, "a new catalogue");
+    }
+}

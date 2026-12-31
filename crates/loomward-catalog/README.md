@@ -159,7 +159,9 @@ outcomes after a rejected chunk are downgraded to partial for that run and direc
 Denied, excluded, cancelled and other validated incomplete outcomes survive
 projection and restart. Complete listings delete absent files and hide missing
 child directories as tombstones.
-Only a complete root traversal may sweep tombstones; targeted runs retain them.
+A complete root traversal sweeps all tombstones. One that ended with gaps, as every one does under a root with a
+folder nobody may read, sweeps those that an earlier ended traversal had not read either and that hold no reference; targeted runs retain
+them.
 Identity matches precede names, so directory moves retain descendants in either
 listing order and dirty both ancestor chains. Depths are repaired at finalisation.
 

@@ -10649,3 +10649,52 @@ fn state_store_error_carries_its_sqlite_codes() {
     let other = serde_json::to_value(crate::sql_error(rusqlite::Error::InvalidQuery)).unwrap();
     assert!(other["detail"].is_null());
 }
+
+/// `freshness::ensure_roots` and `freshness::refresh` each read the list of roots five times a second for as long as the
+/// app runs, under the one connection every command waits for. The folder watch writes one `scan_run` row for every
+/// refresh (at most one a minute for each root, at least one in fifteen minutes in a busy folder), and none ever goes.
+#[test]
+fn the_five_times_a_second_look_at_the_roots_does_not_grow_with_every_past_scan() {
+    let dir = temp_root();
+    let svc = open(dir.path(), DatasetClass::Synthetic);
+    let (root, _) = fixture(&svc, 3);
+    let conn = svc.inner.db();
+    let steps = || {
+        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let count = ticks.clone();
+        conn.progress_handler(
+            100,
+            Some(move || {
+                count.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let rows = crate::db::roots(&conn, None).unwrap();
+        conn.progress_handler(100, None::<fn() -> bool>).unwrap();
+        assert_eq!(rows.len(), 1);
+        (
+            rows[0].finished_at_ns,
+            ticks.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let past = |runs: i64| {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+             INSERT INTO main.scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+             SELECT ?1,'targeted','native','completed',i,i,'{}','{}' FROM n",
+            rusqlite::params![root, runs],
+        )
+        .unwrap()
+    };
+    past(10);
+    let (newest, few) = steps();
+    assert_eq!(newest, Some(10), "control: the newest scan is told");
+    past(20_000); // seven months of one refresh in fifteen minutes
+    let (newest, many) = steps();
+    assert_eq!(newest, Some(20_000), "control: the newest scan is told");
+    assert!(
+        many < few + 1_000,
+        "{few} SQLite steps after ten scans, {many} after twenty thousand"
+    );
+}
