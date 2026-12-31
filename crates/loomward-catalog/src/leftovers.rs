@@ -7,13 +7,16 @@ use crate::query::WorkGuard;
 use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED};
 use rusqlite::{params, Connection, OptionalExtension, Statement};
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Steps for SQLite, and as many again for what is done with the rows.
 const WORK: u64 = 160_000_000;
 /// The most folders whose names are compared at once, and the letters in them, for the memory and time they take.
 const SIBLINGS: usize = 1_000_000;
 const LETTERS: usize = 24_000_000;
+/// What comparing one name with its siblings takes, at most: a million took 2.8 s in one core of 2026.
+const A_NAME: Duration = Duration::from_micros(4);
 /// The most files and folders inside generated ones that are looked at. What is beyond is told as not exact.
 const DEEP: u64 = 1_000_000;
 /// So many folders of one kind are told however little they hold: they slow down whatever lists them.
@@ -44,6 +47,8 @@ pub struct Leftover {
     pub pattern: Option<String>,
     /// The one that holds the most: a folder for `Generated`, else a file. An unsure one only when all are.
     pub largest: i64,
+    /// The folders or files in `count`, in order. Of a file with several names there, the one that was counted.
+    pub members: Arc<[i64]>,
     /// Those that only a program would name so. See `unsure` for the rest.
     pub count: u64,
     /// What they hold together, a file with several names among them once.
@@ -142,6 +147,11 @@ fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
     };
     log.then_some((LeftoverKind::Log, true))
 }
+/// Whether a file of this name may be among the leftovers, if it is large enough.
+pub fn is_leftover_name(name: &str) -> bool {
+    kind_of(name).is_some()
+}
+
 /// Databases keep what they have not yet stored elsewhere in files called `.log`: `000123.log` of LevelDB, `redo01a.log`
 /// and `o1_mf_1_8k2x_.log` of Oracle, `s0000012.log` of Db2, `edb0001f.log` and `e000000a1.log` of Windows and Exchange.
 /// Others are called after their database, which no name tells.
@@ -183,14 +193,19 @@ const TOOLS: [&str; 11] = [
     "puppeteer_dev_chrome_profile-*",
     "puppeteer_dev_firefox_profile-*",
 ];
-/// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes.
+/// Starts of names that Windows gives to computers, whose backups are called after them, and Kubernetes to volumes. More
+/// may stand before them, as in `backup-DESKTOP-...`.
 const NAMED: [&str; 4] = ["desktop-", "laptop-", "win-", "pvc-"];
 
-/// Whether the made-up names of a family can only be those of leftovers.
+/// Whether the made-up names of a family can only be those of leftovers. The tools write their names in lower case, and
+/// `TMP` and a code can be a person's.
 fn is_sure(pattern: &str, place: Place) -> bool {
-    let pattern = pattern.to_lowercase();
-    let named = NAMED.iter().any(|start| pattern.starts_with(start));
-    !named && (place.temporary || TOOLS.contains(&pattern.as_str()))
+    let lower = pattern.to_lowercase();
+    let word = |at: usize| !lower[..at].ends_with(char::is_alphanumeric);
+    let named = NAMED
+        .iter()
+        .any(|start| lower.match_indices(start).any(|(at, _)| word(at)));
+    !named && (place.temporary || TOOLS.contains(&pattern))
 }
 
 /// The extensions among them that tell the kind of a file of any size.
@@ -211,6 +226,15 @@ impl Steps {
             return Err(Error::Cancelled);
         }
         Ok(())
+    }
+
+    /// Nothing can stop the comparing of names once it began, so it does not begin when it would end too late.
+    fn time_for(&self, names: usize) -> Result<()> {
+        let end = Instant::now() + A_NAME * u32::try_from(names).unwrap_or(u32::MAX);
+        match self.deadline {
+            Some(at) if end >= at => Err(Error::Cancelled),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -335,6 +359,7 @@ impl Leftover {
             dir,
             pattern,
             largest: 0,
+            members: Arc::default(),
             count: 0,
             bytes: 0,
             allocated: Some(0),
@@ -552,6 +577,7 @@ fn generated(
             continue;
         }
         places.steps.take(names.len() * 20)?;
+        places.steps.time_for(names.len())?;
         let names: Vec<_> = names.iter().map(String::as_str).collect();
         let families = families(&names, fewest, place.for_temporary);
         places.steps.take(0)?;
@@ -601,8 +627,10 @@ fn generated(
             }
             // What stands in the others is told by itself too: a dump in the backup of a computer is one.
             if sure {
-                let names = family.names.iter().map(|&at| found[at].id);
-                places.told.extend(names);
+                let mut members: Vec<_> = family.names.iter().map(|&at| found[at].id).collect();
+                members.sort_unstable();
+                places.told.extend(&members);
+                row.members = members.into();
             }
             out.rows.push(row);
         }
@@ -710,7 +738,7 @@ fn files(
             WHERE (d.listing_state='complete' OR f.seen_run=d.seen_run) AND d.root_id IN (SELECT value FROM json_each(?1)) AND d.own_logical>=?2 AND f.flags & ?3 = 0
                 AND f.name_utf16 IS NULL"
     ))?;
-    let mut by: HashMap<(i64, LeftoverKind), (Leftover, u64)> = HashMap::new();
+    let mut by: HashMap<(i64, LeftoverKind), (Leftover, u64, Vec<i64>)> = HashMap::new();
     let mut names = HashSet::new();
     let mut rows = named.query(params![roots, floor, EXCLUDED_FLAGS, HARDLINK_SUSPECTED])?;
     while let Some(r) = rows.next()? {
@@ -747,14 +775,19 @@ fn files(
             continue;
         }
         let seen = places.seen_at(file.seen)?;
-        let (row, most) = by
+        let (row, most, members) = by
             .entry((dir, kind))
-            .or_insert_with(|| (Leftover::new(kind, dir, place, None), 0));
+            .or_insert_with(|| (Leftover::new(kind, dir, place, None), 0, Vec::new()));
         row.add(&file, true, most, seen, ask.recent_days);
+        members.push(file.id);
     }
     out.rows.extend(
         by.into_values()
-            .map(|(row, _)| row)
+            .map(|(mut row, _, mut members)| {
+                members.sort_unstable();
+                row.members = members.into();
+                row
+            })
             .filter(|row| row.bytes >= ask.floor.max(1)),
     );
     Ok(())

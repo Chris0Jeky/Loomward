@@ -1,6 +1,6 @@
 // SliceNav (lane L10): the breadcrumb only moves when the slice for it has arrived.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Client } from '../../src/lib/transport/client';
+import { Client, LoomwardError } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import { session } from '../../src/lib/stores/session.svelte';
 import { SliceNav, nameDrives, pathTo } from '../../src/views/atlas/shared.svelte';
@@ -111,6 +111,60 @@ describe('SliceNav', () => {
     expect(nav.basis).toBe('allocated');
     expect(nav.slice!.basis).toBe('allocated');
     session.client = null;
+  });
+});
+
+describe('SliceNav refresh, when the engine says that data may be stale', () => {
+  const at = () => new Client(createMockTransport({ now: () => new Date('2026-10-01T00:00:00Z') }));
+  afterEach(() => { session.client = null; session.connectionEpoch = 0; vi.restoreAllMocks(); });
+  async function inside() {
+    const client = (session.client = at());
+    const nav = new SliceNav({ depth: 2, maxNodes: 200, minShare: 0 });
+    expect(await nav.refresh()).toBe(true); // the page opens: there is no place yet
+    const child = nav.slice!.nodes.find((n) => n.parent === 0)!;
+    return { client, nav, child };
+  }
+
+  it('reads the open folder again and stays in it', async () => {
+    const { nav, child } = await inside();
+    await nav.drill(child.node_id, child.name);
+    const before = nav.slice;
+    expect(await nav.refresh()).toBe(true);
+    expect(nav.here!.id).toBe(child.node_id);
+    expect(nav.slice).not.toBe(before);
+  });
+
+  it('does not take the place of a step on its way, and follows it once', async () => {
+    const { client, nav, child } = await inside();
+    const call = vi.spyOn(client, 'call');
+    const step = nav.drill(child.node_id, child.name);
+    void nav.refresh(); void nav.refresh();
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(await step).toBe(true);
+    expect(nav.here!.id).toBe(child.node_id);
+    await vi.waitFor(() => expect(nav.busy).toBe(false));
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('goes to the nearest folder that is still there when this one is gone', async () => {
+    const { client, nav, child } = await inside();
+    await nav.drill(child.node_id, child.name);
+    const real = client.call.bind(client);
+    vi.spyOn(client, 'call').mockImplementation(((command: string, payload: { anchor: { node_id?: string } }) =>
+      payload.anchor.node_id === child.node_id ? Promise.reject(new LoomwardError({ code: 'not_found', message: 'unknown node', retryable: false, detail: null }))
+        : real(command as never, payload as never)) as never);
+    expect(await nav.refresh()).toBe(true);
+    expect(nav.trail.map((c) => c.name)).toEqual(['All folders']);
+    expect(nav.error).toBe('');
+  });
+
+  it('does not wait for an answer over a connection that is gone', async () => {
+    const { client, nav } = await inside();
+    vi.spyOn(client, 'call').mockImplementationOnce(() => new Promise(() => {}));
+    void nav.load();
+    session.connectionEpoch++;
+    expect(await nav.refresh()).toBe(true);
+    expect(nav.busy).toBe(false);
   });
 });
 

@@ -983,6 +983,13 @@ fn cursor_value(r: &Raw, sort: Sort, basis: Basis) -> CursorValue {
 fn unknown_file(r: &Raw) -> bool {
     matches!(r.key, NodeKey::File(_)) && r.totals.allocation_unknown > 0
 }
+/// As a reader looks a name up: capitals and small letters together. Names that differ in nothing else keep one order.
+fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    let (one, other) = (a.chars(), b.chars());
+    one.flat_map(char::to_lowercase)
+        .cmp(other.flat_map(char::to_lowercase))
+        .then_with(|| a.cmp(b))
+}
 fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
     let unknown = if sort == Sort::SizeDesc && basis == Basis::Allocated {
         unknown_file(a).cmp(&unknown_file(b))
@@ -992,7 +999,7 @@ fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
     unknown
         .then_with(|| match sort {
             Sort::SizeDesc => b.size(basis).cmp(&a.size(basis)),
-            Sort::NameAsc => a.name.cmp(&b.name),
+            Sort::NameAsc => by_name(&a.name, &b.name),
             Sort::ModifiedDesc => b.modified.unwrap_or(-1).cmp(&a.modified.unwrap_or(-1)),
         })
         .then_with(|| row_key(a).cmp(&row_key(b)))
@@ -1000,7 +1007,7 @@ fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
 fn after_cursor(r: &Raw, c: &ChildrenCursor) -> bool {
     let order = match (cursor_value(r, c.sort, c.basis), &c.value) {
         (CursorValue::Number(a), CursorValue::Number(b)) => b.cmp(&a),
-        (CursorValue::Text(a), CursorValue::Text(b)) => a.cmp(b),
+        (CursorValue::Text(a), CursorValue::Text(b)) => by_name(&a, b),
         _ => return false,
     };
     order.is_gt() || (order.is_eq() && row_key(r) > (c.kind, c.row_id))

@@ -86,7 +86,7 @@ describe('developer clutter view', () => {
 
   // Execute the view's actual read function without adding a DOM dependency to the Node test suite.
   function reader(call: (command: string, payload: unknown) => Promise<unknown>) {
-    const read = source.slice(source.indexOf('  async function read('), source.indexOf('\n  $effect('));
+    const read = source.slice(source.indexOf('  async function read('), source.indexOf('\n  /** The roots, then the report.'));
     return new Function('session', `
       let report = null, loading = true, error = '', generation = 0;
       ${transpileModule(read, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText}
@@ -135,7 +135,7 @@ describe('developer clutter view', () => {
 
   it('drops a reply superseded by a newer read, and treats a budget hit as its own state', () => {
     expect(source).toContain('const mine = ++generation;');
-    expect(source).toContain('if (mine === generation) report = result;');
+    expect(source).toContain("if (mine === generation) { report = result; error = ''; }");
     expect(source).toContain("shape === 'budget'");
   });
 

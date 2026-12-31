@@ -35,8 +35,10 @@
     holdsFocus: () => !!tableEl?.contains(document.activeElement),
   });
 
+  /** Changes only with a new connection. The lease that the rates are measured by must outlast a scan's changes. */
+  const connection = $derived.by(() => { void session.epoch; return session.connectionEpoch; });
   $effect(() => {
-    void session.epoch;
+    void connection;
     if (!session.client || !available || table.paused) return;
     return untrack(() => table.run());
   });

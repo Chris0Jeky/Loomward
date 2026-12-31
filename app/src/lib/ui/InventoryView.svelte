@@ -49,7 +49,9 @@
       say.say(`${title} unavailable. ${error}`);
     } finally { if (mine === ticket) busy = false; }
   }
-  $effect(() => { void session.epoch; untrack(() => void load()); });
+  /** Changes only with a new connection: a scan of the owner's folders says nothing about what is listed here. */
+  const connection = $derived.by(() => { void session.epoch; return session.connectionEpoch; });
+  $effect(() => { void connection; untrack(() => void load()); });
   onDestroy(() => { ++ticket; controller?.abort(); say.clear(); });
 </script>
 

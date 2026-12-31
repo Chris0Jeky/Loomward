@@ -46,49 +46,68 @@ pub(super) fn references(planner: &ReclaimInput) -> HashMap<String, NodeKey> {
         .machine
         .iter()
         .flat_map(|r| r.candidates.iter().map(|c| c.node));
+    let leftovers = planner
+        .leftovers
+        .iter()
+        .flat_map(|r| r.rows.iter().filter_map(|row| row.node()));
     developer
         .chain(machine)
+        .chain(leftovers)
         .map(|node| (node.reference(), node))
         .collect()
 }
 
+/// Words about counted candidates that one candidate may carry.
+const TOLD: usize = 4;
+
+/// What is counted under each listed candidate: how many, and those that have something to say about themselves.
+type Absorbed = HashMap<(usize, usize), (usize, Vec<String>)>;
+
 /// Drop every candidate, in any group, with a strict ancestor directory that is itself a listed
-/// candidate, and say on the outermost one how many it absorbed.
+/// candidate, and say on the outermost one how many it absorbed. A candidate for several folders (LW-161) absorbs
+/// what stands in any of them, and is itself absorbed with the folder that holds them.
 ///
 /// A candidate whose ancestry cannot be read to the root (depth cap, missing row, row budget) is
 /// kept and the plan is marked partial: dropping it would hide bytes, keeping it unmarked would
-/// claim they are not counted twice. Candidates without a catalogue node are untouched. `truncated`
+/// claim they are not counted twice. Candidates that stand nowhere are untouched. `truncated`
 /// is left as the engine set it: the cut candidates stay cut, so it remains true.
 pub(crate) fn dedupe(
     conn: &Connection,
     plan: &mut reclaim::ReclaimPlan,
     nodes: &HashMap<String, NodeKey>,
 ) -> Result<(), ErrorBody> {
+    let all = |plan: &reclaim::ReclaimPlan| -> Vec<(usize, usize)> {
+        let sizes = plan.groups.iter().map(|g| g.candidates.len()).enumerate();
+        sizes
+            .flat_map(|(g, n)| (0..n).map(move |c| (g, c)))
+            .collect()
+    };
     let node =
         |c: &reclaim::ReclaimCandidate| c.node_id.as_ref().and_then(|id| nodes.get(id)).copied();
-    let listed: HashSet<i64> = plan
-        .groups
-        .iter()
-        .flat_map(|g| &g.candidates)
-        .filter_map(|c| match node(c) {
-            Some(NodeKey::Dir(id)) => Some(id),
-            _ => None,
-        })
-        .collect();
-    if listed.is_empty() {
+    // The candidate that a folder is, and the one for several folders or files that counts it.
+    let mut listed: HashMap<i64, (usize, usize)> = HashMap::new();
+    let mut counted: HashMap<(bool, i64), (usize, usize)> = HashMap::new();
+    for at in all(plan) {
+        let c = &plan.groups[at.0].candidates[at.1];
+        if let Some(NodeKey::Dir(id)) = node(c) {
+            listed.insert(id, at);
+        } else if let Some(several) = &c.several {
+            let members = several.members.iter();
+            counted.extend(members.map(|id| ((several.files, *id), at)));
+        }
+    }
+    if listed.is_empty() && counted.is_empty() {
         return Ok(());
     }
-    let mut inside: HashMap<String, i64> = HashMap::new();
-    let mut absorbed: HashMap<i64, usize> = HashMap::new();
+    let mut inside: HashSet<(usize, usize)> = HashSet::new();
+    let mut absorbed: Absorbed = HashMap::new();
     let mut unreadable = false;
     let mut budget = ROW_BUDGET;
-    for c in plan.groups.iter().flat_map(|g| &g.candidates) {
-        let (Some(wire), Some(key)) = (c.node_id.as_ref(), node(c)) else {
-            continue;
-        };
-        let (start, strict_from) = match key {
-            NodeKey::Dir(id) => (Some(id), 1),
-            _ => {
+    for at in all(plan) {
+        let c = &plan.groups[at.0].candidates[at.1];
+        let (start, strict_from) = match (node(c), &c.several) {
+            (Some(NodeKey::Dir(id)), _) => (Some(id), 1),
+            (Some(key), _) => {
                 let (_, id) = node_parts(key);
                 let dir = conn
                     .query_row("SELECT dir_id FROM main.file WHERE id=?1", [id], |r| {
@@ -98,6 +117,8 @@ pub(crate) fn dedupe(
                     .map_err(sql_error)?;
                 (dir, 0)
             }
+            (None, Some(several)) => (Some(several.folder), 0),
+            (None, None) => continue,
         };
         let chain = match start {
             Some(dir) if budget > 0 => ancestry(conn, dir)?,
@@ -111,33 +132,49 @@ pub(crate) fn dedupe(
             unreadable = true;
             continue;
         }
-        // Nearest first, so the last listed ancestor is the outermost and is itself never nested.
-        if let Some(outer) = chain.ids[strict_from..]
-            .iter()
-            .rev()
-            .find(|id| listed.contains(id))
-        {
-            inside.insert(wire.clone(), *outer);
-            *absorbed.entry(*outer).or_default() += 1;
+        // Nearest first, so the last listed ancestor is the outermost and is itself never nested. A folder that is a
+        // candidate and one of several is counted with the several, and so is a file.
+        let above = chain.ids.iter().enumerate().rev().find_map(|(n, id)| {
+            let several = counted.get(&(false, *id));
+            several.or_else(|| listed.get(id).filter(|_| n >= strict_from))
+        });
+        let file = match node(c) {
+            Some(NodeKey::File(id)) => counted.get(&(true, id)),
+            _ => None,
+        };
+        if let Some(outer) = above.or(file) {
+            inside.insert(at);
+            let (count, told) = absorbed.entry(*outer).or_default();
+            *count += 1;
+            told.extend(c.summary.clone());
         }
     }
     plan.partial |= unreadable;
     if inside.is_empty() {
         return Ok(());
     }
-    for candidates in plan.groups.iter_mut().map(|g| &mut g.candidates) {
-        candidates.retain(|c| !c.node_id.as_ref().is_some_and(|id| inside.contains_key(id)));
-        for c in candidates.iter_mut() {
-            let Some(NodeKey::Dir(id)) = node(c) else {
-                continue;
-            };
-            if let Some(n) = absorbed.get(&id) {
-                c.evidence.push(format!(
-                    "Contains {n} other recognised candidate{}, counted once here.",
-                    if *n == 1 { "" } else { "s" }
-                ));
-            }
+    for (at, (n, told)) in absorbed {
+        let facts = &mut plan.groups[at.0].candidates[at.1].evidence;
+        facts.push(format!(
+            "Contains {n} other recognised candidate{}, counted once here.",
+            if n == 1 { "" } else { "s" }
+        ));
+        let more = told.len().saturating_sub(TOLD);
+        facts.extend(
+            told.into_iter()
+                .take(TOLD)
+                .map(|one| format!("Inside it: {one}.")),
+        );
+        if more > 0 {
+            facts.push(format!("Inside it: {more} more like these."));
         }
+    }
+    for (g, group) in plan.groups.iter_mut().enumerate() {
+        let mut c = 0;
+        group.candidates.retain(|_| {
+            c += 1;
+            !inside.contains(&(g, c - 1))
+        });
     }
     Ok(())
 }

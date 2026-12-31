@@ -415,7 +415,7 @@ impl Reader {
 /// The largest files first. A folder whose own files do not add up to one large file is passed over, so the
 /// cost follows the folders and the large files and not every file. Links, placeholders and Loomward's own
 /// state are no copies of anything, and neither is what the last look at its folder did not come by again, for it may be
-/// gone. The walk starts at the roots asked about and sees no other.
+/// gone, nor what is in a drive's Recycle Bin, for it was deleted already. The walk starts at the roots asked about and sees no other.
 fn large_files(
     conn: &Connection,
     roots: &str,
@@ -444,7 +444,8 @@ fn large_files(
                 AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
             UNION ALL SELECT d.id FROM seen s CROSS JOIN dir p ON p.id=s.id CROSS JOIN dir d ON d.parent_id=p.id
             WHERE d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
-                AND (p.listing_state='complete' OR d.seen_run=p.seen_run))
+                AND (p.listing_state='complete' OR d.seen_run=p.seen_run)
+                AND NOT (p.parent_id IS NULL AND lower(d.name)='$recycle.bin'))
         SELECT f.dir_id,CASE WHEN f.name_utf16 IS NULL THEN f.name END,f.logical,d.root_id,
             CASE WHEN f.flags & ?4 = 0 THEN f.file_id END,f.id,CASE WHEN f.modified_ft>0 THEN f.modified_ft END,c.round,c.part
         FROM seen s CROSS JOIN dir d ON d.id=s.id CROSS JOIN file f ON f.dir_id=d.id AND f.logical>=?2

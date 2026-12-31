@@ -94,6 +94,7 @@ pub fn open(dir: &Path) -> Sql<Connection> {
         PRIMARY KEY(volume_id,role)
     )",
     )?;
+    conn.execute_batch(crate::space_history::SCHEMA)?;
     // Repeat an interrupted forget's derived-state cleanup before serving this session.
     conn.execute_batch(
         "DELETE FROM st.root_freshness WHERE grant_id IN (SELECT grant_id FROM st.root_forgotten);
@@ -102,6 +103,7 @@ pub fn open(dir: &Path) -> Sql<Connection> {
            JOIN st.root_forgotten f ON f.grant_id=json_extract(m.value,'$.grant'))",
     )?;
     conn.execute(PURGE_ORPHAN_SAMPLES, [])?;
+    conn.execute(crate::space_history::PURGE_ORPHANS, [])?;
     Ok(conn)
 }
 

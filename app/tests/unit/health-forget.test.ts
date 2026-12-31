@@ -12,6 +12,7 @@ import { formatBytes } from '../../src/lib/format/bytes';
 import { formatCount } from '../../src/lib/format/time';
 import { session } from '../../src/lib/stores/session.svelte';
 import { grantPicker as picker } from '../../src/lib/stores/grant.svelte';
+import { Follow } from '../../src/lib/stores/follow';
 import { forget } from '../../src/lib/stores/forget.svelte';
 import { scans } from '../../src/lib/stores/scan.svelte';
 import { Say } from '../../src/lib/ui/say.svelte';
@@ -42,7 +43,7 @@ function mount() {
   let cleanup: (() => void) | undefined;
   const effects: (() => void)[] = [];
   const state = {
-    session, scans, forget, picker, Say, LoomwardError, TransportError,
+    session, scans, forget, Follow, picker, Say, LoomwardError, TransportError,
     $state: identity, $derived: Object.assign(identity, { by: (fn: () => unknown) => fn() }),
     $effect: (fn: () => void) => { effects.push(fn); }, onMount: (fn: () => () => void) => { cleanup = fn(); }, untrack: (fn: () => unknown) => fn(), tick: async () => undefined,
     document: { activeElement: null }, HTMLElement: class {},

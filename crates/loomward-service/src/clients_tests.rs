@@ -2532,6 +2532,81 @@ fn client_growth_reads_only_a_granted_root_and_needs_sizes() {
         grown.folders[1].path.as_deref(),
         Some("Alpha\\report drafts")
     );
+
+    // What the drive had free beside the two scans, with `volumes` only.
+    assert_eq!(grown.drive, None);
+    for (at, free) in [(1_i64, 900_i64), (86_400_000_000_001, 250)] {
+        let sql = "INSERT INTO st.space_sample VALUES('fixture',?1,?2,1000)";
+        svc.inner.db().execute(sql, [at, free]).unwrap();
+    }
+    assert_eq!(ask(&alpha, None).unwrap().unwrap().drive, None);
+    grant(&["size", "volumes"]);
+    let (one, two) = ask(&alpha, None).unwrap().unwrap().drive.unwrap();
+    assert_eq!((one.free, two.free), (900, 250));
+    assert_eq!(two.at, "1970-01-02T00:00:00.000Z");
+}
+
+/// LW-159: a client is told of the drives of its own roots, and only with `volumes`.
+#[test]
+fn client_free_space_is_only_of_a_drive_with_a_granted_root() {
+    const HOUR: i64 = 3_600_000_000_000;
+    let tmp = temp_root();
+    let svc = open(tmp.path());
+    let alpha = root(&svc, "Alpha", 95, Some(&[]));
+    let ask = |key: &str, days| svc.client_free_space("mcp:space", key, days);
+    let grant = |fields: &[&str]| {
+        let roots = std::slice::from_ref(&alpha);
+        svc.grant_client("mcp:space", roots, fields, None).unwrap();
+    };
+    let denied = ErrorCode::PermissionDenied;
+    assert_eq!(ask("fixture", 7).unwrap_err().code, denied);
+    grant(&["size"]);
+    assert_eq!(ask("fixture", 7).unwrap_err().code, denied);
+    grant(&["volumes"]);
+    assert_eq!(ask("elsewhere", 7).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(ask("fixture", 7).unwrap().samples, 0);
+
+    let now = crate::now_ns();
+    // Two weeks: 5 bytes go every hour, 400 once and 300 while nobody looked for a day.
+    let mut free = 5_000;
+    let mut all = Vec::new();
+    for hour in 0..14 * 24 {
+        free -= 5 + i64::from(hour == 200) * 400 + i64::from(hour == 324) * 300;
+        if !(300..324).contains(&hour) {
+            all.push((now - (14 * 24 - 1 - hour) * HOUR - HOUR / 2, free));
+        }
+    }
+    for (at, free) in &all {
+        let sql = "INSERT INTO st.space_sample VALUES('fixture',?1,?2,9000)";
+        svc.inner.db().execute(sql, [at, free]).unwrap();
+    }
+    let found = ask("fixture", 30).unwrap();
+    assert_eq!(found.samples, all.len());
+    let ends = [found.points.first().unwrap(), found.points.last().unwrap()];
+    assert_eq!(
+        ends.map(|p| p.free as i64),
+        [all[0].1, all[all.len() - 1].1]
+    );
+    assert_eq!(ends[0].capacity, Some(9000));
+    assert!(
+        (20..=48).contains(&found.points.len()),
+        "{}",
+        found.points.len()
+    );
+    let drops: Vec<u64> = found.drops.iter().map(|d| d.bytes).collect();
+    assert_eq!(drops, [425, 405, 5]);
+    let away = [299, 324].map(|hour| now - (14 * 24 - 1 - hour) * HOUR - HOUR / 2);
+    let told = [&found.drops[0].from, &found.drops[0].to];
+    assert_eq!(
+        told,
+        [
+            &crate::ts_ns(away[0]).to_string(),
+            &crate::ts_ns(away[1]).to_string()
+        ]
+    );
+    // A day of them is told whole.
+    let day = ask("fixture", 1).unwrap();
+    assert_eq!((day.samples, day.points.len()), (12, 12));
 }
 
 /// LW-157: links in roots outside the grant are not told of, and neither is a target there.

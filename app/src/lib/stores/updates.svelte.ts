@@ -34,6 +34,8 @@ export class Updates {
 
   /** Binds to the desktop's IPC; `null` in a browser. */
   use(invoke: Invoke | null): void {
+    // The page can be opened again while the box still asks about an install: then nothing is read, so what is known stays.
+    if (this.busy && invoke === this.invoke) return;
     this.invoke = invoke;
     this.desktop = invoke !== null;
     this.status = null;
