@@ -242,6 +242,20 @@ fn another_name_that_is_never_read_vouches_for_nothing_and_hides_no_other() {
     assert_eq!(found[0].candidate.relative, "a too");
 }
 
+/// Only the sizes that occur in the chosen folders are looked at: in all of them, not in the first.
+#[test]
+fn every_chosen_folder_is_asked_for_its_own_sizes() {
+    let f = Fixture::new();
+    let (_, a) = f.scan(1, "v", vec![file("one", 1, 10)], "complete");
+    let (_, b) = f.scan(2, "v", vec![file("two", 2, 20)], "complete");
+    let (_, c) = f.scan(3, "v", vec![file("three", 3, 30)], "complete");
+    f.scan(4, "v", vec![file("four", 4, 40)], "complete");
+    let gone = f.gone(&[a, b, c]);
+    for (folder, size) in [10, 20, 30].into_iter().enumerate() {
+        assert_eq!(gone.folders[folder].only_here, tally(1, size), "{folder}");
+    }
+}
+
 #[test]
 fn copies_that_all_go_are_one_loss_and_the_last_one_that_stays_vouches() {
     let f = Fixture::new();

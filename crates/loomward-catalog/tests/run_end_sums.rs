@@ -109,7 +109,7 @@ impl Tree {
             _ => {}
         }
     }
-    fn listing(&self, at: usize, run_id: i64, dir_id: i64) -> DirListing {
+    fn listing(&self, r: &mut Rng, at: usize, run_id: i64, dir_id: i64) -> DirListing {
         let mut skipped = 0;
         let files = self.folders[at].files.iter().map(|(name, object)| {
             let mut o = Observation::file(name.clone(), object.size, object.allocated);
@@ -121,9 +121,9 @@ impl Tree {
             }
             o
         });
-        let files = files.collect();
+        let files: Vec<_> = files.collect();
         let dirs = self.folders.iter().skip(1);
-        let dirs = dirs
+        let dirs: Vec<_> = dirs
             .filter(|f| !f.gone && f.parent == at)
             .map(|f| {
                 let mut o = Observation::file(format!("d{}", f.id), 0, Some(0));
@@ -136,62 +136,94 @@ impl Tree {
                 o
             })
             .collect();
+        // Now and then it cannot be read to its end.
+        let cut = r.below(15) == 0;
         DirListing {
             run_id,
             dir_id,
-            files,
-            dirs,
-            state: "complete".into(),
-            skipped,
-            errors: 0,
+            files: if cut { vec![] } else { files },
+            dirs: if cut { vec![] } else { dirs },
+            state: if cut { "partial" } else { "complete" }.into(),
+            skipped: if cut { 0 } else { skipped },
+            errors: cut as u64,
         }
     }
 }
 
 struct Store {
-    catalog: Catalog,
+    catalog: Option<Catalog>,
     db: Connection,
-    grant: i64,
-    root: i64,
-    _temp: tempfile::TempDir,
+    /// Grant and root folder. The first two are on one volume.
+    roots: Vec<(i64, i64)>,
+    temp: tempfile::TempDir,
 }
+/// Every visible folder with its depth, every name in one, and the objects with several of them.
+const SEEN: &str = "WITH RECURSIVE v(id,volume,depth) AS (SELECT d.id,r.volume_id,0 FROM dir d JOIN root r ON r.id=d.root_id WHERE d.parent_id IS NULL UNION ALL SELECT d.id,v.volume,v.depth+1 FROM dir d JOIN v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'),
+    named(id,volume,file_id,allocated) AS (SELECT f.id,v.volume,f.file_id,f.allocated FROM file f JOIN v ON v.id=f.dir_id JOIN dir d ON d.id=v.id WHERE d.listing_state!='excluded'),
+    twice(volume,file_id,names,allocated) AS (SELECT volume,file_id,count(*),max(allocated) FROM named WHERE file_id IS NOT NULL GROUP BY volume,file_id HAVING count(*)>1) ";
+/// From the files alone: what a folder's tree comes to.
+const BELOW: &str = "WITH RECURSIVE t(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')),
+    f AS (SELECT * FROM file WHERE dir_id IN (SELECT id FROM t) AND flags & 56 = 0),
+    own AS (SELECT * FROM dir WHERE id IN (SELECT id FROM t)),
+    o AS (SELECT max(allocated) allocated FROM f WHERE file_id IS NOT NULL GROUP BY file_id)
+    SELECT (SELECT count(*) FROM f),(SELECT max(count(*)-1,0) FROM t),(SELECT coalesce(sum(logical),0) FROM f),(SELECT coalesce(sum(allocated),0) FROM f),
+        (SELECT count(*) FROM f WHERE allocated IS NULL),(SELECT count(*) FROM f WHERE file_id IS NULL),(SELECT max(modified_ft) FROM f),
+        (SELECT coalesce(sum(own_skipped),0) FROM own),(SELECT coalesce(sum(own_errors),0) FROM own),
+        (SELECT count(*) FROM o),(SELECT coalesce(sum(allocated),0) FROM o),(SELECT count(*) FROM f WHERE flags & 4 != 0)";
+const KEPT: &str = "SELECT sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_noid,sub_newest_ft,sub_skipped,sub_errors FROM dir WHERE id=?1 AND depth=?2 AND agg_valid_rev>=dirty_rev";
+
 impl Store {
     fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
         let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
-        let WriteReply::Root {
-            grant_id, dir_id, ..
-        } = catalog
-            .writer()
-            .call(WriteCommand::RegisterRoot(RootObservation {
+        let roots = (1..=3u8).map(|n| {
+            let root = WriteCommand::RegisterRoot(RootObservation {
                 volume_guid: None,
-                volume_key: "fixture".into(),
-                display_name: "Root".into(),
-                display_path: "Synthetic root".into(),
+                volume_key: format!("volume {}", n / 3),
+                display_name: format!("Root {n}"),
+                display_path: format!("Synthetic root {n}"),
                 root_file_id: native(1),
                 filesystem: Some("NTFS".into()),
                 origin: "fixture".into(),
                 granted_via: "fixture".into(),
                 observed_at_ns: 0,
-            }))
-            .unwrap()
-        else {
-            panic!()
-        };
+            });
+            match catalog.writer().call(root).unwrap() {
+                WriteReply::Root {
+                    grant_id, dir_id, ..
+                } => (grant_id, dir_id),
+                other => panic!("{other:?}"),
+            }
+        });
         Self {
+            roots: roots.collect(),
             db: Connection::open(temp.path().join("catalog.db")).unwrap(),
-            catalog,
-            grant: grant_id,
-            root: dir_id,
-            _temp: temp,
+            catalog: Some(catalog),
+            temp,
         }
     }
-    /// Lists folders after their parents; each is passed over once in `miss` times, and the run ends as `end`.
-    fn scan(&self, tree: &Tree, r: &mut Rng, mode: &str, end: &str, miss: usize) {
-        let w = self.catalog.writer();
+    fn catalog(&self) -> &Catalog {
+        self.catalog.as_ref().unwrap()
+    }
+    /// The process ends, and another opens the catalogue.
+    fn restart(&mut self) {
+        self.catalog = None;
+        self.catalog = Some(Catalog::open(self.temp.path(), "synthetic").unwrap());
+    }
+    /// Lists folders after their parents; each is passed over once in `miss` times. The run ends as `end`, or with the
+    /// process when that is "killed".
+    fn scan(
+        &mut self,
+        tree: &Tree,
+        r: &mut Rng,
+        at: usize,
+        (mode, end, miss): (&str, &str, usize),
+    ) {
+        let (grant_id, root) = self.roots[at];
+        let w = self.catalog().writer();
         let WriteReply::Run(run) = w
             .call(WriteCommand::BeginRun {
-                grant_id: self.grant,
+                grant_id,
                 mode: mode.into(),
                 strategy: "fixture".into(),
                 started_at_ns: 1,
@@ -200,12 +232,15 @@ impl Store {
         else {
             panic!()
         };
-        let mut todo = vec![(0, self.root)];
+        let mut todo = vec![(0, root)];
         while !todo.is_empty() {
             let (at, row) = todo.swap_remove(r.below(todo.len()));
             if miss == 0 || r.below(miss) > 0 {
-                w.call(WriteCommand::DirListing(tree.listing(at, run, row)))
+                w.call(WriteCommand::DirListing(tree.listing(r, at, run, row)))
                     .unwrap();
+            }
+            if r.below(10) == 0 {
+                self.told("in a run");
             }
             for (i, f) in tree.folders.iter().enumerate().skip(1) {
                 if !f.gone && !f.left_out && f.parent == at {
@@ -219,12 +254,20 @@ impl Store {
                 }
             }
         }
+        if end == "killed" {
+            return self.restart();
+        }
         w.call(WriteCommand::EndRun {
             run_id: run,
             state: end.into(),
             finished_at_ns: 2,
         })
         .unwrap();
+        if end == "failed" {
+            // The next read repairs it.
+            let mut reader = self.catalog().reader().unwrap();
+            reader.inspect(NodeKey::Dir(root)).unwrap();
+        }
     }
     fn rows(&self, sql: &str) -> Vec<String> {
         let mut stmt = self.db.prepare(sql).unwrap();
@@ -238,49 +281,35 @@ impl Store {
         rows.sort();
         rows
     }
-    fn check(&self, turn: &str) -> (usize, usize) {
-        // A read repairs what a failed run left.
-        let mut reader = self.catalog.reader().unwrap();
-        reader.inspect(NodeKey::Dir(self.root)).unwrap();
-        // Every visible folder with its depth, every name in one, and the objects with several of them.
-        const SEEN: &str = "WITH RECURSIVE v(id,depth) AS (SELECT id,0 FROM dir WHERE parent_id IS NULL UNION ALL SELECT d.id,v.depth+1 FROM dir d JOIN v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'),
-            named(id,file_id,allocated) AS (SELECT f.id,f.file_id,f.allocated FROM file f JOIN v ON v.id=f.dir_id JOIN dir d ON d.id=v.id WHERE d.listing_state!='excluded'),
-            twice(file_id,names,allocated) AS (SELECT file_id,count(*),max(allocated) FROM named WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1) ";
-        let look = |sql: &str| self.rows(&format!("{SEEN}{sql}"));
-        let shared = self.rows("SELECT file_id,names,allocated FROM multilink");
-        assert_eq!(shared, look("SELECT * FROM twice"), "{turn}");
-        assert_eq!(
-            self.rows("SELECT id FROM file WHERE flags & 4 != 0"),
-            look("SELECT id FROM named WHERE file_id IN (SELECT file_id FROM twice)"),
-            "{turn}"
-        );
-        // From the files alone: what each folder's tree comes to.
-        const BELOW: &str = "WITH RECURSIVE t(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')),
-            f AS (SELECT * FROM file WHERE dir_id IN (SELECT id FROM t) AND flags & 56 = 0),
-            o AS (SELECT max(allocated) allocated FROM f WHERE file_id IS NOT NULL GROUP BY file_id)
-            SELECT ?2,(SELECT count(*) FROM f),(SELECT max(count(*)-1,0) FROM t),(SELECT coalesce(sum(logical),0) FROM f),(SELECT coalesce(sum(allocated),0) FROM f),
-                (SELECT count(*) FROM f WHERE allocated IS NULL),(SELECT max(modified_ft) FROM f),(SELECT count(*) FROM f WHERE file_id IS NULL),
-                (SELECT count(*) FROM o),(SELECT coalesce(sum(allocated),0) FROM o),(SELECT count(*) FROM f WHERE flags & 4 != 0)";
-        const KEPT: &str = "SELECT depth,sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_newest_ft,sub_noid FROM dir WHERE id=?1 AND agg_valid_rev>=dirty_rev";
+    /// What the tree of each visible folder comes to: its row, its depth, and `BELOW`.
+    fn folders(&self) -> Vec<(i64, i64, Vec<Option<i64>>)> {
         let mut stmt = self
             .db
-            .prepare(&format!("{SEEN}SELECT v.id,v.depth,d.listing_state='excluded' FROM v JOIN dir d ON d.id=v.id"))
+            .prepare(&format!("{SEEN}SELECT id,depth FROM v"))
             .unwrap();
-        let folders: Vec<(i64, i64, bool)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(|row| {
+            let (id, depth) = row.unwrap();
+            (id, depth, self.numbers(BELOW, params![id], 12))
+        })
+        .collect()
+    }
+    fn numbers(&self, sql: &str, key: impl rusqlite::Params, n: usize) -> Vec<Option<i64>> {
+        self.db
+            .query_row(sql, key, |r| (0..n).map(|i| r.get(i)).collect())
             .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        for &(id, depth, left_out) in &folders {
-            let read = |r: &rusqlite::Row<'_>, n: usize| (0..n).map(|i| r.get(i)).collect();
-            let sums: Vec<Option<i64>> = self
-                .db
-                .query_row(BELOW, [id, depth], |r| read(r, 11))
-                .unwrap();
-            let kept: Vec<Option<i64>> = self.db.query_row(KEPT, [id], |r| read(r, 8)).unwrap();
-            assert_eq!(kept, sums[..8], "{turn}, folder {id}");
-            let told = reader.inspect(NodeKey::Dir(id)).unwrap().subtree;
-            let (Some(told), false) = (told, left_out) else {
+    }
+    /// What a reader is told of the objects in each folder. Whatever waits for the end of a run is told as that.
+    fn told(&self, turn: &str) {
+        let mut reader = self.catalog().reader().unwrap();
+        for (id, _, sums) in self.folders() {
+            let told = match reader.inspect(NodeKey::Dir(id)) {
+                Ok(detail) => detail.subtree,
+                Err(Error::RepairRequired) => continue,
+                Err(e) => panic!("{turn}, folder {id}: {e:?}"),
+            };
+            let left_out = "SELECT listing_state='excluded' FROM dir WHERE id=?1";
+            let (Some(told), Some(0)) = (told, self.numbers(left_out, [id], 1)[0]) else {
                 continue;
             };
             let n = |i: usize| sums[i].unwrap() as u64;
@@ -291,13 +320,30 @@ impl Store {
                     told.multi_link_entries
                 ),
                 (
-                    (n(7) == 0).then_some(n(8)),
-                    (n(7) == 0 && n(5) == 0).then(|| n(9).to_string()),
-                    Some(n(10))
+                    (n(5) == 0).then_some(n(9)),
+                    (n(5) == 0 && n(4) == 0).then(|| n(10).to_string()),
+                    Some(n(11))
                 ),
                 "{turn}, folder {id}"
             );
         }
+    }
+    /// Looks before any reader does, because a reader repairs what it finds unfinished.
+    fn check(&self, turn: &str) -> (usize, usize) {
+        let look = |sql: &str| self.rows(&format!("{SEEN}{sql}"));
+        let shared = self.rows("SELECT volume_id,file_id,names,allocated FROM multilink");
+        assert_eq!(shared, look("SELECT * FROM twice"), "{turn}");
+        assert_eq!(
+            self.rows("SELECT id FROM file WHERE flags & 4 != 0"),
+            look("SELECT n.id FROM named n JOIN twice t USING(volume,file_id)"),
+            "{turn}"
+        );
+        let folders = self.folders();
+        for (id, depth, sums) in &folders {
+            let kept = self.numbers(KEPT, [id, depth], 9);
+            assert_eq!(kept, sums[..9], "{turn}, folder {id}");
+        }
+        self.told(turn);
         (folders.len(), shared.len())
     }
 }
@@ -305,11 +351,12 @@ impl Store {
 #[test]
 fn the_end_of_any_run_leaves_the_sums_of_the_whole_tree() {
     let seeds = std::env::var("RUN_END_SEEDS").ok();
-    let seeds = seeds.and_then(|s| s.parse().ok()).unwrap_or(25u64);
+    let seeds = seeds.and_then(|s| s.parse().ok()).unwrap_or(12u64);
     let (mut folders, mut shared) = (0, 0);
     for seed in 1..=seeds {
         let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        let mut tree = Tree {
+        // Their objects have the same numbers: on one volume that is one object, on two it is not.
+        let mut trees = [(); 3].map(|()| Tree {
             folders: vec![Folder {
                 id: 1,
                 parent: 0,
@@ -318,31 +365,67 @@ fn the_end_of_any_run_leaves_the_sums_of_the_whole_tree() {
                 files: Vec::new(),
             }],
             next: 1,
-        };
-        let store = Store::new();
-        for _ in 0..60 {
-            tree.change(&mut r);
-        }
-        for round in 0..15 {
-            for _ in 0..1 + r.below(8) {
+        });
+        let mut store = Store::new();
+        for tree in &mut trees {
+            for _ in 0..30 {
                 tree.change(&mut r);
             }
-            let (mode, end, miss) = match r.below(8) {
+        }
+        for round in 0..20 {
+            let at = if round < 3 { round } else { r.below(3) };
+            for _ in 0..1 + r.below(8) {
+                trees[at].change(&mut r);
+            }
+            let how = match r.below(9) {
                 0 | 1 => ("full", "completed", 0),
                 2 => ("full", "partial", 4),
                 3 => ("full", "cancelled", 2),
                 4 => ("targeted", "failed", 2),
+                5 => ("targeted", "killed", 2),
                 _ => ("targeted", "completed", 2),
             };
-            store.scan(&tree, &mut r, mode, end, miss);
-            let seen = store.check(&format!("seed {seed}, round {round}, {mode} {end}"));
+            store.scan(&trees[at], &mut r, at, how);
+            let seen = store.check(&format!("seed {seed}, round {round}, root {at}, {how:?}"));
             folders += seen.0;
             shared += seen.1;
         }
     }
-    let rounds = seeds as usize * 15;
+    let rounds = seeds as usize * 20;
     assert!(
         folders > rounds * 5 && shared > rounds,
         "{folders} {shared}"
     );
+}
+
+/// An earlier build counted second names only when a run ended, and none that a stopped run had listed.
+#[test]
+fn a_catalogue_of_an_earlier_build_has_its_second_names_counted_once() {
+    let mut store = Store::new();
+    let object = |id| Object {
+        id,
+        size: 10,
+        allocated: Some(4096),
+        left_out: false,
+    };
+    let files = [("a", 7), ("b", 7), ("c", 8), ("d", 9), ("e", 10)];
+    let tree = Tree {
+        folders: vec![Folder {
+            id: 1,
+            parent: 0,
+            left_out: false,
+            gone: false,
+            files: files.map(|(n, id)| (n.into(), object(id))).to_vec(),
+        }],
+        next: 1,
+    };
+    // Its first listing is one that can be read to its end.
+    store.scan(&tree, &mut Rng(1), 0, ("full", "completed", 0));
+    store.check("before");
+    store
+        .db
+        .execute_batch("DELETE FROM multilink; UPDATE file SET flags=flags & ~4; DELETE FROM meta WHERE key='shared_names'")
+        .unwrap();
+    store.restart();
+    assert_eq!(store.check("after"), (3, 1));
 }

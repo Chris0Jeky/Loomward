@@ -234,15 +234,26 @@ impl Reader {
                 }
             }
             let mut lost: HashMap<i64, (Tally, Vec<i64>)> = HashMap::new();
-            // Only a file of the same size can stand for one of these.
+            // Only a file of the same size can stand for one of these. With sizes for much of the
+            // disk, sorting every file is the shorter way.
+            let most_sizes: i64 = conn.query_row(
+                "SELECT coalesce(sum(sub_files),0)/4+1000 FROM dir WHERE parent_id IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            let few = |sizes: &BTreeSet<i64>| sizes.len() as i64 <= most_sizes;
             let mut sizes = BTreeSet::new();
             let mut inside = conn.prepare("SELECT DISTINCT logical FROM file WHERE dir_id=?1")?;
             for dir in whose.keys() {
                 for size in inside.query_map([dir], |r| r.get::<_, i64>(0))? {
                     sizes.insert(size?);
                 }
+                if !few(&sizes) {
+                    break;
+                }
             }
-            by_size(conn, None, Some(&sizes), |size, rows| {
+            let sizes = few(&sizes).then_some(&sizes);
+            by_size(conn, None, sizes, |size, rows| {
                 let inside: Vec<usize> = (0..rows.len())
                     .filter(|&i| whose.contains_key(&rows[i].dir))
                     .filter(|&i| {

@@ -148,18 +148,18 @@ pub(crate) fn by_size(
 pub(crate) fn newest(rows: &[Row]) -> Option<i64> {
     rows.iter().filter_map(|r| r.round).max()
 }
-/// One file, whatever its name: its volume, by its place in a list, and its ID there.
-type Object = (u32, Option<([u8; 16], u8)>);
+/// One file, whatever its name: its ID, how long that is (none: 255), and its volume's place in a list.
+type Object = ([u8; 16], u8, u16);
 /// What the files of one size come to, told one file at a time and in any order: sorting every file of
-/// a disk by its size takes far longer than reading them all.
+/// a disk by its size takes far longer than reading them all. Kept small: a disk has very many sizes.
 #[derive(Default)]
 struct OneSize {
     /// Not to be read, and to be read.
     left_out: u32,
     readable: u32,
-    first: Option<Object>,
-    first_readable: Option<Object>,
-    /// There is a second file besides the first; there is a second one to be read.
+    /// The first that can be read, or the first of all while none can.
+    first: Object,
+    /// There is a second file besides it; there is a second one to be read.
     several: bool,
     comparable: bool,
 }
@@ -292,19 +292,26 @@ impl Reader {
                     volumes.push(volume.to_owned());
                     volumes.len() - 1
                 });
-                let id = r.get_ref(4)?.as_blob_or_null().map_err(rusqlite::Error::from)?.map(|id| {
-                    let mut held = [0; 16];
-                    held[..id.len()].copy_from_slice(id);
-                    (held, id.len() as u8)
-                });
-                let object: Object = (volume as u32, id);
+                let volume = u16::try_from(volume).map_err(|_| Error::ResourceBudget)?;
+                let mut object: Object = ([0; 16], u8::MAX, volume);
+                if let Some(id) = r.get_ref(4)?.as_blob_or_null().map_err(rusqlite::Error::from)? {
+                    object.0[..id.len()].copy_from_slice(id);
+                    object.1 = id.len() as u8;
+                }
                 let readable: bool = r.get(2)?;
                 let one = sizes.entry(size).or_default();
-                one.several |= *one.first.get_or_insert(object) != object;
+                let another = one.left_out + one.readable > 0 && one.first != object;
+                one.several |= another;
                 if readable {
+                    one.comparable |= another && one.readable > 0;
+                    if one.readable == 0 {
+                        one.first = object;
+                    }
                     one.readable += 1;
-                    one.comparable |= *one.first_readable.get_or_insert(object) != object;
                 } else {
+                    if one.left_out + one.readable == 0 {
+                        one.first = object;
+                    }
                     one.left_out += 1;
                 }
                 // The round that speaks for a size is its newest, whichever of its files is in it.

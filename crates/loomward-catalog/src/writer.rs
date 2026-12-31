@@ -2636,9 +2636,13 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
 /// Only names that share an ID, or did at the last rebuild, are read and only the ones that changed
 /// are written: a small refresh must not visit every file of the disk.
 pub(crate) fn rebuild_multilink(conn: &Connection, root: i64) -> Result<()> {
-    let volume: i64 = conn.query_row("SELECT volume_id FROM root WHERE id=?1", [root], |r| {
-        r.get(0)
-    })?;
+    let volume: Option<i64> =
+        conn.query_row("SELECT volume_id FROM root WHERE id=?1", [root], |r| {
+            r.get(0)
+        })?;
+    volume.map_or(Ok(()), |volume| shared_names(conn, volume))
+}
+pub(crate) fn shared_names(conn: &Connection, volume: i64) -> Result<()> {
     scratch(conn, &["CREATE TEMP TABLE IF NOT EXISTS shared_name(id INTEGER PRIMARY KEY,file_id BLOB NOT NULL,allocated INTEGER,flagged INTEGER NOT NULL,shown INTEGER NOT NULL)", "DELETE FROM shared_name"])?;
     // The identity index alone names every shared ID. A flagged name whose twin has gone is found
     // through the previous rebuild's rows: the flag is only ever set together with them.

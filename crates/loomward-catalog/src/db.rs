@@ -426,10 +426,28 @@ pub(crate) fn open_pair_validated(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
+    // What a stopped run listed is counted below, its second names included. A build that counted
+    // them only when a run ended may have left some out anywhere: all are counted once.
+    for volume in {
+        let mut s = tx.prepare(
+            "SELECT DISTINCT volume_id FROM root WHERE volume_id IS NOT NULL
+                AND (id IN (SELECT root_id FROM scan_run WHERE state='running')
+                    OR NOT EXISTS(SELECT 1 FROM main.meta WHERE key='shared_names'))",
+        )?;
+        let rows = s
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    } {
+        crate::writer::shared_names(&tx, volume)?;
+    }
+    tx.execute(
+        "INSERT OR IGNORE INTO main.meta(key,value) VALUES('shared_names','1')",
+        [],
+    )?;
     for root in interrupted {
         tx.execute("UPDATE root SET state='repairing' WHERE id=?1", [root])?;
         let repair = tx.savepoint()?;
-        crate::writer::rebuild_multilink(&repair, root)?;
         match crate::writer::rollup(&repair, root, false) {
             Ok(()) => {
                 repair.execute(
