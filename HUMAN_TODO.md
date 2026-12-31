@@ -526,3 +526,10 @@ What only you can do:
   70 GB again or the cache has moved. A Drive setting, so yours.
 Not done by agents, by design: Loomward's own copy-and-verify effect stays synthetic-only until gate C8 (docs/47); the moves
 used the lab's existing hash-verified copy tool. The product's gated move is LW-042 (#48).
+
+### q-52 — Loomward carries out approved clean-up lists — ANSWERED 2026-12-31
+
+Asked in chat whether Loomward should only show what could go or also act, the owner chose that it carries out a list he
+has approved: the items go to the Recycle Bin and are removed for good after 7 days.
+- This changes invariant 1 (no file effects) only when the capability's own safety gate opens, as a separate reviewed edit.
+  Until then Loomward stays read-only. The work is LW-165, behind LW-131 and LW-135.

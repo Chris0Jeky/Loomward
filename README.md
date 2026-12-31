@@ -374,7 +374,7 @@ The four strategies agreed exactly on 23 of 24 final-build sweeps. The exception
 - Quiet-host runs for the bulk-load A/B ([#148](https://github.com/Chris0Jeky/Loomward/issues/148)) and the 10-minute telemetry overhead run ([#160](https://github.com/Chris0Jeky/Loomward/issues/160)).
 - Performance of the bulk-load path after the P14 regression ([#386](https://github.com/Chris0Jeky/Loomward/issues/386)).
 
-The backlog is [`backlog/issues.json`](backlog/issues.json), with 164 `LW-*` items. Its `status` field records 10 done, 9 in progress and 145 planned; it lags the GitHub issues. `LW-*` IDs are not GitHub issue numbers. [`backlog/github-issues.json`](backlog/github-issues.json) maps them.
+The backlog is [`backlog/issues.json`](backlog/issues.json), with 165 `LW-*` items. Its `status` field records 10 done, 9 in progress and 146 planned; it lags the GitHub issues. `LW-*` IDs are not GitHub issue numbers. [`backlog/github-issues.json`](backlog/github-issues.json) maps them.
 
 ## Links
 
