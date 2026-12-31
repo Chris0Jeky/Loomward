@@ -622,7 +622,7 @@ fn ask_summary_scoped_deterministic_and_read_only() {
     assert_eq!(roots[0]["largest"][0]["name"], "big");
     let answer = v["answer"].as_str().unwrap();
     assert!(
-        answer.contains("- Alpha [h1]: 2.0 GB, coverage complete"),
+        answer.contains("- Alpha [h1]: 1.86 GiB, coverage complete"),
         "{answer}"
     );
     assert!(answer.contains(r"bad\u{a}"));
