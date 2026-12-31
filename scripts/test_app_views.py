@@ -2415,6 +2415,16 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(status).to_contain_text('Added E:\\Picked After The Deadline')  # the late grant is worded as added, not left at the deadline text
     ok(len(engine.grant_calls) == 1, 'a grant that lands after the deadline shows up from roots.changed without a second request')
 
+    # Today, a first folder chosen after the deadline: it still leads to what it is for, and reading starts once
+    fresh()
+    page.evaluate("location.hash = '#/today'")
+    page.get_by_role('button', name='Choose a folder…', exact=True).click()
+    expect(page.locator('main')).to_contain_text('No folder was added yet')
+    engine.land('E:\\Picked Late')
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible(timeout=5000)
+    wait_until(page, lambda: len(engine.scan_calls) > 0)
+    ok(len(engine.scan_calls) == 1 and len(engine.grant_calls) == 1, 'a first folder chosen after the deadline leads on and is read, without a second request')
+
     # Today, the first screen: it asks for the folder itself, and reading starts from there too
     engine.grant_mode, engine.grant_delay = 'granted', 0.3
     fresh()
