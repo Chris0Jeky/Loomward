@@ -812,8 +812,9 @@ fn collections_hydration_stops_at_page_deadline_and_releases_slot() {
 
 #[test]
 fn collections_hydration_interrupt_reaches_running_inspection() {
+    // Every two files are one object: only then does an inspection have files to read.
     let (_dir, svc, _) = setup(DatasetClass::Synthetic);
-    svc.inner.db().execute_batch("UPDATE main.dir SET file_id=CAST(printf('%016d',id) AS BLOB),created_ft=123 WHERE id=1; WITH RECURSIVE n(i) AS (VALUES(10) UNION ALL SELECT i+1 FROM n WHERE i<20009) INSERT INTO main.file(id,dir_id,name,file_id,logical,allocated,created_ft,attrs,born_run,seen_run) SELECT i,1,'entry'||i,CAST(printf('%016d',i) AS BLOB),1,1,123,0,1,1 FROM n").unwrap();
+    svc.inner.db().execute_batch("UPDATE main.dir SET file_id=CAST(printf('%016d',id) AS BLOB),created_ft=123 WHERE id=1; WITH RECURSIVE n(i) AS (VALUES(10) UNION ALL SELECT i+1 FROM n WHERE i<20009) INSERT INTO main.file(id,dir_id,name,file_id,logical,allocated,created_ft,attrs,flags,born_run,seen_run) SELECT i,1,'entry'||i,CAST(printf('%016d',i/2) AS BLOB),1,1,123,0,4,1,1 FROM n; INSERT INTO main.multilink SELECT (SELECT volume_id FROM main.root WHERE id=1),file_id,2,1 FROM main.file WHERE flags=4 GROUP BY file_id").unwrap();
     let born = svc
         .inner
         .db()

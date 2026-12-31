@@ -2409,6 +2409,87 @@ fn directory(name: &str, id: u8) -> Observation {
     o
 }
 
+/// A folder that counts again after it was left out, or that comes back after it was missing, does so at once: its parent's
+/// listing alone brings back what was last seen in it, though the end of the run reads only what the run touched.
+#[test]
+fn a_folder_that_counts_again_brings_its_last_seen_files_before_it_is_listed() {
+    for (left_out, missing) in [(true, false), (false, true), (true, true)] {
+        let (temp, c, grant, root, run) = setup();
+        let w = c.writer();
+        w.call(listing(run, root, vec![], vec![directory("d", 8)]))
+            .unwrap();
+        let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+        let find = |name: &str| -> i64 {
+            db.query_row("SELECT id FROM dir WHERE name=?1", [name], |r| r.get(0))
+                .unwrap()
+        };
+        let d = find("d");
+        w.call(listing(run, d, vec![identified("f", 9, 7)], vec![]))
+            .unwrap();
+        end(w, run, "completed");
+        let sums = || -> (i64, i64) {
+            db.query_row(
+                "SELECT sub_files,sub_logical FROM dir WHERE id=?1",
+                [root],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(sums(), (1, 7));
+        let mut absent = directory("d", 8);
+        absent.flags = 1 << 4;
+        let mut steps = Vec::new();
+        if left_out {
+            steps.push((vec![absent], (0, 0)));
+        }
+        if missing {
+            steps.push((vec![], (0, 0)));
+        }
+        steps.push((vec![directory("d", 8)], (1, 7)));
+        for (at, (dirs, expected)) in (10..).zip(steps) {
+            let run = begin(w, grant, at);
+            w.call(listing(run, root, vec![], dirs)).unwrap();
+            end(w, run, "partial");
+            assert_eq!(sums(), expected, "left out: {left_out}, missing: {missing}");
+        }
+    }
+}
+
+/// A folder that is listed again after it was missing shows all below it at once, second names included, though these are
+/// counted at the end of the run: until then nobody is told that two names are two objects.
+#[test]
+fn a_folder_that_comes_back_counts_its_objects_once_while_the_run_lasts() {
+    let (temp, c, grant, root, run) = setup();
+    let w = c.writer();
+    let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+    let find = |name: &str| -> i64 {
+        db.query_row("SELECT id FROM dir WHERE name=?1", [name], |r| r.get(0))
+            .unwrap()
+    };
+    w.call(listing(run, root, vec![], vec![directory("x", 8)]))
+        .unwrap();
+    w.call(listing(run, find("x"), vec![], vec![directory("in", 9)]))
+        .unwrap();
+    let inner = find("in");
+    let names = vec![identified("a", 10, 7), identified("b", 10, 7)];
+    w.call(listing(run, inner, names, vec![])).unwrap();
+    end(w, run, "completed");
+    let unique = || {
+        let detail = c.reader().unwrap().inspect(NodeKey::Dir(inner)).unwrap();
+        detail.subtree.unwrap().unique_objects
+    };
+    assert_eq!(unique(), Some(1));
+    let run = begin(w, grant, 10);
+    w.call(listing(run, root, vec![], vec![])).unwrap();
+    end(w, run, "partial");
+    let run = begin(w, grant, 20);
+    w.call(listing(run, root, vec![], vec![directory("x", 8)]))
+        .unwrap();
+    assert_eq!(unique(), Some(1), "while the run lasts");
+    end(w, run, "partial");
+    assert_eq!(unique(), Some(1));
+}
+
 /// #206 MEDIUM-1: excluded entries (a junction, a symbolic link) stay visible, are never counted,
 /// and a visible excluded directory does not stop a full traversal from completing.
 #[test]
