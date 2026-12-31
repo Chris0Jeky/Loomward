@@ -27,7 +27,7 @@
     <p class="muted">It only reads. Nothing is moved, changed or deleted, and nothing leaves this PC. It starts with names, sizes and dates, and opens files only when you ask it to compare them.</p>
   </div>
   <figure>
-    <figcaption><strong>Made-up example</strong> <span role="status">{#if !tile || !report || !said}Press a folder to pull it out.{:else if !first}Without {tile.name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}{tile.name} takes {formatBytes(tile.bytes)}. {#if said.tone === 'safe'}<em class="safe">It could go</em>: every file in it has an equal copy elsewhere.{:else}<em class="lost">It should not be deleted</em>: {formatCount(report.folders[0]!.only_here.files)} files exist only there.{/if}{/if}</span></figcaption>
+    <figcaption><strong>Made-up example</strong> <span role="status">{#if !tile || !report || !said}Press a folder to pull it out.{:else if !first}Without {tile.name}, {said.before}<em class={said.tone}>{said.strong}</em>.{:else}{tile.name} takes {formatBytes(tile.bytes)}. {#if said.tone === 'safe'}Without it you would lose <em class="safe">nothing</em>: every file in it has an equal copy elsewhere.{:else}Without it you would lose <em class="lost">{formatCount(report.folders[0]!.only_here.files)} files</em>: they exist only there.{/if}{/if}</span></figcaption>
     <div class="picture"><Stage plan={EXAMPLE} out={new Set(id ? [id] : [])} all={false} {report} answered={id ? [id] : []} {own} name="Example with invented folders. Press one to pull it out." press={(t) => { pressed = id === t.id ? null : t.id; }} /></div>
     <p class="muted">These folders are invented. Press another one.</p>
   </figure>
