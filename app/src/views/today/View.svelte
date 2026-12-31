@@ -67,7 +67,14 @@
     if (stale()) return;
     const [j] = await Promise.allSettled([c.call('jobs.list', { limit: JOBS_LIMIT })]);
     if (stale()) return;
-    roots = r.status === 'fulfilled' ? r.value.result.roots : null;
+    const seen = r.status === 'fulfilled' ? r.value.result.roots : null;
+    // A folder chosen after the picker's deadline is known only from here. It is told before the first screen, and the
+    // picker's pending choice with it, goes away.
+    if (noGrant && seen) {
+      grantPicker.sync(seen);
+      if (grantPicker.phase === 'granted') location.hash = '#/room';
+    }
+    roots = seen;
     alerts = a.status === 'fulfilled' ? a.value.result : null;
     jobs = j.status === 'fulfilled' ? j.value.result.jobs : null;
     loadProblems = [r, a, j].flatMap((x) => (x.status === 'rejected' ? [session.handle(x.reason)] : []));
