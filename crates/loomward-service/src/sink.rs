@@ -210,8 +210,11 @@ fn observation(e: &Entry, unverified: bool) -> Observation {
     let extension = (!directory)
         .then(|| text.rsplit_once('.'))
         .flatten()
-        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.chars().count() <= 32)
-        .map(|(_, ext)| lowercase_ext(ext));
+        .filter(|(stem, ext)| {
+            !stem.is_empty() && !ext.is_empty() && (!ext.is_ascii() || ext.len() <= 32)
+        })
+        .map(|(_, ext)| lowercase_ext(ext))
+        .filter(|ext| ext.chars().count() <= 32);
     let mut flags = 0;
     if e.excluded {
         // The engine excludes refused attributes (never opened) and the state directory.
@@ -1222,5 +1225,31 @@ mod recovery_tests {
         assert!(sink.settle(&root).unwrap().is_empty());
         sink.finish_run(&root, 42, &RunScope::FullRoot, false)
             .unwrap();
+    }
+
+    #[test]
+    fn unicode_extension_expansion_respects_32_char_limit() {
+        let name: Vec<u16> = format!("file.{}", "İ".repeat(32)).encode_utf16().collect();
+        let entry = Entry {
+            name,
+            file_id: None,
+            identity_eligible: false,
+            attributes: 0,
+            reparse_tag: None,
+            link: None,
+            logical: 1,
+            allocated: Some(4096),
+            creation: None,
+            last_write: None,
+            change: None,
+            last_access: None,
+            excluded: false,
+            traversal_error: None,
+        };
+        assert_eq!(
+            observation(&entry, false).extension,
+            None,
+            "lowercased extension expanding past 32 chars must be omitted"
+        );
     }
 }
