@@ -107,7 +107,8 @@ pub fn open(dir: &Path) -> Sql<Connection> {
 
 /// Read-only connection over `catalog.db` + attached `state.db` without DDL, cleanup DELETEs,
 /// or `synchronous=FULL` write locks. Safe to open while a writer holds a transaction on `state.db`.
-pub fn open_readonly(dir: &Path) -> Sql<Connection> {
+/// Callers must initialize the store via `db::open` first so `state.db` tables exist.
+pub(crate) fn open_readonly(dir: &Path) -> Sql<Connection> {
     let dir = &loomward_catalog::sqlite_dir(dir);
     let conn = Connection::open_with_flags(
         dir.join("catalog.db"),
@@ -119,7 +120,7 @@ pub fn open_readonly(dir: &Path) -> Sql<Connection> {
         [dir.join("state.db").to_string_lossy().as_ref()],
     )?;
     conn.execute_batch(
-        "PRAGMA query_only=ON;PRAGMA foreign_keys=ON;PRAGMA cache_size=-16384;PRAGMA st.cache_size=-16384",
+        "PRAGMA query_only=ON;PRAGMA foreign_keys=ON;PRAGMA cache_size=-16384;PRAGMA st.cache_size=-2000",
     )?;
     conn.set_prepared_statement_cache_capacity(128);
     Ok(conn)

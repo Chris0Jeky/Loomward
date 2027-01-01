@@ -2568,6 +2568,9 @@ impl OldFileIndex {
         if rows.is_empty() {
             return Ok((None, false));
         }
+        Ok((Some(Self::from_rows(rows)), true))
+    }
+    fn from_rows(mut rows: Vec<OldFileRow>) -> Self {
         // Sort ascending by id in memory so SlotIdx lists match SQLite's `ORDER BY id LIMIT 1`.
         rows.sort_unstable_by_key(|r| r.id);
         let hasher = crate::fast_hash::FastBuildHasher::new();
@@ -2589,16 +2592,13 @@ impl OldFileIndex {
             }
         }
         let used = vec![0i8; rows.len()];
-        Ok((
-            Some(Self {
-                rows,
-                used,
-                seed,
-                by_name,
-                by_identity,
-            }),
-            true,
-        ))
+        Self {
+            rows,
+            used,
+            seed,
+            by_name,
+            by_identity,
+        }
     }
     fn match_obs(
         &mut self,
@@ -2701,39 +2701,9 @@ mod old_file_index_tests {
         }
     }
 
-    fn index_from(mut rows: Vec<OldFileRow>) -> OldFileIndex {
-        rows.sort_unstable_by_key(|r| r.id);
-        let hasher = crate::fast_hash::FastBuildHasher::new();
-        let seed = hasher.seed();
-        let mut by_name = HashMap::with_capacity_and_hasher(rows.len(), hasher);
-        let mut by_identity = HashMap::with_hasher(hasher);
-        for (idx, r) in rows.iter().enumerate() {
-            push_slot(
-                &mut by_name,
-                crate::fast_hash::hash_bytes(seed, r.name.as_bytes()),
-                idx,
-            );
-            if let Some(id) = &r.file_id {
-                push_slot(
-                    &mut by_identity,
-                    crate::fast_hash::hash_bytes(seed, id),
-                    idx,
-                );
-            }
-        }
-        let used = vec![0i8; rows.len()];
-        OldFileIndex {
-            rows,
-            used,
-            seed,
-            by_name,
-            by_identity,
-        }
-    }
-
     #[test]
     fn old_file_index_preserves_ascending_id_tiebreak_rename_and_replacement() {
-        let mut idx = index_from(vec![
+        let mut idx = OldFileIndex::from_rows(vec![
             row(30, "dup.txt", None, Some(vec![7; 8]), Some(10)),
             row(10, "dup.txt", None, Some(vec![7; 8]), Some(10)),
             row(20, "same.txt", None, Some(vec![9; 8]), Some(5)),
@@ -2763,6 +2733,63 @@ mod old_file_index_tests {
         // Different creation time on name-only row marks it replaced.
         assert_eq!(idx.match_obs("noid.txt", None, None, Some(2)), None);
         assert_eq!(idx.deletions(false), vec![20, 40]);
+    }
+
+    #[test]
+    fn old_file_index_load_sorts_unordered_sqlite_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE file (
+                id INTEGER PRIMARY KEY,
+                dir_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                name_utf16 BLOB,
+                ext_id INTEGER,
+                file_id BLOB,
+                logical INTEGER NOT NULL,
+                allocated INTEGER,
+                created_ft INTEGER,
+                modified_ft INTEGER,
+                changed_ft INTEGER,
+                accessed_ft INTEGER,
+                attrs INTEGER NOT NULL,
+                reparse_tag INTEGER,
+                flags INTEGER NOT NULL,
+                seen_run INTEGER NOT NULL
+            );
+            CREATE INDEX file_by_logical ON file(dir_id, logical DESC);",
+        )
+        .unwrap();
+        let file_id = [7u8; 8];
+        conn.execute(
+            "INSERT INTO file VALUES (30, 1, 'dup.txt', NULL, NULL, ?1, 100, 100, 10, NULL, NULL, NULL, 0, NULL, 0, 1)",
+            [&file_id[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO file VALUES (10, 1, 'dup.txt', NULL, NULL, ?1, 1, 1, 10, NULL, NULL, NULL, 0, NULL, 0, 1)",
+            [&file_id[..]],
+        )
+        .unwrap();
+        let raw_order: Vec<i64> = conn
+            .prepare("SELECT id FROM file WHERE dir_id=1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(raw_order, vec![30, 10]);
+        let (idx, has_old) = OldFileIndex::load(&conn, LIVE, 1).unwrap();
+        assert!(has_old);
+        let mut idx = idx.unwrap();
+        let m1 = idx
+            .match_obs("dup.txt", None, Some(&file_id), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m1].id, 10);
+        let m2 = idx
+            .match_obs("dup.txt", None, Some(&file_id), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m2].id, 30);
     }
 }
 fn placeholders(count: usize) -> String {

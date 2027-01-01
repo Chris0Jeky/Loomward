@@ -10,7 +10,7 @@ pub(crate) fn mix64(mut z: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Seeded 64-bit FNV-1a-style hash for byte slices (HashDoS-resistant per instance seed).
+/// Seeded 64-bit FNV-1a-style hash for byte slices (per-instance randomly seeded for internal in-memory lookups).
 #[inline]
 pub(crate) fn hash_bytes(seed: u64, bytes: &[u8]) -> u64 {
     let mut h = seed ^ 0xcbf2_9ce4_8422_2325;

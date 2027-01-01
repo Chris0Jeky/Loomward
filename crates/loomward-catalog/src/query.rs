@@ -964,6 +964,7 @@ impl Reader {
         }
         let now_ft = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 100
             + 116_444_736_000_000_000) as i64;
+        let clean_root = root.parent.is_none() && !root_has_excluded_or_absent(conn, root.grant)?;
         let guard = WorkGuard::new(conn, work_budget, self.deadline)?;
         let mut buckets = Vec::new();
         let mut unknown_bytes = 0_u64;
@@ -971,8 +972,6 @@ impl Reader {
         let mut other_bytes = 0_u64;
         let mut other_files = 0_u64;
         let result = (|| -> Result<()> {
-            let clean_root =
-                root.parent.is_none() && !root_has_excluded_or_absent(conn, root.grant)?;
             let target_id = if clean_root { root.grant } else { dir };
             let (cte, source, where_clause) = if clean_root {
                 (
