@@ -207,10 +207,10 @@ impl Reader {
                 "SELECT d.root_id, f.dir_id, f.name, f.logical, f.file_id, f.created_ft, f.modified_ft, f.changed_ft,
                     f.attrs, g.volume_key, c.round, c.part, f.id
                 FROM json_each(?1) j JOIN file f ON f.id=j.value JOIN dir d ON d.id=f.dir_id
-                JOIN visible_dir v ON v.id=d.id JOIN root_grant g ON g.id=d.root_id
+                JOIN root_grant g ON g.id=d.root_id
                 LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
                     AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
-                WHERE f.flags & ?2 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL
+                WHERE g.state='active' AND d.listing_state!='absent_pending' AND f.flags & ?2 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL
                     AND f.modified_ft IS NOT NULL AND f.changed_ft IS NOT NULL",
             )?;
             let found = stmt
@@ -242,11 +242,11 @@ impl Reader {
                     },
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // The same shield as `by_size`: a scan may have left a folder above out since the work was listed.
+            // The same shield and absent-ancestor check as `by_size` without scanning the whole catalogue.
             let mut shield = conn.prepare_cached(
                 "WITH RECURSIVE a(id,parent_id,out) AS (
-                    SELECT id,parent_id,listing_state='excluded' OR flags & ?2 != 0 FROM dir WHERE id=?1
-                    UNION SELECT d.id,d.parent_id,d.listing_state='excluded' OR d.flags & ?2 != 0
+                    SELECT id,parent_id,listing_state IN ('excluded','absent_pending') OR flags & ?2 != 0 FROM dir WHERE id=?1
+                    UNION SELECT d.id,d.parent_id,d.listing_state IN ('excluded','absent_pending') OR d.flags & ?2 != 0
                         FROM dir d JOIN a ON d.id=a.parent_id)
                 SELECT EXISTS(SELECT 1 FROM a WHERE out)",
             )?;

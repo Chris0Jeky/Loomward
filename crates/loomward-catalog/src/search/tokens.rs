@@ -1,17 +1,12 @@
 //! Keeping the token index (`search-token.sql`) equal to the tables: the writer calls
 //! `drain_tokens` inside every transaction that may have changed a name.
-use super::analyze::tokens;
+use super::analyze::write_analysed;
 use super::FILE_KEY;
 use crate::Result;
 use rusqlite::{params, Connection};
 
 /// Rows handled per round: bounds the memory a 1M-row first scan needs.
 const ROUND: i64 = 20_000;
-
-/// The text the token index holds for a name: its analysed tokens, one space apart.
-pub(crate) fn analysed(name: &str) -> String {
-    tokens(name).join(" ")
-}
 
 /// Whether this store has the token index (it is created only on request, see `CatalogOptions`).
 pub(crate) fn enabled(conn: &Connection) -> Result<bool> {
@@ -66,9 +61,11 @@ pub(crate) fn backfill_round(conn: &Connection) -> Result<bool> {
         return Ok(false);
     };
     let mut insert = conn.prepare_cached("INSERT INTO search_token(rowid,name) VALUES (?1,?2)")?;
+    let mut buf = String::with_capacity(64);
     for (key, name) in &rows {
         if let Some(name) = name {
-            insert.execute(params![key, analysed(name)])?;
+            write_analysed(name, &mut buf);
+            insert.execute(params![key, buf.as_str()])?;
         }
     }
     conn.execute("DELETE FROM search_backfill WHERE key<=?1", [last])?;
@@ -114,12 +111,14 @@ pub(crate) fn drain_tokens(conn: &Connection) -> Result<()> {
         let mut delete = conn.prepare_cached("DELETE FROM search_token WHERE rowid=?1")?;
         let mut insert =
             conn.prepare_cached("INSERT INTO search_token(rowid,name) VALUES (?1,?2)")?;
+        let mut buf = String::with_capacity(64);
         for (key, fresh, name) in &rows {
             if !fresh {
                 delete.execute([key])?;
             }
             if let Some(name) = name {
-                insert.execute(params![key, analysed(name)])?;
+                write_analysed(name, &mut buf);
+                insert.execute(params![key, buf.as_str()])?;
             }
         }
         if !backfill.is_empty() {
@@ -167,13 +166,18 @@ pub(crate) fn restore_insert_triggers(conn: &Connection, ddl: &[String]) -> Resu
 /// with no entry and no queued change, so this is what `drain_tokens` would do for them as fresh keys.
 pub(crate) fn index_new(conn: &Connection, select: &str, root: i64) -> Result<()> {
     let mut rows = conn.prepare(select)?;
-    let mut rows = rows.query([root])?;
+    let mut rows = if rows.parameter_count() == 0 {
+        rows.query([])?
+    } else {
+        rows.query([root])?
+    };
     let mut insert = conn.prepare_cached("INSERT INTO search_token(rowid,name) VALUES (?1,?2)")?;
+    let mut buf = String::with_capacity(64);
     while let Some(row) = rows.next()? {
-        insert.execute(params![
-            row.get::<_, i64>(0)?,
-            analysed(&row.get::<_, String>(1)?)
-        ])?;
+        let key: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        write_analysed(&name, &mut buf);
+        insert.execute(params![key, buf.as_str()])?;
     }
     Ok(())
 }

@@ -1,6 +1,50 @@
 use crate::{query::WorkGuard, *};
 use rusqlite::params;
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, hash_map::RandomState, HashMap};
+use std::hash::{BuildHasher, Hasher};
+
+struct FastI64Hasher {
+    seed: u64,
+    value: u64,
+}
+impl Hasher for FastI64Hasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.value = self.value.rotate_left(8) ^ u64::from(b);
+        }
+    }
+    fn write_i64(&mut self, i: i64) {
+        self.value = i as u64;
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.value = i;
+    }
+    fn finish(&self) -> u64 {
+        let mut z = (self.value ^ self.seed).wrapping_add(0x9e3779b97f4a7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^ (z >> 31)
+    }
+}
+struct FastI64BuildHasher {
+    seed: u64,
+}
+impl FastI64BuildHasher {
+    fn new() -> Self {
+        Self {
+            seed: RandomState::new().hash_one(0u64),
+        }
+    }
+}
+impl BuildHasher for FastI64BuildHasher {
+    type Hasher = FastI64Hasher;
+    fn build_hasher(&self) -> Self::Hasher {
+        FastI64Hasher {
+            seed: self.seed,
+            value: 0,
+        }
+    }
+}
 
 /// Scan observations, not native handles or authority to read content.
 #[derive(Debug, Clone)]
@@ -31,18 +75,40 @@ pub struct CandidateSpace {
     pub files: u64,
     pub bytes: u64,
 }
-/// Shared by candidate selection and the space count so they cannot drift apart: ?1 root, ?2 size
-/// floor, ?3 excluded flags; `{cols}` is the file columns `eligible` carries (the count needs none
-/// of the identity or name columns). `{size_cols}` selects either the sizes alone or their integer
-/// totals. visible_dir supplies the grant/tombstone rules; excluded ancestors also shield old rows.
-const ELIGIBLE_SIZES: &str = "WITH RECURSIVE shielded(id) AS (
-    SELECT id FROM dir WHERE root_id=?1 AND (listing_state='excluded' OR flags & ?3 != 0)
-    UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id),
-    eligible AS (SELECT {cols}, d.root_id FROM file f JOIN dir d ON d.id=f.dir_id
-    JOIN visible_dir v ON v.id=d.id WHERE d.root_id=?1 AND d.id NOT IN (SELECT id FROM shielded)
-    AND f.flags & ?3 = 0 AND f.logical>=?2 AND f.logical>0),
-    sizes AS (SELECT {size_cols} FROM eligible GROUP BY logical HAVING count(*)>=2)";
+/// Flags treated as unknowns (not policy exclusions) during duplicate selection.
+const UNKNOWN_FLAGS: u32 = (1 << 6) | (1 << 9) | crate::IDENTITY_UNVERIFIED;
+/// Directory flags that shield descendants from duplicate eligibility without counting identity_unverified.
+const DIR_SHIELD_FLAGS: u32 = EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 9);
 const SPACE_WORK_BUDGET: u64 = 32_000_000;
+
+fn root_has_shielded(conn: &rusqlite::Connection, root: i64, flags: u32) -> Result<bool> {
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM dir INDEXED BY dir_by_root WHERE root_id=?1 AND (listing_state IN ('absent_pending','excluded') OR flags & ?2 != 0))",
+        )?
+        .query_row(params![root, flags], |r| r.get(0))?)
+}
+
+fn eligible_dir_sql(shielded: bool) -> (&'static str, &'static str) {
+    if shielded {
+        (
+            "WITH RECURSIVE active_dir(id) AS (
+                SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL
+                    AND listing_state NOT IN ('absent_pending','excluded') AND flags & ?3 = 0
+                UNION ALL
+                SELECT d.id FROM dir d JOIN active_dir a ON d.parent_id=a.id
+                WHERE d.root_id=?1 AND d.listing_state NOT IN ('absent_pending','excluded') AND d.flags & ?3 = 0
+            )",
+            "active_dir d JOIN file f INDEXED BY file_by_logical ON f.dir_id=d.id WHERE f.logical>=?2 AND f.logical>0",
+        )
+    } else {
+        (
+            "",
+            "dir d INDEXED BY dir_by_root JOIN file f INDEXED BY file_by_logical ON f.dir_id=d.id WHERE d.root_id=?1 AND f.logical>=?2 AND f.logical>0",
+        )
+    }
+}
+
 /// Count the candidate space without reading content. A count interrupted by its work budget or the
 /// deadline is `None`, unknown, never zero: the candidates already selected are unaffected. Any other
 /// failure (corruption, busy, overflow) is a real error and surfaces, never a budget stop (invariant 4).
@@ -57,25 +123,40 @@ fn candidate_space(
     let _guard = WorkGuard::new(conn, budget, deadline)?;
     // Sum once per size group, then sum those groups. Integer SUM retains overflow errors;
     // logical * count(*) would silently promote an overflowing product to REAL in SQLite.
-    match conn.query_row(
-        &format!(
-            "{}
-                SELECT coalesce(sum(files),0), coalesce(sum(bytes),0) FROM sizes",
-            ELIGIBLE_SIZES
-                .replace("{cols}", "f.logical")
-                .replace("{size_cols}", "count(*) AS files, sum(logical) AS bytes")
-        ),
-        params![root, floor, flags],
-        |r| {
+    let run = || -> Result<CandidateSpace> {
+        let active: bool = conn
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM root_grant WHERE id=?1 AND state='active')",
+            )?
+            .query_row([root], |r| r.get(0))?;
+        if !active {
+            return Ok(CandidateSpace { files: 0, bytes: 0 });
+        }
+        let shielded = root_has_shielded(conn, root, flags)?;
+        let (cte, from) = eligible_dir_sql(shielded);
+        let sql = if cte.is_empty() {
+            format!(
+                "WITH sizes AS (SELECT count(*) AS files, sum(f.logical) AS bytes FROM {from} AND f.flags & ?3 = 0 GROUP BY f.logical HAVING count(*)>=2)
+                 SELECT coalesce(sum(files),0), coalesce(sum(bytes),0) FROM sizes"
+            )
+        } else {
+            format!(
+                "{cte},
+                 sizes AS (SELECT count(*) AS files, sum(f.logical) AS bytes FROM {from} AND f.flags & ?3 = 0 GROUP BY f.logical HAVING count(*)>=2)
+                 SELECT coalesce(sum(files),0), coalesce(sum(bytes),0) FROM sizes"
+            )
+        };
+        let mut stmt = conn.prepare_cached(&sql)?;
+        Ok(stmt.query_row(params![root, floor, flags], |r| {
             Ok(CandidateSpace {
                 files: r.get::<_, i64>(0)? as u64,
                 bytes: r.get::<_, i64>(1)? as u64,
             })
-        },
-    ) {
+        })?)
+    };
+    match run() {
         Ok(space) => Ok(Some(space)),
         Err(e) => {
-            let e = Error::from(e);
             if crate::query::is_budget_interrupt(&e) {
                 Ok(None)
             } else {
@@ -105,11 +186,11 @@ fn space_at_revision(
     let Some(cache) = cache else {
         return candidate_space(conn, root, floor, flags, deadline, budget);
     };
-    let (valid, rev): (bool, i64) = conn.query_row(
-        "SELECT agg_valid_rev>=dirty_rev, subtree_rev FROM dir WHERE root_id=?1 AND parent_id IS NULL",
-        [root],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
+    let (valid, rev): (bool, i64) = conn
+        .prepare_cached(
+            "SELECT agg_valid_rev>=dirty_rev, subtree_rev FROM dir WHERE root_id=?1 AND parent_id IS NULL",
+        )?
+        .query_row([root], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let stamp = (
         crate::query::instance(conn)?,
         crate::query::revisions(conn, Some(root))?[0].1,
@@ -135,6 +216,63 @@ fn space_at_revision(
         cache.insert((root, floor), (stamp, space));
     }
     Ok(space)
+}
+#[allow(clippy::too_many_arguments)]
+fn space_from_single_pass(
+    cache: Option<&SpaceCache>,
+    conn: &rusqlite::Connection,
+    root: i64,
+    floor: i64,
+    flags: u32,
+    deadline: Option<std::time::Instant>,
+    budget: u64,
+    files: u64,
+    bytes: Option<i64>,
+) -> Result<Option<CandidateSpace>> {
+    let stamp_and_cacheable = if cache.is_some() {
+        let (valid, rev): (bool, i64) = conn
+            .prepare_cached(
+                "SELECT agg_valid_rev>=dirty_rev, subtree_rev FROM dir WHERE root_id=?1 AND parent_id IS NULL",
+            )?
+            .query_row([root], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let stamp = (
+            crate::query::instance(conn)?,
+            crate::query::revisions(conn, Some(root))?[0].1,
+            rev,
+        );
+        let cacheable = valid && !crate::query::live(conn, root)?;
+        Some((stamp, cacheable))
+    } else {
+        None
+    };
+    if let (Some(cache), Some((stamp, true))) = (cache, &stamp_and_cacheable) {
+        if let Some((at, space)) = cache
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&(root, floor)).cloned())
+        {
+            if at == *stamp {
+                return Ok(Some(space));
+            }
+        }
+    }
+    let Some(bytes) = bytes else {
+        // Overflowed i64::MAX: delegate to SQLite so the exact Error::Sql surfaces.
+        return candidate_space(conn, root, floor, flags, deadline, budget);
+    };
+    let space = CandidateSpace {
+        files,
+        bytes: bytes as u64,
+    };
+    if let (Some(cache), Some((stamp, true))) = (cache, stamp_and_cacheable) {
+        if let Ok(mut cache) = cache.lock() {
+            if cache.len() >= 64 {
+                cache.clear();
+            }
+            cache.insert((root, floor), (stamp, space));
+        }
+    }
+    Ok(Some(space))
 }
 impl Reader {
     pub fn duplicate_candidates(
@@ -166,31 +304,147 @@ impl Reader {
             let complete: bool = conn.query_row("SELECT sub_complete FROM dir WHERE root_id=?1 AND parent_id IS NULL", [root], |r|r.get(0))?;
             // Sized so a 130k-file root answers (about 0.4 s debug, #715); a larger root is refused (resource_budget), never truncated.
             let _guard = WorkGuard::new(conn, 32_000_000, deadline)?;
+            let min_logical = floor.max(1) as i64;
             let flags = EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 9) | crate::IDENTITY_UNVERIFIED;
-            let mut stmt = conn.prepare(&format!("{}
-                SELECT f.dir_id,f.logical,f.file_id,f.created_ft,f.modified_ft,f.changed_ft,f.attrs,g.volume_key,f.name
-                FROM eligible f JOIN sizes s ON s.logical=f.logical JOIN root_grant g ON g.id=f.root_id
-                ORDER BY f.logical,f.id LIMIT ?4", ELIGIBLE_SIZES.replace("{cols}", "f.*").replace("{size_cols}", "logical")))?;
-            let rows = stmt.query_map(params![root, floor.max(1) as i64, flags, cap as i64 + 1], |r| Ok((
-                r.get::<_, i64>(0)?, r.get::<_, String>(8)?, DuplicateCandidate { relative: String::new(), logical: r.get::<_, i64>(1)? as u64,
-                file_id: r.get(2)?, created: r.get(3)?, modified: r.get(4)?, changed: r.get(5)?, attributes: r.get(6)?, volume_key: r.get(7)? }
-            )))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            // Unreadable (access denied), unrepresentable (lossy) or identity-unverified (#219) names
-            // are unknowns, not policy exclusions: filtering one leaves the report partial (invariant 4).
-            let unknown: bool = conn.query_row("WITH RECURSIVE shielded(id) AS (
-                SELECT id FROM dir WHERE root_id=?1 AND (listing_state='excluded' OR flags & ?3 != 0)
-                UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)
-                SELECT EXISTS(SELECT 1 FROM file f JOIN dir d ON d.id=f.dir_id JOIN visible_dir v ON v.id=d.id
-                WHERE d.root_id=?1 AND d.id NOT IN (SELECT id FROM shielded)
-                AND f.flags & ?4 != 0 AND f.logical>=?2 AND f.logical>0)",
-                params![root, floor.max(1) as i64, EXCLUDED_FLAGS | 1 | (1 << 1) | (1 << 6) | (1 << 9), (1 << 6) | (1 << 9) | crate::IDENTITY_UNVERIFIED],
-                |r| r.get(0))?;
-            let mut truncated = rows.len() > cap;
+            let limit = cap + 1;
+            let shielded_eligible = root_has_shielded(conn, root, flags)?;
+            let shielded_unknown = root_has_shielded(conn, root, DIR_SHIELD_FLAGS)?;
+            let (cte, from) = eligible_dir_sql(shielded_eligible);
+            let scan_sql = format!("{cte} SELECT f.id,f.logical,f.flags FROM {from}");
+            let mut stmt = conn.prepare_cached(&scan_sql)?;
+            // Track the first `cap + 1` smallest file IDs and total count per duplicate logical
+            // size in one scan; singletons stay inline as `One(id)` with no heap allocation.
+            enum Seen {
+                One(i64),
+                Many { count: u64, ids: Vec<i64> },
+            }
+            let mut by_size: HashMap<i64, Seen, FastI64BuildHasher> =
+                HashMap::with_hasher(FastI64BuildHasher::new());
+            let mut unknown = false;
+            {
+                let mut rows = if shielded_eligible {
+                    stmt.query(params![root, min_logical, flags])?
+                } else {
+                    stmt.query(params![root, min_logical])?
+                };
+                while let Some(r) = rows.next()? {
+                    let id: i64 = r.get(0)?;
+                    let logical: i64 = r.get(1)?;
+                    let f_flags: u32 = r.get(2)?;
+                    if !shielded_unknown && (f_flags & UNKNOWN_FLAGS != 0) {
+                        unknown = true;
+                    }
+                    if f_flags & flags != 0 {
+                        continue;
+                    }
+                    match by_size.entry(logical) {
+                        Entry::Vacant(e) => {
+                            e.insert(Seen::One(id));
+                        }
+                        Entry::Occupied(mut e) => match e.get_mut() {
+                            Seen::One(first) => {
+                                let pair = if *first <= id {
+                                    vec![*first, id]
+                                } else {
+                                    vec![id, *first]
+                                };
+                                e.insert(Seen::Many {
+                                    count: 2,
+                                    ids: pair,
+                                });
+                            }
+                            Seen::Many { count, ids } => {
+                                *count += 1;
+                                if ids.len() < limit || id < ids[limit - 1] {
+                                    let pos = ids.partition_point(|&x| x < id);
+                                    ids.insert(pos, id);
+                                    if ids.len() > limit {
+                                        ids.truncate(limit);
+                                    }
+                                }
+                            }
+                        },
+                    }
+                }
+            }
+            // When unknown-check shielding differs from eligible shielding (e.g., identity-unverified
+            // directories), run the root-scoped EXISTS check separately so semantics match exactly.
+            if !unknown && shielded_unknown {
+                let (u_cte, u_from) = eligible_dir_sql(true);
+                let u_sql = format!(
+                    "{u_cte} SELECT EXISTS(SELECT 1 FROM {u_from} AND f.flags & ?4 != 0)"
+                );
+                unknown = conn
+                    .prepare_cached(&u_sql)?
+                    .query_row(params![root, min_logical, DIR_SHIELD_FLAGS, UNKNOWN_FLAGS], |r| {
+                        r.get(0)
+                    })?;
+            } else if !unknown && shielded_eligible {
+                // `shielded_eligible` was true while `shielded_unknown` was false (only possible
+                // when some directory carries `IDENTITY_UNVERIFIED` without other shield flags).
+                unknown = conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM dir d INDEXED BY dir_by_root JOIN file f INDEXED BY file_by_logical ON f.dir_id=d.id WHERE d.root_id=?1 AND f.logical>=?2 AND f.logical>0 AND f.flags & ?3 != 0)",
+                    )?
+                    .query_row(params![root, min_logical, UNKNOWN_FLAGS], |r| r.get(0))?;
+            }
+            let mut single_pass_files = 0u64;
+            let mut single_pass_bytes = Some(0i64);
+            let mut dup_sizes: Vec<(i64, Vec<i64>)> = Vec::new();
+            for (logical, seen) in by_size {
+                if let Seen::Many { count, ids } = seen {
+                    single_pass_files += count;
+                    single_pass_bytes = single_pass_bytes.and_then(|acc| {
+                        let group_bytes = i64::try_from(count)
+                            .ok()
+                            .and_then(|c| logical.checked_mul(c))?;
+                        acc.checked_add(group_bytes)
+                    });
+                    dup_sizes.push((logical, ids));
+                }
+            }
+            dup_sizes.sort_unstable_by_key(|(logical, _)| *logical);
+            let mut winners: Vec<i64> = Vec::with_capacity(limit);
+            'collect: for (_, ids) in dup_sizes {
+                for id in ids {
+                    winners.push(id);
+                    if winners.len() >= limit {
+                        break 'collect;
+                    }
+                }
+            }
+            let mut truncated = winners.len() > cap;
+            winners.truncate(cap);
+            let volume_key: String = conn
+                .prepare_cached("SELECT volume_key FROM root_grant WHERE id=?1")?
+                .query_row([root], |r| r.get(0))?;
+            let mut fetch = conn.prepare_cached(
+                "SELECT dir_id,logical,file_id,created_ft,modified_ft,changed_ft,attrs,name FROM file WHERE id=?1",
+            )?;
+            let mut rows = Vec::with_capacity(winners.len());
+            for id in winners {
+                rows.push(fetch.query_row([id], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(7)?,
+                        DuplicateCandidate {
+                            relative: String::new(),
+                            logical: r.get::<_, i64>(1)? as u64,
+                            file_id: r.get(2)?,
+                            created: r.get(3)?,
+                            modified: r.get(4)?,
+                            changed: r.get(5)?,
+                            attributes: r.get(6)?,
+                            volume_key: volume_key.clone(),
+                        },
+                    ))
+                })?);
+            }
             let mut entries = Vec::new();
             let mut skipped = Vec::new();
             let mut path_bytes = 0;
             let mut paths = HashMap::new();
-            for (dir, name, mut candidate) in rows.into_iter().take(cap) {
+            for (dir, name, mut candidate) in rows {
                 let path = match paths.entry(dir) {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => entry.insert(crate::query::node_path(conn, NodeKey::Dir(dir))?),
@@ -211,7 +465,21 @@ impl Reader {
             let partial = !complete || unknown || !skipped.is_empty();
             // A fresh budget of the same size: the count must not starve because selection used its own.
             drop(_guard);
-            let space = space_at_revision(cache.as_ref(), conn, root, floor.max(1) as i64, flags, deadline, space_budget)?;
+            let space = if space_budget == SPACE_WORK_BUDGET {
+                space_from_single_pass(
+                    cache.as_ref(),
+                    conn,
+                    root,
+                    floor.max(1) as i64,
+                    flags,
+                    deadline,
+                    space_budget,
+                    single_pass_files,
+                    single_pass_bytes,
+                )?
+            } else {
+                space_at_revision(cache.as_ref(), conn, root, floor.max(1) as i64, flags, deadline, space_budget)?
+            };
             Ok(DuplicateCandidates { entries, truncated, partial, skipped, space })
         });
         match result {

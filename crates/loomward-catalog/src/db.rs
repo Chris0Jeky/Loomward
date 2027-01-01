@@ -509,7 +509,7 @@ pub(crate) fn open_pair_validated(
         }
         Ok(())
     }));
-    conn.set_prepared_statement_cache_capacity(128);
+    conn.set_prepared_statement_cache_capacity(384);
     conn.execute(
         "ATTACH DATABASE ?1 AS st",
         [state.to_string_lossy().as_ref()],

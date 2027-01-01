@@ -181,6 +181,7 @@ pub(crate) struct Inner {
     pub(crate) copies: copy::Copies,
     pub(crate) restores: restore::Restores,
     reads: Mutex<usize>,
+    read_pool: Arc<ReadWorkerPool>,
     metadata: Arc<dyn inventory::Provider>,
     metadata_cursors: cursors::Cursors,
     /// LW-118: the latest Ask turn and the provider factory.
@@ -208,6 +209,7 @@ impl Drop for Service {
         }
         let mut inner = self.inner.0.take().expect("service owns its state");
         inner.freshness.stop();
+        inner.read_pool.shutdown();
         let give_up = Instant::now() + Duration::from_secs(10);
         #[cfg(test)]
         inner.hooks.gate(Command::TelemetrySubscribe, "drop_ready");
@@ -464,6 +466,7 @@ impl Service {
                 &active,
             ),
             reads: Mutex::new(0),
+            read_pool: ReadWorkerPool::new(),
             metadata: metadata
                 .clone()
                 .unwrap_or_else(|| inventory::provider(config.dataset)),
@@ -621,6 +624,117 @@ pub(crate) fn is_mutation(c: Command) -> bool {
 pub(crate) const MAX_PENDING: u64 = 64;
 
 const MAX_READS: usize = 8;
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+type ReadJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct ReadPoolState {
+    queue: std::collections::VecDeque<(u64, ReadJob)>,
+    next_id: u64,
+    busy: usize,
+    workers: usize,
+    closed: bool,
+}
+
+/// Bounded pool of reusable `lw-read` worker threads. Workers hold only `Arc<ReadWorkerPool>`,
+/// never `Arc<Inner>`, so `Service::drop` is never delayed or leaked by idle threads.
+struct ReadWorkerPool {
+    state: Mutex<ReadPoolState>,
+    wake: std::sync::Condvar,
+}
+
+impl ReadWorkerPool {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ReadPoolState {
+                queue: std::collections::VecDeque::new(),
+                next_id: 0,
+                busy: 0,
+                workers: 0,
+                closed: false,
+            }),
+            wake: std::sync::Condvar::new(),
+        })
+    }
+
+    fn cancel_queued(state: &mut ReadPoolState, job_id: u64) -> bool {
+        if let Some(pos) = state.queue.iter().position(|(id, _)| *id == job_id) {
+            state.queue.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn execute(self: &Arc<Self>, job: ReadJob) -> std::io::Result<()> {
+        let (job_id, spawn) = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "read pool closed",
+                ));
+            }
+            let job_id = state.next_id;
+            state.next_id = state.next_id.wrapping_add(1);
+            state.queue.push_back((job_id, job));
+            let spawn = state.busy + state.queue.len() > state.workers && state.workers < MAX_READS;
+            if spawn {
+                state.workers += 1;
+            }
+            if state.workers > state.busy {
+                self.wake.notify_one();
+            }
+            (job_id, spawn)
+        };
+        if !spawn {
+            return Ok(());
+        }
+        let pool = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("lw-read".into())
+            .spawn(move || {
+                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some((_, job)) = state.queue.pop_front() {
+                        state.busy += 1;
+                        drop(state);
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                        state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.busy -= 1;
+                        continue;
+                    }
+                    if state.closed {
+                        state.workers -= 1;
+                        return;
+                    }
+                    let (next, timed_out) = pool
+                        .wake
+                        .wait_timeout(state, READ_IDLE_TIMEOUT)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next;
+                    if state.queue.is_empty() && (state.closed || timed_out.timed_out()) {
+                        state.workers -= 1;
+                        return;
+                    }
+                }
+            });
+        if let Err(err) = spawned {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.workers -= 1;
+            if Self::cancel_queued(&mut state, job_id) {
+                return Err(err);
+            }
+        }
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.wake.notify_all();
+    }
+}
 
 fn guarded_observation(request: &RequestEnvelope, command: Command) -> bool {
     matches!(command, Command::FeedbackHistory | Command::LearningQueue)
@@ -1001,22 +1115,20 @@ impl ViewService for Service {
             let metadata_cursor = Arc::new(Mutex::new(None));
             let worker_cursor = metadata_cursor.clone();
             let (tx, rx) = mpsc::channel();
-            let spawned = std::thread::Builder::new()
-                .name("lw-read".into())
-                .spawn(move || {
-                    let _permit = permit;
-                    let _ = tx.send(inner.respond(
-                        &request,
-                        command,
-                        &ctx,
-                        started,
-                        Some(&worker_work),
-                        Some(&worker_cursor),
-                    ));
-                    // The reply is out but this worker still holds the service (see `Drop for Service`).
-                    #[cfg(test)]
-                    inner.hooks.gate(command, "worker_exit");
-                });
+            let spawned = self.inner.read_pool.execute(Box::new(move || {
+                let _permit = permit;
+                let _ = tx.send(inner.respond(
+                    &request,
+                    command,
+                    &ctx,
+                    started,
+                    Some(&worker_work),
+                    Some(&worker_cursor),
+                ));
+                // The reply is out but this worker still holds the service (see `Drop for Service`).
+                #[cfg(test)]
+                inner.hooks.gate(command, "worker_exit");
+            }));
             if spawned.is_err() {
                 return ResponseEnvelope::error(
                     Some(id),
@@ -1937,4 +2049,76 @@ fn stored_grant_catalogue_is_legacy(conn: &rusqlite::Connection) -> Result<bool,
     conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
         .map(|version| version == 1)
         .map_err(|_| "cannot inspect stored grants: catalogue version unavailable".into())
+}
+
+#[cfg(test)]
+mod read_pool_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_reads_spawn_past_a_blocked_worker() {
+        let pool = ReadWorkerPool::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        pool.execute(Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        }))
+        .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        pool.execute(Box::new(move || {
+            done_tx.send(42u32).unwrap();
+        }))
+        .unwrap();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 42);
+        release_tx.send(()).unwrap();
+        pool.shutdown();
+    }
+
+    #[test]
+    fn cancel_queued_removes_only_matching_job_id() {
+        let pool = ReadWorkerPool::new();
+        let mut state = pool.state.lock().unwrap();
+        let (ran_tx, ran_rx) = mpsc::channel();
+        let tx1 = ran_tx.clone();
+        state
+            .queue
+            .push_back((10, Box::new(move || tx1.send(10).unwrap())));
+        state
+            .queue
+            .push_back((11, Box::new(move || ran_tx.send(11).unwrap())));
+        assert!(ReadWorkerPool::cancel_queued(&mut state, 10));
+        assert!(!ReadWorkerPool::cancel_queued(&mut state, 10));
+        assert_eq!(state.queue.len(), 1);
+        let (id, job) = state.queue.pop_front().unwrap();
+        drop(state);
+        assert_eq!(id, 11);
+        job();
+        assert_eq!(ran_rx.recv().unwrap(), 11);
+    }
+
+    #[test]
+    fn panicking_job_does_not_leak_pool_capacity() {
+        let pool = ReadWorkerPool::new();
+        for _ in 0..(MAX_READS + 2) {
+            let (tx, rx) = mpsc::channel::<u32>();
+            pool.execute(Box::new(move || {
+                let _held = tx;
+                panic!("simulated read panic");
+            }))
+            .unwrap();
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        pool.execute(Box::new(move || {
+            done_tx.send(99u32).unwrap();
+        }))
+        .unwrap();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 99);
+        pool.shutdown();
+    }
 }

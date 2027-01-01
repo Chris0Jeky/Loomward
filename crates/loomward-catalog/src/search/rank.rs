@@ -118,12 +118,13 @@ fn anchor_statement() -> String {
 }
 
 /// The request's filter values in the order `visible` numbers them (?3 to ?8), after ?1, ?2.
-fn values(req: &SearchRequest, expr: &str, limit: usize) -> Vec<Value> {
-    vec![
+fn values(conn: &Connection, req: &SearchRequest, expr: &str, limit: usize) -> Result<Vec<Value>> {
+    let ext_id = resolve_ext_id(conn, req.extension.as_deref())?;
+    Ok(vec![
         Value::Text(expr.into()),
         Value::Integer(0),
         req.root_id.map_or(Value::Null, Value::Integer),
-        req.extension.clone().map_or(Value::Null, Value::Text),
+        ext_id.map_or(Value::Null, Value::Integer),
         req.min_bytes
             .map_or(Value::Null, |v| Value::Integer(v as i64)),
         req.max_bytes
@@ -131,7 +132,7 @@ fn values(req: &SearchRequest, expr: &str, limit: usize) -> Vec<Value> {
         req.modified_after.map_or(Value::Null, Value::Integer),
         req.modified_before.map_or(Value::Null, Value::Integer),
         Value::Integer(limit as i64),
-    ]
+    ])
 }
 
 impl Walk<'_> {
@@ -162,7 +163,7 @@ impl Walk<'_> {
             let Some(&last) = keys.last() else { break };
             after = last;
             looked += keys.len();
-            let mut vals = values(self.req, "", 0);
+            let mut vals = values(conn, self.req, "", 0)?;
             vals.truncate(8);
             let mut stmt =
                 conn.prepare(&window_rows_sql(files, &keys, self.req.scope.as_deref()))?;
@@ -286,7 +287,7 @@ fn context_list(walk: &mut Walk, conn: &Connection, qtokens: &[String], k: usize
             visible(files, walk.req.scope.as_deref())
         );
         let mut stmt = conn.prepare(&sql)?;
-        let mut vals = values(walk.req, "", 0);
+        let mut vals = values(conn, walk.req, "", 0)?;
         vals.truncate(8);
         let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
         while let Some(row) = rows.next()? {
@@ -360,7 +361,8 @@ impl Reader {
         };
         // Every page of a query ranks the same pool, whatever its offset: depth follows the page size.
         let k = (req.limit * 2).clamp(100, 1000);
-        self.read(|conn| {
+        let prev_schema = self.conn.schema_version;
+        let (page, new_schema) = self.read(|conn| {
             let revisions = in_scope(req, revisions(conn, req.root_id)?, |r| r.0);
             let catalog_instance = instance(conn)?;
             let rev: i64 = conn.query_row("SELECT catalog_rev FROM revision", [], |r| r.get(0))?;
@@ -373,19 +375,31 @@ impl Reader {
                 }
             }
             let roots = in_scope(req, root_states(conn, req.root_id)?, |r| r.root_id);
-            // Prepare afresh and before the budget, as `search` does.
-            conn.flush_prepared_statement_cache();
+            // Flush only when schema_version changed, keeping pooled reader caches warm across searches.
+            let schema_version = sync_schema_version(conn, prev_schema)?;
             let drive = drive(conn, req)?;
-            for (pass, _) in &plan.passes {
-                for (files, by_size) in [(false, false), (true, false)] {
-                    let filter = *pass == FILTER_PASS;
-                    let by_root = filter && if files { drive.files } else { drive.dirs };
+            let has_text = plan.passes.iter().any(|(pass, _)| *pass != FILTER_PASS);
+            let has_filter = plan.passes.iter().any(|(pass, _)| *pass == FILTER_PASS);
+            for (filter, enabled) in [(false, has_text), (true, has_filter)] {
+                if !enabled {
+                    continue;
+                }
+                if req.kind != "file" {
                     conn.prepare_cached(&statement(
                         filter,
-                        files,
-                        by_size,
+                        false,
+                        false,
                         drive.scope.as_deref(),
-                        by_root,
+                        filter && drive.dirs,
+                    ))?;
+                }
+                if req.kind != "dir" {
+                    conn.prepare_cached(&statement(
+                        filter,
+                        true,
+                        false,
+                        drive.scope.as_deref(),
+                        filter && drive.files,
                     ))?;
                 }
             }
@@ -543,20 +557,25 @@ impl Reader {
             } else {
                 index_state
             };
-            Ok(SearchPage {
-                generation: if revisions.len() == 1 {
-                    revisions[0].1.map(|g| g.to_string())
-                } else {
-                    None
+            Ok((
+                SearchPage {
+                    generation: if revisions.len() == 1 {
+                        revisions[0].1.map(|g| g.to_string())
+                    } else {
+                        None
+                    },
+                    hits,
+                    next_cursor,
+                    budget_hit: hit,
+                    index_state: index_state.into(),
+                    partial: partial || walk.skipped,
+                    substring_searched: plan.substring_searched,
+                    roots,
                 },
-                hits,
-                next_cursor,
-                budget_hit: hit,
-                index_state: index_state.into(),
-                partial: partial || walk.skipped,
-                substring_searched: plan.substring_searched,
-                roots,
-            })
-        })
+                schema_version,
+            ))
+        })?;
+        self.conn.schema_version = new_schema;
+        Ok(page)
     }
 }
