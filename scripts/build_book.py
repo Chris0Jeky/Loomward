@@ -7,6 +7,9 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import shutil
+import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -20,6 +23,70 @@ def backlog_count(root: Path) -> int:
         raise ValueError('backlog/issues.json contains duplicate IDs')
     return len(ids)
 
+def chapter_rows(root, paths, task_count):
+    """Read each input exactly once so both output formats use the same snapshot."""
+    for source in paths:
+        text = source.read_text(encoding='utf-8')
+        title = next((line[2:] for line in text.splitlines() if line.startswith('# ')), source.stem)
+        ident = 'chapter-' + source.name[:2]
+        note = ('> Retained first-pass chapter. Consult docs/16-implementation-status.md and linked receipts '
+                'for current evidence.\n\n' if int(source.name[:2]) < 23 else '')
+        yield ident, title, note + text, source.relative_to(root).as_posix()
+    extra = [
+        ('sources', 'Expansion primary-source ledger', 'docs/EXPANSION-SOURCES.md'),
+        ('backlog', f'{task_count}-task implementation backlog', 'backlog/INDEX.md'),
+        ('handoff', 'Historical local-agent launch prompt', 'handoff/LOCAL-AGENT-PROMPT.md'),
+    ]
+    for ident, title, name in extra:
+        yield ident, title, (root / name).read_text(encoding='utf-8'), name
+
+
+def write_section(output, ident, path, text):
+    output.write(f'\n---\n\n<a id="{ident}"></a>\n\nSource: `{path}`\n\n')
+    output.write(text)
+    output.write('\n')
+
+
+def write_markdown(destination, intro, rows, *, keep_bodies):
+    """Collect the ToC before touching the destination, without retaining a whole Markdown-only book.
+
+    Keep small copies on the direct section-writer path. Above 1,048,576
+    characters, spill Markdown sections to a disposable file, not the destination.
+    HTML needs the original chapter text in memory, so never spool it twice.
+    """
+    chapters = []
+    buffered_chars = 0
+    with ExitStack() as cleanup:
+        body = None
+        for ident, title, text, path in rows:
+            if body is None and not keep_bodies:
+                buffered_chars += len(text)
+                if buffered_chars > 1 << 20:
+                    body = cleanup.enter_context(tempfile.TemporaryFile(mode='w+', encoding='utf-8'))
+                    for index, (old_id, old_title, old_text, old_path) in enumerate(chapters):
+                        write_section(body, old_id, old_path, old_text)
+                        chapters[index] = (old_id, old_title, None, old_path)
+            if body is not None:
+                write_section(body, ident, path, text)
+                text = None
+            chapters.append((ident, title, text, path))
+        toc = '\n'.join(f'- [{title}](#{ident})' for ident, title, _, _ in chapters)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with destination.open('w', encoding='utf-8') as output:
+            output.write(intro + '## Contents\n\n' + toc + '\n\n')
+            if body is None:
+                for ident, _, text, path in chapters:
+                    write_section(output, ident, path, text)
+            else:
+                # The spool and destination use identical UTF-8 and platform
+                # newline handling. Copy the encoded bytes without decoding
+                # the entire snapshot a second time.
+                body.seek(0)
+                output.flush()
+                shutil.copyfileobj(body.buffer, output.buffer, length=64 * 1024)
+    return chapters
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--markdown',type=Path,required=True)
@@ -27,15 +94,6 @@ def main():
     args=p.parse_args()
     task_count=backlog_count(ROOT)
     paths=sorted((ROOT/'docs').glob('[0-9][0-9]-*.md'))
-    chapters=[]
-    for source in paths:
-        text=source.read_text(encoding='utf-8')
-        title=next((x[2:] for x in text.splitlines() if x.startswith('# ')),source.stem)
-        ident='chapter-'+source.name[:2]
-        note=('> Retained first-pass chapter. Consult docs/16-implementation-status.md and linked receipts for current evidence.\n\n' if int(source.name[:2])<23 else '')
-        chapters.append((ident,title,note+text,source.relative_to(ROOT).as_posix()))
-    extra=[('sources','Expansion primary-source ledger','docs/EXPANSION-SOURCES.md'),('backlog',f'{task_count}-task implementation backlog','backlog/INDEX.md'),('handoff','Historical local-agent launch prompt','handoff/LOCAL-AGENT-PROMPT.md')]
-    for ident,title,name in extra:chapters.append((ident,title,(ROOT/name).read_text(encoding='utf-8'),name))
     intro=f'''# Loomward
 ## Research, architecture, thesis and implementation reading copy
 
@@ -46,12 +104,7 @@ This reading copy consolidates {len(paths)} numbered chapters, the source ledger
 Chapters 00-22 preserve the first-pass design and evidence. Historical launch prompts do not override the current repository's `AGENTS.md` or owner decisions. Relative source paths refer to the source checkout.
 
 '''
-    toc='\n'.join(f'- [{title}](#{ident})' for ident,title,_,_ in chapters)
-    markdown=intro+'## Contents\n\n'+toc+'\n\n'
-    for ident,title,text,path in chapters:
-        markdown+=f'\n---\n\n<a id="{ident}"></a>\n\nSource: `{path}`\n\n{text}\n'
-    args.markdown.parent.mkdir(parents=True,exist_ok=True)
-    args.markdown.write_text(markdown,encoding='utf-8')
+    chapters = write_markdown(args.markdown, intro, chapter_rows(ROOT, paths, task_count), keep_bodies=bool(args.html))
     if args.html:
         try:import mistune
         except ImportError:raise SystemExit('Markdown built; optional mistune is required for HTML. No dependency was installed.')
