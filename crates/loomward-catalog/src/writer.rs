@@ -2462,8 +2462,24 @@ struct OldFileIndex {
 }
 /// Bound in-memory refresh matching so huge directories spill via `temp.old_file` (`temp_store=FILE`).
 const MAX_IN_MEMORY_OLD_FILES: usize = 65_536;
+#[cfg(test)]
+thread_local! {
+    static IN_MEMORY_OLD_FILE_LIMIT: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(MAX_IN_MEMORY_OLD_FILES) };
+}
+fn in_memory_old_file_limit() -> usize {
+    #[cfg(test)]
+    {
+        IN_MEMORY_OLD_FILE_LIMIT.with(|l| l.get())
+    }
+    #[cfg(not(test))]
+    {
+        MAX_IN_MEMORY_OLD_FILES
+    }
+}
 impl OldFileIndex {
     fn load(conn: &Connection, t: Tables, dir: i64) -> Result<(Option<Self>, bool)> {
+        let limit = in_memory_old_file_limit();
         let mut rows = Vec::new();
         let overflowed = {
             let mut stmt = conn.prepare_cached(&format!(
@@ -2491,7 +2507,7 @@ impl OldFileIndex {
             })?;
             let mut overflow = false;
             for item in iter {
-                if rows.len() >= MAX_IN_MEMORY_OLD_FILES {
+                if rows.len() >= limit {
                     overflow = true;
                     break;
                 }
@@ -2821,6 +2837,14 @@ fn publish(
                     let row = &old_idx.rows[idx];
                     (row.id, row.name.clone(), row.name_utf16.clone())
                 })
+            } else if has_old {
+                match_file(
+                    conn,
+                    &o.name,
+                    o.name_utf16.as_deref(),
+                    identity,
+                    o.created_ft,
+                )?
             } else {
                 None
             };
@@ -4712,5 +4736,155 @@ mod tests {
             staged, 0,
             "auto-rollback must never fall through and commit stage_entry"
         );
+    }
+
+    #[test]
+    fn old_file_overflow_fallback_matches_on_complete_and_partial_refresh() {
+        let temp = tempfile::tempdir().unwrap();
+        let conn = crate::db::open_pair(temp.path(), "synthetic").unwrap();
+        conn.execute(
+            "INSERT INTO st.root_grant(volume_key,root_file_id,display_path,origin,granted_via,state,granted_at_ns,identity_mode) VALUES('fixture',X'01010101010101010101010101010101','Synthetic root','fixture','fixture','active',0,'verified')",
+            [],
+        )
+        .unwrap();
+        let grant_id = conn.last_insert_rowid();
+        let (root_id, dir_id) = crate::db::derive_root(&conn, grant_id, None).unwrap();
+        let mut ctx = Context {
+            timings: Arc::new(Mutex::new(WriterTimings::default())),
+            parents: HashMap::new(),
+            dirty: Vec::new(),
+            extensions: HashMap::new(),
+            revision: 1,
+            fenced_listings: HashSet::new(),
+            bulk: HashMap::new(),
+            bulk_enabled: Arc::default(),
+            active: HashMap::new(),
+            sequences_shared: false,
+            bulk_seq_dirty: false,
+        };
+        let make_file = |name: &str, id_byte: u8, created: i64, logical: u64| {
+            let mut o = Observation::file(name, logical, Some(4096));
+            o.file_id = Some(vec![id_byte; 16]);
+            o.created_ft = Some(created);
+            o
+        };
+        let start_run = |run_ns: i64| {
+            conn.execute(
+                "INSERT INTO scan_run(root_id,mode,strategy,state,started_at_ns,counters_json,budget_json) VALUES(?1,'refresh','fixture','running',?2,'{}','{}')",
+                params![root_id, run_ns],
+            )
+            .unwrap();
+            let run = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE root SET active_run=?2 WHERE id=?1",
+                params![root_id, run],
+            )
+            .unwrap();
+            run
+        };
+        let initial = vec![
+            make_file("a.txt", 1, 100, 10),
+            make_file("b.txt", 2, 101, 20),
+            make_file("c.txt", 3, 102, 30),
+        ];
+        let run1 = start_run(1);
+        publish(
+            &conn,
+            run1,
+            dir_id,
+            (ListingOutcome::Complete, (0, 0)),
+            &mut ctx,
+            Some((&initial, &[])),
+            false,
+        )
+        .unwrap();
+        let before: HashMap<String, (i64, i64)> = conn
+            .prepare("SELECT name,id,born_run FROM file WHERE dir_id=?1")
+            .unwrap()
+            .query_map([dir_id], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+
+        // Force spill to `temp.old_file` (3 rows > limit 2) on both complete and partial refreshes.
+        struct LimitGuard;
+        impl Drop for LimitGuard {
+            fn drop(&mut self) {
+                IN_MEMORY_OLD_FILE_LIMIT.with(|l| l.set(MAX_IN_MEMORY_OLD_FILES));
+            }
+        }
+        IN_MEMORY_OLD_FILE_LIMIT.with(|l| l.set(2));
+        let _guard = LimitGuard;
+
+        // Complete refresh: renames b->b-renamed, keeps a and c intact with original ids & born_run.
+        let run2 = start_run(2);
+        let complete_obs = vec![
+            make_file("a.txt", 1, 100, 10),
+            make_file("b-renamed.txt", 2, 101, 20),
+            make_file("c.txt", 3, 102, 35),
+        ];
+        publish(
+            &conn,
+            run2,
+            dir_id,
+            (ListingOutcome::Complete, (0, 0)),
+            &mut ctx,
+            Some((&complete_obs, &[])),
+            false,
+        )
+        .unwrap();
+        let after_complete: HashMap<String, (i64, i64, i64)> = conn
+            .prepare("SELECT name,id,born_run,seen_run FROM file WHERE dir_id=?1")
+            .unwrap()
+            .query_map([dir_id], |r| {
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(after_complete.len(), 3);
+        assert_eq!(after_complete["a.txt"].0, before["a.txt"].0);
+        assert_eq!(after_complete["a.txt"].1, run1);
+        assert_eq!(after_complete["a.txt"].2, run2);
+        assert_eq!(after_complete["b-renamed.txt"].0, before["b.txt"].0);
+        assert_eq!(after_complete["b-renamed.txt"].1, run1);
+        assert_eq!(after_complete["c.txt"].0, before["c.txt"].0);
+
+        // Partial refresh: no duplication, matched rows keep id & born_run, unseen row stays stale.
+        let run3 = start_run(3);
+        let partial_obs = vec![
+            make_file("a.txt", 1, 100, 10),
+            make_file("b-renamed.txt", 2, 101, 20),
+        ];
+        publish(
+            &conn,
+            run3,
+            dir_id,
+            (ListingOutcome::Incomplete("partial".into()), (0, 1)),
+            &mut ctx,
+            Some((&partial_obs, &[])),
+            false,
+        )
+        .unwrap();
+        let after_partial: HashMap<String, (i64, i64, i64)> = conn
+            .prepare("SELECT name,id,born_run,seen_run FROM file WHERE dir_id=?1")
+            .unwrap()
+            .query_map([dir_id], |r| {
+                Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(
+            after_partial.len(),
+            3,
+            "partial overflow refresh must never duplicate existing rows"
+        );
+        assert_eq!(after_partial["a.txt"], (before["a.txt"].0, run1, run3));
+        assert_eq!(
+            after_partial["b-renamed.txt"],
+            (before["b.txt"].0, run1, run3)
+        );
+        assert_eq!(after_partial["c.txt"], (before["c.txt"].0, run1, run2));
     }
 }
