@@ -964,18 +964,6 @@ impl Reader {
         }
         let now_ft = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 100
             + 116_444_736_000_000_000) as i64;
-        let group=match by {"ext_family"=>"coalesce(e.family,'none')","extension"=>"coalesce(e.ext,'none')",_=>"CASE WHEN f.modified_ft IS NULL THEN 'unknown' WHEN f.modified_ft>=?2 THEN 'recent_30d' WHEN f.modified_ft>=?3 THEN 'within_year' ELSE 'older' END"};
-        let bytes = if basis == Basis::Logical {
-            "f.logical"
-        } else {
-            "coalesce(f.allocated,0)"
-        };
-        let unknown = if basis == Basis::Allocated {
-            "f.allocated IS NULL OR "
-        } else {
-            ""
-        };
-        let sql=format!("WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')) SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM file f JOIN tree t ON t.id=f.dir_id LEFT JOIN ext e ON e.id=f.ext_id WHERE f.flags & {EXCLUDED_FLAGS} = 0 GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC");
         let guard = WorkGuard::new(conn, work_budget, self.deadline)?;
         let mut buckets = Vec::new();
         let mut unknown_bytes = 0_u64;
@@ -983,15 +971,66 @@ impl Reader {
         let mut other_bytes = 0_u64;
         let mut other_files = 0_u64;
         let result = (|| -> Result<()> {
+            let clean_root =
+                root.parent.is_none() && !root_has_excluded_or_absent(conn, root.grant)?;
+            let target_id = if clean_root { root.grant } else { dir };
+            let (cte, source, where_clause) = if clean_root {
+                (
+                    "",
+                    "dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id",
+                    format!("d.root_id=?1 AND f.flags & {EXCLUDED_FLAGS} = 0"),
+                )
+            } else {
+                (
+                    "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded'))",
+                    "tree t CROSS JOIN file f ON f.dir_id=t.id",
+                    format!("f.flags & {EXCLUDED_FLAGS} = 0"),
+                )
+            };
+            let bytes = if basis == Basis::Logical {
+                "f.logical"
+            } else {
+                "coalesce(f.allocated,0)"
+            };
+            let sql = if by == "age_band" {
+                let group = "CASE WHEN f.modified_ft IS NULL THEN 'unknown' WHEN f.modified_ft>=?2 THEN 'recent_30d' WHEN f.modified_ft>=?3 THEN 'within_year' ELSE 'older' END";
+                let unknown = if basis == Basis::Allocated {
+                    "f.allocated IS NULL OR "
+                } else {
+                    ""
+                };
+                if cte.is_empty() {
+                    format!("SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM {source} WHERE {where_clause} GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC")
+                } else {
+                    format!("{cte} SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM {source} WHERE {where_clause} GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC")
+                }
+            } else {
+                let group = if by == "ext_family" {
+                    "coalesce(e.family,'none')"
+                } else {
+                    "coalesce(e.ext,'none')"
+                };
+                let unknown = if basis == Basis::Allocated {
+                    "f.allocated IS NULL"
+                } else {
+                    "0"
+                };
+                let prefix = if cte.is_empty() {
+                    "WITH".to_string()
+                } else {
+                    format!("{cte},")
+                };
+                format!("{prefix} by_ext AS (SELECT f.ext_id,sum({bytes}) b,count(*) c,({unknown}) u FROM {source} WHERE {where_clause} GROUP BY f.ext_id,u) SELECT {group} bucket,sum(by_ext.b),sum(by_ext.c),(by_ext.u OR ({group})='unknown') unknown FROM by_ext LEFT JOIN ext e ON e.id=by_ext.ext_id GROUP BY bucket,unknown ORDER BY sum(by_ext.b) DESC")
+            };
             let mut stmt = conn.prepare_cached(&sql)?;
             let mut iter = if by == "age_band" {
                 stmt.query(params![
-                    dir,
+                    target_id,
                     now_ft - 30 * 86400 * 10_000_000_i64,
                     now_ft - 365 * 86400 * 10_000_000_i64
                 ])?
             } else {
-                stmt.query([dir])?
+                stmt.query([target_id])?
             };
             while let Some(row) = iter.next()? {
                 let key: String = row.get(0)?;
@@ -1199,6 +1238,12 @@ const UNIQUE_TOTALS_STEPS: u64 = 32_000_000;
 /// refused roots from a few thousand folders up. A caller without a reader deadline must lower this:
 /// nothing else bounds its wall clock.
 const DETECTOR_STEPS: u64 = 32_000_000;
+fn root_has_excluded_or_absent(conn: &Connection, root: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM dir INDEXED BY dir_by_root WHERE root_id=?1 AND listing_state IN ('absent_pending','excluded'))",
+    )?
+    .query_row([root], |r| r.get(0))
+}
 fn unique_totals(
     conn: &Connection,
     r: &Raw,
@@ -1213,10 +1258,22 @@ fn unique_totals(
     };
     // This guard replaces the read's own, so it carries the request's hard deadline too.
     let guard = WorkGuard::with_soft_deadline(conn, steps, hard, cut, None)?;
-    let result = conn
-        .prepare_cached("WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT file_id,max(allocated) allocated,sum(allocated IS NULL) unknown,sum((flags & ?2)!=0 OR coalesce(link_count,0)>1) links,count(*) names FROM file WHERE dir_id IN (SELECT id FROM tree) AND flags & ?3 = 0 GROUP BY file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects")
-        .and_then(|mut s| {
-            s.query_row(params![id, HARDLINK_SUSPECTED, EXCLUDED_FLAGS], |r| {
+    let result = (|| -> rusqlite::Result<_> {
+        let clean_root = r.parent.is_none() && !root_has_excluded_or_absent(conn, r.grant)?;
+        let (sql, target_id) = if clean_root {
+            (
+                "SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id WHERE d.root_id=?1 AND f.flags & ?3 = 0 GROUP BY f.file_id)",
+                r.grant,
+            )
+        } else {
+            (
+                "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM tree t CROSS JOIN file f ON f.dir_id=t.id WHERE f.flags & ?3 = 0 GROUP BY f.file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects",
+                id,
+            )
+        };
+        conn.prepare_cached(sql)?.query_row(
+            params![target_id, HARDLINK_SUSPECTED, EXCLUDED_FLAGS],
+            |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
@@ -1224,8 +1281,9 @@ fn unique_totals(
                     r.get::<_, i64>(3)?,
                     r.get::<_, i64>(4)?,
                 ))
-            })
-        });
+            },
+        )
+    })();
     match result {
         Ok((count, bytes, unknown, noid, links)) => Ok((
             (noid == 0).then_some(count as u64),
@@ -1386,6 +1444,253 @@ mod hardening_tests {
             conn.query_row("SELECT 7", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             7
+        );
+    }
+
+    #[test]
+    fn breakdown_clean_and_shielded_roots_match_and_avoid_sibling_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let register = |key: u8| match w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: format!("v-{key}"),
+                display_name: format!("R{key}"),
+                display_path: format!(r"X:\R{key}"),
+                root_file_id: Some(vec![key; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        {
+            WriteReply::Root {
+                grant_id,
+                root_id,
+                dir_id,
+            } => (grant_id, root_id, dir_id),
+            _ => unreachable!(),
+        };
+        let (g_small, _r_small, d_small) = register(1);
+        let (g_big, _r_big, d_big) = register(2);
+        let begin = |g| match w
+            .call(WriteCommand::BeginRun {
+                grant_id: g,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        {
+            WriteReply::Run(run) => run,
+            _ => unreachable!(),
+        };
+        // Populate a large sibling root (5,000 files).
+        let run_big = begin(g_big);
+        let mut big_files = Vec::with_capacity(5_000);
+        for i in 0..5_000 {
+            let mut f = Observation::file(format!("big-{i}.bin"), 100, Some(4096));
+            f.extension = Some("bin".into());
+            f.family = "data".into();
+            big_files.push(f);
+        }
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_big,
+            dir_id: d_big,
+            files: big_files,
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run_big,
+            state: "completed".into(),
+            finished_at_ns: 1,
+        })
+        .unwrap();
+
+        // Populate small root with known/unknown allocation and literal "unknown" extension.
+        let run_small = begin(g_small);
+        let mut f1 = Observation::file("a.txt", 10, Some(4096));
+        f1.extension = Some("txt".into());
+        f1.family = "document".into();
+        f1.modified_ft = Some(134_000_000_000_000_000);
+        let mut f2 = Observation::file("b.unknown", 20, None);
+        f2.extension = Some("unknown".into());
+        f2.family = "other".into();
+        let mut f3 = Observation::file("c.txt", 30, Some(4096));
+        f3.extension = Some("txt".into());
+        f3.family = "document".into();
+        let mut sub = Observation::file("shielded", 0, None);
+        sub.attrs = 0x10;
+        sub.file_id = Some(vec![9; 16]);
+        sub.created_ft = Some(1);
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_small,
+            dir_id: d_small,
+            files: vec![f1, f2, f3],
+            dirs: vec![sub],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        let db = Connection::open(tmp.path().join("catalog.db")).unwrap();
+        let sub_id: i64 = db
+            .query_row("SELECT id FROM dir WHERE parent_id=?1", [d_small], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_small,
+            dir_id: sub_id,
+            files: vec![],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run_small,
+            state: "completed".into(),
+            finished_at_ns: 2,
+        })
+        .unwrap();
+
+        let mut reader = catalog.reader().unwrap();
+        // Tight budget proves the small root never scans the 5,000-row sibling root.
+        let ext_logical = reader
+            .breakdown(d_small, "extension", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert!(ext_logical.complete);
+        assert_eq!(ext_logical.buckets.len(), 1);
+        assert_eq!(ext_logical.buckets[0].key, "txt");
+        assert_eq!(ext_logical.buckets[0].bytes, "40");
+        assert_eq!(ext_logical.unknown.bytes, "20");
+        assert_eq!(ext_logical.unknown.files, 1);
+
+        let fam_alloc = reader
+            .breakdown(d_small, "ext_family", Basis::Allocated, 10, 50_000)
+            .unwrap();
+        assert!(fam_alloc.complete);
+        assert_eq!(fam_alloc.buckets.len(), 1);
+        assert_eq!(fam_alloc.buckets[0].key, "document");
+        assert_eq!(fam_alloc.buckets[0].bytes, "8192");
+        assert_eq!(fam_alloc.unknown.files, 1);
+
+        let age = reader
+            .breakdown(d_small, "age_band", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert!(age.complete);
+        assert_eq!(age.unknown.files, 2);
+
+        // Now mark the child dir excluded (forcing the recursive CTE path) and confirm identical totals.
+        db.execute(
+            "UPDATE dir SET listing_state='excluded' WHERE parent_id=?1",
+            [d_small],
+        )
+        .unwrap();
+        fn buckets_of(b: &Breakdown) -> Vec<(&str, &str, &str, u64)> {
+            b.buckets
+                .iter()
+                .map(|x| (x.key.as_str(), x.label.as_str(), x.bytes.as_str(), x.files))
+                .collect()
+        }
+        let ext_shielded = reader
+            .breakdown(d_small, "extension", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert_eq!(buckets_of(&ext_shielded), buckets_of(&ext_logical));
+        assert_eq!(
+            (&ext_shielded.unknown.bytes, ext_shielded.unknown.files),
+            (&ext_logical.unknown.bytes, ext_logical.unknown.files)
+        );
+        let fam_shielded = reader
+            .breakdown(d_small, "ext_family", Basis::Allocated, 10, 50_000)
+            .unwrap();
+        assert_eq!(buckets_of(&fam_shielded), buckets_of(&fam_alloc));
+        assert_eq!(
+            (&fam_shielded.unknown.bytes, fam_shielded.unknown.files),
+            (&fam_alloc.unknown.bytes, fam_alloc.unknown.files)
+        );
+        let age_shielded = reader
+            .breakdown(d_small, "age_band", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert_eq!(
+            (&age_shielded.unknown.bytes, age_shielded.unknown.files),
+            (&age.unknown.bytes, age.unknown.files)
+        );
+    }
+
+    #[test]
+    fn unique_totals_budget_one_on_clean_root_returns_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "ut-clean".into(),
+                display_name: "Root".into(),
+                display_path: r"X:\UT".into(),
+                root_file_id: Some(vec![7; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id,
+            files: vec![],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run,
+            state: "completed".into(),
+            finished_at_ns: 1,
+        })
+        .unwrap();
+
+        let mut reader = catalog.reader().unwrap();
+        reader.unique_totals_steps = 1;
+        let totals = reader
+            .inspect(NodeKey::Dir(dir_id))
+            .unwrap()
+            .subtree
+            .unwrap();
+        assert_eq!(
+            (
+                totals.unique_objects,
+                totals.unique_allocated_bytes,
+                totals.multi_link_entries
+            ),
+            (None, None, None)
         );
     }
 }

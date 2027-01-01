@@ -25,7 +25,7 @@
 //! `search_ranked` returns `RankedIndexDisabled` on a store opened without
 //! `CatalogOptions::ranked_index`, and `RankedIndexBuilding` while the writer backfills a store
 //! that has just opted in.
-use super::analyze::{query_tokens, shape, tokens};
+use super::analyze::{normalize_query_text, query_tokens, shape_prepared, tokens};
 use super::*;
 use crate::query::Raw;
 
@@ -118,9 +118,8 @@ fn anchor_statement() -> String {
 }
 
 /// The request's filter values in the order `visible` numbers them (?3 to ?8), after ?1, ?2.
-fn values(conn: &Connection, req: &SearchRequest, expr: &str, limit: usize) -> Result<Vec<Value>> {
-    let ext_id = resolve_ext_id(conn, req.extension.as_deref())?;
-    Ok(vec![
+fn values(ext_id: Option<i64>, req: &SearchRequest, expr: &str, limit: usize) -> Vec<Value> {
+    vec![
         Value::Text(expr.into()),
         Value::Integer(0),
         req.root_id.map_or(Value::Null, Value::Integer),
@@ -132,7 +131,7 @@ fn values(conn: &Connection, req: &SearchRequest, expr: &str, limit: usize) -> R
         req.modified_after.map_or(Value::Null, Value::Integer),
         req.modified_before.map_or(Value::Null, Value::Integer),
         Value::Integer(limit as i64),
-    ])
+    ]
 }
 
 impl Walk<'_> {
@@ -152,7 +151,7 @@ impl Walk<'_> {
         };
         let mut out = Vec::new();
         let mut looked = 0;
-        let mut vals = values(conn, self.req, "", 0)?;
+        let mut vals = values(self.ext_id, self.req, "", 0);
         vals.truncate(8);
         loop {
             let keys: Vec<i64> = conn
@@ -287,7 +286,7 @@ fn context_list(walk: &mut Walk, conn: &Connection, qtokens: &[String], k: usize
             visible(files, walk.req.scope.as_deref())
         );
         let mut stmt = conn.prepare(&sql)?;
-        let mut vals = values(conn, walk.req, "", 0)?;
+        let mut vals = values(walk.ext_id, walk.req, "", 0);
         vals.truncate(8);
         let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
         while let Some(row) = rows.next()? {
@@ -295,7 +294,17 @@ fn context_list(walk: &mut Walk, conn: &Connection, qtokens: &[String], k: usize
             let hit = raw(row)?;
             let around = hit.parent.and_then(|p| folders.get(&p));
             let grandparent = around.and_then(|(parent, _)| *parent);
-            let folded = hit.name.to_lowercase();
+            let folded_owned;
+            let folded = if hit.name.is_ascii() && !hit.name.bytes().any(|b| b.is_ascii_uppercase())
+            {
+                hit.name.as_str()
+            } else if hit.name.is_ascii() {
+                folded_owned = hit.name.to_ascii_lowercase();
+                folded_owned.as_str()
+            } else {
+                folded_owned = hit.name.to_lowercase();
+                folded_owned.as_str()
+            };
             let mut covered = true;
             for (q, expr) in qtokens.iter().zip(&expressions) {
                 if !folded.contains(q.as_str())
@@ -413,9 +422,11 @@ impl Reader {
                 cursor: None,
                 ..req.clone()
             };
+            let ext_id = resolve_ext_id(conn, inner.extension.as_deref())?;
             let mut walk = Walk {
                 req: &inner,
                 drive: &drive,
+                ext_id,
                 text: &text,
                 pass: plan.passes[0].0,
                 key: i64::MIN,
@@ -479,10 +490,12 @@ impl Reader {
                 }
             }
             let now = opts.now_ft;
-            let mut scored: Vec<(f64, i64, SearchHit)> = Vec::new();
+            let folded_query = normalize_query_text(&text);
+            let several = text.split_whitespace().count() > 1;
+            let mut scored: Vec<(f64, i64, u8, SearchHit)> = Vec::with_capacity(cands.len());
             for (key, c) in cands {
                 let mut hit = c.hit;
-                let sh = shape(&hit.row.name, &text, &qtokens);
+                let sh = shape_prepared(&hit.row.name, &folded_query, &qtokens);
                 let mut score = 0.0;
                 for (tier, rank) in c.ranks.iter().enumerate() {
                     if let Some(r) = rank {
@@ -517,7 +530,6 @@ impl Reader {
                 } else {
                     "substring"
                 };
-                let several = text.split_whitespace().count() > 1;
                 let pass = match (kind, several) {
                     ("exact", _) => 0,
                     ("prefix", _) => 1,
@@ -527,8 +539,7 @@ impl Reader {
                     (_, true) => 5,
                 };
                 hit.match_kind = kind.into();
-                hit.highlights = highlights(&hit.row.name, &text, pass);
-                scored.push((score, key, hit));
+                scored.push((score, key, pass, hit));
             }
             scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
             let end = (offset + req.limit).min(HORIZON);
@@ -537,7 +548,10 @@ impl Reader {
                 .into_iter()
                 .skip(offset)
                 .take(req.limit.min(HORIZON.saturating_sub(offset)))
-                .map(|(_, _, h)| h)
+                .map(|(_, _, pass, mut h)| {
+                    h.highlights = highlights(&h.row.name, &text, pass);
+                    h
+                })
                 .collect();
             if hit && hits.is_empty() {
                 return Err(Error::ResourceBudget);

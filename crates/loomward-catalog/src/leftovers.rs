@@ -5,7 +5,8 @@
 use crate::generated_names::families;
 use crate::query::WorkGuard;
 use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, HARDLINK_SUSPECTED};
-use rusqlite::{params, Connection, OptionalExtension, Statement};
+use rusqlite::{params, CachedStatement, Connection, OptionalExtension};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -102,7 +103,11 @@ pub struct Leftovers {
 
 /// The kind that a file's name tells. Large files only for the names that say little.
 fn kind_of(name: &str) -> Option<(LeftoverKind, bool)> {
-    let name = name.to_lowercase();
+    let name: Cow<'_, str> = if name.bytes().all(|b| !b.is_ascii_uppercase() && b < 128) {
+        Cow::Borrowed(name)
+    } else {
+        Cow::Owned(name.to_lowercase())
+    };
     let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
     let partial =
         |program, goes_on| Some((LeftoverKind::PartialDownload { program, goes_on }, false));
@@ -295,11 +300,10 @@ impl Places<'_> {
         }
         let at: Option<i64> = self
             .conn
-            .query_row(
+            .prepare_cached(
                 "SELECT coalesce(finished_at_ns,started_at_ns) FROM scan_run WHERE id=?1",
-                [run],
-                |r| r.get(0),
-            )
+            )?
+            .query_row([run], |r| r.get(0))
             .optional()?;
         // A FILETIME counts from 1601 in steps of 100 ns.
         let at = at.map(|ns| ns / 100 + 116_444_736_000_000_000);
@@ -408,17 +412,17 @@ impl Reader {
         let result = self.read(|conn| {
             let _guard = WorkGuard::new(conn, WORK, deadline)?;
             let mut out = Leftovers {
-                partial: conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
-                        SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
-                        WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
-                            AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
-                    [&ids],
-                    |r| r.get(0),
-                )?,
+                partial: conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
+                            SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
+                            WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
+                                AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
+                    )?
+                    .query_row([&ids], |r| r.get(0))?,
                 ..Leftovers::default()
             };
-            let mut named = conn.prepare(
+            let mut named = conn.prepare_cached(
                 "SELECT r.id,g.display_path FROM main.root r JOIN st.root_grant g ON g.id=r.grant_id
                 WHERE g.state='active' AND r.id IN (SELECT value FROM json_each(?1))",
             )?;
@@ -473,7 +477,7 @@ fn generated(
 ) -> Result<()> {
     let conn = places.conn;
     let fewest = ask.at_least.max(crate::generated_names::FEWEST);
-    let mut crowded = conn.prepare(
+    let mut crowded = conn.prepare_cached(
         "SELECT p.id,n FROM (SELECT parent_id held_by,count(*) n FROM dir WHERE root_id IN (SELECT value FROM json_each(?1))
             GROUP BY parent_id HAVING n>=?2) CROSS JOIN dir p ON p.id=held_by ORDER BY p.depth,p.id",
     )?;
@@ -483,7 +487,7 @@ fn generated(
         })?
         .collect::<rusqlite::Result<_>>()?;
     // A folder's sums hold only while nothing below it changed. Its own date moves when something directly in it does.
-    let mut inside = conn.prepare(
+    let mut inside = conn.prepare_cached(
         "SELECT d.id,d.name,d.sub_logical,
             CASE WHEN d.sub_alloc_unknown=0 AND d.agg_valid_rev>=d.dirty_rev THEN d.sub_allocated END,
             d.sub_complete AND d.agg_valid_rev>=d.dirty_rev,
@@ -495,7 +499,7 @@ fn generated(
     )?;
     // Every folder with its date; the files that have no date, stand there under another name as well, or lead to the
     // repository of a worktree; and what tells a repository, a bare one included.
-    let mut within = conn.prepare(&format!(
+    let mut within = conn.prepare_cached(&format!(
         "WITH RECURSIVE t(id,ft) AS MATERIALIZED (
             SELECT id,modified_ft FROM dir WHERE id=?1
             UNION ALL SELECT d.id,d.modified_ft FROM t CROSS JOIN dir d ON d.parent_id=t.id
@@ -509,7 +513,7 @@ fn generated(
     ))?;
     // Whether a folder is or holds what a repository keeps, whether it is the working tree of one, and whether all in it
     // was listed.
-    let mut above = conn.prepare(&format!(
+    let mut above = conn.prepare_cached(&format!(
         "SELECT x.parent_id,
             EXISTS(SELECT 1 FROM dir d WHERE d.id=x.id AND ({REPOSITORY}))
                 OR EXISTS(SELECT 1 FROM dir d WHERE d.parent_id=x.id AND {BARE}),
@@ -622,7 +626,11 @@ struct Around {
 }
 
 /// Reads the names in each folder above only once, however many folders below it ask.
-fn around(above: &mut Statement, known: &mut HashMap<i64, Around>, dir: i64) -> Result<Around> {
+fn around(
+    above: &mut CachedStatement<'_>,
+    known: &mut HashMap<i64, Around>,
+    dir: i64,
+) -> Result<Around> {
     let (mut below, mut at) = (Vec::new(), Some(dir));
     let mut all = Around {
         inside: false,
@@ -659,7 +667,7 @@ fn around(above: &mut Statement, known: &mut HashMap<i64, Around>, dir: i64) -> 
 /// Dates of folders, gaps in dates and repositories, none of which the sums of a folder have, and files that they count
 /// twice.
 fn look_inside(
-    within: &mut Statement,
+    within: &mut CachedStatement<'_>,
     found: &mut Found,
     known: &mut HashSet<Vec<u8>>,
 ) -> Result<()> {
@@ -698,7 +706,7 @@ fn files(
     // The second half passes over folders whose own files do not add up to one large file.
     let floor = i64::try_from(ask.log_floor.min(ask.floor).max(1))
         .map_err(|_| Error::Invalid("log size floor"))?;
-    let mut named = conn.prepare(&format!(
+    let mut named = conn.prepare_cached(&format!(
         "SELECT f.id,f.dir_id,f.name,f.logical,f.allocated,f.modified_ft,f.seen_run,0,
                 CASE WHEN f.flags & ?4 != 0 THEN f.file_id END,d.listing_state='complete'
             FROM ext e CROSS JOIN file f ON f.ext_id=e.id CROSS JOIN dir d ON d.id=f.dir_id
