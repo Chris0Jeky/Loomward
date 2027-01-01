@@ -957,6 +957,16 @@ fn serve_pooled(
                                                     let dirty_start = context.dirty.len();
                                                     let indexed =
                                                         !context.bulk.contains_key(&run_id);
+                                                    let sync = if indexed && context.bulk_seq_dirty
+                                                    {
+                                                        context.bulk_seq_dirty = false;
+                                                        share_sequences(&save)
+                                                    } else {
+                                                        Ok(())
+                                                    };
+                                                    if indexed {
+                                                        context.sequences_shared = false;
+                                                    }
                                                     let (files, dirs) = match &p.command {
                                                         WriteCommand::StageChunk {
                                                             files,
@@ -965,15 +975,18 @@ fn serve_pooled(
                                                         } => (files.as_slice(), dirs.as_slice()),
                                                         _ => unreachable!(),
                                                     };
-                                                    let result = publish(
-                                                        &save,
-                                                        run_id,
-                                                        dir_id,
-                                                        outcome_info,
-                                                        &mut context,
-                                                        Some((files, dirs)),
-                                                        false,
-                                                    )
+                                                    let result = sync
+                                                        .and_then(|()| {
+                                                            publish(
+                                                                &save,
+                                                                run_id,
+                                                                dir_id,
+                                                                outcome_info,
+                                                                &mut context,
+                                                                Some((files, dirs)),
+                                                                false,
+                                                            )
+                                                        })
                                                     .and_then(|reply| {
                                                         context.check_chains(&save, dirty_start)?;
                                                         if indexed {
@@ -2682,6 +2695,7 @@ fn publish(
         old_index.is_some()
     };
     let mut touch_seen: Vec<i64> = Vec::new();
+    let mut seen_dir_ids: HashSet<i64> = HashSet::new();
     let track_seen = complete && has_old_dirs;
     if track_seen {
         scratch(
@@ -2919,6 +2933,11 @@ fn publish(
                 members_changed = true;
                 id
             };
+            if !seen_dir_ids.insert(id) {
+                return Err(Error::Invalid(
+                    "duplicate listing name or directory identity",
+                ));
+            }
             if track_seen {
                 conn.prepare_cached("INSERT INTO listing_seen VALUES(0,?1)")?
                     .execute([id])?;
@@ -4393,6 +4412,182 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(crate::search::root_code(id), sql_code, "root_id={id}");
+        }
+    }
+
+    #[test]
+    fn coalesced_live_listing_syncs_bulk_sequence_high_water_mark() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        w.set_bulk_first_scan(true);
+        let reg = |key: &str, id_byte: u8| {
+            let WriteReply::Root {
+                grant_id, dir_id, ..
+            } = w
+                .call(WriteCommand::RegisterRoot(RootObservation {
+                    volume_guid: None,
+                    volume_key: key.into(),
+                    display_name: key.into(),
+                    display_path: format!("Synthetic {key}"),
+                    root_file_id: Some(vec![id_byte; 16]),
+                    filesystem: Some("NTFS".into()),
+                    origin: "fixture".into(),
+                    granted_via: "fixture".into(),
+                    observed_at_ns: 0,
+                }))
+                .unwrap()
+            else {
+                panic!()
+            };
+            (grant_id, dir_id)
+        };
+        let (bulk_grant, bulk_dir) = reg("bulk", 1);
+        let (live_grant, live_dir) = reg("live", 2);
+        let WriteReply::Run(live_run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id: live_grant,
+                mode: "refresh".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 1,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(bulk_run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id: bulk_grant,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 2,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        // Hold the writer at the publication window so bulk DirListing and live
+        // StageChunk(0) + ListingDone are guaranteed to execute inside one batch transaction.
+        w.publication_window().arm();
+        let r1 = w
+            .send(WriteCommand::DirListing(DirListing {
+                run_id: bulk_run,
+                dir_id: bulk_dir,
+                files: vec![
+                    Observation::file("bulk-a.txt", 10, Some(4096)),
+                    Observation::file("bulk-b.txt", 20, Some(4096)),
+                ],
+                dirs: vec![],
+                state: "complete".into(),
+                skipped: 0,
+                errors: 0,
+            }))
+            .unwrap();
+        w.publication_window().wait_paused();
+        let r2 = w
+            .send(WriteCommand::StageChunk {
+                run_id: live_run,
+                dir_id: live_dir,
+                seq: 0,
+                files: vec![
+                    Observation::file("live-a.txt", 30, Some(4096)),
+                    Observation::file("live-b.txt", 40, Some(4096)),
+                ],
+                dirs: vec![],
+            })
+            .unwrap();
+        let r3 = w
+            .send(WriteCommand::ListingDone {
+                run_id: live_run,
+                dir_id: live_dir,
+                outcome: ListingOutcome::Complete,
+                skipped: 0,
+                errors: 0,
+            })
+            .unwrap();
+        w.publication_window().release();
+        r1.wait().unwrap();
+        r2.wait().unwrap();
+        r3.wait().unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: live_run,
+            state: "completed".into(),
+            finished_at_ns: 3,
+        })
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: bulk_run,
+            state: "completed".into(),
+            finished_at_ns: 4,
+        })
+        .unwrap();
+        let raw = Connection::open(temp.path().join("catalog.db")).unwrap();
+        let count: i64 = raw
+            .query_row("SELECT count(*) FROM file", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    fn duplicate_directory_identity_is_rejected_without_old_dirs_or_incomplete() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Root".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![3; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 1,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let dir_obs = |name: &str| {
+            let mut o = Observation::file(name, 0, None);
+            o.attrs = 0x10;
+            o.file_id = Some(vec![77; 16]);
+            o.created_ft = Some(1234);
+            o
+        };
+        for state in ["complete", "partial"] {
+            let res = w.call(WriteCommand::DirListing(DirListing {
+                run_id: run,
+                dir_id,
+                files: vec![],
+                dirs: vec![dir_obs("alpha"), dir_obs("beta")],
+                state: state.into(),
+                skipped: 0,
+                errors: u64::from(state == "partial"),
+            }));
+            assert!(
+                matches!(
+                    res,
+                    Err(Error::Invalid(
+                        "duplicate listing name or directory identity"
+                    ))
+                ),
+                "state={state}: expected duplicate dir identity rejection, got {res:?}"
+            );
         }
     }
 }
