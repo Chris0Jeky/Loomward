@@ -177,6 +177,7 @@ pub(crate) struct Inner {
     pub(crate) copies: copy::Copies,
     pub(crate) restores: restore::Restores,
     reads: Mutex<usize>,
+    read_pool: Arc<ReadWorkerPool>,
     metadata: Arc<dyn inventory::Provider>,
     metadata_cursors: cursors::Cursors,
     /// LW-118: the latest Ask turn and the provider factory.
@@ -204,6 +205,7 @@ impl Drop for Service {
         }
         let mut inner = self.inner.0.take().expect("service owns its state");
         inner.freshness.stop();
+        inner.read_pool.shutdown();
         let give_up = Instant::now() + Duration::from_secs(10);
         #[cfg(test)]
         inner.hooks.gate(Command::TelemetrySubscribe, "drop_ready");
@@ -456,6 +458,7 @@ impl Service {
                 &active,
             ),
             reads: Mutex::new(0),
+            read_pool: ReadWorkerPool::new(),
             metadata: metadata
                 .clone()
                 .unwrap_or_else(|| inventory::provider(config.dataset)),
@@ -612,6 +615,106 @@ pub(crate) fn is_mutation(c: Command) -> bool {
 pub(crate) const MAX_PENDING: u64 = 64;
 
 const MAX_READS: usize = 8;
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+type ReadJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct ReadPoolState {
+    queue: std::collections::VecDeque<ReadJob>,
+    idle: usize,
+    workers: usize,
+    closed: bool,
+}
+
+/// Bounded pool of reusable `lw-read` worker threads. Workers hold only `Arc<ReadWorkerPool>`,
+/// never `Arc<Inner>`, so `Service::drop` is never delayed or leaked by idle threads.
+struct ReadWorkerPool {
+    state: Mutex<ReadPoolState>,
+    wake: std::sync::Condvar,
+}
+
+impl ReadWorkerPool {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(ReadPoolState {
+                queue: std::collections::VecDeque::new(),
+                idle: 0,
+                workers: 0,
+                closed: false,
+            }),
+            wake: std::sync::Condvar::new(),
+        })
+    }
+
+    fn execute(self: &Arc<Self>, job: ReadJob) -> std::io::Result<()> {
+        let spawn = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.closed {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "read pool closed",
+                ));
+            }
+            state.queue.push_back(job);
+            if state.idle > 0 {
+                self.wake.notify_one();
+                false
+            } else if state.workers < MAX_READS {
+                state.workers += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if !spawn {
+            return Ok(());
+        }
+        let pool = Arc::clone(self);
+        let spawned = std::thread::Builder::new()
+            .name("lw-read".into())
+            .spawn(move || loop {
+                let job = {
+                    let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(job) = state.queue.pop_front() {
+                        job
+                    } else {
+                        if state.closed {
+                            state.workers -= 1;
+                            return;
+                        }
+                        state.idle += 1;
+                        let (mut state, timed_out) = pool
+                            .wake
+                            .wait_timeout(state, READ_IDLE_TIMEOUT)
+                            .unwrap_or_else(|e| e.into_inner());
+                        state.idle -= 1;
+                        if let Some(job) = state.queue.pop_front() {
+                            job
+                        } else if state.closed || timed_out.timed_out() {
+                            state.workers -= 1;
+                            return;
+                        } else {
+                            continue;
+                        }
+                    }
+                };
+                job();
+            });
+        if let Err(err) = spawned {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.workers -= 1;
+            let _ = state.queue.pop_back();
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn shutdown(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.closed = true;
+        self.wake.notify_all();
+    }
+}
 
 fn guarded_observation(request: &RequestEnvelope, command: Command) -> bool {
     matches!(command, Command::FeedbackHistory | Command::LearningQueue)
@@ -992,22 +1095,20 @@ impl ViewService for Service {
             let metadata_cursor = Arc::new(Mutex::new(None));
             let worker_cursor = metadata_cursor.clone();
             let (tx, rx) = mpsc::channel();
-            let spawned = std::thread::Builder::new()
-                .name("lw-read".into())
-                .spawn(move || {
-                    let _permit = permit;
-                    let _ = tx.send(inner.respond(
-                        &request,
-                        command,
-                        &ctx,
-                        started,
-                        Some(&worker_work),
-                        Some(&worker_cursor),
-                    ));
-                    // The reply is out but this worker still holds the service (see `Drop for Service`).
-                    #[cfg(test)]
-                    inner.hooks.gate(command, "worker_exit");
-                });
+            let spawned = self.inner.read_pool.execute(Box::new(move || {
+                let _permit = permit;
+                let _ = tx.send(inner.respond(
+                    &request,
+                    command,
+                    &ctx,
+                    started,
+                    Some(&worker_work),
+                    Some(&worker_cursor),
+                ));
+                // The reply is out but this worker still holds the service (see `Drop for Service`).
+                #[cfg(test)]
+                inner.hooks.gate(command, "worker_exit");
+            }));
             if spawned.is_err() {
                 return ResponseEnvelope::error(
                     Some(id),

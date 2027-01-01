@@ -18,7 +18,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
         Arc, Condvar, Mutex, TryLockError,
     },
@@ -186,7 +186,7 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
         links: Default::default(),
         duplicate_identity: Default::default(),
         enumeration_ns: Default::default(),
-        strategy: Mutex::new(Strategy::Portable),
+        strategy: AtomicU8::new(Strategy::Portable as u8),
         limit_hit: Default::default(),
         depth_limit_hit: Default::default(),
         directory_limit_hit: Default::default(),
@@ -339,7 +339,7 @@ fn directory_limit_releases_pending_identity_before_parent_relist() {
         links: Default::default(),
         duplicate_identity: Default::default(),
         enumeration_ns: Default::default(),
-        strategy: Mutex::new(Strategy::Portable),
+        strategy: AtomicU8::new(Strategy::Portable as u8),
         limit_hit: Default::default(),
         depth_limit_hit: Default::default(),
         directory_limit_hit: Default::default(),
@@ -451,6 +451,14 @@ impl Drop for Queued {
         self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
+fn strategy_from_u8(v: u8) -> Strategy {
+    match v {
+        x if x == Strategy::Extended as u8 => Strategy::Extended,
+        x if x == Strategy::Both as u8 => Strategy::Both,
+        x if x == Strategy::Find as u8 => Strategy::Find,
+        _ => Strategy::Portable,
+    }
+}
 struct Shared<'a, S: DirSource> {
     source: &'a S,
     progress: Option<&'a crate::jobs::JobContext>,
@@ -475,7 +483,7 @@ struct Shared<'a, S: DirSource> {
     links: AtomicU64,
     duplicate_identity: AtomicU64,
     enumeration_ns: AtomicU64,
-    strategy: Mutex<Strategy>,
+    strategy: AtomicU8,
     limit_hit: AtomicBool,
     depth_limit_hit: AtomicBool,
     /// Set only by the directory-slot cap, which names its cause.
@@ -767,7 +775,7 @@ impl<S: DirSource> Shared<'_, S> {
             None
         };
         let mut progress = serde_json::json!({
-            "phase":"enumerating", "strategy": crate::jobs::scan_strategy(*self.strategy.lock().unwrap()),
+            "phase":"enumerating", "strategy": crate::jobs::scan_strategy(strategy_from_u8(self.strategy.load(Ordering::Acquire))),
             "examined":counts[0], "indexed_files":sums.files, "indexed_dirs":dirs,
             "skipped":counts[1], "failed":counts[2], "logical_bytes":sums.logical.to_string(),
             "allocated_bytes":sums.allocated.map(|n| n.to_string()), "pending_dirs":pending,
@@ -1043,13 +1051,8 @@ impl<S: DirSource> Shared<'_, S> {
         if matches!(outcome, ListOutcome::Incomplete(IncompleteReason::Limit)) {
             self.limit_hit.store(true, Ordering::Release);
         }
-        {
-            let mut actual = self.strategy.lock().unwrap();
-            let observed = self.source.strategy_for(&task.dir);
-            if (observed as u8) > (*actual as u8) {
-                *actual = observed;
-            }
-        }
+        let observed = self.source.strategy_for(&task.dir);
+        self.strategy.fetch_max(observed as u8, Ordering::AcqRel);
         if outcome != ListOutcome::Complete {
             complete = false;
             if !matches!(
@@ -1163,6 +1166,7 @@ impl<S: DirSource> Shared<'_, S> {
                 self.directory_limit_hit.store(true, Ordering::Release);
                 return Ok(false);
             }
+            let dir = Arc::new(dir);
             let index = arena.len();
             self.handles.fetch_add(1, Ordering::Relaxed);
             if index == arena.capacity() {
@@ -1173,7 +1177,7 @@ impl<S: DirSource> Shared<'_, S> {
                 parent: Some(task.slot),
                 listings: 0,
                 seen: listing,
-                dir: Some(Arc::new(dir)),
+                dir: Some(dir.clone()),
                 identity: reopen_key(identity),
                 round: self.round.load(Ordering::Relaxed),
                 counts: [0; 3],
@@ -1188,21 +1192,16 @@ impl<S: DirSource> Shared<'_, S> {
                 .lock()
                 .unwrap()
                 .insert(child_ticket.dir, index);
-            index
+            (index, dir)
         };
         if let Some(key) = key {
-            self.discovered.lock().unwrap().insert(key, slot);
+            self.discovered.lock().unwrap().insert(key, slot.0);
         }
         // The arena reservation also covers every queued handle/task: no recursive
         // enumeration retains another native buffer or parent callback on the stack.
-        let dir = self.arena.lock().unwrap()[slot]
-            .dir
-            .as_ref()
-            .unwrap()
-            .clone();
         self.tasks.lock().unwrap().queue.push_back(Task {
-            dir,
-            slot,
+            dir: slot.1,
+            slot: slot.0,
             depth: task.depth + 1,
         });
         self.ready.notify_one();
@@ -1646,7 +1645,7 @@ fn run_scan_inner<S: DirSource>(
         links: AtomicU64::new(0),
         duplicate_identity: AtomicU64::new(0),
         enumeration_ns: AtomicU64::new(0),
-        strategy: Mutex::new(source.strategy()),
+        strategy: AtomicU8::new(source.strategy() as u8),
         limit_hit: AtomicBool::new(false),
         depth_limit_hit: AtomicBool::new(false),
         directory_limit_hit: AtomicBool::new(false),
@@ -1946,7 +1945,7 @@ fn run_scan_inner<S: DirSource>(
         worker_result?;
     }
     finish?;
-    let strategy = *shared.strategy.lock().unwrap();
+    let strategy = strategy_from_u8(shared.strategy.load(Ordering::Acquire));
     if std::env::var_os("LOOMWARD_SCAN_PROFILE").is_some() {
         let listings: u64 = arena.iter().map(|slot| u64::from(slot.listings)).sum();
         eprintln!(

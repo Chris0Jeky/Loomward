@@ -186,8 +186,16 @@ fn ordinary_win32_component(component: &str) -> bool {
 }
 pub struct Catalog {
     dir: std::path::PathBuf,
+    // Declared before `writer` so idle readers drop before writer shutdown checkpoints.
+    reader_pool: query::ReaderPool,
     writer: std::sync::Arc<Writer>,
     space_cache: duplicates::SpaceCache,
+}
+
+impl Drop for Catalog {
+    fn drop(&mut self) {
+        self.reader_pool.invalidate_and_drain();
+    }
 }
 
 /// Preflight for an immediate open of these same stores and dataset.
@@ -253,9 +261,12 @@ impl Catalog {
         db::local_path(&dir)?;
         let connection =
             db::open_pair_validated(&dir, dataset, options.ranked_index, state_validated)?;
-        let writer = std::sync::Arc::new(Writer::start(connection)?);
+        let reader_pool = query::ReaderPool::new();
+        let writer =
+            std::sync::Arc::new(Writer::start_pooled(connection, Some(reader_pool.clone()))?);
         Ok(Self {
             dir,
+            reader_pool,
             writer,
             space_cache: Default::default(),
         })
@@ -264,7 +275,7 @@ impl Catalog {
         &self.writer
     }
     pub fn reader(&self) -> Result<Reader> {
-        let mut reader = Reader::open(&self.dir)?;
+        let mut reader = Reader::open_pooled(&self.dir, self.reader_pool.clone())?;
         reader.writer = Some(self.writer.clone());
         reader.space_cache = Some(self.space_cache.clone());
         Ok(reader)

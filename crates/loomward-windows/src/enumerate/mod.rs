@@ -260,6 +260,7 @@ pub fn decode_buffer(
     };
     let malformed = IncompleteReason::Malformed;
     let mut offset = 0usize;
+    let mut name: Vec<u16> = Vec::new();
     loop {
         let b = buffer.get(offset..).ok_or(malformed)?;
         if b.len() < header {
@@ -276,10 +277,13 @@ pub fn decode_buffer(
         if name_len == 0 || name_len % 2 != 0 || name_len > record_len - header {
             return Err(malformed);
         }
-        let name: Vec<u16> = b[header..header + name_len]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
+        name.clear();
+        name.reserve(name_len / 2);
+        name.extend(
+            b[header..header + name_len]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]])),
+        );
         if i64_at(40) < 0 || i64_at(48) < 0 || name.contains(&0) {
             return Err(malformed);
         }

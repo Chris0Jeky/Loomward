@@ -1358,10 +1358,37 @@ fn volume_device_from_root(file: &File) -> Result<Vec<u16>, SourceError> {
     // FILE_VOLUME_NAME_INFORMATION has a u32 byte count followed by UTF-16.
     let device =
         unsafe { std::slice::from_raw_parts(buffer.as_ptr().add(1).cast::<u16>(), bytes / 2) };
-    if !device.starts_with(&r"\Device\".encode_utf16().collect::<Vec<_>>()) || device.contains(&0) {
+    const DEVICE_PREFIX: &[u16] = &[
+        b'\\' as u16,
+        b'D' as u16,
+        b'e' as u16,
+        b'v' as u16,
+        b'i' as u16,
+        b'c' as u16,
+        b'e' as u16,
+        b'\\' as u16,
+    ];
+    const GLOBALROOT_PREFIX: &[u16] = &[
+        b'\\' as u16,
+        b'\\' as u16,
+        b'?' as u16,
+        b'\\' as u16,
+        b'G' as u16,
+        b'L' as u16,
+        b'O' as u16,
+        b'B' as u16,
+        b'A' as u16,
+        b'L' as u16,
+        b'R' as u16,
+        b'O' as u16,
+        b'O' as u16,
+        b'T' as u16,
+    ];
+    if !device.starts_with(DEVICE_PREFIX) || device.contains(&0) {
         return Err(SourceError::IdentityUnverified);
     }
-    let mut path: Vec<_> = r"\\?\GLOBALROOT".encode_utf16().collect();
+    let mut path = Vec::with_capacity(GLOBALROOT_PREFIX.len() + device.len() + 2);
+    path.extend_from_slice(GLOBALROOT_PREFIX);
     path.extend_from_slice(device);
     path.extend([u16::from(b'\\'), 0]);
     // Resolve the GUID from this device's root, never from a drive letter or a
@@ -1682,6 +1709,43 @@ fn incomplete(error: SourceError) -> ListOutcome {
         SourceError::Unsupported => IncompleteReason::Io(ERROR_NOT_SUPPORTED as i32),
     })
 }
+/// Default 64 KiB aligned buffer reused per worker thread for directory enumeration.
+const ENUM_BUFFER_WORDS: usize = 8192;
+/// Maximum bytes zeroed before each kernel query (covers both 88-byte Extended and 104-byte Both headers).
+const ENUM_HEADER_WORDS: usize = 13;
+
+thread_local! {
+    static ENUM_BUFFER: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct EnumBuffer(Vec<u64>);
+
+impl EnumBuffer {
+    fn checkout() -> Self {
+        let mut buf = ENUM_BUFFER.with(|slot| slot.borrow_mut().drain(..).collect::<Vec<_>>());
+        if buf.len() < ENUM_BUFFER_WORDS {
+            buf = vec![0u64; ENUM_BUFFER_WORDS];
+        }
+        Self(buf)
+    }
+}
+
+impl Drop for EnumBuffer {
+    fn drop(&mut self) {
+        let mut buf = std::mem::take(&mut self.0);
+        if buf.len() > ENUM_BUFFER_WORDS {
+            buf.truncate(ENUM_BUFFER_WORDS);
+            buf.shrink_to(ENUM_BUFFER_WORDS);
+        }
+        ENUM_BUFFER.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            if slot.capacity() < buf.capacity() {
+                *slot = buf;
+            }
+        });
+    }
+}
+
 impl NativeSource {
     fn list_validated(
         &self,
@@ -1694,7 +1758,8 @@ impl NativeSource {
             return incomplete(error);
         }
         let mut strategy = *dir.strategy.lock().unwrap();
-        let mut buffer = vec![0u64; 2048]; // 16 KiB, aligned for native structures.
+        let mut buffer_guard = EnumBuffer::checkout();
+        let buffer = &mut buffer_guard.0;
         let mut emitted = false;
         let mut first = true;
         loop {
@@ -1711,7 +1776,7 @@ impl NativeSource {
                 (Strategy::Both, false) => FileIdBothDirectoryInfo,
                 _ => return ListOutcome::Incomplete(IncompleteReason::Malformed),
             };
-            buffer.fill(0);
+            buffer[..ENUM_HEADER_WORDS].fill(0);
             let query = profile::ENUM_QUERY.start();
             let ok = unsafe {
                 GetFileInformationByHandleEx(

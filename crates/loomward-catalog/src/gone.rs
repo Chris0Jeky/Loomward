@@ -209,8 +209,12 @@ impl Reader {
             let mut gone = Gone::default();
             let mut whose: HashMap<i64, usize> = HashMap::new();
             let mut below = conn.prepare_cached(&format!(
-                "WITH RECURSIVE below(id) AS (
-                    SELECT ?1 WHERE ?1 IN (SELECT id FROM visible_dir)
+                "WITH RECURSIVE up(id,parent_id,root_id,state) AS (
+                    SELECT id,parent_id,root_id,listing_state FROM dir WHERE id=?1
+                    UNION SELECT d.id,d.parent_id,d.root_id,d.listing_state FROM dir d JOIN up ON d.id=up.parent_id),
+                below(id) AS (
+                    SELECT ?1 WHERE EXISTS(SELECT 1 FROM up JOIN root_grant g ON g.id=up.root_id WHERE up.parent_id IS NULL AND g.state='active')
+                        AND NOT EXISTS(SELECT 1 FROM up WHERE state='absent_pending')
                     UNION ALL SELECT d.id FROM below b JOIN dir d ON d.parent_id=b.id WHERE d.listing_state!='absent_pending')
                 SELECT d.id, d.listing_state='excluded' AND coalesce(d.reparse_tag IN {LINK_TAGS},0),
                     d.listing_state!='complete' OR d.own_errors>0 FROM below b JOIN dir d ON d.id=b.id"
@@ -330,8 +334,12 @@ impl Reader {
         self.read(|conn| {
             // No name holds a slash.
             let mut below = conn.prepare_cached(
-                "WITH RECURSIVE below(id, path) AS (
-                    SELECT id, ?2 FROM visible_dir WHERE id=?1
+                "WITH RECURSIVE up(id,parent_id,root_id,state) AS (
+                    SELECT id,parent_id,root_id,listing_state FROM dir WHERE id=?1
+                    UNION SELECT d.id,d.parent_id,d.root_id,d.listing_state FROM dir d JOIN up ON d.id=up.parent_id),
+                below(id, path) AS (
+                    SELECT ?1, ?2 WHERE EXISTS(SELECT 1 FROM up JOIN root_grant g ON g.id=up.root_id WHERE up.parent_id IS NULL AND g.state='active')
+                        AND NOT EXISTS(SELECT 1 FROM up WHERE state='absent_pending')
                     UNION ALL SELECT d.id, b.path||'/'||d.name FROM below b JOIN dir d ON d.parent_id=b.id
                         WHERE d.listing_state!='absent_pending')
                 SELECT d.id, d.root_id, b.path FROM below b JOIN dir d ON d.id=b.id

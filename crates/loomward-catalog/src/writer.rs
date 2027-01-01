@@ -102,7 +102,14 @@ impl Receipt {
     }
 }
 impl Writer {
+    #[cfg(test)]
     pub(crate) fn start(conn: Connection) -> Result<Self> {
+        Self::start_pooled(conn, None)
+    }
+    pub(crate) fn start_pooled(
+        conn: Connection,
+        reader_pool: Option<crate::query::ReaderPool>,
+    ) -> Result<Self> {
         let (tx, rx) = bounded(64);
         let (alive, stopped) = bounded(0);
         let quota = Arc::new((Mutex::new(WRITER_BYTES), Condvar::new()));
@@ -124,13 +131,14 @@ impl Writer {
             .name("loomward-catalog".into())
             .spawn(move || {
                 let _scratch = scratch;
-                serve(
+                serve_pooled(
                     conn,
                     rx,
                     measured,
                     alive,
                     enabled,
                     skipped,
+                    reader_pool,
                     #[cfg(test)]
                     None,
                     #[cfg(any(test, feature = "test-hooks"))]
@@ -274,17 +282,25 @@ fn observation_bytes(o: &Observation) -> usize {
         + o.family.capacity()
 }
 fn entries_bytes(files: &Vec<Observation>, dirs: &Vec<Observation>) -> Result<usize> {
-    if files.len() + dirs.len() > CHUNK_ENTRIES {
+    let total_entries = files.len() + dirs.len();
+    if total_entries > CHUNK_ENTRIES {
         return Err(Error::Invalid("use staged chunks for large listings"));
     }
     let mut bytes = (files.capacity() + dirs.capacity()) * std::mem::size_of::<Observation>();
-    let mut names = HashSet::new();
-    for o in files.iter().chain(dirs) {
-        o.validate()?;
-        if !names.insert((&o.name, &o.name_utf16)) {
-            return Err(Error::Invalid("duplicate listing name"));
+    if total_entries <= 1 {
+        for o in files.iter().chain(dirs) {
+            o.validate()?;
+            bytes += observation_bytes(o);
         }
-        bytes += observation_bytes(o);
+    } else {
+        let mut names = HashSet::with_capacity(total_entries);
+        for o in files.iter().chain(dirs) {
+            o.validate()?;
+            if !names.insert((&o.name, &o.name_utf16)) {
+                return Err(Error::Invalid("duplicate listing name"));
+            }
+            bytes += observation_bytes(o);
+        }
     }
     // Covers validation maps and serialization scratch as well as the retained payload.
     Ok(bytes * 8 + 1024)
@@ -404,6 +420,9 @@ struct Context {
     /// The ID sequences are shared and no row has been inserted since outside a bulk publication
     /// (#646), so the next bulk publication need not share them again before it inserts.
     sequences_shared: bool,
+    /// A bulk publication inserted rows whose sequence high-water mark has not yet been mirrored
+    /// back into the live sequence rows.
+    bulk_seq_dirty: bool,
 }
 impl Context {
     fn tables(&self, run: i64) -> Tables {
@@ -626,13 +645,14 @@ fn work(
     alive: Sender<()>,
     crash: Option<PublicationCrash>,
 ) {
-    serve(
+    serve_pooled(
         conn,
         rx,
         timings,
         alive,
         Arc::default(),
         Cancelled::default(),
+        None,
         crash,
         None,
     )
@@ -650,14 +670,39 @@ fn unless_cancelled(p: Pending, cancelled: &Mutex<HashSet<i64>>) -> Option<Pendi
     }
     Some(p)
 }
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn serve(
+    conn: Connection,
+    rx: Receiver<Pending>,
+    timings: Arc<Mutex<WriterTimings>>,
+    alive: Sender<()>,
+    bulk_enabled: Arc<AtomicBool>,
+    cancelled: Cancelled,
+    crash: Option<PublicationCrash>,
+    window: Option<Arc<PublicationWindow>>,
+) {
+    serve_pooled(
+        conn,
+        rx,
+        timings,
+        alive,
+        bulk_enabled,
+        cancelled,
+        None,
+        crash,
+        window,
+    );
+}
+#[allow(clippy::too_many_arguments)]
+fn serve_pooled(
     mut conn: Connection,
     rx: Receiver<Pending>,
     timings: Arc<Mutex<WriterTimings>>,
     alive: Sender<()>,
     bulk_enabled: Arc<AtomicBool>,
     cancelled: Cancelled,
+    reader_pool: Option<crate::query::ReaderPool>,
     #[cfg(test)] crash: Option<PublicationCrash>,
     #[cfg(any(test, feature = "test-hooks"))] window: Option<Arc<PublicationWindow>>,
 ) {
@@ -674,6 +719,7 @@ fn serve(
         bulk_enabled,
         active: HashMap::new(),
         sequences_shared: false,
+        bulk_seq_dirty: false,
     };
     // The store rewrite and WAL cut after a forget or learning migration: retried between commands.
     // A forget that committed its state half but whose rewrite and log cut never finished (a crash,
@@ -689,6 +735,9 @@ fn serve(
     loop {
         let first = loop {
             if cut_pending && Instant::now() >= next_retry {
+                if let Some(pool) = &reader_pool {
+                    pool.invalidate_and_drain();
+                }
                 cut_pending = !wal_cut(&conn, Duration::ZERO, &mut vacuum_pending);
                 retry_delay = (retry_delay * 2).min(Duration::from_secs(30));
                 next_retry = Instant::now() + retry_delay;
@@ -831,19 +880,171 @@ fn serve(
                     context.active.clear();
                     context.sequences_shared = false;
                     let mut bytes = 0;
+                    let mut prefetched: Option<Pending> = None;
                     loop {
                         let p = batch.last_mut().expect("transaction command");
                         let command_bytes = transaction_bytes(p, first_run);
                         let ready = prepared.take().unwrap_or(Ok(None));
-                        let bulk_before = matches!(
-                            p.command,
-                            WriteCommand::BeginRun { .. }
-                                | WriteCommand::EndRun { .. }
-                                | WriteCommand::RevokeGrant { .. }
-                                | WriteCommand::GrantIdentityChanged { .. }
-                        )
-                        .then(|| context.bulk.clone());
-                        results.push(ready.and_then(|prepared| {
+                        // Coalesce StageChunk(seq=0) + matching ListingDone in-batch when no
+                        // resolved object_ref exists, skipping JSON staging round-trips (#148).
+                        let mut coalesced = false;
+                        if batchable
+                            && !tx.is_autocommit()
+                            && matches!(&ready, Ok(None))
+                            && bytes + command_bytes < TRANSACTION_BYTES
+                            && !batch_window_closed(transaction_start)
+                        {
+                            if let WriteCommand::StageChunk {
+                                run_id,
+                                dir_id,
+                                seq: 0,
+                                ..
+                            } = &p.command
+                            {
+                                let (run_id, dir_id) = (*run_id, *dir_id);
+                                if !context.fenced_listings.contains(&(run_id, dir_id)) {
+                                    let peek = prefetched.take().or_else(|| {
+                                        let wait_start = Instant::now();
+                                        let found = loop {
+                                            match rx.try_recv() {
+                                                Ok(next) => {
+                                                    match unless_cancelled(next, &cancelled) {
+                                                        Some(next) => break Some(next),
+                                                        None => continue,
+                                                    }
+                                                }
+                                                Err(_) => break None,
+                                            }
+                                        };
+                                        let mut timing =
+                                            context.timings.lock().expect("timing lock");
+                                        timing.batch_wait_calls += 1;
+                                        timing.batch_wait_seconds +=
+                                            wait_start.elapsed().as_secs_f64();
+                                        found
+                                    });
+                                    if let Some(next) = peek {
+                                        let next_bytes = transaction_bytes(&next, first_run);
+                                        let matching = matches!(
+                                            &next.command,
+                                            WriteCommand::ListingDone {
+                                                run_id: r2,
+                                                dir_id: d2,
+                                                ..
+                                            } if *r2 == run_id && *d2 == dir_id
+                                        );
+                                        if matching
+                                            && bytes + command_bytes + next_bytes
+                                                <= TRANSACTION_BYTES
+                                        {
+                                            let already_staged = tx
+                                                .prepare_cached("SELECT EXISTS(SELECT 1 FROM stage_entry WHERE run_id=?1 AND dir_id=?2)")
+                                                .and_then(|mut s| s.query_row(params![run_id, dir_id], |r| r.get::<_, bool>(0)))
+                                                .unwrap_or(true);
+                                            if !already_staged {
+                                                let outcome_info = match &next.command {
+                                                    WriteCommand::ListingDone {
+                                                        outcome,
+                                                        skipped,
+                                                        errors,
+                                                        ..
+                                                    } => (outcome.clone(), (*skipped, *errors)),
+                                                    _ => unreachable!(),
+                                                };
+                                                let tried = (|| -> Result<WriteReply> {
+                                                    let save = tx.savepoint()?;
+                                                    context.revision = save.prepare_cached("UPDATE revision SET catalog_rev=catalog_rev+1 WHERE id=1 RETURNING catalog_rev").and_then(|mut s| s.query_row([], |r| r.get(0)))?;
+                                                    let dirty_start = context.dirty.len();
+                                                    let indexed =
+                                                        !context.bulk.contains_key(&run_id);
+                                                    let (files, dirs) = match &p.command {
+                                                        WriteCommand::StageChunk {
+                                                            files,
+                                                            dirs,
+                                                            ..
+                                                        } => (files.as_slice(), dirs.as_slice()),
+                                                        _ => unreachable!(),
+                                                    };
+                                                    let result = publish(
+                                                        &save,
+                                                        run_id,
+                                                        dir_id,
+                                                        outcome_info,
+                                                        &mut context,
+                                                        Some((files, dirs)),
+                                                        false,
+                                                    )
+                                                    .and_then(|reply| {
+                                                        context.check_chains(&save, dirty_start)?;
+                                                        if indexed {
+                                                            crate::search::drain_tokens(&save)?;
+                                                        }
+                                                        Ok(reply)
+                                                    })
+                                                    .and_then(|reply| {
+                                                        if witness {
+                                                            save.prepare_cached("INSERT INTO meta(key,value) SELECT 'reference_publication',publication_token FROM st.pending_reference LIMIT 1 ON CONFLICT(key) DO UPDATE SET value=excluded.value").and_then(|mut s| s.execute([]))?;
+                                                        }
+                                                        Ok(reply)
+                                                    });
+                                                    match result {
+                                                        Ok(reply) => {
+                                                            save.commit().map_err(Error::Sql)?;
+                                                            Ok(reply)
+                                                        }
+                                                        Err(e) => {
+                                                            drop(save);
+                                                            context.dirty.truncate(dirty_start);
+                                                            context.extensions.clear();
+                                                            context.parents.clear();
+                                                            context.active.clear();
+                                                            context.sequences_shared = false;
+                                                            context.bulk_seq_dirty = true;
+                                                            Err(e)
+                                                        }
+                                                    }
+                                                })(
+                                                );
+                                                if let Ok(reply) = tried {
+                                                    coalesced = true;
+                                                    results.push(Ok(WriteReply::Done));
+                                                    results.push(Ok(reply));
+                                                    p.command = WriteCommand::Barrier;
+                                                    release(&p._permit.quota, p._permit.bytes);
+                                                    p._permit.bytes = 0;
+                                                    let mut next = next;
+                                                    next.command = WriteCommand::Barrier;
+                                                    release(
+                                                        &next._permit.quota,
+                                                        next._permit.bytes,
+                                                    );
+                                                    next._permit.bytes = 0;
+                                                    bytes += command_bytes + next_bytes;
+                                                    batch.push(next);
+                                                } else {
+                                                    prefetched = Some(next);
+                                                }
+                                            } else {
+                                                prefetched = Some(next);
+                                            }
+                                        } else {
+                                            prefetched = Some(next);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !coalesced {
+                            let p = batch.last_mut().expect("transaction command");
+                            let bulk_before = matches!(
+                                p.command,
+                                WriteCommand::BeginRun { .. }
+                                    | WriteCommand::EndRun { .. }
+                                    | WriteCommand::RevokeGrant { .. }
+                                    | WriteCommand::GrantIdentityChanged { .. }
+                            )
+                            .then(|| context.bulk.clone());
+                            results.push(ready.and_then(|prepared| {
                         let save = tx.savepoint()?;
                         context.revision = save.prepare_cached("UPDATE revision SET catalog_rev=catalog_rev+1 WHERE id=1 RETURNING catalog_rev").and_then(|mut s| s.query_row([], |r| r.get(0)))?;
                         let dirty_start = context.dirty.len();
@@ -874,6 +1075,7 @@ fn serve(
                                     context.parents.clear();
                                     context.active.clear();
                                     context.sequences_shared = false;
+                                    context.bulk_seq_dirty = true;
                                     Err(Error::Sql(e))
                                 }
                             },
@@ -884,57 +1086,66 @@ fn serve(
                                 context.parents.clear();
                                 context.active.clear();
                                 context.sequences_shared = false;
+                                context.bulk_seq_dirty = true;
                                 Err(e)
                             }
                         }
                     }));
-                        if results.last().is_some_and(Result::is_err) {
-                            if let Some(bulk) = bulk_before {
-                                context.bulk = bulk;
-                            }
-                            if let WriteCommand::StageChunk { run_id, dir_id, .. } = &p.command {
-                                // Savepoint rollback must not make the accepted prefix publishable as complete.
-                                context.fenced_listings.insert((*run_id, *dir_id));
-                            }
-                            // A refused finish still releases a revoked run in this transaction (#733).
-                            // Never open a savepoint after SQLite has rolled back the outer transaction.
-                            if !tx.is_autocommit() {
-                                if let Err(e) =
-                                    settle_inactive_run(&mut tx, &p.command, &mut context)
+                            if results.last().is_some_and(Result::is_err) {
+                                if let Some(bulk) = bulk_before {
+                                    context.bulk = bulk;
+                                }
+                                if let WriteCommand::StageChunk { run_id, dir_id, .. } = &p.command
                                 {
-                                    *results.last_mut().expect("refused command") = Err(e);
+                                    // Savepoint rollback must not make the accepted prefix publishable as complete.
+                                    context.fenced_listings.insert((*run_id, *dir_id));
+                                }
+                                // A refused finish still releases a revoked run in this transaction (#733).
+                                // Never open a savepoint after SQLite has rolled back the outer transaction.
+                                if !tx.is_autocommit() {
+                                    if let Err(e) =
+                                        settle_inactive_run(&mut tx, &p.command, &mut context)
+                                    {
+                                        *results.last_mut().expect("refused command") = Err(e);
+                                    }
                                 }
                             }
+                            bytes += command_bytes;
+                            // Free the applied payload so producers can refill the bounded queue before COMMIT.
+                            p.command = WriteCommand::Barrier;
+                            release(&p._permit.quota, p._permit.bytes);
+                            p._permit.bytes = 0;
                         }
-                        bytes += command_bytes;
-                        // Free the applied payload so producers can refill the bounded queue before COMMIT.
-                        p.command = WriteCommand::Barrier;
-                        release(&p._permit.quota, p._permit.bytes);
-                        p._permit.bytes = 0;
                         // An auto-rollback must not let the next savepoint commit a new transaction.
                         if tx.is_autocommit()
                             || !batchable
                             || bytes >= TRANSACTION_BYTES
                             || batch_window_closed(transaction_start)
                         {
+                            if let Some(leftover) = prefetched.take() {
+                                pending = Some(leftover);
+                            }
                             break;
                         }
-                        let wait_start = Instant::now();
-                        // A synchronous caller cannot enqueue again until this transaction commits.
-                        let next = loop {
-                            match rx.try_recv() {
-                                Ok(p) => match unless_cancelled(p, &cancelled) {
-                                    Some(p) => break Ok(p),
-                                    None => continue,
-                                },
-                                Err(e) => break Err(e),
-                            }
-                        };
-                        {
+                        let next = if let Some(next) = prefetched.take() {
+                            Ok(next)
+                        } else {
+                            let wait_start = Instant::now();
+                            // A synchronous caller cannot enqueue again until this transaction commits.
+                            let next = loop {
+                                match rx.try_recv() {
+                                    Ok(p) => match unless_cancelled(p, &cancelled) {
+                                        Some(p) => break Ok(p),
+                                        None => continue,
+                                    },
+                                    Err(e) => break Err(e),
+                                }
+                            };
                             let mut timing = context.timings.lock().expect("timing lock");
                             timing.batch_wait_calls += 1;
                             timing.batch_wait_seconds += wait_start.elapsed().as_secs_f64();
-                        }
+                            next
+                        };
                         match next {
                             Ok(next)
                                 if listing_command(&next.command)
@@ -960,8 +1171,14 @@ fn serve(
                     let committed = if tx.is_autocommit() {
                         tx.commit().map_err(Error::Sql)
                     } else {
-                        context
-                            .flush_dirty(&tx)
+                        let synced = if context.bulk_seq_dirty {
+                            context.bulk_seq_dirty = false;
+                            share_sequences(&tx)
+                        } else {
+                            Ok(())
+                        };
+                        synced
+                            .and_then(|()| context.flush_dirty(&tx))
                             .and_then(|()| tx.commit().map_err(Error::Sql))
                     };
                     context.timings.lock().expect("timing lock").commit_seconds +=
@@ -1015,6 +1232,9 @@ fn serve(
             alive.take();
         }
         if checkpoint {
+            if let Some(pool) = &reader_pool {
+                pool.invalidate_and_drain();
+            }
             let profile = std::env::var_os("LOOMWARD_SCAN_PROFILE").is_some();
             let before = profile.then(|| checkpoint_probe(&conn));
             let started = Instant::now();
@@ -1036,6 +1256,9 @@ fn serve(
                 .checkpoint_seconds += seconds;
         }
         if forget && results.iter().all(Result::is_ok) {
+            if let Some(pool) = &reader_pool {
+                pool.invalidate_and_drain();
+            }
             vacuum_pending = true;
             cut_pending = !wal_cut(&conn, Duration::from_millis(750), &mut vacuum_pending);
             retry_delay = Duration::from_millis(500);
@@ -1049,6 +1272,9 @@ fn serve(
         if failed {
             break;
         }
+    }
+    if let Some(pool) = &reader_pool {
+        pool.invalidate_and_drain();
     }
     crate::crashpoint::hit("shutdown checkpoint");
     let _ = conn.execute_batch("PRAGMA main.wal_checkpoint(TRUNCATE)");
@@ -1801,6 +2027,10 @@ fn apply(
     if !matches!(c, WriteCommand::StageChunk { .. })
         && !listing_run(c).is_some_and(|run| ctx.bulk.contains_key(&run))
     {
+        if ctx.bulk_seq_dirty {
+            share_sequences(conn)?;
+            ctx.bulk_seq_dirty = false;
+        }
         ctx.sequences_shared = false;
     }
     match c {
@@ -2147,6 +2377,256 @@ fn match_file(
         .query_row(params![name,raw,identity,created], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?)
 }
 type FileMatch = (i64, String, Option<Vec<u8>>);
+struct OldFileRow {
+    id: i64,
+    name: String,
+    name_utf16: Option<Vec<u8>>,
+    ext_id: Option<i64>,
+    file_id: Option<Vec<u8>>,
+    logical: i64,
+    allocated: Option<i64>,
+    created_ft: Option<i64>,
+    modified_ft: Option<i64>,
+    changed_ft: Option<i64>,
+    accessed_ft: Option<i64>,
+    attrs: i64,
+    reparse_tag: Option<i64>,
+    flags: i64,
+    seen_run: i64,
+}
+impl OldFileRow {
+    fn unchanged(&self, o: &Observation, ext_id: Option<i64>) -> bool {
+        self.name == o.name
+            && self.name_utf16 == o.name_utf16
+            && self.ext_id == ext_id
+            && self.logical == o.logical as i64
+            && self.allocated == o.allocated.map(|v| v as i64)
+            && self.created_ft == o.created_ft
+            && self.modified_ft == o.modified_ft
+            && self.changed_ft == o.changed_ft
+            && self.accessed_ft == o.accessed_ft
+            && self.attrs == o.attrs as i64
+            && self.reparse_tag == o.reparse_tag.map(|v| v as i64)
+            && self.flags == (o.flags & !HARDLINK_SUSPECTED) as i64
+    }
+}
+struct OldFileIndex {
+    rows: Vec<OldFileRow>,
+    used: Vec<i8>,
+    by_name: HashMap<String, Vec<usize>>,
+    by_identity: HashMap<Vec<u8>, Vec<usize>>,
+}
+impl OldFileIndex {
+    fn load(conn: &Connection, t: Tables, dir: i64) -> Result<Option<Self>> {
+        let rows: Vec<OldFileRow> = {
+            let mut stmt = conn.prepare_cached(&format!(
+                "SELECT id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,seen_run FROM {} WHERE dir_id=?1 ORDER BY id",
+                t.file
+            ))?;
+            let found = stmt
+                .query_map([dir], |r| {
+                    Ok(OldFileRow {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        name_utf16: r.get(2)?,
+                        ext_id: r.get(3)?,
+                        file_id: r.get(4)?,
+                        logical: r.get(5)?,
+                        allocated: r.get(6)?,
+                        created_ft: r.get(7)?,
+                        modified_ft: r.get(8)?,
+                        changed_ft: r.get(9)?,
+                        accessed_ft: r.get(10)?,
+                        attrs: r.get(11)?,
+                        reparse_tag: r.get(12)?,
+                        flags: r.get(13)?,
+                        seen_run: r.get(14)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            found
+        };
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::with_capacity(rows.len());
+        let mut by_identity: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+        for (idx, row) in rows.iter().enumerate() {
+            by_name.entry(row.name.clone()).or_default().push(idx);
+            if let Some(id) = &row.file_id {
+                by_identity.entry(id.clone()).or_default().push(idx);
+            }
+        }
+        let used = vec![0i8; rows.len()];
+        Ok(Some(Self {
+            rows,
+            used,
+            by_name,
+            by_identity,
+        }))
+    }
+    fn match_obs(
+        &mut self,
+        name: &str,
+        raw: Option<&[u8]>,
+        identity: Option<&[u8]>,
+        created: Option<i64>,
+    ) -> Option<usize> {
+        if let Some(id) = identity {
+            if let Some(candidates) = self.by_identity.get(id) {
+                for &idx in candidates {
+                    if self.used[idx] == 0 && self.rows[idx].created_ft != created {
+                        self.used[idx] = -1;
+                    }
+                }
+            }
+        } else if let Some(candidates) = self.by_name.get(name) {
+            for &idx in candidates {
+                let row = &self.rows[idx];
+                if self.used[idx] == 0
+                    && row.file_id.is_none()
+                    && row.name_utf16.as_deref() == raw
+                    && row.created_ft != created
+                {
+                    self.used[idx] = -1;
+                }
+            }
+        }
+        let matched = self
+            .by_name
+            .get(name)
+            .and_then(|candidates| {
+                candidates.iter().copied().find(|&idx| {
+                    let row = &self.rows[idx];
+                    self.used[idx] == 0
+                        && row.name_utf16.as_deref() == raw
+                        && row.file_id.as_deref() == identity
+                        && row.created_ft == created
+                })
+            })
+            .or_else(|| {
+                identity.and_then(|id| {
+                    self.by_identity.get(id).and_then(|candidates| {
+                        candidates.iter().copied().find(|&idx| {
+                            self.used[idx] == 0 && self.rows[idx].created_ft == created
+                        })
+                    })
+                })
+            });
+        if let Some(idx) = matched {
+            self.used[idx] = 1;
+        }
+        matched
+    }
+    fn deletions(&self, complete: bool) -> Vec<i64> {
+        self.rows
+            .iter()
+            .zip(&self.used)
+            .filter_map(|(row, &state)| (state == -1 || (complete && state == 0)).then_some(row.id))
+            .collect()
+    }
+}
+fn placeholders(count: usize) -> String {
+    let mut s = String::with_capacity(count * 2);
+    for i in 0..count {
+        if i > 0 {
+            s.push(',');
+        }
+        s.push('?');
+    }
+    s
+}
+fn full_batch_sql(t: Tables, has_old: bool) -> &'static str {
+    use std::sync::OnceLock;
+    static LIVE_NEW: OnceLock<String> = OnceLock::new();
+    static LIVE_OLD: OnceLock<String> = OnceLock::new();
+    static BULK_NEW: OnceLock<String> = OnceLock::new();
+    static BULK_OLD: OnceLock<String> = OnceLock::new();
+    let build = || {
+        let mut tuples = String::with_capacity(128 * 36);
+        for i in 0..128 {
+            if i > 0 {
+                tuples.push(',');
+            }
+            tuples.push_str("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+        }
+        let conflict = if has_old {
+            " ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_utf16=excluded.name_utf16,ext_id=excluded.ext_id,logical=excluded.logical,allocated=excluded.allocated,created_ft=excluded.created_ft,modified_ft=excluded.modified_ft,changed_ft=excluded.changed_ft,accessed_ft=excluded.accessed_ft,attrs=excluded.attrs,reparse_tag=excluded.reparse_tag,flags=excluded.flags,seen_run=excluded.seen_run"
+        } else {
+            ""
+        };
+        format!(
+            "INSERT INTO {}(id,dir_id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,born_run,seen_run) VALUES {tuples}{conflict}",
+            t.file
+        )
+    };
+    match (t == BULK, has_old) {
+        (false, false) => LIVE_NEW.get_or_init(build),
+        (false, true) => LIVE_OLD.get_or_init(build),
+        (true, false) => BULK_NEW.get_or_init(build),
+        (true, true) => BULK_OLD.get_or_init(build),
+    }
+}
+fn touch_seen_batch(conn: &Connection, t: Tables, run: i64, ids: &[i64]) -> Result<()> {
+    use std::sync::OnceLock;
+    static LIVE_128: OnceLock<String> = OnceLock::new();
+    static BULK_128: OnceLock<String> = OnceLock::new();
+    for chunk in ids.chunks(128) {
+        let sql_owned;
+        let sql = if chunk.len() == 128 {
+            let build = || {
+                format!(
+                    "UPDATE {} SET seen_run=?1 WHERE id IN ({})",
+                    t.file,
+                    placeholders(128)
+                )
+            };
+            if t == BULK {
+                BULK_128.get_or_init(build).as_str()
+            } else {
+                LIVE_128.get_or_init(build).as_str()
+            }
+        } else {
+            sql_owned = format!(
+                "UPDATE {} SET seen_run=?1 WHERE id IN ({})",
+                t.file,
+                placeholders(chunk.len())
+            );
+            sql_owned.as_str()
+        };
+        conn.prepare_cached(sql)?
+            .execute(rusqlite::params_from_iter(
+                std::iter::once(run).chain(chunk.iter().copied()),
+            ))?;
+    }
+    Ok(())
+}
+fn delete_files_batch(conn: &Connection, t: Tables, ids: &[i64]) -> Result<()> {
+    use std::sync::OnceLock;
+    static LIVE_128: OnceLock<String> = OnceLock::new();
+    static BULK_128: OnceLock<String> = OnceLock::new();
+    for chunk in ids.chunks(128) {
+        let sql_owned;
+        let sql = if chunk.len() == 128 {
+            let build = || format!("DELETE FROM {} WHERE id IN ({})", t.file, placeholders(128));
+            if t == BULK {
+                BULK_128.get_or_init(build).as_str()
+            } else {
+                LIVE_128.get_or_init(build).as_str()
+            }
+        } else {
+            sql_owned = format!(
+                "DELETE FROM {} WHERE id IN ({})",
+                t.file,
+                placeholders(chunk.len())
+            );
+            sql_owned.as_str()
+        };
+        conn.prepare_cached(sql)?
+            .execute(rusqlite::params_from_iter(chunk.iter().copied()))?;
+    }
+    Ok(())
+}
 fn publish(
     conn: &Connection,
     run: i64,
@@ -2166,24 +2646,52 @@ fn publish(
     let root = active_root(conn, &mut ctx.active, run)?;
     if t == BULK && !ctx.sequences_shared {
         share_sequences(conn)?;
+        ctx.sequences_shared = true;
     }
     // One read proves the directory is the run's and listable (`active_run`), and finds its
-    // depth, filesystem, staged chunk count and whether it holds files from an earlier listing.
-    let (depth,fs,chunks,earlier):(i64,Option<String>,i64,bool)=conn.prepare_cached(&format!("SELECT d.depth,v.filesystem,(SELECT count(*) FROM stage_entry WHERE run_id=?2 AND dir_id=?1),EXISTS(SELECT 1 FROM {} WHERE dir_id=?1) FROM {d} d JOIN root r ON r.id=d.root_id LEFT JOIN volume v ON v.id=r.volume_id WHERE d.id=?1 AND d.root_id=?3 AND d.listing_state!='absent_pending'", t.file)).and_then(|mut s| s.query_row(params![dir,run,root],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional())?.ok_or(Error::NotFound)?;
+    // depth, filesystem, staged chunk count and whether it holds files or subdirectories from an
+    // earlier listing.
+    let (depth, fs, chunk_count, earlier, has_old_dirs): (i64, Option<String>, i64, bool, bool) = conn
+        .prepare_cached(&format!(
+            "SELECT d.depth,v.filesystem,(SELECT count(*) FROM stage_entry WHERE run_id=?2 AND dir_id=?1),EXISTS(SELECT 1 FROM {} WHERE dir_id=?1),EXISTS(SELECT 1 FROM {d} WHERE parent_id=?1 AND listing_state!='absent_pending') FROM {d} d JOIN root r ON r.id=d.root_id LEFT JOIN volume v ON v.id=r.volume_id WHERE d.id=?1 AND d.root_id=?3 AND d.listing_state!='absent_pending'",
+            t.file
+        ))
+        .and_then(|mut s| {
+            s.query_row(params![dir, run, root], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })
+        })
+        .optional()?
+        .ok_or(Error::NotFound)?;
     let complete = matches!(outcome, ListingOutcome::Complete);
     let coverage = outcome.coverage()?;
     // Every payload is validated alone when sent, files and directories together: a direct
     // listing, or one staged chunk, cannot repeat a name. Only several payloads need the guard.
-    let is_direct = chunks + i64::from(direct.is_some()) <= 1;
+    let is_direct = chunk_count + i64::from(direct.is_some()) <= 1;
     // Without earlier files there is nothing to match or retire, and `old_file` (possibly
-    // another listing's) is never read.
+    // another listing's) is never read. Unprepared refreshes match in memory instead of SQL.
+    let mut old_index = if !prepared && earlier {
+        OldFileIndex::load(conn, t, dir)?
+    } else {
+        None
+    };
     let has_old = if prepared {
         conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM old_file)")
             .and_then(|mut s| s.query_row([], |r| r.get(0)))?
     } else {
-        earlier && old_files(conn, t, dir)?
+        old_index.is_some()
     };
-    scratch(conn, &["CREATE TEMP TABLE IF NOT EXISTS listing_seen(kind INTEGER,id INTEGER,PRIMARY KEY(kind,id))", "DELETE FROM listing_seen"])?;
+    let mut touch_seen: Vec<i64> = Vec::new();
+    let track_seen = complete && has_old_dirs;
+    if track_seen {
+        scratch(
+            conn,
+            &[
+                "CREATE TEMP TABLE IF NOT EXISTS listing_seen(kind INTEGER,id INTEGER,PRIMARY KEY(kind,id))",
+                "DELETE FROM listing_seen",
+            ],
+        )?;
+    }
     if !is_direct {
         scratch(
             conn,
@@ -2243,19 +2751,19 @@ fn publish(
                 noid += i64::from(identity.is_none());
             }
             // Prepared continuity rows line up one-to-one with every listed file, excluded or not.
+            let mut matched_idx = None;
             let matched = if let Some(matches) = &mut matches {
                 let row = matches.next()?.ok_or(Error::CorruptDatabase)?;
                 row.get::<_, Option<i64>>(0)?
                     .map(|id| -> rusqlite::Result<FileMatch> { Ok((id, row.get(1)?, row.get(2)?)) })
                     .transpose()?
-            } else if has_old {
-                match_file(
-                    conn,
-                    &o.name,
-                    o.name_utf16.as_deref(),
-                    identity,
-                    o.created_ft,
-                )?
+            } else if let Some(old_idx) = &mut old_index {
+                matched_idx =
+                    old_idx.match_obs(&o.name, o.name_utf16.as_deref(), identity, o.created_ft);
+                matched_idx.map(|idx| {
+                    let row = &old_idx.rows[idx];
+                    (row.id, row.name.clone(), row.name_utf16.clone())
+                })
             } else {
                 None
             };
@@ -2291,28 +2799,44 @@ fn publish(
             } else {
                 None
             };
-            values.extend([
-                id.map_or(Value::Null, Value::Integer),
-                Value::Integer(dir),
-                Value::Text(o.name.as_bytes()),
-                o.name_utf16.as_deref().map_or(Value::Null, Value::Blob),
-                ext.map_or(Value::Null, Value::Integer),
-                identity.map_or(Value::Null, Value::Blob),
-                Value::Integer(o.logical as i64),
-                o.allocated
-                    .map_or(Value::Null, |v| Value::Integer(v as i64)),
-                o.created_ft.map_or(Value::Null, Value::Integer),
-                o.modified_ft.map_or(Value::Null, Value::Integer),
-                o.changed_ft.map_or(Value::Null, Value::Integer),
-                o.accessed_ft.map_or(Value::Null, Value::Integer),
-                Value::Integer(o.attrs as i64),
-                o.reparse_tag
-                    .map_or(Value::Null, |v| Value::Integer(v as i64)),
-                Value::Integer((o.flags & !HARDLINK_SUSPECTED) as i64),
-                Value::Integer(run),
-                Value::Integer(run),
-            ]);
-            tuples.push("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            let unchanged = match (matched_idx, old_index.as_ref()) {
+                (Some(idx), Some(old_idx)) => {
+                    let row = &old_idx.rows[idx];
+                    if row.unchanged(o, ext) {
+                        if row.seen_run != run {
+                            touch_seen.push(row.id);
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            };
+            if !unchanged {
+                values.extend([
+                    id.map_or(Value::Null, Value::Integer),
+                    Value::Integer(dir),
+                    Value::Text(o.name.as_bytes()),
+                    o.name_utf16.as_deref().map_or(Value::Null, Value::Blob),
+                    ext.map_or(Value::Null, Value::Integer),
+                    identity.map_or(Value::Null, Value::Blob),
+                    Value::Integer(o.logical as i64),
+                    o.allocated
+                        .map_or(Value::Null, |v| Value::Integer(v as i64)),
+                    o.created_ft.map_or(Value::Null, Value::Integer),
+                    o.modified_ft.map_or(Value::Null, Value::Integer),
+                    o.changed_ft.map_or(Value::Null, Value::Integer),
+                    o.accessed_ft.map_or(Value::Null, Value::Integer),
+                    Value::Integer(o.attrs as i64),
+                    o.reparse_tag
+                        .map_or(Value::Null, |v| Value::Integer(v as i64)),
+                    Value::Integer((o.flags & !HARDLINK_SUSPECTED) as i64),
+                    Value::Integer(run),
+                    Value::Integer(run),
+                ]);
+                tuples.push("(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+            }
             if !is_direct {
                 let name_start = Instant::now();
                 conn.prepare_cached("INSERT INTO listing_names VALUES(?1,?2,1)")?
@@ -2395,8 +2919,10 @@ fn publish(
                 members_changed = true;
                 id
             };
-            conn.prepare_cached("INSERT INTO listing_seen VALUES(0,?1)")?
-                .execute([id])?;
+            if track_seen {
+                conn.prepare_cached("INSERT INTO listing_seen VALUES(0,?1)")?
+                    .execute([id])?;
+            }
             if !is_direct {
                 conn.prepare_cached("INSERT INTO listing_names VALUES(?1,?2,0)")?
                     .execute(params![o.name, o.name_utf16])?;
@@ -2414,7 +2940,18 @@ fn publish(
             "duplicate listing name or directory identity",
         ));
     }
-    if has_old {
+    if !touch_seen.is_empty() {
+        let seen_start = Instant::now();
+        touch_seen_batch(conn, t, run, &touch_seen)?;
+        seen_seconds += seen_start.elapsed().as_secs_f64();
+    }
+    if let Some(old_idx) = &old_index {
+        let to_delete = old_idx.deletions(complete);
+        if !to_delete.is_empty() {
+            delete_files_batch(conn, t, &to_delete)?;
+            members_changed = true;
+        }
+    } else if has_old {
         members_changed |= conn
             .prepare_cached(&format!(
                 "DELETE FROM {} WHERE id IN (SELECT id FROM old_file WHERE used=-1)",
@@ -2424,7 +2961,7 @@ fn publish(
             > 0;
     }
     if complete {
-        if has_old {
+        if old_index.is_none() && has_old {
             members_changed |= conn
                 .prepare_cached(&format!(
                     "DELETE FROM {} WHERE id IN (SELECT id FROM old_file WHERE used=0)",
@@ -2433,8 +2970,14 @@ fn publish(
                 .and_then(|mut s| s.execute([]))?
                 > 0;
         }
-        let missing=conn.prepare_cached(&format!("UPDATE {d} SET listing_state='absent_pending' WHERE parent_id=?1 AND listing_state!='absent_pending' AND id NOT IN (SELECT id FROM listing_seen WHERE kind=0)")).and_then(|mut s| s.execute([dir]))?;
-        members_changed |= missing > 0;
+        if track_seen {
+            let missing = conn
+                .prepare_cached(&format!(
+                    "UPDATE {d} SET listing_state='absent_pending' WHERE parent_id=?1 AND listing_state!='absent_pending' AND id NOT IN (SELECT id FROM listing_seen WHERE kind=0)"
+                ))
+                .and_then(|mut s| s.execute([dir]))?;
+            members_changed |= missing > 0;
+        }
     } else {
         let sums:(i64,i64,i64,i64,i64,Option<i64>)=conn.prepare_cached(&format!("SELECT count(*),coalesce(sum(logical),0),coalesce(sum(allocated),0),coalesce(sum(allocated IS NULL),0),coalesce(sum(file_id IS NULL),0),max(modified_ft) FROM {} WHERE dir_id=?1 AND flags & ?2 = 0", t.file)).and_then(|mut s| s.query_row(params![dir,EXCLUDED_FLAGS],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))))?;
         own.files = sums.0 as u64;
@@ -2458,11 +3001,12 @@ fn publish(
             }
         }
     }
-    conn.prepare_cached("DELETE FROM stage_entry WHERE run_id=?1 AND dir_id=?2")
-        .and_then(|mut s| s.execute(params![run, dir]))?;
+    if chunk_count > 0 {
+        conn.prepare_cached("DELETE FROM stage_entry WHERE run_id=?1 AND dir_id=?2")
+            .and_then(|mut s| s.execute(params![run, dir]))?;
+    }
     if t == BULK {
-        share_sequences(conn)?;
-        ctx.sequences_shared = true;
+        ctx.bulk_seq_dirty = true;
     }
     {
         let mut timing = ctx.timings.lock().expect("timing lock");
@@ -2487,13 +3031,23 @@ fn insert_files(
         return Ok((0.0, 0.0));
     }
     let insert_start = Instant::now();
-    let conflict = if has_old {
-        " ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_utf16=excluded.name_utf16,ext_id=excluded.ext_id,logical=excluded.logical,allocated=excluded.allocated,created_ft=excluded.created_ft,modified_ft=excluded.modified_ft,changed_ft=excluded.changed_ft,accessed_ft=excluded.accessed_ft,attrs=excluded.attrs,reparse_tag=excluded.reparse_tag,flags=excluded.flags,seen_run=excluded.seen_run"
+    let sql_owned;
+    let sql = if tuples.len() == 128 {
+        full_batch_sql(t, has_old)
     } else {
-        ""
+        let conflict = if has_old {
+            " ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_utf16=excluded.name_utf16,ext_id=excluded.ext_id,logical=excluded.logical,allocated=excluded.allocated,created_ft=excluded.created_ft,modified_ft=excluded.modified_ft,changed_ft=excluded.changed_ft,accessed_ft=excluded.accessed_ft,attrs=excluded.attrs,reparse_tag=excluded.reparse_tag,flags=excluded.flags,seen_run=excluded.seen_run"
+        } else {
+            ""
+        };
+        sql_owned = format!(
+            "INSERT INTO {}(id,dir_id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,born_run,seen_run) VALUES {}{conflict}",
+            t.file,
+            tuples.join(",")
+        );
+        sql_owned.as_str()
     };
-    let sql=format!("INSERT INTO {}(id,dir_id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,born_run,seen_run) VALUES {}{conflict}",t.file,tuples.join(","));
-    conn.prepare_cached(&sql)?
+    conn.prepare_cached(sql)?
         .execute(rusqlite::params_from_iter(
             values.iter().map(|v| ToSqlOutput::Borrowed(*v)),
         ))?;
@@ -2556,20 +3110,26 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
         |r| r.get::<_, bool>(0),
     )?;
     let source = if alone {
-        "bulk_file WHERE ?1 IS NOT NULL"
+        "bulk_file"
     } else {
         "bulk_file WHERE dir_id IN (SELECT id FROM bulk_dir WHERE root_id=?1)"
     };
-    let rows: i64 = conn.query_row(&format!("SELECT count(*) FROM {source}"), [root], |r| {
-        r.get(0)
-    })?;
-    let deferred = if conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM file LIMIT 1 OFFSET ?1)",
-        [rows],
-        |r| r.get::<_, bool>(0),
-    )? {
-        Vec::new()
-    } else {
+    let file_empty: bool =
+        conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM file)", [], |r| r.get(0))?;
+    let deferred = if file_empty || {
+        let rows: i64 = if alone {
+            conn.query_row("SELECT count(*) FROM bulk_file", [], |r| r.get(0))?
+        } else {
+            conn.query_row(&format!("SELECT count(*) FROM {source}"), [root], |r| {
+                r.get(0)
+            })?
+        };
+        !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM file LIMIT 1 OFFSET ?1)",
+            [rows],
+            |r| r.get::<_, bool>(0),
+        )?
+    } {
         let mut s = conn.prepare("SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name='file' AND sql IS NOT NULL")?;
         let indexes = s
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -2578,23 +3138,41 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
             conn.execute_batch(&format!("DROP INDEX \"{name}\""))?;
         }
         indexes
+    } else {
+        Vec::new()
     };
-    conn.execute(
-        &format!("INSERT INTO file SELECT * FROM {source} ORDER BY id"),
-        [root],
-    )?;
+    if alone {
+        conn.execute("INSERT INTO file SELECT * FROM bulk_file ORDER BY id", [])?;
+    } else {
+        conn.execute(
+            &format!("INSERT INTO file SELECT * FROM {source} ORDER BY id"),
+            [root],
+        )?;
+    }
     // The same row the dropped trigger writes (search.sql `search_file_insert`), filled from the
-    // swapped rows only: the `search_name_content` view would scan every live file (review of #981).
-    conn.execute(
-        &format!(
-            "INSERT INTO search_name(rowid,name,root)
-             SELECT f.id+{}, char(1)||replace(replace(f.name,char(1),' '),char(2),' ')||char(2),
-                    char(128+(d.root_id>>10&31),128+(d.root_id>>5&31),128+(d.root_id&31))
-             FROM (SELECT id,name,dir_id FROM {source}) f JOIN dir d ON d.id=f.dir_id ORDER BY f.id",
-            crate::search::FILE_KEY
-        ),
-        [root],
-    )?;
+    // swapped rows only with the constant root code (no per-row dir join; review of #981).
+    let root_code = crate::search::root_code(root);
+    if alone {
+        conn.execute(
+            &format!(
+                "INSERT INTO search_name(rowid,name,root)
+                 SELECT id+{}, char(1)||replace(replace(name,char(1),' '),char(2),' ')||char(2), ?1
+                 FROM bulk_file ORDER BY id",
+                crate::search::FILE_KEY
+            ),
+            [root_code.as_str()],
+        )?;
+    } else {
+        conn.execute(
+            &format!(
+                "INSERT INTO search_name(rowid,name,root)
+                 SELECT id+{}, char(1)||replace(replace(name,char(1),' '),char(2),' ')||char(2), ?2
+                 FROM {source} ORDER BY id",
+                crate::search::FILE_KEY
+            ),
+            params![root, root_code.as_str()],
+        )?;
+    }
     conn.execute_batch(&trigram_trigger)?;
     for (_, sql) in deferred {
         conn.execute_batch(&sql)?;
@@ -2626,91 +3204,268 @@ fn rebuild_multilink(conn: &Connection, root: i64) -> Result<()> {
     let volume: i64 = conn.query_row("SELECT volume_id FROM root WHERE id=?1", [root], |r| {
         r.get(0)
     })?;
-    conn.execute("DELETE FROM multilink WHERE volume_id=?1", [volume])?;
-    // The identity index rejects singletons before the volume/visibility grouping needs scratch.
-    conn.execute("INSERT INTO multilink SELECT ?1,f.file_id,count(*),max(f.allocated) FROM file f JOIN dir d ON d.id=f.dir_id JOIN visible_dir v ON v.id=d.id JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1 AND f.file_id IN (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1) AND d.listing_state!='excluded' GROUP BY f.file_id HAVING count(*)>1",[volume])?;
-    conn.execute("UPDATE file SET flags=flags & ~?2 WHERE dir_id IN (SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1) AND flags & ?2 != 0",params![volume,HARDLINK_SUSPECTED])?;
+    let had_multilinks: bool = conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM multilink WHERE volume_id=?1)")?
+        .query_row([volume], |r| r.get(0))?;
+    let has_prior_run: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM scan_run s JOIN root r ON r.id=s.root_id WHERE r.volume_id=?1 AND s.state IN ('completed','cancelled','failed'))",
+        )?
+        .query_row([volume], |r| r.get(0))?;
+    let has_absent: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM dir d JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1 AND d.listing_state='absent_pending')",
+        )?
+        .query_row([volume], |r| r.get(0))?;
+    if had_multilinks {
+        conn.execute("DELETE FROM multilink WHERE volume_id=?1", [volume])?;
+    }
+    // The identity index rejects singletons before volume/visibility grouping needs scratch.
+    // Scope visibility to this volume (avoiding the whole-DB visible_dir CTE).
+    let inserted = if has_absent {
+        conn.execute(
+            "WITH RECURSIVE vol_vis(id) AS (
+                SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
+                WHERE r.volume_id=?1 AND d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending'
+                UNION ALL
+                SELECT d.id FROM dir d JOIN vol_vis v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'
+            )
+            INSERT INTO multilink
+            SELECT ?1,f.file_id,count(*),max(f.allocated)
+            FROM file f JOIN dir d ON d.id=f.dir_id JOIN vol_vis v ON v.id=d.id
+            WHERE f.file_id IN (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1)
+            AND d.listing_state!='excluded'
+            GROUP BY f.file_id HAVING count(*)>1",
+            [volume],
+        )?
+    } else {
+        conn.execute(
+            "INSERT INTO multilink
+            SELECT ?1,f.file_id,count(*),max(f.allocated)
+            FROM file f JOIN dir d ON d.id=f.dir_id JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
+            WHERE r.volume_id=?1 AND g.state='active'
+            AND f.file_id IN (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1)
+            AND d.listing_state!='excluded'
+            GROUP BY f.file_id HAVING count(*)>1",
+            [volume],
+        )?
+    };
+    if had_multilinks || has_prior_run {
+        conn.execute(
+            "UPDATE file SET flags=flags & ~?2 WHERE dir_id IN (SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1) AND flags & ?2 != 0",
+            params![volume, HARDLINK_SUSPECTED],
+        )?;
+    }
     // Only visible rows carry the flag; hidden copies were cleared above and are not counted.
-    conn.execute("UPDATE file SET flags=flags | ?2 WHERE dir_id IN (SELECT d.id FROM dir d JOIN visible_dir v ON v.id=d.id JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1 AND d.listing_state!='excluded') AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)",params![volume,HARDLINK_SUSPECTED])?;
+    if inserted > 0 {
+        if has_absent {
+            conn.execute(
+                "WITH RECURSIVE vol_vis(id) AS (
+                    SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
+                    WHERE r.volume_id=?1 AND d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending'
+                    UNION ALL
+                    SELECT d.id FROM dir d JOIN vol_vis v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'
+                )
+                UPDATE file SET flags=flags | ?2
+                WHERE dir_id IN (SELECT d.id FROM dir d JOIN vol_vis v ON v.id=d.id WHERE d.listing_state!='excluded')
+                AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)",
+                params![volume, HARDLINK_SUSPECTED],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE file SET flags=flags | ?2
+                WHERE dir_id IN (SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id WHERE r.volume_id=?1 AND g.state='active' AND d.listing_state!='excluded')
+                AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)",
+                params![volume, HARDLINK_SUSPECTED],
+            )?;
+        }
+    }
     Ok(())
 }
-/// File-backed postorder, with at most one batch of directory IDs on the heap.
+/// Single-query in-memory postorder rollup with flat linked-list adjacency (no temp tables or per-dir SQL).
 pub(crate) fn rollup(conn: &Connection, root: i64, clean: bool) -> Result<()> {
-    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS rollup_work(id INTEGER PRIMARY KEY,depth INTEGER NOT NULL) STRICT;
-        CREATE INDEX IF NOT EXISTS rollup_postorder ON rollup_work(depth DESC,id DESC); DELETE FROM rollup_work")?;
-    // Child lookups must use parent_id; the root_id index scans the whole root per directory.
-    conn.execute("WITH RECURSIVE walk(id,depth) AS (
-        SELECT id,0 FROM dir WHERE root_id=?1 AND parent_id IS NULL AND listing_state!='absent_pending'
-        UNION ALL SELECT d.id,w.depth+1 FROM walk w JOIN dir d INDEXED BY dir_by_logical ON d.parent_id=w.id
-            WHERE d.root_id=?1 AND d.listing_state!='absent_pending' AND w.depth<512)
-        INSERT INTO rollup_work SELECT id,depth FROM walk", [root])?;
-    let max_depth: Option<i64> =
-        conn.query_row("SELECT max(depth) FROM rollup_work", [], |r| r.get(0))?;
-    match max_depth {
-        None => return Err(Error::NotFound),
-        Some(512..) => return Err(Error::Invalid("tree depth limit")),
-        _ => {}
+    const STATE_OTHER: u8 = 0;
+    const STATE_COMPLETE: u8 = 1;
+    const STATE_EXCLUDED: u8 = 2;
+    struct DirRow {
+        id: i64,
+        parent_id: Option<i64>,
+        state: u8,
+        own_files: u64,
+        own_logical: u64,
+        own_allocated: u64,
+        own_alloc_unknown: u64,
+        own_skipped: u64,
+        own_errors: u64,
+        own_newest_ft: Option<i64>,
+        own_noid: u64,
+        stored_depth: i64,
+        stored_sub_files: i64,
+        stored_sub_dirs: i64,
+        stored_sub_logical: i64,
+        stored_sub_allocated: i64,
+        stored_sub_alloc_unknown: i64,
+        stored_sub_skipped: i64,
+        stored_sub_errors: i64,
+        stored_sub_newest_ft: Option<i64>,
+        stored_sub_complete: bool,
+        stored_sub_noid: i64,
+        dirty_rev: i64,
+        agg_valid_rev: i64,
     }
-    let mut batch = conn.prepare("SELECT id,depth FROM rollup_work WHERE (depth,id)<(?1,?2) ORDER BY depth DESC,id DESC LIMIT 1024")?;
-    let mut own = conn.prepare("SELECT own_files,own_logical,own_allocated,own_alloc_unknown,own_skipped,own_errors,own_newest_ft,own_noid,listing_state FROM dir WHERE id=?1")?;
-    let mut children = conn.prepare("SELECT sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_skipped,sub_errors,sub_newest_ft,sub_complete,sub_noid,listing_state FROM dir INDEXED BY dir_by_logical WHERE parent_id=?1 AND root_id=?2 AND listing_state!='absent_pending'")?;
-    let mut update=conn.prepare_cached("UPDATE dir SET depth=?2,sub_files=?3,sub_dirs=?4,sub_logical=?5,sub_allocated=?6,sub_alloc_unknown=?7,sub_skipped=?8,sub_errors=?9,sub_newest_ft=?10,sub_complete=?11,sub_noid=?12,agg_valid_rev=dirty_rev WHERE id=?1")?;
-    let mut after = (512, i64::MAX);
-    loop {
-        let ids = batch
-            .query_map(params![after.0, after.1], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    let nodes: Vec<DirRow> = {
+        let mut stmt = conn.prepare_cached(
+            "SELECT id,parent_id,own_files,own_logical,own_allocated,own_alloc_unknown,own_skipped,own_errors,own_newest_ft,own_noid,listing_state,depth,sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_skipped,sub_errors,sub_newest_ft,sub_complete,sub_noid,dirty_rev,agg_valid_rev
+             FROM dir WHERE root_id=?1 AND listing_state!='absent_pending'",
+        )?;
+        let rows = stmt
+            .query_map([root], |r| {
+                let state = match r.get_ref(10)?.as_str()? {
+                    "complete" => STATE_COMPLETE,
+                    "excluded" => STATE_EXCLUDED,
+                    _ => STATE_OTHER,
+                };
+                Ok(DirRow {
+                    id: r.get(0)?,
+                    parent_id: r.get(1)?,
+                    state,
+                    own_files: r.get::<_, i64>(2)? as u64,
+                    own_logical: r.get::<_, i64>(3)? as u64,
+                    own_allocated: r.get::<_, i64>(4)? as u64,
+                    own_alloc_unknown: r.get::<_, i64>(5)? as u64,
+                    own_skipped: r.get::<_, i64>(6)? as u64,
+                    own_errors: r.get::<_, i64>(7)? as u64,
+                    own_newest_ft: r.get(8)?,
+                    own_noid: r.get::<_, i64>(9)? as u64,
+                    stored_depth: r.get(11)?,
+                    stored_sub_files: r.get(12)?,
+                    stored_sub_dirs: r.get(13)?,
+                    stored_sub_logical: r.get(14)?,
+                    stored_sub_allocated: r.get(15)?,
+                    stored_sub_alloc_unknown: r.get(16)?,
+                    stored_sub_skipped: r.get(17)?,
+                    stored_sub_errors: r.get(18)?,
+                    stored_sub_newest_ft: r.get(19)?,
+                    stored_sub_complete: r.get(20)?,
+                    stored_sub_noid: r.get(21)?,
+                    dirty_rev: r.get(22)?,
+                    agg_valid_rev: r.get(23)?,
+                })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if ids.is_empty() {
-            break;
+        rows
+    };
+    let mut id_to_idx = HashMap::with_capacity(nodes.len());
+    let mut root_idx = None;
+    for (idx, node) in nodes.iter().enumerate() {
+        id_to_idx.insert(node.id, idx);
+        if node.parent_id.is_none() {
+            root_idx = Some(idx);
         }
-        for (id, depth) in ids {
-            let (mut t, mut noid) = own.query_row([id], |r| {
-                let state: String = r.get(8)?;
-                if state == "excluded" {
-                    return Ok((Totals::default(), 0u64));
-                }
-                Ok((
-                    Totals {
-                        files: r.get::<_, i64>(0)? as u64,
-                        logical: r.get::<_, i64>(1)? as u64,
-                        allocated: r.get::<_, i64>(2)? as u64,
-                        allocation_unknown: r.get::<_, i64>(3)? as u64,
-                        skipped: r.get::<_, i64>(4)? as u64,
-                        errors: r.get::<_, i64>(5)? as u64,
-                        newest_ft: r.get(6)?,
-                        complete: clean
-                            && state == "complete"
-                            && r.get::<_, i64>(4)? == 0
-                            && r.get::<_, i64>(5)? == 0,
-                        ..Totals::default()
-                    },
-                    r.get::<_, i64>(7)? as u64,
-                ))
-            })?;
-            let mut rows = children.query(params![id, root])?;
-            while let Some(r) = rows.next()? {
-                t.files = checked(t.files, r.get::<_, i64>(0)? as u64)?;
-                t.dirs = checked(
-                    t.dirs,
-                    checked(
-                        r.get::<_, i64>(1)? as u64,
-                        u64::from(r.get::<_, String>(10)? != "excluded"),
-                    )?,
-                )?;
-                t.logical = checked(t.logical, r.get::<_, i64>(2)? as u64)?;
-                t.allocated = checked(t.allocated, r.get::<_, i64>(3)? as u64)?;
-                t.allocation_unknown = checked(t.allocation_unknown, r.get::<_, i64>(4)? as u64)?;
-                t.skipped = checked(t.skipped, r.get::<_, i64>(5)? as u64)?;
-                t.errors = checked(t.errors, r.get::<_, i64>(6)? as u64)?;
-                t.newest_ft = t.newest_ft.max(r.get(7)?);
-                t.complete &= r.get::<_, bool>(8)?;
-                noid = checked(noid, r.get::<_, i64>(9)? as u64)?;
+    }
+    let Some(root_idx) = root_idx else {
+        return Err(Error::NotFound);
+    };
+    let mut first_child = vec![usize::MAX; nodes.len()];
+    let mut next_sibling = vec![usize::MAX; nodes.len()];
+    for (idx, node) in nodes.iter().enumerate() {
+        if let Some(pid) = node.parent_id {
+            if let Some(&pidx) = id_to_idx.get(&pid) {
+                next_sibling[idx] = first_child[pidx];
+                first_child[pidx] = idx;
             }
+        }
+    }
+    let mut order = Vec::with_capacity(nodes.len());
+    let mut depths = vec![0i64; nodes.len()];
+    order.push(root_idx);
+    let mut head = 0usize;
+    while head < order.len() {
+        let idx = order[head];
+        head += 1;
+        let next_depth = depths[idx] + 1;
+        let mut child = first_child[idx];
+        while child != usize::MAX {
+            if next_depth >= 512 {
+                return Err(Error::Invalid("tree depth limit"));
+            }
+            depths[child] = next_depth;
+            order.push(child);
+            child = next_sibling[child];
+        }
+    }
+    let mut computed: Vec<(Totals, u64)> = vec![(Totals::default(), 0u64); nodes.len()];
+    let mut dirty = Vec::new();
+    for &idx in order.iter().rev() {
+        let node = &nodes[idx];
+        let (mut t, mut noid) = if node.state == STATE_EXCLUDED {
+            (Totals::default(), 0u64)
+        } else {
+            (
+                Totals {
+                    files: node.own_files,
+                    logical: node.own_logical,
+                    allocated: node.own_allocated,
+                    allocation_unknown: node.own_alloc_unknown,
+                    skipped: node.own_skipped,
+                    errors: node.own_errors,
+                    newest_ft: node.own_newest_ft,
+                    complete: clean
+                        && node.state == STATE_COMPLETE
+                        && node.own_skipped == 0
+                        && node.own_errors == 0,
+                    ..Totals::default()
+                },
+                node.own_noid,
+            )
+        };
+        let mut child = first_child[idx];
+        while child != usize::MAX {
+            let (ct, cnoid) = &computed[child];
+            t.files = checked(t.files, ct.files)?;
+            t.dirs = checked(
+                t.dirs,
+                checked(ct.dirs, u64::from(nodes[child].state != STATE_EXCLUDED))?,
+            )?;
+            t.logical = checked(t.logical, ct.logical)?;
+            t.allocated = checked(t.allocated, ct.allocated)?;
+            t.allocation_unknown = checked(t.allocation_unknown, ct.allocation_unknown)?;
+            t.skipped = checked(t.skipped, ct.skipped)?;
+            t.errors = checked(t.errors, ct.errors)?;
+            t.newest_ft = t.newest_ft.max(ct.newest_ft);
+            t.complete &= ct.complete;
+            noid = checked(noid, *cnoid)?;
+            child = next_sibling[child];
+        }
+        let depth = depths[idx];
+        if node.stored_depth != depth
+            || node.stored_sub_files != t.files as i64
+            || node.stored_sub_dirs != t.dirs as i64
+            || node.stored_sub_logical != t.logical as i64
+            || node.stored_sub_allocated != t.allocated as i64
+            || node.stored_sub_alloc_unknown != t.allocation_unknown as i64
+            || node.stored_sub_skipped != t.skipped as i64
+            || node.stored_sub_errors != t.errors as i64
+            || node.stored_sub_newest_ft != t.newest_ft
+            || node.stored_sub_complete != t.complete
+            || node.stored_sub_noid != noid as i64
+            || node.agg_valid_rev != node.dirty_rev
+        {
+            dirty.push(idx);
+        }
+        computed[idx] = (t, noid);
+    }
+    if !dirty.is_empty() {
+        dirty.sort_unstable_by_key(|&idx| nodes[idx].id);
+        let mut update = conn.prepare_cached(
+            "UPDATE dir SET depth=?2,sub_files=?3,sub_dirs=?4,sub_logical=?5,sub_allocated=?6,sub_alloc_unknown=?7,sub_skipped=?8,sub_errors=?9,sub_newest_ft=?10,sub_complete=?11,sub_noid=?12,agg_valid_rev=dirty_rev WHERE id=?1",
+        )?;
+        for idx in dirty {
+            let node = &nodes[idx];
+            let (t, noid) = &computed[idx];
             update.execute(params![
-                id,
-                depth,
+                node.id,
+                depths[idx],
                 t.files as i64,
                 t.dirs as i64,
                 t.logical as i64,
@@ -2720,12 +3475,10 @@ pub(crate) fn rollup(conn: &Connection, root: i64, clean: bool) -> Result<()> {
                 t.errors as i64,
                 t.newest_ft,
                 t.complete,
-                noid as i64
+                *noid as i64
             ])?;
-            after = (depth, id);
         }
     }
-    conn.execute_batch("DROP TABLE rollup_work")?;
     Ok(())
 }
 #[cfg(test)]
@@ -3399,6 +4152,247 @@ mod tests {
                 "SELECT count(*) FROM temp.root_grant; SELECT count(*) FROM temp.visible_dir",
             )
             .unwrap();
+        }
+    }
+
+    #[test]
+    fn in_memory_refresh_matches_renames_recreations_unchanged_and_deletions() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id,
+            dir_id,
+            root_id,
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Root".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![1; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let make_file = |name: &str, id_byte: u8, created: i64, logical: u64, flags: u32| {
+            let mut o = Observation::file(name, logical, Some(4096));
+            o.file_id = Some(vec![id_byte; 16]);
+            o.created_ft = Some(created);
+            o.modified_ft = Some(created);
+            o.flags = flags;
+            o
+        };
+        let WriteReply::Run(run1) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 1,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run1,
+            dir_id,
+            files: vec![
+                make_file("unchanged.txt", 10, 100, 50, 0),
+                make_file("modified.txt", 11, 101, 60, 0),
+                make_file("old-name.txt", 12, 102, 70, 0),
+                make_file("recreated.txt", 13, 103, 80, 0),
+                make_file("deleted-complete.txt", 14, 104, 90, 0),
+                make_file("kept-incomplete.txt", 15, 105, 95, 0),
+                make_file("hardlink.txt", 16, 106, 100, 0),
+            ],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run1,
+            state: "completed".into(),
+            finished_at_ns: 2,
+        })
+        .unwrap();
+
+        let raw = Connection::open(temp.path().join("catalog.db")).unwrap();
+        raw.execute(
+            "UPDATE file SET flags=flags|?1 WHERE name='hardlink.txt'",
+            [HARDLINK_SUSPECTED],
+        )
+        .unwrap();
+        let row_meta = |name: &str| -> (i64, i64, i64, i64, i64) {
+            raw.query_row(
+                "SELECT id,born_run,seen_run,logical,flags FROM file WHERE name=?1",
+                [name],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap()
+        };
+        let unchanged_before = row_meta("unchanged.txt");
+        let modified_before = row_meta("modified.txt");
+        let renamed_before = row_meta("old-name.txt");
+        let recreated_before = row_meta("recreated.txt");
+        let hardlink_before = row_meta("hardlink.txt");
+        assert_ne!(hardlink_before.4 & HARDLINK_SUSPECTED as i64, 0);
+
+        let WriteReply::Run(run2) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "refresh".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 3,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run2,
+            dir_id,
+            files: vec![
+                make_file("unchanged.txt", 10, 100, 50, 0),
+                make_file("modified.txt", 11, 101, 65, 0),
+                make_file("new-name.txt", 12, 102, 70, 0),
+                make_file("recreated.txt", 13, 999, 80, 0),
+                make_file("kept-incomplete.txt", 15, 105, 95, 0),
+                make_file("hardlink.txt", 16, 106, 100, 0),
+            ],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run2,
+            state: "completed".into(),
+            finished_at_ns: 4,
+        })
+        .unwrap();
+
+        let unchanged_after = row_meta("unchanged.txt");
+        assert_eq!(unchanged_after.0, unchanged_before.0);
+        assert_eq!(unchanged_after.1, run1);
+        assert_eq!(unchanged_after.2, run2);
+
+        let modified_after = row_meta("modified.txt");
+        assert_eq!(modified_after.0, modified_before.0);
+        assert_eq!(modified_after.1, run1);
+        assert_eq!(modified_after.2, run2);
+        assert_eq!(modified_after.3, 65);
+
+        let renamed_after = row_meta("new-name.txt");
+        assert_eq!(renamed_after.0, renamed_before.0);
+        assert_eq!(renamed_after.1, run1);
+        assert_eq!(renamed_after.2, run2);
+
+        let recreated_after = row_meta("recreated.txt");
+        assert_ne!(recreated_after.0, recreated_before.0);
+        assert_eq!(recreated_after.1, run2);
+        assert_eq!(recreated_after.2, run2);
+
+        let deleted_count: i64 = raw
+            .query_row(
+                "SELECT count(*) FROM file WHERE name='deleted-complete.txt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(deleted_count, 0);
+
+        let hardlink_after = row_meta("hardlink.txt");
+        assert_eq!(hardlink_after.0, hardlink_before.0);
+        assert_eq!(hardlink_after.4 & HARDLINK_SUSPECTED as i64, 0);
+
+        let mut reader = catalog.reader().unwrap();
+        let search_names = |text: &str, r: &mut Reader| -> Vec<String> {
+            r.search(&SearchRequest {
+                root_id: Some(root_id),
+                text: text.into(),
+                kind: "any".into(),
+                limit: 10,
+                work_budget: 1_000_000,
+                ..Default::default()
+            })
+            .unwrap()
+            .hits
+            .into_iter()
+            .map(|h| h.row.name)
+            .collect()
+        };
+        assert_eq!(
+            search_names("unchanged", &mut reader),
+            vec!["unchanged.txt"]
+        );
+        assert_eq!(search_names("new-name", &mut reader), vec!["new-name.txt"]);
+        assert!(search_names("old-name", &mut reader).is_empty());
+
+        // Incomplete refresh keeps absent files with their previous seen_run so they report stale.
+        let WriteReply::Run(run3) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "refresh".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 5,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run3,
+            dir_id,
+            files: vec![make_file("unchanged.txt", 10, 100, 50, 0)],
+            dirs: vec![],
+            state: "partial".into(),
+            skipped: 0,
+            errors: 1,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run3,
+            state: "completed".into(),
+            finished_at_ns: 6,
+        })
+        .unwrap();
+        let stale_row = row_meta("kept-incomplete.txt");
+        assert_eq!(stale_row.2, run2);
+        let stale_hit = reader
+            .search(&SearchRequest {
+                root_id: Some(root_id),
+                text: "kept-incomplete".into(),
+                kind: "any".into(),
+                limit: 10,
+                work_budget: 1_000_000,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(stale_hit.hits.len(), 1);
+        assert_eq!(stale_hit.hits[0].row.coverage, "stale");
+    }
+
+    #[test]
+    fn swap_bulk_root_code_matches_search_sql_trigger() {
+        let conn = Connection::open_in_memory().unwrap();
+        for id in [0i64, 1, 31, 32, 1024, 32767, 32768, 99999] {
+            let sql_code: String = conn
+                .query_row(
+                    "SELECT char(128+(?1>>10&31),128+(?1>>5&31),128+(?1&31))",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(crate::search::root_code(id), sql_code, "root_id={id}");
         }
     }
 }
