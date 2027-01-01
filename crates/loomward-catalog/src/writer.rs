@@ -1012,30 +1012,57 @@ fn serve_pooled(
                                                             context.parents.clear();
                                                             context.active.clear();
                                                             context.sequences_shared = false;
-                                                            context.bulk_seq_dirty = true;
+                                                            if !context.bulk.is_empty() {
+                                                                context.bulk_seq_dirty = true;
+                                                            }
                                                             Err(e)
                                                         }
                                                     }
                                                 })(
                                                 );
-                                                if let Ok(reply) = tried {
-                                                    coalesced = true;
-                                                    results.push(Ok(WriteReply::Done));
-                                                    results.push(Ok(reply));
-                                                    p.command = WriteCommand::Barrier;
-                                                    release(&p._permit.quota, p._permit.bytes);
-                                                    p._permit.bytes = 0;
-                                                    let mut next = next;
-                                                    next.command = WriteCommand::Barrier;
-                                                    release(
-                                                        &next._permit.quota,
-                                                        next._permit.bytes,
-                                                    );
-                                                    next._permit.bytes = 0;
-                                                    bytes += command_bytes + next_bytes;
-                                                    batch.push(next);
-                                                } else {
-                                                    prefetched = Some(next);
+                                                match tried {
+                                                    Ok(reply) => {
+                                                        coalesced = true;
+                                                        results.push(Ok(WriteReply::Done));
+                                                        results.push(Ok(reply));
+                                                        p.command = WriteCommand::Barrier;
+                                                        release(&p._permit.quota, p._permit.bytes);
+                                                        p._permit.bytes = 0;
+                                                        let mut next = next;
+                                                        next.command = WriteCommand::Barrier;
+                                                        release(
+                                                            &next._permit.quota,
+                                                            next._permit.bytes,
+                                                        );
+                                                        next._permit.bytes = 0;
+                                                        bytes += command_bytes + next_bytes;
+                                                        batch.push(next);
+                                                    }
+                                                    Err(e) if tx.is_autocommit() => {
+                                                        // SQLite auto-rolled back the outer
+                                                        // transaction: never fall through into
+                                                        // `savepoint()` (which starts a new tx).
+                                                        let reason = e.to_string();
+                                                        results.push(Err(e));
+                                                        results
+                                                            .push(Err(Error::BatchAborted(reason)));
+                                                        p.command = WriteCommand::Barrier;
+                                                        release(&p._permit.quota, p._permit.bytes);
+                                                        p._permit.bytes = 0;
+                                                        let mut next = next;
+                                                        next.command = WriteCommand::Barrier;
+                                                        release(
+                                                            &next._permit.quota,
+                                                            next._permit.bytes,
+                                                        );
+                                                        next._permit.bytes = 0;
+                                                        bytes += command_bytes + next_bytes;
+                                                        batch.push(next);
+                                                        break;
+                                                    }
+                                                    Err(_) => {
+                                                        prefetched = Some(next);
+                                                    }
                                                 }
                                             } else {
                                                 prefetched = Some(next);
@@ -1088,7 +1115,9 @@ fn serve_pooled(
                                     context.parents.clear();
                                     context.active.clear();
                                     context.sequences_shared = false;
-                                    context.bulk_seq_dirty = true;
+                                    if !context.bulk.is_empty() {
+                                        context.bulk_seq_dirty = true;
+                                    }
                                     Err(Error::Sql(e))
                                 }
                             },
@@ -1099,7 +1128,9 @@ fn serve_pooled(
                                 context.parents.clear();
                                 context.active.clear();
                                 context.sequences_shared = false;
-                                context.bulk_seq_dirty = true;
+                                if !context.bulk.is_empty() {
+                                    context.bulk_seq_dirty = true;
+                                }
                                 Err(e)
                             }
                         }
@@ -2429,38 +2460,52 @@ struct OldFileIndex {
     by_name: HashMap<String, Vec<usize>>,
     by_identity: HashMap<Vec<u8>, Vec<usize>>,
 }
+/// Bound in-memory refresh matching so huge directories spill via `temp.old_file` (`temp_store=FILE`).
+const MAX_IN_MEMORY_OLD_FILES: usize = 65_536;
 impl OldFileIndex {
-    fn load(conn: &Connection, t: Tables, dir: i64) -> Result<Option<Self>> {
-        let rows: Vec<OldFileRow> = {
+    fn load(conn: &Connection, t: Tables, dir: i64) -> Result<(Option<Self>, bool)> {
+        let mut rows = Vec::new();
+        let overflowed = {
             let mut stmt = conn.prepare_cached(&format!(
                 "SELECT id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,seen_run FROM {} WHERE dir_id=?1 ORDER BY id",
                 t.file
             ))?;
-            let found = stmt
-                .query_map([dir], |r| {
-                    Ok(OldFileRow {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        name_utf16: r.get(2)?,
-                        ext_id: r.get(3)?,
-                        file_id: r.get(4)?,
-                        logical: r.get(5)?,
-                        allocated: r.get(6)?,
-                        created_ft: r.get(7)?,
-                        modified_ft: r.get(8)?,
-                        changed_ft: r.get(9)?,
-                        accessed_ft: r.get(10)?,
-                        attrs: r.get(11)?,
-                        reparse_tag: r.get(12)?,
-                        flags: r.get(13)?,
-                        seen_run: r.get(14)?,
-                    })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            found
+            let iter = stmt.query_map([dir], |r| {
+                Ok(OldFileRow {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    name_utf16: r.get(2)?,
+                    ext_id: r.get(3)?,
+                    file_id: r.get(4)?,
+                    logical: r.get(5)?,
+                    allocated: r.get(6)?,
+                    created_ft: r.get(7)?,
+                    modified_ft: r.get(8)?,
+                    changed_ft: r.get(9)?,
+                    accessed_ft: r.get(10)?,
+                    attrs: r.get(11)?,
+                    reparse_tag: r.get(12)?,
+                    flags: r.get(13)?,
+                    seen_run: r.get(14)?,
+                })
+            })?;
+            let mut overflow = false;
+            for item in iter {
+                if rows.len() >= MAX_IN_MEMORY_OLD_FILES {
+                    overflow = true;
+                    break;
+                }
+                rows.push(item?);
+            }
+            overflow
         };
+        if overflowed {
+            drop(rows);
+            let has_old = old_files(conn, t, dir)?;
+            return Ok((None, has_old));
+        }
         if rows.is_empty() {
-            return Ok(None);
+            return Ok((None, false));
         }
         let mut by_name: HashMap<String, Vec<usize>> = HashMap::with_capacity(rows.len());
         let mut by_identity: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
@@ -2471,12 +2516,15 @@ impl OldFileIndex {
             }
         }
         let used = vec![0i8; rows.len()];
-        Ok(Some(Self {
-            rows,
-            used,
-            by_name,
-            by_identity,
-        }))
+        Ok((
+            Some(Self {
+                rows,
+                used,
+                by_name,
+                by_identity,
+            }),
+            true,
+        ))
     }
     fn match_obs(
         &mut self,
@@ -2585,8 +2633,8 @@ fn touch_seen_batch(conn: &Connection, t: Tables, run: i64, ids: &[i64]) -> Resu
     static LIVE_128: OnceLock<String> = OnceLock::new();
     static BULK_128: OnceLock<String> = OnceLock::new();
     for chunk in ids.chunks(128) {
-        let sql_owned;
-        let sql = if chunk.len() == 128 {
+        let params = rusqlite::params_from_iter(std::iter::once(run).chain(chunk.iter().copied()));
+        if chunk.len() == 128 {
             let build = || {
                 format!(
                     "UPDATE {} SET seen_run=?1 WHERE id IN ({})",
@@ -2594,23 +2642,20 @@ fn touch_seen_batch(conn: &Connection, t: Tables, run: i64, ids: &[i64]) -> Resu
                     placeholders(128)
                 )
             };
-            if t == BULK {
+            let sql = if t == BULK {
                 BULK_128.get_or_init(build).as_str()
             } else {
                 LIVE_128.get_or_init(build).as_str()
-            }
+            };
+            conn.prepare_cached(sql)?.execute(params)?;
         } else {
-            sql_owned = format!(
+            let sql = format!(
                 "UPDATE {} SET seen_run=?1 WHERE id IN ({})",
                 t.file,
                 placeholders(chunk.len())
             );
-            sql_owned.as_str()
-        };
-        conn.prepare_cached(sql)?
-            .execute(rusqlite::params_from_iter(
-                std::iter::once(run).chain(chunk.iter().copied()),
-            ))?;
+            conn.prepare(&sql)?.execute(params)?;
+        }
     }
     Ok(())
 }
@@ -2619,24 +2664,23 @@ fn delete_files_batch(conn: &Connection, t: Tables, ids: &[i64]) -> Result<()> {
     static LIVE_128: OnceLock<String> = OnceLock::new();
     static BULK_128: OnceLock<String> = OnceLock::new();
     for chunk in ids.chunks(128) {
-        let sql_owned;
-        let sql = if chunk.len() == 128 {
+        let params = rusqlite::params_from_iter(chunk.iter().copied());
+        if chunk.len() == 128 {
             let build = || format!("DELETE FROM {} WHERE id IN ({})", t.file, placeholders(128));
-            if t == BULK {
+            let sql = if t == BULK {
                 BULK_128.get_or_init(build).as_str()
             } else {
                 LIVE_128.get_or_init(build).as_str()
-            }
+            };
+            conn.prepare_cached(sql)?.execute(params)?;
         } else {
-            sql_owned = format!(
+            let sql = format!(
                 "DELETE FROM {} WHERE id IN ({})",
                 t.file,
                 placeholders(chunk.len())
             );
-            sql_owned.as_str()
-        };
-        conn.prepare_cached(sql)?
-            .execute(rusqlite::params_from_iter(chunk.iter().copied()))?;
+            conn.prepare(&sql)?.execute(params)?;
+        }
     }
     Ok(())
 }
@@ -2683,16 +2727,15 @@ fn publish(
     let is_direct = chunk_count + i64::from(direct.is_some()) <= 1;
     // Without earlier files there is nothing to match or retire, and `old_file` (possibly
     // another listing's) is never read. Unprepared refreshes match in memory instead of SQL.
-    let mut old_index = if !prepared && earlier {
+    let (mut old_index, has_old) = if prepared {
+        let exists = conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM old_file)")
+            .and_then(|mut s| s.query_row([], |r| r.get(0)))?;
+        (None, exists)
+    } else if earlier {
         OldFileIndex::load(conn, t, dir)?
     } else {
-        None
-    };
-    let has_old = if prepared {
-        conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM old_file)")
-            .and_then(|mut s| s.query_row([], |r| r.get(0)))?
-    } else {
-        old_index.is_some()
+        (None, false)
     };
     let mut touch_seen: Vec<i64> = Vec::new();
     let mut seen_dir_ids: HashSet<i64> = HashSet::new();
@@ -3050,26 +3093,23 @@ fn insert_files(
         return Ok((0.0, 0.0));
     }
     let insert_start = Instant::now();
-    let sql_owned;
-    let sql = if tuples.len() == 128 {
-        full_batch_sql(t, has_old)
+    let params = rusqlite::params_from_iter(values.iter().map(|v| ToSqlOutput::Borrowed(*v)));
+    if tuples.len() == 128 {
+        conn.prepare_cached(full_batch_sql(t, has_old))?
+            .execute(params)?;
     } else {
         let conflict = if has_old {
             " ON CONFLICT(id) DO UPDATE SET name=excluded.name,name_utf16=excluded.name_utf16,ext_id=excluded.ext_id,logical=excluded.logical,allocated=excluded.allocated,created_ft=excluded.created_ft,modified_ft=excluded.modified_ft,changed_ft=excluded.changed_ft,accessed_ft=excluded.accessed_ft,attrs=excluded.attrs,reparse_tag=excluded.reparse_tag,flags=excluded.flags,seen_run=excluded.seen_run"
         } else {
             ""
         };
-        sql_owned = format!(
+        let sql = format!(
             "INSERT INTO {}(id,dir_id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,born_run,seen_run) VALUES {}{conflict}",
             t.file,
             tuples.join(",")
         );
-        sql_owned.as_str()
-    };
-    conn.prepare_cached(sql)?
-        .execute(rusqlite::params_from_iter(
-            values.iter().map(|v| ToSqlOutput::Borrowed(*v)),
-        ))?;
+        conn.prepare(&sql)?.execute(params)?;
+    }
     let insert_seconds = insert_start.elapsed().as_secs_f64();
     values.clear();
     tuples.clear();
@@ -4589,5 +4629,88 @@ mod tests {
                 "state={state}: expected duplicate dir identity rejection, got {res:?}"
             );
         }
+    }
+
+    #[test]
+    fn coalesced_auto_rollback_does_not_open_new_savepoint() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Root".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![4; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 1,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let raw = Connection::open(temp.path().join("catalog.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TRIGGER force_auto_rollback BEFORE INSERT ON file BEGIN SELECT RAISE(ROLLBACK, 'auto rollback'); END;",
+        )
+        .unwrap();
+        drop(raw);
+
+        w.publication_window().arm();
+        let r1 = w
+            .send(WriteCommand::StageChunk {
+                run_id: run,
+                dir_id,
+                seq: 0,
+                files: vec![Observation::file("boom.txt", 10, Some(4096))],
+                dirs: vec![],
+            })
+            .unwrap();
+        w.publication_window().wait_paused();
+        let r2 = w
+            .send(WriteCommand::ListingDone {
+                run_id: run,
+                dir_id,
+                outcome: ListingOutcome::Complete,
+                skipped: 0,
+                errors: 0,
+            })
+            .unwrap();
+        w.publication_window().release();
+        let err1 = r1.wait().unwrap_err();
+        let err2 = r2.wait().unwrap_err();
+        assert!(
+            matches!(err1, Error::Sql(_)),
+            "expected SQLite auto-rollback error, got {err1:?}"
+        );
+        assert!(
+            matches!(err2, Error::BatchAborted(_)),
+            "expected paired ListingDone to be aborted, got {err2:?}"
+        );
+        drop(catalog);
+        let check = Connection::open(temp.path().join("catalog.db")).unwrap();
+        let staged: i64 = check
+            .query_row("SELECT count(*) FROM stage_entry", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            staged, 0,
+            "auto-rollback must never fall through and commit stage_entry"
+        );
     }
 }
