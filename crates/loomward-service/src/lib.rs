@@ -620,8 +620,9 @@ const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 type ReadJob = Box<dyn FnOnce() + Send + 'static>;
 
 struct ReadPoolState {
-    queue: std::collections::VecDeque<ReadJob>,
-    idle: usize,
+    queue: std::collections::VecDeque<(u64, ReadJob)>,
+    next_id: u64,
+    busy: usize,
     workers: usize,
     closed: bool,
 }
@@ -638,7 +639,8 @@ impl ReadWorkerPool {
         Arc::new(Self {
             state: Mutex::new(ReadPoolState {
                 queue: std::collections::VecDeque::new(),
-                idle: 0,
+                next_id: 0,
+                busy: 0,
                 workers: 0,
                 closed: false,
             }),
@@ -646,8 +648,17 @@ impl ReadWorkerPool {
         })
     }
 
+    fn cancel_queued(state: &mut ReadPoolState, job_id: u64) -> bool {
+        if let Some(pos) = state.queue.iter().position(|(id, _)| *id == job_id) {
+            state.queue.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+
     fn execute(self: &Arc<Self>, job: ReadJob) -> std::io::Result<()> {
-        let spawn = {
+        let (job_id, spawn) = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.closed {
                 return Err(std::io::Error::new(
@@ -655,16 +666,17 @@ impl ReadWorkerPool {
                     "read pool closed",
                 ));
             }
-            state.queue.push_back(job);
-            if state.idle > 0 {
-                self.wake.notify_one();
-                false
-            } else if state.workers < MAX_READS {
+            let job_id = state.next_id;
+            state.next_id = state.next_id.wrapping_add(1);
+            state.queue.push_back((job_id, job));
+            let spawn = state.busy + state.queue.len() > state.workers && state.workers < MAX_READS;
+            if spawn {
                 state.workers += 1;
-                true
-            } else {
-                false
             }
+            if state.workers > state.busy {
+                self.wake.notify_one();
+            }
+            (job_id, spawn)
         };
         if !spawn {
             return Ok(());
@@ -672,39 +684,38 @@ impl ReadWorkerPool {
         let pool = Arc::clone(self);
         let spawned = std::thread::Builder::new()
             .name("lw-read".into())
-            .spawn(move || loop {
-                let job = {
-                    let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Some(job) = state.queue.pop_front() {
-                        job
-                    } else {
-                        if state.closed {
-                            state.workers -= 1;
-                            return;
-                        }
-                        state.idle += 1;
-                        let (mut state, timed_out) = pool
-                            .wake
-                            .wait_timeout(state, READ_IDLE_TIMEOUT)
-                            .unwrap_or_else(|e| e.into_inner());
-                        state.idle -= 1;
-                        if let Some(job) = state.queue.pop_front() {
-                            job
-                        } else if state.closed || timed_out.timed_out() {
-                            state.workers -= 1;
-                            return;
-                        } else {
-                            continue;
-                        }
+            .spawn(move || {
+                let mut state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    if let Some((_, job)) = state.queue.pop_front() {
+                        state.busy += 1;
+                        drop(state);
+                        job();
+                        state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
+                        state.busy -= 1;
+                        continue;
                     }
-                };
-                job();
+                    if state.closed {
+                        state.workers -= 1;
+                        return;
+                    }
+                    let (next, timed_out) = pool
+                        .wake
+                        .wait_timeout(state, READ_IDLE_TIMEOUT)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = next;
+                    if state.queue.is_empty() && (state.closed || timed_out.timed_out()) {
+                        state.workers -= 1;
+                        return;
+                    }
+                }
             });
         if let Err(err) = spawned {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             state.workers -= 1;
-            let _ = state.queue.pop_back();
-            return Err(err);
+            if Self::cancel_queued(&mut state, job_id) {
+                return Err(err);
+            }
         }
         Ok(())
     }
@@ -2029,4 +2040,52 @@ fn stored_grant_catalogue_is_legacy(conn: &rusqlite::Connection) -> Result<bool,
     conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
         .map(|version| version == 1)
         .map_err(|_| "cannot inspect stored grants: catalogue version unavailable".into())
+}
+
+#[cfg(test)]
+mod read_pool_tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_reads_spawn_past_a_blocked_worker() {
+        let pool = ReadWorkerPool::new();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (done_tx, done_rx) = mpsc::channel();
+        pool.execute(Box::new(move || {
+            started_tx.send(()).unwrap();
+            let _ = release_rx.recv();
+        }))
+        .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        pool.execute(Box::new(move || {
+            done_tx.send(42u32).unwrap();
+        }))
+        .unwrap();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 42);
+        release_tx.send(()).unwrap();
+        pool.shutdown();
+    }
+
+    #[test]
+    fn cancel_queued_removes_only_matching_job_id() {
+        let pool = ReadWorkerPool::new();
+        let mut state = pool.state.lock().unwrap();
+        let (ran_tx, ran_rx) = mpsc::channel();
+        let tx1 = ran_tx.clone();
+        state
+            .queue
+            .push_back((10, Box::new(move || tx1.send(10).unwrap())));
+        state
+            .queue
+            .push_back((11, Box::new(move || ran_tx.send(11).unwrap())));
+        assert!(ReadWorkerPool::cancel_queued(&mut state, 10));
+        assert!(!ReadWorkerPool::cancel_queued(&mut state, 10));
+        assert_eq!(state.queue.len(), 1);
+        let (id, job) = state.queue.pop_front().unwrap();
+        drop(state);
+        assert_eq!(id, 11);
+        job();
+        assert_eq!(ran_rx.recv().unwrap(), 11);
+    }
 }

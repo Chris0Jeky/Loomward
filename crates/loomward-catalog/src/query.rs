@@ -84,6 +84,7 @@ pub(crate) struct PooledConn {
     conn: Option<Connection>,
     pool: Option<(ReaderPool, u64)>,
     pub(crate) schema_version: i64,
+    pub(crate) interrupt_issued: std::sync::atomic::AtomicBool,
 }
 
 impl PooledConn {
@@ -92,6 +93,7 @@ impl PooledConn {
             conn: Some(conn),
             pool,
             schema_version,
+            interrupt_issued: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -113,7 +115,10 @@ impl DerefMut for PooledConn {
 impl Drop for PooledConn {
     fn drop(&mut self) {
         if let (Some(conn), Some((pool, generation))) = (self.conn.take(), self.pool.take()) {
-            pool.checkin(conn, generation, self.schema_version);
+            // An outstanding SQLite InterruptHandle could cancel a later checkout's query.
+            if !self.interrupt_issued.load(Ordering::Acquire) {
+                pool.checkin(conn, generation, self.schema_version);
+            }
         }
     }
 }
@@ -744,6 +749,7 @@ impl Reader {
     }
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.interrupt_issued.store(true, Ordering::Release);
         self.conn.get_interrupt_handle()
     }
 
@@ -1600,6 +1606,31 @@ mod wal_reader_tests {
         // r2 came from the previous generation and must not re-enter after invalidation.
         drop(r2);
         assert_eq!(catalog.reader_pool.idle_len(), 0);
+    }
+
+    #[test]
+    fn reader_with_issued_interrupt_handle_is_not_returned_to_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let r1 = catalog.reader().unwrap();
+        let handle = r1.interrupt_handle();
+        drop(r1);
+        assert_eq!(
+            catalog.reader_pool.idle_len(),
+            0,
+            "connection with an outstanding interrupt handle must not re-enter the pool"
+        );
+        let r2 = catalog.reader().unwrap();
+        handle.interrupt();
+        let rows: i64 = r2
+            .conn
+            .query_row(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<5000) SELECT count(*) FROM c",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 5000);
     }
 
     #[test]
