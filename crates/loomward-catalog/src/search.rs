@@ -128,6 +128,14 @@ pub(crate) fn plan(q: &str) -> Plan {
 /// Each character folded on its own (a multi-character lowering keeps the character) with the
 /// UTF-16 offset where it starts, plus the total UTF-16 length; highlights only, the match itself is SQLite's.
 fn folded(s: &str) -> (Vec<(char, u32)>, u32) {
+    if s.is_ascii() {
+        let chars = s
+            .bytes()
+            .enumerate()
+            .map(|(i, b)| (b.to_ascii_lowercase() as char, i as u32))
+            .collect();
+        return (chars, s.len() as u32);
+    }
     let mut at = 0;
     let chars = s
         .chars()
@@ -414,6 +422,7 @@ type Position = (u8, i64, Option<i64>);
 struct Walk<'r> {
     req: &'r SearchRequest,
     drive: &'r Drive,
+    ext_id: Option<i64>,
     text: &'r str,
     pass: u8,
     key: i64,
@@ -447,7 +456,7 @@ impl Walk<'_> {
             d.scope.as_deref(),
             by_root,
         );
-        let ext_id = resolve_ext_id(conn, r.extension.as_deref())?;
+        let ext_id = self.ext_id;
         let mut stmt = conn.prepare_cached(&sql)?;
         let values = [
             Value::Text(expr),
@@ -698,9 +707,11 @@ impl Reader {
                 .map_or((plan.passes[0].0, i64::MIN, None), |c| {
                     (c.pass, c.last_key, c.last_size)
                 });
+            let ext_id = resolve_ext_id(conn, req.extension.as_deref())?;
             let mut walk = Walk {
                 req,
                 drive: &drive,
+                ext_id,
                 text: &text,
                 pass,
                 key,
@@ -863,6 +874,7 @@ mod tests {
         let mut walk = Walk {
             req: &req,
             drive: &drive,
+            ext_id: None,
             text: &req.text,
             pass: 1,
             key: FILE_KEY - 1,
@@ -921,6 +933,7 @@ mod tests {
             let mut walk = Walk {
                 req: &req,
                 drive: &drive,
+                ext_id: resolve_ext_id(&conn, req.extension.as_deref()).unwrap(),
                 text: "",
                 pass: FILTER_PASS,
                 key: if files { FILE_KEY - 1 } else { i64::MIN },

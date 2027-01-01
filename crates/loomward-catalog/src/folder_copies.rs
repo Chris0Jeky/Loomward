@@ -1,12 +1,31 @@
 //! Folders that look like copies of one another (LW-158, docs/55 lesson 4), found from the catalogue alone: no
 //! file is opened. Two folders are paired by the large files that stand at the same path below both with the
 //! same size. That is a reason to compare them, never a finding that they are equal.
+use crate::fast_hash::FastBuildHasher;
 use crate::query::WorkGuard;
 use crate::{Error, Reader, Result, Tally, EXCLUDED_FLAGS, IDENTITY_UNVERIFIED};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Instant;
+
+fn to_lowercase_owned(s: String) -> String {
+    if s.bytes().all(|b| !b.is_ascii_uppercase() && b < 128) {
+        s
+    } else {
+        s.to_lowercase()
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, FastBuildHasher>;
+type FastSet<K> = HashSet<K, FastBuildHasher>;
+
+fn fast_map<K, V>() -> FastMap<K, V> {
+    HashMap::with_hasher(FastBuildHasher::new())
+}
+fn fast_set<K>() -> FastSet<K> {
+    HashSet::with_hasher(FastBuildHasher::new())
+}
 
 /// The most files looked at, largest first.
 const FILES: usize = 200_000;
@@ -134,9 +153,9 @@ struct Folder {
 struct Folders<'a> {
     conn: &'a Connection,
     large: &'a [Large],
-    seen: HashMap<i64, Rc<Folder>>,
+    seen: FastMap<i64, Rc<Folder>>,
     /// Bytes in large files below each folder, made when the first folder without sums is met.
-    least: Option<HashMap<i64, u64>>,
+    least: Option<FastMap<i64, u64>>,
     steps: Steps,
 }
 impl Folders<'_> {
@@ -146,35 +165,34 @@ impl Folders<'_> {
         }
         // Up to the first folder already known, then down again with the depths.
         let (mut unknown, mut next, mut depth) = (Vec::new(), Some(id), 0);
+        let mut found = self.conn.prepare_cached(
+            "SELECT parent_id,root_id,CASE WHEN name_utf16 IS NULL THEN name END,
+                CASE WHEN agg_valid_rev>=dirty_rev THEN sub_logical END,sub_complete AND agg_valid_rev>=dirty_rev,
+                CASE WHEN agg_valid_rev>=dirty_rev THEN sub_files END,CASE WHEN sub_newest_ft>0 THEN sub_newest_ft END
+            FROM dir WHERE id=?1",
+        )?;
         while let Some(at) = next {
             if let Some(folder) = self.seen.get(&at) {
                 depth = folder.depth + 1;
                 break;
             }
             self.steps.take()?;
-            let mut found = self.conn.prepare_cached(
-                "SELECT parent_id,root_id,CASE WHEN name_utf16 IS NULL THEN name END,
-                    CASE WHEN agg_valid_rev>=dirty_rev THEN sub_logical END,sub_complete AND agg_valid_rev>=dirty_rev,
-                    CASE WHEN agg_valid_rev>=dirty_rev THEN sub_files END,CASE WHEN sub_newest_ft>0 THEN sub_newest_ft END
-                FROM dir WHERE id=?1",
-            )?;
-            let folder = found
-                .query_row([at], |r| {
-                    Ok(Folder {
-                        parent: r.get(0)?,
-                        depth: 0,
-                        root: r.get(1)?,
-                        name: r
-                            .get::<_, Option<String>>(2)?
-                            .map(|n| n.to_lowercase().into()),
-                        bytes: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
-                        complete: r.get(4)?,
-                        files: r.get::<_, Option<i64>>(5)?.map(|n| n as u64),
-                        newest: r.get(6)?,
-                    })
-                })
-                .optional()?
-                .ok_or(Error::NotFound)?;
+            let mut rows = found.query([at])?;
+            let Some(r) = rows.next()? else {
+                return Err(Error::NotFound);
+            };
+            let folder = Folder {
+                parent: r.get(0)?,
+                depth: 0,
+                root: r.get(1)?,
+                name: r
+                    .get::<_, Option<String>>(2)?
+                    .map(|n| to_lowercase_owned(n).into()),
+                bytes: r.get::<_, Option<i64>>(3)?.map(|n| n as u64),
+                complete: r.get(4)?,
+                files: r.get::<_, Option<i64>>(5)?.map(|n| n as u64),
+                newest: r.get(6)?,
+            };
             next = folder.parent;
             unknown.push((at, folder));
         }
@@ -192,13 +210,18 @@ impl Folders<'_> {
             return Ok(bytes.into());
         }
         if self.least.is_none() {
-            let mut least = HashMap::new();
+            let mut by_dir: FastMap<i64, u64> = fast_map();
             for file in self.large {
-                let mut at = Some(file.dir);
+                let sum = by_dir.entry(file.dir).or_default();
+                *sum = sum.saturating_add(file.size);
+            }
+            let mut least = fast_map();
+            for (dir, size) in by_dir {
+                let mut at = Some(dir);
                 while let Some(dir) = at {
                     self.steps.take()?;
                     let sum: &mut u64 = least.entry(dir).or_default();
-                    *sum = sum.saturating_add(file.size);
+                    *sum = sum.saturating_add(size);
                     at = self.get(dir)?.parent;
                 }
             }
@@ -363,21 +386,21 @@ impl Reader {
         let result = self.read(|conn| {
             let _guard = WorkGuard::new(conn, work, deadline)?;
             let mut out = FolderCopies {
-                partial: conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
-                        SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
-                        WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
-                            AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
-                    [&roots],
-                    |r| r.get(0),
-                )?,
+                partial: conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM json_each(?1) asked WHERE NOT EXISTS(
+                            SELECT 1 FROM dir d JOIN root_grant g ON g.id=d.root_id
+                            WHERE d.root_id=asked.value AND d.parent_id IS NULL AND g.state='active'
+                                AND d.sub_complete=1 AND d.agg_valid_rev>=d.dirty_rev))",
+                    )?
+                    .query_row([&roots], |r| r.get(0))?,
                 ..FolderCopies::default()
             };
             let large = large_files(conn, &roots, file_floor, files, &mut out)?;
             let mut folders = Folders {
                 conn,
                 large: &large,
-                seen: HashMap::new(),
+                seen: fast_map(),
                 least: None,
                 steps: Steps {
                     left: work,
@@ -423,8 +446,8 @@ fn large_files(
     cap: usize,
     out: &mut FolderCopies,
 ) -> Result<Vec<Large>> {
-    let mut volumes: HashMap<i64, Rc<Volume>> = HashMap::new();
-    let mut named = conn.prepare(
+    let mut volumes: FastMap<i64, Rc<Volume>> = fast_map();
+    let mut named = conn.prepare_cached(
         "SELECT r.id,g.volume_key,g.volume_guid FROM main.root r JOIN st.root_grant g ON g.id=r.grant_id
         WHERE r.id IN (SELECT value FROM json_each(?1))",
     )?;
@@ -437,7 +460,7 @@ fn large_files(
         };
         volumes.insert(volume.root, Rc::new(volume));
     }
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare_cached(
         "WITH RECURSIVE seen(id) AS (
             SELECT d.id FROM dir d JOIN root_grant g ON g.id=d.root_id
             WHERE d.root_id IN (SELECT value FROM json_each(?1)) AND d.parent_id IS NULL AND g.state='active'
@@ -476,7 +499,7 @@ fn large_files(
         large.push(Large {
             row: r.get(5)?,
             dir: r.get(0)?,
-            name: name.to_lowercase(),
+            name: to_lowercase_owned(name),
             size: r.get::<_, i64>(2)? as u64,
             volume: volumes.get(&root).ok_or(Error::NotFound)?.clone(),
             object: r.get(4)?,
@@ -492,34 +515,79 @@ fn large_files(
 /// Marks the files that have another name among these. One file has one size, so both names are here, and what
 /// is outside the roots asked about stays unsaid.
 fn mark_linked(large: &mut [Large]) {
-    let mut names: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    enum Seen {
+        One(usize),
+        Many(Vec<usize>),
+    }
+    let mut names: HashMap<&[u8], Seen> = HashMap::new();
     for (n, file) in large.iter().enumerate() {
         if let Some(object) = &file.object {
-            names.entry(object.clone()).or_default().push(n);
+            use std::collections::hash_map::Entry;
+            match names.entry(object.as_slice()) {
+                Entry::Vacant(e) => {
+                    e.insert(Seen::One(n));
+                }
+                Entry::Occupied(mut e) => match e.get_mut() {
+                    Seen::One(first) => {
+                        let first = *first;
+                        e.insert(Seen::Many(vec![first, n]));
+                    }
+                    Seen::Many(list) => list.push(n),
+                },
+            }
         }
     }
-    for names in names.values().filter(|names| names.len() > 1) {
-        for &n in names {
-            // The first other name decides, and a file has few numbers alike on other disks.
-            let other = |&&other: &&usize| other != n && large[other].is_also(&large[n]);
-            large[n].also_linked = names.iter().find(other).is_some();
+    let mut to_mark = Vec::new();
+    for seen in names.into_values() {
+        if let Seen::Many(list) = seen {
+            for &n in &list {
+                // The first other name decides, and a file has few numbers alike on other disks.
+                if list
+                    .iter()
+                    .any(|&other| other != n && large[other].is_also(&large[n]))
+                {
+                    to_mark.push(n);
+                }
+            }
         }
+    }
+    for n in to_mark {
+        large[n].also_linked = true;
     }
 }
 
 /// The files of one name and size, for every name and size that at least two files have.
 fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
-    let mut alike: HashMap<(u64, &str), Vec<usize>> = HashMap::new();
+    enum GroupSeen {
+        One(usize),
+        Many(Vec<usize>),
+    }
+    let mut alike: HashMap<(u64, &str), GroupSeen> = HashMap::with_capacity(large.len());
     for (n, file) in large.iter().enumerate() {
-        alike.entry((file.size, &file.name)).or_default().push(n);
+        use std::collections::hash_map::Entry;
+        match alike.entry((file.size, &file.name)) {
+            Entry::Vacant(e) => {
+                e.insert(GroupSeen::One(n));
+            }
+            Entry::Occupied(mut e) => match e.get_mut() {
+                GroupSeen::One(first) => {
+                    let first = *first;
+                    e.insert(GroupSeen::Many(vec![first, n]));
+                }
+                GroupSeen::Many(list) => list.push(n),
+            },
+        }
     }
     let mut out = Vec::new();
-    for ((size, _), names) in alike {
+    for ((size, _), seen) in alike {
+        let GroupSeen::Many(names) = seen else {
+            continue;
+        };
         let mut known: HashMap<&[u8], Vec<usize>> = HashMap::new();
-        let mut files: Vec<usize> = Vec::new();
+        let mut files: Vec<usize> = Vec::with_capacity(names.len());
         let mut maybe_linked = false;
         // For every root one file with an identity and one without: they stand for the others there.
-        let mut met: HashMap<(i64, bool), usize> = HashMap::new();
+        let mut met: FastMap<(i64, bool), usize> = fast_map();
         for &n in &names {
             let file = &large[n];
             if let Some(object) = &file.object {
@@ -554,6 +622,10 @@ fn groups(large: &[Large], unpaired: &mut Tally) -> Vec<Group> {
 /// to differ. One that it did not read may be a copy of any. And whether that would be told over and over, for very many
 /// different ones, and is not.
 fn apart(large: &[Large], files: Vec<usize>) -> (Vec<Vec<usize>>, bool) {
+    if !files.iter().any(|&n| large[n].settled.is_some()) {
+        let sets = if files.len() > 1 { vec![files] } else { vec![] };
+        return (sets, false);
+    }
     let mut rounds: BTreeMap<i64, BTreeMap<i64, Vec<usize>>> = BTreeMap::new();
     for &n in &files {
         if let Some((round, part)) = large[n].settled {
@@ -590,10 +662,9 @@ fn climb(
     mut each: impl FnMut(i64, i64) -> bool,
 ) -> Result<()> {
     let shared = folders.shared_depth(x, y)?;
+    let (mut dx, mut dy) = (folders.get(x)?.depth, folders.get(y)?.depth);
     // Both sides of a pair are below what holds both, or one would be inside the other.
-    while folders.get(x)?.depth.min(folders.get(y)?.depth) > shared.unwrap_or_default()
-        || shared.is_none()
-    {
+    while shared.is_none_or(|s| dx.min(dy) > s) {
         if !each(x, y) {
             break;
         }
@@ -601,6 +672,8 @@ fn climb(
             break;
         };
         (x, y) = up;
+        dx = dx.saturating_sub(1);
+        dy = dy.saturating_sub(1);
     }
     Ok(())
 }
@@ -675,10 +748,10 @@ fn twins((mut x, mut y): Key, folders: &mut Folders) -> Result<bool> {
 
 /// Every pair of folders with a match at the same path below both. The files of two folders are added up first
 /// and carried upwards once: a tree that stands many times would cost far too much file by file.
-fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<HashMap<Key, Pair>> {
-    let mut pairs: HashMap<Key, Pair> = HashMap::new();
-    let mut direct: HashMap<Key, Pair> = HashMap::new();
-    let mut same_path: HashMap<Key, bool> = HashMap::new();
+fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<FastMap<Key, Pair>> {
+    let mut pairs: FastMap<Key, Pair> = fast_map();
+    let mut direct: FastMap<Key, Pair> = fast_map();
+    let mut same_path: FastMap<Key, bool> = fast_map();
     for names in groups.iter().map(|group| &group.names) {
         if names.len() > CROWD {
             continue;
@@ -715,7 +788,7 @@ fn pair_up(large: &[Large], groups: &[Group], folders: &mut Folders) -> Result<H
             continue;
         }
         // Names that differ only by case stand at one path: each file counts once on its side.
-        let mut told: HashSet<(Key, usize)> = HashSet::new();
+        let mut told: FastSet<(Key, usize)> = fast_set();
         for (a, b) in matches {
             let (one, two) = (&large[a], &large[b]);
             climb((one.dir, two.dir), folders, |x, y| {
@@ -748,8 +821,8 @@ fn accounted(
     large: &[Large],
     group: &Group,
     files: &[usize],
-    kept: &HashMap<Key, Pair>,
-    known: &mut HashMap<Key, bool>,
+    kept: &FastMap<Key, Pair>,
+    known: &mut FastMap<Key, bool>,
     folders: &mut Folders,
 ) -> Result<bool> {
     let mut told = |dirs: Key| -> Result<bool> {
@@ -792,12 +865,12 @@ fn accounted(
 fn single_files(
     large: &[Large],
     groups: &[Group],
-    kept: &HashMap<Key, Pair>,
+    kept: &FastMap<Key, Pair>,
     floor: u64,
     folders: &mut Folders,
 ) -> Result<Vec<FileCopies>> {
     let mut out = Vec::new();
-    let mut known = HashMap::new();
+    let mut known = fast_map();
     let sets = groups
         .iter()
         .flat_map(|group| group.sets.iter().map(move |set| (group, set)));
@@ -847,15 +920,15 @@ fn further(bytes: u64, copies: usize) -> u64 {
 
 /// The pairs worth showing, without those inside another one.
 fn outermost(
-    mut pairs: HashMap<Key, Pair>,
+    mut pairs: FastMap<Key, Pair>,
     floor: u64,
     folders: &mut Folders,
-) -> Result<HashMap<Key, Pair>> {
+) -> Result<FastMap<Key, Pair>> {
     // Pairs that only wrap a tighter one with the same matches say less than it does, unless both hold the same
     // besides, such as the few small files of a whole copy. Every pair above is measured against the innermost with
     // these matches.
-    let mut wraps = HashMap::new();
-    let mut not_innermost = HashSet::new();
+    let mut wraps: FastMap<Key, Key> = fast_map();
+    let mut not_innermost: FastSet<Key> = fast_set();
     for (&(x, y), pair) in &pairs {
         // The pair above, unless one of the two is inside the other.
         let up = folders.above(x, y)?.map(|(x, y)| key(x, y));
@@ -865,7 +938,7 @@ fn outermost(
             not_innermost.insert(up);
         }
     }
-    let mut wrappers = HashSet::new();
+    let mut wrappers: FastSet<Key> = fast_set();
     for &(x, y) in wraps.keys().filter(|key| !not_innermost.contains(key)) {
         let (mut at, mut more) = ((x, y), false);
         while let Some(&up) = wraps.get(&key(at.0, at.1)) {
@@ -877,7 +950,7 @@ fn outermost(
             }
         }
     }
-    let mut kept = HashSet::new();
+    let mut kept: FastSet<Key> = fast_set();
     for (&(x, y), pair) in &pairs {
         let smaller = folders.bytes(x)?.min(folders.bytes(y)?);
         let share = u128::from(pair.matched.bytes) * 100 >= smaller * SHARE;
@@ -907,15 +980,15 @@ fn outermost(
 
 /// Three copies of one folder are three pairs and one answer: folders of which every two match alike stand
 /// together. Most bytes in further copies first.
-fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<FolderCopy>> {
+fn gather(kept: &FastMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<FolderCopy>> {
     let mut order: Vec<(&Key, &Pair)> = kept.iter().collect();
     order.sort_by_key(|(key, pair)| (std::cmp::Reverse(pair.matched.bytes), **key));
-    let mut beside: HashMap<i64, Vec<i64>> = HashMap::new();
+    let mut beside: FastMap<i64, Vec<i64>> = fast_map();
     for (&(x, y), _) in &order {
         beside.entry(x).or_default().push(y);
         beside.entry(y).or_default().push(x);
     }
-    let mut told: HashSet<Key> = HashSet::new();
+    let mut told: FastSet<Key> = fast_set();
     let mut out = Vec::new();
     for (&(x, y), pair) in order {
         if told.contains(&(x, y)) {
@@ -998,19 +1071,23 @@ fn gather(kept: &HashMap<Key, Pair>, folders: &mut Folders) -> Result<Vec<Folder
 
 /// What each folder shown holds beside the files that match.
 fn tell_the_rest(copies: &mut [FolderCopy], large: &[Large], folders: &mut Folders) -> Result<()> {
-    let mut below: HashMap<i64, Tally> = HashMap::new();
+    let mut below: FastMap<i64, Tally> = fast_map();
     for side in copies.iter().flat_map(|copy| &copy.folders) {
         below.insert(side.dir, Tally::default());
     }
     if below.is_empty() {
         return Ok(());
     }
+    let mut by_dir: FastMap<i64, Tally> = fast_map();
     for file in large {
-        let mut at = Some(file.dir);
+        by_dir.entry(file.dir).or_default().add(1, file.size);
+    }
+    for (dir, tally) in by_dir {
+        let mut at = Some(dir);
         while let Some(dir) = at {
             folders.steps.take()?;
             if let Some(held) = below.get_mut(&dir) {
-                held.add(1, file.size);
+                held.join(tally);
             }
             at = folders.get(dir)?.parent;
         }
@@ -1070,5 +1147,43 @@ mod tests {
         assert_eq!(volume(1, Some("a")).is(&volume(2, Some("b"))), Some(false));
         assert_eq!(volume(1, Some("a")).is(&volume(2, None)), None);
         assert_eq!(volume(1, None).is(&volume(1, None)), Some(true));
+    }
+
+    #[test]
+    fn lowercase_owned_mark_linked_and_apart_fast_paths() {
+        assert_eq!(to_lowercase_owned("plain.bin".into()), "plain.bin");
+        assert_eq!(to_lowercase_owned("UPPER.BIN".into()), "upper.bin");
+        let v1 = Rc::new(Volume {
+            root: 1,
+            key: "v1".into(),
+            guid: Some("g1".into()),
+        });
+        let mk = |row, dir, obj: Option<u8>, settled| Large {
+            row,
+            dir,
+            name: "same.bin".into(),
+            size: 100,
+            volume: v1.clone(),
+            object: obj.map(|b| vec![b; 8]),
+            also_linked: false,
+            modified: None,
+            settled,
+        };
+        let mut items = vec![
+            mk(1, 10, Some(7), None),
+            mk(2, 10, Some(7), None),
+            mk(3, 11, Some(9), None),
+        ];
+        mark_linked(&mut items);
+        assert_eq!(
+            items.iter().map(|i| i.also_linked).collect::<Vec<_>>(),
+            vec![true, true, false]
+        );
+        let (sets, cut) = apart(&items, vec![0, 2]);
+        assert_eq!((sets, cut), (vec![vec![0, 2]], false));
+        items[0].settled = Some((1, 0));
+        items[2].settled = Some((1, 1));
+        let (sets, cut) = apart(&items, vec![0, 2]);
+        assert!(sets.is_empty() && !cut);
     }
 }

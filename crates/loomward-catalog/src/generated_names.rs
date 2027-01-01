@@ -3,6 +3,7 @@
 //! Ids that a service gave out, of customers or videos for example, and a list of product codes of many makers look like
 //! any other made-up name.
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 /// The fewest names that can show that a part of them is random.
 pub(crate) const FEWEST: usize = 10;
@@ -45,14 +46,32 @@ impl<'a> Part<'a> {
     }
 }
 
+#[derive(Debug)]
+struct RandomSpec {
+    seen: Vec<u128>,
+    alphabet: u128,
+    hex: bool,
+}
+
 /// What the names have in common.
 #[derive(Debug)]
 enum Piece {
     Text(String),
     Number,
     Guid,
-    /// The characters seen in each place.
-    Random(Vec<u128>),
+    /// The characters seen in each place, with precomputed alphabet/hex metadata.
+    Random(RandomSpec),
+}
+
+struct ParsedNames<'a> {
+    parts: Vec<Part<'a>>,
+    ranges: Vec<(usize, usize)>,
+}
+impl<'a> ParsedNames<'a> {
+    fn get(&self, at: usize) -> &[Part<'a>] {
+        let (start, end) = self.ranges[at];
+        &self.parts[start..end]
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -81,21 +100,34 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
     if names.len() < at_least {
         return Families::default();
     }
+    let mut parsed = ParsedNames {
+        parts: Vec::with_capacity(names.len() * 3),
+        ranges: Vec::with_capacity(names.len()),
+    };
     let mut alike: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut key_buf = String::with_capacity(64);
     for (at, name) in names.iter().enumerate() {
         // The marks of the key, which no name on Windows can hold.
-        if !name.contains(|c: char| c.is_control()) {
-            alike
-                .entry(key(&parts(name, temporary)))
-                .or_default()
-                .push(at);
+        if name.contains(|c: char| c.is_control()) {
+            parsed.ranges.push((parsed.parts.len(), parsed.parts.len()));
+            continue;
+        }
+        let start = parsed.parts.len();
+        parts_into(name, temporary, &mut parsed.parts);
+        let end = parsed.parts.len();
+        parsed.ranges.push((start, end));
+        write_key(&parsed.parts[start..end], &mut key_buf);
+        if let Some(held) = alike.get_mut(key_buf.as_str()) {
+            held.push(at);
+        } else {
+            alike.insert(key_buf.clone(), vec![at]);
         }
     }
     let mut found: Vec<(Vec<Piece>, Vec<usize>)> = Vec::new();
     for held in alike.into_values().filter(|held| held.len() >= FEWEST) {
-        for held in split(names, held, temporary) {
+        for held in split(&parsed, held) {
             if held.len() >= FEWEST {
-                found.extend(generated(names, held, temporary));
+                found.extend(generated(&parsed, held, temporary));
             }
         }
     }
@@ -109,22 +141,38 @@ pub(crate) fn families(names: &[&str], at_least: usize, temporary: bool) -> Fami
         family.pattern = pattern;
         // Where numbers are all that tells one name from another, a day among them does not tell the program: somebody's
         // backups may stand there.
-        let random = |name: usize| -> Vec<&str> {
-            let parts = parts(names[name], temporary).into_iter();
-            let parts = parts.filter(|part| matches!(part, Part::Mixed(_) | Part::Guid(_)));
-            parts.map(Part::text).collect()
-        };
-        let mut alike: HashMap<Vec<&str>, usize> = HashMap::new();
-        for &name in &held {
-            *alike.entry(random(name)).or_default() += 1;
-        }
-        for name in held {
-            let dated =
-                alike[&random(name)] > 1 && parts(names[name], temporary).iter().any(is_date);
-            if !dated && fits(&pieces, names[name]) == Some(true) {
-                family.names.push(name);
-            } else {
-                family.unsure.push(name);
+        let any_dated = held.iter().any(|&at| parsed.get(at).iter().any(is_date));
+        if !any_dated {
+            for name in held {
+                if fits(&pieces, names[name]) == Some(true) {
+                    family.names.push(name);
+                } else {
+                    family.unsure.push(name);
+                }
+            }
+        } else {
+            let keys: Vec<Vec<&str>> = held
+                .iter()
+                .map(|&name| {
+                    parsed
+                        .get(name)
+                        .iter()
+                        .filter(|part| matches!(part, Part::Mixed(_) | Part::Guid(_)))
+                        .map(|part| part.text())
+                        .collect()
+                })
+                .collect();
+            let mut alike: HashMap<&[&str], usize> = HashMap::with_capacity(keys.len());
+            for key in &keys {
+                *alike.entry(key.as_slice()).or_default() += 1;
+            }
+            for (name, key) in held.into_iter().zip(&keys) {
+                let dated = alike[key.as_slice()] > 1 && parsed.get(name).iter().any(is_date);
+                if !dated && fits(&pieces, names[name]) == Some(true) {
+                    family.names.push(name);
+                } else {
+                    family.unsure.push(name);
+                }
             }
         }
     }
@@ -189,9 +237,8 @@ fn gather(names: &[&str], found: &mut [(Vec<Piece>, Vec<usize>)]) -> bool {
     true
 }
 
-/// The pieces of a name. No two texts follow each other, so names with one key have their pieces in one order.
-fn parts(name: &str, temporary: bool) -> Vec<Part<'_>> {
-    let mut out = Vec::new();
+/// The pieces of a name, appended into `out`. No two texts follow each other, so names with one key have their pieces in one order.
+fn parts_into<'a>(name: &'a str, temporary: bool, out: &mut Vec<Part<'a>>) {
     let random = if temporary { RANDOM_TEMPORARY } else { RANDOM };
     // Windows makes up names such as `09sw5cr4.1tg`.
     let odd = |(at, c): (usize, u8)| match at {
@@ -203,7 +250,8 @@ fn parts(name: &str, temporary: bool) -> Vec<Part<'_>> {
         && name.bytes().enumerate().all(odd)
         && name[..8].bytes().any(|c| c.is_ascii_digit())
     {
-        return vec![Part::Mixed(name)];
+        out.push(Part::Mixed(name));
+        return;
     }
     // Where the text that is being read starts, and where the next piece does.
     let (mut text, mut at) = (0, 0);
@@ -212,7 +260,7 @@ fn parts(name: &str, temporary: bool) -> Vec<Part<'_>> {
         let alnum = |c: char| c.is_ascii_alphanumeric();
         let guid = rest.get(..36).filter(|guid| is_guid(guid));
         if let Some(guid) = guid.filter(|_| !rest[36..].starts_with(alnum)) {
-            put(&mut out, &name[text..at], Part::Guid(guid));
+            put(out, &name[text..at], Part::Guid(guid));
             at += 36;
             text = at;
             continue;
@@ -227,15 +275,15 @@ fn parts(name: &str, temporary: bool) -> Vec<Part<'_>> {
                 (turn, None) => {
                     let (one, two) = token.split_at(turn.unwrap_or(token.len()));
                     if digit(0) {
-                        put(&mut out, &name[text..at], Part::Number(one));
+                        put(out, &name[text..at], Part::Number(one));
                         text = at + one.len();
                     } else if !two.is_empty() {
-                        put(&mut out, &name[text..at + one.len()], Part::Number(two));
+                        put(out, &name[text..at + one.len()], Part::Number(two));
                         text = next;
                     }
                 }
                 _ if token.len() >= random => {
-                    put(&mut out, &name[text..at], Part::Mixed(token));
+                    put(out, &name[text..at], Part::Mixed(token));
                     text = next;
                 }
                 _ => {}
@@ -246,7 +294,6 @@ fn parts(name: &str, temporary: bool) -> Vec<Part<'_>> {
     if text < at {
         out.push(Part::Text(&name[text..]));
     }
-    out
 }
 fn put<'a>(out: &mut Vec<Part<'a>>, text: &'a str, part: Part<'a>) {
     if !text.is_empty() {
@@ -262,8 +309,8 @@ fn is_guid(text: &str) -> bool {
     })
 }
 
-fn key(parts: &[Part]) -> String {
-    let mut out = String::new();
+fn write_key(parts: &[Part], out: &mut String) {
+    out.clear();
     for part in parts {
         match part {
             Part::Text(text) => out.push_str(text),
@@ -271,24 +318,21 @@ fn key(parts: &[Part]) -> String {
             Part::Guid(_) => out.push('\u{2}'),
             Part::Mixed(text) => {
                 out.push('\u{3}');
-                out.push_str(&text.len().to_string());
+                let _ = write!(out, "{}", text.len());
                 out.push('\u{3}');
             }
         }
     }
-    out
 }
 
 /// Names of one shape whose mixed part starts in two or three ways belong to as many programs.
-fn split(names: &[&str], held: Vec<usize>, temporary: bool) -> Vec<Vec<usize>> {
+fn split(parsed: &ParsedNames<'_>, held: Vec<usize>) -> Vec<Vec<usize>> {
     let mut by: HashMap<Option<u8>, Vec<usize>> = HashMap::new();
     for &at in &held {
-        let start = parts(names[at], temporary)
-            .iter()
-            .find_map(|part| match part {
-                Part::Mixed(text) => Some(text.as_bytes()[0]),
-                _ => None,
-            });
+        let start = parsed.get(at).iter().find_map(|part| match part {
+            Part::Mixed(text) => Some(text.as_bytes()[0]),
+            _ => None,
+        });
         by.entry(start).or_default().push(at);
     }
     if by.len() as u32 >= VARIED {
@@ -299,11 +343,11 @@ fn split(names: &[&str], held: Vec<usize>, temporary: bool) -> Vec<Vec<usize>> {
 
 /// What the names share, when some part of them can only come from a program.
 fn generated(
-    names: &[&str],
+    parsed: &ParsedNames<'_>,
     held: Vec<usize>,
     temporary: bool,
 ) -> Option<(Vec<Piece>, Vec<usize>)> {
-    let all: Vec<_> = held.iter().map(|&at| parts(names[at], temporary)).collect();
+    let all: Vec<&[Part<'_>]> = held.iter().map(|&at| parsed.get(at)).collect();
     // One value that all share, such as an account, was not made up for each.
     let several = (held.len() / 2).min(FEWEST);
     let (mut pieces, mut made_up) = (Vec::new(), false);
@@ -343,18 +387,45 @@ fn generated(
                 let least = if temporary { RANDOM_TEMPORARY } else { RANDOM };
                 // Number plates and product codes have places for letters and places for digits, but for a few.
                 let both =
-                    |at: &usize| digits[*at].min(held.len() - digits[*at]) * 10 >= held.len();
-                let places: Vec<usize> = (0..seen.len()).collect();
-                let mixed = places
-                    .split(|&at| seen[at].count_ones() < VARIED)
-                    .any(|run| {
-                        run.len() >= least
-                            && run.iter().filter(|at| both(at)).count() * 2 >= run.len()
-                    });
+                    |idx: usize| digits[idx].min(held.len() - digits[idx]) * 10 >= held.len();
+                let mut mixed = false;
+                let mut run_len = 0usize;
+                let mut both_count = 0usize;
+                for (idx, &mask) in seen.iter().enumerate() {
+                    if mask.count_ones() < VARIED {
+                        if run_len >= least && both_count * 2 >= run_len {
+                            mixed = true;
+                            break;
+                        }
+                        run_len = 0;
+                        both_count = 0;
+                    } else {
+                        run_len += 1;
+                        if both(idx) {
+                            both_count += 1;
+                        }
+                    }
+                }
+                if run_len >= least && both_count * 2 >= run_len {
+                    mixed = true;
+                }
                 // Plates of several countries and ages have those in different places, and still one or two of each.
                 let jumbled = texts().filter(|text| turns(text) >= 3).count();
                 made_up |= mixed && (temporary || jumbled * 5 >= held.len());
-                Piece::Random(seen)
+                let all_changed = seen
+                    .iter()
+                    .filter(|s| s.count_ones() > 1)
+                    .fold(0u128, |acc, s| acc | s);
+                let alphabet = CLASSES
+                    .iter()
+                    .filter(|class| *class & all_changed != 0)
+                    .fold(0u128, |acc, class| acc | class);
+                let hex = all_changed & (set(b'g', b'z') | set(b'G', b'Z')) == 0;
+                Piece::Random(RandomSpec {
+                    seen,
+                    alphabet,
+                    hex,
+                })
             }
         });
     }
@@ -424,10 +495,10 @@ fn fits(pieces: &[Piece], name: &str) -> Option<bool> {
             )
             .filter(|end| *end > 0),
             Piece::Guid => rest.get(..36).filter(|text| is_guid(text)).map(|_| 36),
-            Piece::Random(seen) => {
-                let text = rest.get(..seen.len())?;
-                sure &= random(seen, text)?;
-                Some(seen.len())
+            Piece::Random(spec) => {
+                let text = rest.get(..spec.seen.len())?;
+                sure &= random(spec, text)?;
+                Some(spec.seen.len())
             }
         }?;
         rest = &rest[end..];
@@ -436,48 +507,69 @@ fn fits(pieces: &[Piece], name: &str) -> Option<bool> {
 }
 
 /// Whether a text can stand where the random ones do, and then whether only a program would write it.
-fn random(seen: &[u128], text: &str) -> Option<bool> {
-    let changes = |seen: &u128| seen.count_ones() > 1;
-    let all = seen.iter().filter(|s| changes(s)).fold(0, |all, s| all | s);
-    let alphabet = CLASSES
-        .iter()
-        .filter(|class| *class & all != 0)
-        .fold(0, |all, class| all | class);
-    // Some alphabets hold these as well. They are not seen in parts that are letters and digits alone.
-    let hex = all & (set(b'g', b'z') | set(b'G', b'Z')) == 0;
-    let mut own = String::new();
-    for (seen, byte) in seen.iter().zip(text.bytes()) {
+fn random(spec: &RandomSpec, text: &str) -> Option<bool> {
+    let mut stack = [0u8; 256];
+    let mut heap = Vec::new();
+    let use_heap = spec.seen.len() > stack.len();
+    let mut len = 0usize;
+    for (&seen, byte) in spec.seen.iter().zip(text.bytes()) {
         let bit = 1u128.checked_shl(byte.into()).unwrap_or(0);
-        if !changes(seen) {
-            if *seen != bit {
+        if seen.count_ones() <= 1 {
+            if seen != bit {
                 return None;
             }
-        } else if alphabet & bit != 0 || !hex && matches!(byte, b'_' | b'-') {
-            own.push(byte.into());
+        } else if spec.alphabet & bit != 0 || !spec.hex && matches!(byte, b'_' | b'-') {
+            if use_heap {
+                heap.push(byte);
+            } else {
+                stack[len] = byte;
+                len += 1;
+            }
         } else {
             return None;
         }
     }
+    let own = if use_heap {
+        heap.as_slice()
+    } else {
+        &stack[..len]
+    };
+    let own_str = std::str::from_utf8(own).expect("matched bytes are ASCII");
     // Two words and a number, or a random part with a dash in it: only the long ones are told apart.
-    let dashed = own.len() < 10 && own.contains(['_', '-']);
-    let long = own.len() >= 12 && turns(&own) == 1;
-    Some(long || !dashed && turns(&own) >= 2 && !says_a_date(&own))
+    let dashed = own.len() < 10 && own.contains(&b'_') || own.len() < 10 && own.contains(&b'-');
+    let turn_count = turns_bytes(own);
+    let long = own.len() >= 12 && turn_count == 1;
+    Some(long || !dashed && turn_count >= 2 && !says_a_date(own_str))
 }
 
 /// How often a text changes between letters and digits.
+fn turns_bytes(bytes: &[u8]) -> usize {
+    let mut prev: Option<bool> = None;
+    let mut count = 0;
+    for &byte in bytes {
+        if byte.is_ascii_alphanumeric() {
+            let digit = byte.is_ascii_digit();
+            if prev.is_some_and(|p| p != digit) {
+                count += 1;
+            }
+            prev = Some(digit);
+        }
+    }
+    count
+}
+
 fn turns(text: &str) -> usize {
-    let alnum: Vec<bool> = text
-        .bytes()
-        .filter(u8::is_ascii_alphanumeric)
-        .map(|byte| byte.is_ascii_digit())
-        .collect();
-    alnum.windows(2).filter(|two| two[0] != two[1]).count()
+    turns_bytes(text.as_bytes())
 }
 
 /// Such as `2024q1` or `05dec24`.
 fn says_a_date(text: &str) -> bool {
-    const MONTHS: [&str; 12] = [
-        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    if text.len() >= 12 {
+        return false;
+    }
+    const MONTHS: [&[u8]; 12] = [
+        b"jan", b"feb", b"mar", b"apr", b"may", b"jun", b"jul", b"aug", b"sep", b"oct", b"nov",
+        b"dec",
     ];
     // In a long random part such a piece says nothing.
     let (mut rest, mut found) = (text, false);
@@ -488,12 +580,12 @@ fn says_a_date(text: &str) -> bool {
         found |= if digit {
             is_date(&Part::Number(run))
         } else {
-            let run = run.to_ascii_lowercase();
-            MONTHS.iter().any(|month| run.starts_with(month))
+            let bytes = run.as_bytes();
+            bytes.len() >= 3 && MONTHS.iter().any(|m| bytes[..3].eq_ignore_ascii_case(m))
         };
         rest = after;
     }
-    found && text.len() < 12
+    found
 }
 
 /// How every name starts with this piece.
@@ -501,7 +593,8 @@ fn start(piece: &Piece) -> String {
     match piece {
         Piece::Text(text) => text.clone(),
         Piece::Number | Piece::Guid => String::new(),
-        Piece::Random(seen) => seen
+        Piece::Random(spec) => spec
+            .seen
             .iter()
             .take_while(|s| s.count_ones() == 1)
             .map(|s| char::from(s.trailing_zeros() as u8))
@@ -944,5 +1037,24 @@ mod tests {
         let refs: Vec<_> = names.iter().map(String::as_str).collect();
         let found = families(&refs, 20, false);
         assert!(found.cut && found.found.is_empty());
+    }
+
+    #[test]
+    fn fast_helpers_match_date_turns_and_key_rules() {
+        assert_eq!(turns(""), 0);
+        assert_eq!(turns("abcdef"), 0);
+        assert_eq!(turns("abc123"), 1);
+        assert_eq!(turns("a1b2"), 3);
+        assert_eq!(turns("a-1_b"), 2);
+        assert!(says_a_date("2024q1"));
+        assert!(says_a_date("05DEC24"));
+        assert!(!says_a_date("2024q1abcdef"));
+        assert!(!says_a_date("x1y2z3"));
+        let mut buf = String::new();
+        write_key(
+            &[Part::Text("a-"), Part::Mixed("x1y2z3a4"), Part::Number("7")],
+            &mut buf,
+        );
+        assert_eq!(buf, "a-\u{3}8\u{3}\u{1}");
     }
 }

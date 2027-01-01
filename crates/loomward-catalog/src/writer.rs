@@ -209,13 +209,13 @@ impl Writer {
                 .0;
         }
     }
-    pub fn send_reserved(
+    fn send_validated(
         &self,
         command: WriteCommand,
+        bytes: usize,
         permit: BytePermit,
         cancel: &Cancellation,
     ) -> Result<Receipt> {
-        let bytes = validate(&command)?;
         if !Arc::ptr_eq(&permit.quota, &self.quota) || bytes > permit.bytes {
             return Err(Error::Invalid("insufficient shared byte reservation"));
         }
@@ -235,13 +235,23 @@ impl Writer {
         }
         Ok(Receipt { rx })
     }
+    pub fn send_reserved(
+        &self,
+        command: WriteCommand,
+        permit: BytePermit,
+        cancel: &Cancellation,
+    ) -> Result<Receipt> {
+        let bytes = validate(&command)?;
+        self.send_validated(command, bytes, permit, cancel)
+    }
     pub fn send_cancellable(
         &self,
         command: WriteCommand,
         cancel: &Cancellation,
     ) -> Result<Receipt> {
-        let permit = self.reserve_bytes(validate(&command)?, cancel)?;
-        self.send_reserved(command, permit, cancel)
+        let bytes = validate(&command)?;
+        let permit = self.reserve_bytes(bytes, cancel)?;
+        self.send_validated(command, bytes, permit, cancel)
     }
     pub fn send(&self, command: WriteCommand) -> Result<Receipt> {
         self.send_cancellable(command, &Cancellation::default())
@@ -293,10 +303,13 @@ fn entries_bytes(files: &Vec<Observation>, dirs: &Vec<Observation>) -> Result<us
             bytes += observation_bytes(o);
         }
     } else {
-        let mut names = HashSet::with_capacity(total_entries);
+        let mut names = HashSet::with_capacity_and_hasher(
+            total_entries,
+            crate::fast_hash::FastBuildHasher::new(),
+        );
         for o in files.iter().chain(dirs) {
             o.validate()?;
-            if !names.insert((&o.name, &o.name_utf16)) {
+            if !names.insert((o.name.as_str(), o.name_utf16.as_deref())) {
                 return Err(Error::Invalid("duplicate listing name"));
             }
             bytes += observation_bytes(o);
@@ -2454,11 +2467,43 @@ impl OldFileRow {
             && self.flags == (o.flags & !HARDLINK_SUSPECTED) as i64
     }
 }
+enum SlotIdx {
+    One(usize),
+    Many(Vec<usize>),
+}
+impl SlotIdx {
+    fn as_slice(&self) -> &[usize] {
+        match self {
+            Self::One(idx) => std::slice::from_ref(idx),
+            Self::Many(indices) => indices.as_slice(),
+        }
+    }
+}
+fn push_slot(
+    map: &mut HashMap<u64, SlotIdx, crate::fast_hash::FastBuildHasher>,
+    key: u64,
+    idx: usize,
+) {
+    use std::collections::hash_map::Entry;
+    match map.entry(key) {
+        Entry::Vacant(e) => {
+            e.insert(SlotIdx::One(idx));
+        }
+        Entry::Occupied(mut e) => match e.get_mut() {
+            SlotIdx::One(first) => {
+                let first = *first;
+                e.insert(SlotIdx::Many(vec![first, idx]));
+            }
+            SlotIdx::Many(list) => list.push(idx),
+        },
+    }
+}
 struct OldFileIndex {
     rows: Vec<OldFileRow>,
     used: Vec<i8>,
-    by_name: HashMap<String, Vec<usize>>,
-    by_identity: HashMap<Vec<u8>, Vec<usize>>,
+    seed: u64,
+    by_name: HashMap<u64, SlotIdx, crate::fast_hash::FastBuildHasher>,
+    by_identity: HashMap<u64, SlotIdx, crate::fast_hash::FastBuildHasher>,
 }
 /// Bound in-memory refresh matching so huge directories spill via `temp.old_file` (`temp_store=FILE`).
 const MAX_IN_MEMORY_OLD_FILES: usize = 65_536;
@@ -2483,7 +2528,7 @@ impl OldFileIndex {
         let mut rows = Vec::new();
         let overflowed = {
             let mut stmt = conn.prepare_cached(&format!(
-                "SELECT id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,seen_run FROM {} WHERE dir_id=?1 ORDER BY id",
+                "SELECT id,name,name_utf16,ext_id,file_id,logical,allocated,created_ft,modified_ft,changed_ft,accessed_ft,attrs,reparse_tag,flags,seen_run FROM {} WHERE dir_id=?1",
                 t.file
             ))?;
             let iter = stmt.query_map([dir], |r| {
@@ -2523,24 +2568,37 @@ impl OldFileIndex {
         if rows.is_empty() {
             return Ok((None, false));
         }
-        let mut by_name: HashMap<String, Vec<usize>> = HashMap::with_capacity(rows.len());
-        let mut by_identity: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+        Ok((Some(Self::from_rows(rows)), true))
+    }
+    fn from_rows(mut rows: Vec<OldFileRow>) -> Self {
+        // Sort ascending by id in memory so SlotIdx lists match SQLite's `ORDER BY id LIMIT 1`.
+        rows.sort_unstable_by_key(|r| r.id);
+        let hasher = crate::fast_hash::FastBuildHasher::new();
+        let seed = hasher.seed();
+        let mut by_name = HashMap::with_capacity_and_hasher(rows.len(), hasher);
+        let mut by_identity = HashMap::with_hasher(hasher);
         for (idx, row) in rows.iter().enumerate() {
-            by_name.entry(row.name.clone()).or_default().push(idx);
+            push_slot(
+                &mut by_name,
+                crate::fast_hash::hash_bytes(seed, row.name.as_bytes()),
+                idx,
+            );
             if let Some(id) = &row.file_id {
-                by_identity.entry(id.clone()).or_default().push(idx);
+                push_slot(
+                    &mut by_identity,
+                    crate::fast_hash::hash_bytes(seed, id),
+                    idx,
+                );
             }
         }
         let used = vec![0i8; rows.len()];
-        Ok((
-            Some(Self {
-                rows,
-                used,
-                by_name,
-                by_identity,
-            }),
-            true,
-        ))
+        Self {
+            rows,
+            used,
+            seed,
+            by_name,
+            by_identity,
+        }
     }
     fn match_obs(
         &mut self,
@@ -2549,19 +2607,26 @@ impl OldFileIndex {
         identity: Option<&[u8]>,
         created: Option<i64>,
     ) -> Option<usize> {
-        if let Some(id) = identity {
-            if let Some(candidates) = self.by_identity.get(id) {
-                for &idx in candidates {
-                    if self.used[idx] == 0 && self.rows[idx].created_ft != created {
+        let name_hash = crate::fast_hash::hash_bytes(self.seed, name.as_bytes());
+        let id_hash = identity.map(|id| crate::fast_hash::hash_bytes(self.seed, id));
+        if let (Some(id), Some(h)) = (identity, id_hash) {
+            if let Some(candidates) = self.by_identity.get(&h) {
+                for &idx in candidates.as_slice() {
+                    let row = &self.rows[idx];
+                    if self.used[idx] == 0
+                        && row.file_id.as_deref() == Some(id)
+                        && row.created_ft != created
+                    {
                         self.used[idx] = -1;
                     }
                 }
             }
-        } else if let Some(candidates) = self.by_name.get(name) {
-            for &idx in candidates {
+        } else if let Some(candidates) = self.by_name.get(&name_hash) {
+            for &idx in candidates.as_slice() {
                 let row = &self.rows[idx];
                 if self.used[idx] == 0
                     && row.file_id.is_none()
+                    && row.name == name
                     && row.name_utf16.as_deref() == raw
                     && row.created_ft != created
                 {
@@ -2571,22 +2636,25 @@ impl OldFileIndex {
         }
         let matched = self
             .by_name
-            .get(name)
+            .get(&name_hash)
             .and_then(|candidates| {
-                candidates.iter().copied().find(|&idx| {
+                candidates.as_slice().iter().copied().find(|&idx| {
                     let row = &self.rows[idx];
                     self.used[idx] == 0
+                        && row.name == name
                         && row.name_utf16.as_deref() == raw
                         && row.file_id.as_deref() == identity
                         && row.created_ft == created
                 })
             })
             .or_else(|| {
-                identity.and_then(|id| {
-                    self.by_identity.get(id).and_then(|candidates| {
-                        candidates.iter().copied().find(|&idx| {
-                            self.used[idx] == 0 && self.rows[idx].created_ft == created
-                        })
+                let (id, h) = identity.zip(id_hash)?;
+                self.by_identity.get(&h).and_then(|candidates| {
+                    candidates.as_slice().iter().copied().find(|&idx| {
+                        let row = &self.rows[idx];
+                        self.used[idx] == 0
+                            && row.file_id.as_deref() == Some(id)
+                            && row.created_ft == created
                     })
                 })
             });
@@ -2601,6 +2669,127 @@ impl OldFileIndex {
             .zip(&self.used)
             .filter_map(|(row, &state)| (state == -1 || (complete && state == 0)).then_some(row.id))
             .collect()
+    }
+}
+#[cfg(test)]
+mod old_file_index_tests {
+    use super::*;
+
+    fn row(
+        id: i64,
+        name: &str,
+        raw: Option<Vec<u8>>,
+        file_id: Option<Vec<u8>>,
+        created: Option<i64>,
+    ) -> OldFileRow {
+        OldFileRow {
+            id,
+            name: name.into(),
+            name_utf16: raw,
+            ext_id: None,
+            file_id,
+            logical: 1,
+            allocated: Some(1),
+            created_ft: created,
+            modified_ft: None,
+            changed_ft: None,
+            accessed_ft: None,
+            attrs: 0,
+            reparse_tag: None,
+            flags: 0,
+            seen_run: 1,
+        }
+    }
+
+    #[test]
+    fn old_file_index_preserves_ascending_id_tiebreak_rename_and_replacement() {
+        let mut idx = OldFileIndex::from_rows(vec![
+            row(30, "dup.txt", None, Some(vec![7; 8]), Some(10)),
+            row(10, "dup.txt", None, Some(vec![7; 8]), Some(10)),
+            row(20, "same.txt", None, Some(vec![9; 8]), Some(5)),
+            row(40, "noid.txt", None, None, Some(1)),
+            row(50, "noid.txt", Some(vec![1, 2]), None, Some(1)),
+        ]);
+        // Lowest id wins on identical match.
+        let m1 = idx
+            .match_obs("dup.txt", None, Some(&[7; 8]), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m1].id, 10);
+        // Same-identity rename matches second row.
+        let m2 = idx
+            .match_obs("dup-renamed.txt", None, Some(&[7; 8]), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m2].id, 30);
+        // Different creation time replaces identity (marks used = -1).
+        assert_eq!(
+            idx.match_obs("same.txt", None, Some(&[9; 8]), Some(99)),
+            None
+        );
+        // Name-only exact raw UTF-16 match avoids colliding with another raw variant.
+        let m3 = idx
+            .match_obs("noid.txt", Some(&[1, 2]), None, Some(1))
+            .unwrap();
+        assert_eq!(idx.rows[m3].id, 50);
+        // Different creation time on name-only row marks it replaced.
+        assert_eq!(idx.match_obs("noid.txt", None, None, Some(2)), None);
+        assert_eq!(idx.deletions(false), vec![20, 40]);
+    }
+
+    #[test]
+    fn old_file_index_load_sorts_unordered_sqlite_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE file (
+                id INTEGER PRIMARY KEY,
+                dir_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                name_utf16 BLOB,
+                ext_id INTEGER,
+                file_id BLOB,
+                logical INTEGER NOT NULL,
+                allocated INTEGER,
+                created_ft INTEGER,
+                modified_ft INTEGER,
+                changed_ft INTEGER,
+                accessed_ft INTEGER,
+                attrs INTEGER NOT NULL,
+                reparse_tag INTEGER,
+                flags INTEGER NOT NULL,
+                seen_run INTEGER NOT NULL
+            );
+            CREATE INDEX file_by_logical ON file(dir_id, logical DESC);",
+        )
+        .unwrap();
+        let file_id = [7u8; 8];
+        conn.execute(
+            "INSERT INTO file VALUES (30, 1, 'dup.txt', NULL, NULL, ?1, 100, 100, 10, NULL, NULL, NULL, 0, NULL, 0, 1)",
+            [&file_id[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO file VALUES (10, 1, 'dup.txt', NULL, NULL, ?1, 1, 1, 10, NULL, NULL, NULL, 0, NULL, 0, 1)",
+            [&file_id[..]],
+        )
+        .unwrap();
+        let raw_order: Vec<i64> = conn
+            .prepare("SELECT id FROM file WHERE dir_id=1")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(raw_order, vec![30, 10]);
+        let (idx, has_old) = OldFileIndex::load(&conn, LIVE, 1).unwrap();
+        assert!(has_old);
+        let mut idx = idx.unwrap();
+        let m1 = idx
+            .match_obs("dup.txt", None, Some(&file_id), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m1].id, 10);
+        let m2 = idx
+            .match_obs("dup.txt", None, Some(&file_id), Some(10))
+            .unwrap();
+        assert_eq!(idx.rows[m2].id, 30);
     }
 }
 fn placeholders(count: usize) -> String {
@@ -2825,17 +3014,22 @@ fn publish(
             }
             // Prepared continuity rows line up one-to-one with every listed file, excluded or not.
             let mut matched_idx = None;
-            let matched = if let Some(matches) = &mut matches {
+            let id = if let Some(matches) = &mut matches {
                 let row = matches.next()?.ok_or(Error::CorruptDatabase)?;
                 row.get::<_, Option<i64>>(0)?
                     .map(|id| -> rusqlite::Result<FileMatch> { Ok((id, row.get(1)?, row.get(2)?)) })
                     .transpose()?
+                    .map(|(id, name, raw)| {
+                        members_changed |= name != o.name || raw != o.name_utf16;
+                        id
+                    })
             } else if let Some(old_idx) = &mut old_index {
                 matched_idx =
                     old_idx.match_obs(&o.name, o.name_utf16.as_deref(), identity, o.created_ft);
                 matched_idx.map(|idx| {
                     let row = &old_idx.rows[idx];
-                    (row.id, row.name.clone(), row.name_utf16.clone())
+                    members_changed |= row.name != o.name || row.name_utf16 != o.name_utf16;
+                    row.id
                 })
             } else if has_old {
                 match_file(
@@ -2845,12 +3039,10 @@ fn publish(
                     identity,
                     o.created_ft,
                 )?
-            } else {
-                None
-            };
-            let id = if let Some((id, name, raw)) = matched {
-                members_changed |= name != o.name || raw != o.name_utf16;
-                Some(id)
+                .map(|(id, name, raw)| {
+                    members_changed |= name != o.name || raw != o.name_utf16;
+                    id
+                })
             } else {
                 None
             };
