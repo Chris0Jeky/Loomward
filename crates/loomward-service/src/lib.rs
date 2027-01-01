@@ -657,13 +657,13 @@ impl ReadWorkerPool {
         })
     }
 
-    fn cancel_queued(state: &mut ReadPoolState, job_id: u64) -> bool {
-        if let Some(pos) = state.queue.iter().position(|(id, _)| *id == job_id) {
-            state.queue.remove(pos);
-            true
-        } else {
-            false
-        }
+    fn cancel_queued(state: &mut ReadPoolState, job_id: u64) -> Option<ReadJob> {
+        state
+            .queue
+            .iter()
+            .position(|(id, _)| *id == job_id)
+            .and_then(|pos| state.queue.remove(pos))
+            .map(|(_, job)| job)
     }
 
     fn execute(self: &Arc<Self>, job: ReadJob) -> std::io::Result<()> {
@@ -720,9 +720,13 @@ impl ReadWorkerPool {
                 }
             });
         if let Err(err) = spawned {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            state.workers -= 1;
-            if Self::cancel_queued(&mut state, job_id) {
+            let cancelled = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.workers -= 1;
+                Self::cancel_queued(&mut state, job_id)
+            };
+            if let Some(job) = cancelled {
+                drop(job);
                 return Err(err);
             }
         }
@@ -2088,8 +2092,8 @@ mod read_pool_tests {
         state
             .queue
             .push_back((11, Box::new(move || ran_tx.send(11).unwrap())));
-        assert!(ReadWorkerPool::cancel_queued(&mut state, 10));
-        assert!(!ReadWorkerPool::cancel_queued(&mut state, 10));
+        assert!(ReadWorkerPool::cancel_queued(&mut state, 10).is_some());
+        assert!(ReadWorkerPool::cancel_queued(&mut state, 10).is_none());
         assert_eq!(state.queue.len(), 1);
         let (id, job) = state.queue.pop_front().unwrap();
         drop(state);

@@ -210,9 +210,7 @@ fn observation(e: &Entry, unverified: bool) -> Observation {
     let extension = (!directory)
         .then(|| text.rsplit_once('.'))
         .flatten()
-        .filter(|(stem, ext)| {
-            !stem.is_empty() && !ext.is_empty() && (!ext.is_ascii() || ext.len() <= 32)
-        })
+        .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.chars().count() <= 32)
         .map(|(_, ext)| lowercase_ext(ext))
         .filter(|ext| ext.chars().count() <= 32);
     let mut flags = 0;

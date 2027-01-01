@@ -152,6 +152,8 @@ impl Walk<'_> {
         };
         let mut out = Vec::new();
         let mut looked = 0;
+        let mut vals = values(conn, self.req, "", 0)?;
+        vals.truncate(8);
         loop {
             let keys: Vec<i64> = conn
                 .prepare_cached(window_statement())?
@@ -163,11 +165,9 @@ impl Walk<'_> {
             let Some(&last) = keys.last() else { break };
             after = last;
             looked += keys.len();
-            let mut vals = values(conn, self.req, "", 0)?;
-            vals.truncate(8);
             let mut stmt =
                 conn.prepare(&window_rows_sql(files, &keys, self.req.scope.as_deref()))?;
-            let mut rows = stmt.query(rusqlite::params_from_iter(vals))?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(vals.clone()))?;
             while let Some(row) = rows.next()? {
                 let key: i64 = row.get(25)?;
                 out.push((raw(row)?, key));
