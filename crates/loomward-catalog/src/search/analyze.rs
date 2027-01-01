@@ -35,6 +35,127 @@ fn fold(s: &str) -> String {
     s.chars().flat_map(char::to_lowercase).collect()
 }
 
+fn push_folded(c: char, out: &mut String) {
+    if c.is_ascii() {
+        out.push(c.to_ascii_lowercase());
+    } else {
+        for lower in c.to_lowercase() {
+            out.push(lower);
+        }
+    }
+}
+
+fn ascii_class(b: u8) -> Class {
+    if b.is_ascii_lowercase() {
+        Class::Lower
+    } else if b.is_ascii_uppercase() {
+        Class::Upper
+    } else if b.is_ascii_digit() {
+        Class::Digit
+    } else {
+        Class::Sep
+    }
+}
+
+/// Writes the space-separated folded tokens of `name` into `out` without per-token allocations.
+pub(crate) fn write_analysed(name: &str, out: &mut String) {
+    out.clear();
+    if name.is_ascii() {
+        let bytes = name.as_bytes();
+        let ext_at = bytes.iter().rposition(|&b| b == b'.').filter(|&i| {
+            let ext = &bytes[i + 1..];
+            i > 0 && (1..=8).contains(&ext.len()) && ext.iter().all(|b| b.is_ascii_alphanumeric())
+        });
+        let (stem, ext) = match ext_at {
+            Some(i) => (&bytes[..i], Some(&bytes[i + 1..])),
+            None => (bytes, None),
+        };
+        let mut in_token = false;
+        let mut wrote_any = false;
+        for (i, &b) in stem.iter().enumerate() {
+            let k = ascii_class(b);
+            if k == Class::Sep {
+                in_token = false;
+                continue;
+            }
+            let breaks = if in_token && i > 0 {
+                let p = ascii_class(stem[i - 1]);
+                let next_lower = stem.get(i + 1).is_some_and(|&n| n.is_ascii_lowercase());
+                matches!(
+                    (p, k),
+                    (Class::Lower, Class::Upper)
+                        | (Class::Digit, Class::Lower | Class::Upper)
+                        | (Class::Lower | Class::Upper, Class::Digit)
+                ) || (p == Class::Upper && k == Class::Upper && next_lower)
+            } else {
+                false
+            };
+            if (!in_token || breaks) && wrote_any {
+                out.push(' ');
+            }
+            out.push(b.to_ascii_lowercase() as char);
+            in_token = true;
+            wrote_any = true;
+        }
+        if let Some(ext) = ext {
+            if wrote_any {
+                out.push(' ');
+            }
+            for &b in ext {
+                out.push(b.to_ascii_lowercase() as char);
+            }
+        }
+        return;
+    }
+
+    let ext_at = name.rfind('.').filter(|&i| {
+        let ext = &name[i + 1..];
+        i > 0 && (1..=8).contains(&ext.chars().count()) && ext.chars().all(char::is_alphanumeric)
+    });
+    let (stem, ext) = match ext_at {
+        Some(i) => (&name[..i], Some(&name[i + 1..])),
+        None => (name, None),
+    };
+    let chars: Vec<char> = stem.chars().collect();
+    let mut in_token = false;
+    let mut wrote_any = false;
+    for (i, &c) in chars.iter().enumerate() {
+        let k = class(c);
+        if k == Class::Sep {
+            in_token = false;
+            continue;
+        }
+        let breaks = if in_token && i > 0 {
+            let p = class(chars[i - 1]);
+            let next_lower = chars.get(i + 1).is_some_and(|&n| class(n) == Class::Lower);
+            match (p, k) {
+                (Class::Sep, _) => false,
+                (Class::Lower, Class::Upper) => true,
+                (Class::Upper, Class::Upper) => next_lower,
+                (Class::Digit, Class::Lower | Class::Upper | Class::Other)
+                | (Class::Lower | Class::Upper | Class::Other, Class::Digit) => true,
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if (!in_token || breaks) && wrote_any {
+            out.push(' ');
+        }
+        push_folded(c, out);
+        in_token = true;
+        wrote_any = true;
+    }
+    if let Some(ext) = ext {
+        if wrote_any {
+            out.push(' ');
+        }
+        for c in ext.chars() {
+            push_folded(c, out);
+        }
+    }
+}
+
 /// The folded tokens of a name, in order.
 pub(crate) fn tokens(name: &str) -> Vec<String> {
     // The extension is a trailing alphanumeric run of 1 to 8 characters after a dot that follows a stem.
@@ -177,5 +298,34 @@ mod tests {
         assert!(!s.token_start && s.inside);
         let s = shape("x.txt", "", &[]);
         assert_eq!(s, Shape::default());
+    }
+    #[test]
+    fn write_analysed_matches_tokens_join_on_ascii_and_unicode() {
+        let cases = [
+            "",
+            "---___...",
+            "README",
+            "AnnualReport2024.pdf",
+            "IMG_1234.JPG",
+            "HTMLParser.cs",
+            "v2 final-draft",
+            "my.archive.tar.gz",
+            "track07.mp3",
+            "song.Mp3",
+            ".gitignore",
+            "trailing.",
+            "long.extensionname",
+            "a1B2c3D4.x9",
+            "λ資料 Åsa.txt",
+            "İstanbulReport2025.PDF",
+            "foo__BAR---baz.12345678",
+            "foo.123456789",
+            "caféRésuméV3.DOCX",
+        ];
+        let mut buf = String::new();
+        for case in cases {
+            write_analysed(case, &mut buf);
+            assert_eq!(buf, tokens(case).join(" "), "input={case:?}");
+        }
     }
 }

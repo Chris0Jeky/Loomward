@@ -10,10 +10,11 @@
 //! client's MATCH carries its roots (#887); filter-only SQL starts from those roots (#937), so
 //! out-of-grant rows are never visited at all.
 use crate::query::{
-    instance, is_budget_interrupt, raw, revisions, Raw, WorkGuard, DIR_COLUMNS, FILE_COLUMNS,
+    instance, is_budget_interrupt, raw, revisions, sync_schema_version, Raw, WorkGuard,
+    DIR_COLUMNS, FILE_COLUMNS, FILE_FROM,
 };
 use crate::*;
-use rusqlite::{types::Value, Connection};
+use rusqlite::{types::Value, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -125,10 +126,11 @@ pub(crate) fn plan(q: &str) -> Plan {
 }
 
 /// Each character folded on its own (a multi-character lowering keeps the character) with the
-/// UTF-16 offset where it starts; highlights only, the match itself is SQLite's.
-fn folded(s: &str) -> Vec<(char, u32)> {
+/// UTF-16 offset where it starts, plus the total UTF-16 length; highlights only, the match itself is SQLite's.
+fn folded(s: &str) -> (Vec<(char, u32)>, u32) {
     let mut at = 0;
-    s.chars()
+    let chars = s
+        .chars()
         .map(|c| {
             let mut lower = c.to_lowercase();
             let f = match (lower.next(), lower.next()) {
@@ -139,10 +141,11 @@ fn folded(s: &str) -> Vec<(char, u32)> {
             at += c.len_utf16() as u32;
             (f, here)
         })
-        .collect()
+        .collect();
+    (chars, at)
 }
 fn find(name: &[(char, u32)], end: u32, needle: &str, word: bool, start: bool) -> Option<[u32; 2]> {
-    let needle: Vec<char> = folded(needle).into_iter().map(|(c, _)| c).collect();
+    let (needle, _) = folded(needle);
     if needle.is_empty() || needle.len() > name.len() {
         return None;
     }
@@ -153,13 +156,12 @@ fn find(name: &[(char, u32)], end: u32, needle: &str, word: bool, start: bool) -
                 && name[i..i + needle.len()]
                     .iter()
                     .zip(&needle)
-                    .all(|((a, _), b)| a == b)
+                    .all(|((a, _), (b, _))| a == b)
         })
         .map(|i| [name[i].1, name.get(i + needle.len()).map_or(end, |c| c.1)])
 }
 fn highlights(name: &str, q: &str, pass: u8) -> Vec<[u32; 2]> {
-    let f = folded(name);
-    let end = name.encode_utf16().count() as u32;
+    let (f, end) = folded(name);
     let mut out: Vec<[u32; 2]> = match pass {
         0 | 1 => find(&f, end, q, false, true).into_iter().collect(),
         2 => find(&f, end, q, true, false).into_iter().collect(),
@@ -275,11 +277,21 @@ fn root_states(conn: &Connection, root: Option<i64>) -> Result<Vec<SearchRootSta
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+pub(super) fn resolve_ext_id(conn: &Connection, ext: Option<&str>) -> Result<Option<i64>> {
+    let Some(ext) = ext else {
+        return Ok(None);
+    };
+    let id = conn
+        .prepare_cached("SELECT id FROM ext WHERE ext=?1")?
+        .query_row([ext], |r| r.get::<_, i64>(0))
+        .optional()?;
+    Ok(Some(id.unwrap_or(-1)))
+}
 /// The visibility and filter condition of one hit's row (`d` is its folder): an active grant, the
 /// requested root, no pending absence, and the request's filters. NULL reads as false.
 fn visible(files: bool, scope: Option<&[i64]>) -> String {
     let filters = if files {
-        "(?4 IS NULL OR e.ext=?4) AND (?5 IS NULL OR f.logical>=?5) AND (?6 IS NULL OR f.logical<=?6) AND (?7 IS NULL OR f.modified_ft>=?7) AND (?8 IS NULL OR f.modified_ft<=?8)"
+        "(?4 IS NULL OR f.ext_id=?4) AND (?5 IS NULL OR f.logical>=?5) AND (?6 IS NULL OR f.logical<=?6) AND (?7 IS NULL OR f.modified_ft>=?7) AND (?8 IS NULL OR f.modified_ft<=?8)"
     } else {
         "?4 IS NULL AND ((?5 IS NULL AND ?6 IS NULL) OR d.agg_valid_rev>=d.dirty_rev) AND (?5 IS NULL OR d.sub_logical>=?5) AND (?6 IS NULL OR d.sub_logical<=?6) AND (?7 IS NULL OR d.modified_ft>=?7) AND (?8 IS NULL OR d.modified_ft<=?8)"
     };
@@ -317,12 +329,12 @@ fn statement(
         "file f JOIN dir d ON d.id=f.dir_id"
     };
     match (filter, files) {
-        (false, false) => format!("SELECT {DIR_COLUMNS},{matched},s.rowid FROM search_name s JOIN dir d ON d.id=s.rowid WHERE search_name MATCH ?1 AND s.rowid>?2 AND s.rowid<{FILE_KEY} ORDER BY s.rowid"),
-        (false, true) => format!("SELECT {FILE_COLUMNS},{matched},s.rowid FROM search_name s JOIN file f ON f.id=s.rowid-{FILE_KEY} JOIN dir d ON d.id=f.dir_id LEFT JOIN ext e ON e.id=f.ext_id WHERE search_name MATCH ?1 AND s.rowid>?2 ORDER BY s.rowid"),
-        (true, false) => format!("SELECT {DIR_COLUMNS},{matched},d.id FROM dir d{dir_index} WHERE ?1 IS NOT NULL AND d.id>?2 AND d.parent_id IS NOT NULL{scope} ORDER BY d.id"),
+        (false, false) => format!("SELECT s.rowid,{matched} FROM search_name s JOIN dir d ON d.id=s.rowid WHERE search_name MATCH ?1 AND s.rowid>?2 AND s.rowid<{FILE_KEY} ORDER BY s.rowid"),
+        (false, true) => format!("SELECT s.rowid,{matched} FROM search_name s JOIN file f ON f.id=s.rowid-{FILE_KEY} JOIN dir d ON d.id=f.dir_id WHERE search_name MATCH ?1 AND s.rowid>?2 ORDER BY s.rowid"),
+        (true, false) => format!("SELECT d.id,{matched} FROM dir d{dir_index} WHERE ?1 IS NOT NULL AND d.id>?2 AND d.parent_id IS NOT NULL{scope} ORDER BY d.id"),
         // One extension: largest first, then by id; the owner uses its extension index.
-        (true, true) if by_size => format!("SELECT {FILE_COLUMNS},{matched},f.id+{FILE_KEY} FROM {from} LEFT JOIN ext e ON e.id=f.ext_id WHERE ?1 IS NOT NULL AND f.ext_id=(SELECT id FROM ext WHERE ext=?4) AND (?9 IS NULL OR f.logical<?9 OR (f.logical=?9 AND f.id>?2-{FILE_KEY})){scope} ORDER BY f.logical DESC,f.id"),
-        (true, true) => format!("SELECT {FILE_COLUMNS},{matched},f.id+{FILE_KEY} FROM {from} LEFT JOIN ext e ON e.id=f.ext_id WHERE ?1 IS NOT NULL AND f.id>?2-{FILE_KEY}{scope} ORDER BY f.id"),
+        (true, true) if by_size => format!("SELECT f.id+{FILE_KEY},{matched},f.logical FROM {from} WHERE ?1 IS NOT NULL AND f.ext_id=?4 AND (?9 IS NULL OR f.logical<?9 OR (f.logical=?9 AND f.id>?2-{FILE_KEY})){scope} ORDER BY f.logical DESC,f.id"),
+        (true, true) => format!("SELECT f.id+{FILE_KEY},{matched} FROM {from} WHERE ?1 IS NOT NULL AND f.id>?2-{FILE_KEY}{scope} ORDER BY f.id"),
     }
 }
 
@@ -377,7 +389,7 @@ fn drive(conn: &Connection, req: &SearchRequest) -> Result<Drive> {
 }
 
 /// A root's `root` column code in `search.sql`: three C1 control characters, five bits each.
-fn root_code(id: i64) -> String {
+pub(crate) fn root_code(id: i64) -> String {
     [10, 5, 0]
         .iter()
         .map(|s| char::from_u32(0x80 + ((id >> s) & 31) as u32).unwrap_or('\u{80}'))
@@ -435,12 +447,13 @@ impl Walk<'_> {
             d.scope.as_deref(),
             by_root,
         );
+        let ext_id = resolve_ext_id(conn, r.extension.as_deref())?;
         let mut stmt = conn.prepare_cached(&sql)?;
         let values = [
             Value::Text(expr),
             Value::Integer(self.key),
             r.root_id.map_or(Value::Null, Value::Integer),
-            r.extension.clone().map_or(Value::Null, Value::Text),
+            ext_id.map_or(Value::Null, Value::Integer),
             r.min_bytes
                 .map_or(Value::Null, |v| Value::Integer(v as i64)),
             r.max_bytes
@@ -451,15 +464,22 @@ impl Walk<'_> {
         ];
         let n = stmt.parameter_count();
         let mut rows = stmt.query(rusqlite::params_from_iter(values.into_iter().take(n)))?;
+        let fetch_sql = if files {
+            format!("SELECT {FILE_COLUMNS} FROM {FILE_FROM} WHERE f.id=?1")
+        } else {
+            format!("SELECT {DIR_COLUMNS} FROM dir d WHERE d.id=?1")
+        };
+        let mut fetch = conn.prepare_cached(&fetch_sql)?;
         while let Some(row) = rows.next()? {
-            let key: i64 = row.get(25)?;
-            if row.get::<_, bool>(24)? {
-                let hit = raw(row)?;
+            let key: i64 = row.get(0)?;
+            if row.get::<_, bool>(1)? {
+                let row_id = if files { key - FILE_KEY } else { key };
+                let hit = fetch.query_row([row_id], raw)?;
                 self.hit(conn, hit, key)?;
             }
             self.key = key;
             if by_size {
-                self.size = Some(row.get(3)?);
+                self.size = Some(row.get(2)?);
             }
             self.progress.store(true, Ordering::Relaxed);
             if self.full() {
@@ -630,7 +650,8 @@ impl Reader {
         let text = clean(req, deadline)?;
         let filters = filters_key(req, &text);
         let plan = plan(&text);
-        self.read(|conn| {
+        let prev_schema = self.conn.schema_version;
+        let (page, new_schema) = self.read(|conn| {
             let revisions = in_scope(req, revisions(conn, req.root_id)?, |r| r.0);
             let catalog_instance = instance(conn)?;
             if let Some(c) = &req.cursor {
@@ -642,23 +663,33 @@ impl Reader {
                 }
             }
             let roots = in_scope(req, root_states(conn, req.root_id)?, |r| r.root_id);
-            // Prepare afresh and before the budget: preparing the FTS table runs SQL, and a schema
-            // error raised there under the progress handler would read as a budget cut.
-            conn.flush_prepared_statement_cache();
+            // Flush only when schema_version changed, keeping pooled reader caches warm across searches.
+            let schema_version = sync_schema_version(conn, prev_schema)?;
             let drive = drive(conn, req)?;
-            for (pass, _) in &plan.passes {
-                let filter = *pass == FILTER_PASS;
-                for (files, by_size) in [(false, false), (true, false), (true, true)] {
-                    if !by_size || filter {
-                        let by_root = filter && if files { drive.files } else { drive.dirs };
-                        conn.prepare_cached(&statement(
-                            filter,
-                            files,
-                            by_size,
-                            drive.scope.as_deref(),
-                            by_root,
-                        ))?;
-                    }
+            let has_text = plan.passes.iter().any(|(pass, _)| *pass != FILTER_PASS);
+            let has_filter = plan.passes.iter().any(|(pass, _)| *pass == FILTER_PASS);
+            for (filter, is_text) in [(false, has_text), (true, has_filter)] {
+                if !is_text {
+                    continue;
+                }
+                if req.kind != "file" && !(filter && req.extension.is_some()) {
+                    conn.prepare_cached(&statement(
+                        filter,
+                        false,
+                        false,
+                        drive.scope.as_deref(),
+                        filter && drive.dirs,
+                    ))?;
+                }
+                if req.kind != "dir" {
+                    let by_size = filter && req.extension.is_some();
+                    conn.prepare_cached(&statement(
+                        filter,
+                        true,
+                        by_size,
+                        drive.scope.as_deref(),
+                        filter && drive.files,
+                    ))?;
                 }
             }
             let (pass, key, size) = req
@@ -674,7 +705,7 @@ impl Reader {
                 pass,
                 key,
                 size,
-                hits: Vec::new(),
+                hits: Vec::with_capacity(req.limit + 1),
                 places: HashMap::new(),
                 skipped: false,
                 progress: Arc::new(AtomicBool::new(false)),
@@ -721,21 +752,26 @@ impl Reader {
                 revision: None,
             });
             let (index_state, partial) = index_meta(&roots);
-            Ok(SearchPage {
-                generation: if revisions.len() == 1 {
-                    revisions[0].1.map(|g| g.to_string())
-                } else {
-                    None
+            Ok((
+                SearchPage {
+                    generation: if revisions.len() == 1 {
+                        revisions[0].1.map(|g| g.to_string())
+                    } else {
+                        None
+                    },
+                    hits: walk.hits.into_iter().map(|(h, _)| h).collect(),
+                    next_cursor,
+                    budget_hit: hit,
+                    index_state: index_state.into(),
+                    partial: partial || walk.skipped,
+                    substring_searched: plan.substring_searched,
+                    roots,
                 },
-                hits: walk.hits.into_iter().map(|(h, _)| h).collect(),
-                next_cursor,
-                budget_hit: hit,
-                index_state: index_state.into(),
-                partial: partial || walk.skipped,
-                substring_searched: plan.substring_searched,
-                roots,
-            })
-        })
+                schema_version,
+            ))
+        })?;
+        self.conn.schema_version = new_schema;
+        Ok(page)
     }
 }
 
@@ -1086,5 +1122,117 @@ mod tests {
             vec![[3, 9], [10, 15]]
         );
         assert!(highlights("x", "y", 3).is_empty());
+    }
+    #[test]
+    fn search_preserves_reader_statement_cache_when_schema_unchanged_and_flushes_on_schema_change()
+    {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let WriteReply::Root {
+            grant_id,
+            dir_id,
+            root_id,
+        } = catalog
+            .writer()
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Root".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![2; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(run) = catalog
+            .writer()
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        catalog
+            .writer()
+            .call(WriteCommand::DirListing(DirListing {
+                run_id: run,
+                dir_id,
+                files: vec![Observation::file("alpha-cache.txt", 12, Some(4096))],
+                dirs: vec![],
+                state: "complete".into(),
+                skipped: 0,
+                errors: 0,
+            }))
+            .unwrap();
+        catalog
+            .writer()
+            .call(WriteCommand::EndRun {
+                run_id: run,
+                state: "completed".into(),
+                finished_at_ns: 1,
+            })
+            .unwrap();
+
+        let mut reader = catalog.reader().unwrap();
+        let req = SearchRequest {
+            root_id: Some(root_id),
+            text: "alpha".into(),
+            kind: "any".into(),
+            limit: 10,
+            work_budget: 1_000_000,
+            ..Default::default()
+        };
+        let first = reader.search(&req).unwrap();
+        assert_eq!(first.hits.len(), 1);
+        let sentinel = "SELECT 42 AS cache_sentinel";
+        reader
+            .conn
+            .prepare_cached(sentinel)
+            .unwrap()
+            .query_row([], |r| r.get::<_, i64>(0))
+            .unwrap();
+        let schema_before = reader.conn.schema_version;
+        assert!(schema_before >= 0);
+
+        let second = reader.search(&req).unwrap();
+        assert_eq!(second.hits.len(), 1);
+        assert_eq!(reader.conn.schema_version, schema_before);
+        // Unchanged schema_version keeps the sentinel in the reader's prepared statement cache.
+        assert_eq!(
+            reader
+                .conn
+                .prepare_cached(sentinel)
+                .unwrap()
+                .get_status(rusqlite::StatementStatus::Run),
+            1
+        );
+
+        let raw = Connection::open(temp.path().join("catalog.db")).unwrap();
+        raw.execute_batch(
+            "CREATE TABLE schema_bump(id INTEGER PRIMARY KEY); DROP TABLE schema_bump;",
+        )
+        .unwrap();
+        drop(raw);
+
+        let third = reader.search(&req).unwrap();
+        assert_eq!(third.hits.len(), 1);
+        assert_ne!(reader.conn.schema_version, schema_before);
+        assert_eq!(
+            reader
+                .conn
+                .prepare_cached(sentinel)
+                .unwrap()
+                .get_status(rusqlite::StatementStatus::Run),
+            0
+        );
     }
 }

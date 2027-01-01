@@ -170,12 +170,31 @@ fn id_bytes(id: FileIdObs) -> Option<Vec<u8>> {
 /// Exact name: UTF-8 when the UTF-16 is well formed, otherwise a lossy display name plus the raw
 /// UTF-16 bytes, so an unpaired surrogate still matches only itself.
 fn name(raw: &[u16]) -> (String, Option<Vec<u8>>) {
+    if raw.iter().all(|&u| u < 128) {
+        let mut s = String::with_capacity(raw.len());
+        for &u in raw {
+            s.push(u as u8 as char);
+        }
+        return (s, None);
+    }
     match String::from_utf16(raw) {
         Ok(s) => (s, None),
         Err(_) => (
             String::from_utf16_lossy(raw),
             Some(raw.iter().flat_map(|c| c.to_le_bytes()).collect()),
         ),
+    }
+}
+
+fn lowercase_ext(ext: &str) -> String {
+    if ext.is_ascii() {
+        if ext.bytes().any(|b| b.is_ascii_uppercase()) {
+            ext.to_ascii_lowercase()
+        } else {
+            ext.to_owned()
+        }
+    } else {
+        ext.to_lowercase()
     }
 }
 
@@ -191,9 +210,9 @@ fn observation(e: &Entry, unverified: bool) -> Observation {
     let extension = (!directory)
         .then(|| text.rsplit_once('.'))
         .flatten()
-        .map(|(stem, ext)| (stem, ext.to_lowercase()))
         .filter(|(stem, ext)| !stem.is_empty() && !ext.is_empty() && ext.chars().count() <= 32)
-        .map(|(_, ext)| ext);
+        .map(|(_, ext)| lowercase_ext(ext))
+        .filter(|ext| ext.chars().count() <= 32);
     let mut flags = 0;
     if e.excluded {
         // The engine excludes refused attributes (never opened) and the state directory.
@@ -879,7 +898,9 @@ impl ScanSink for CatalogScanSink {
                 };
                 // A link nobody recorded reads as unread; a writer that is gone shows in the next step.
                 let _ = self.send_links(root, run, false);
-                let (mut files, mut dirs) = (Vec::new(), Vec::new());
+                let dir_count = entries.iter().filter(|e| e.attributes & 0x10 != 0).count();
+                let mut files = Vec::with_capacity(entries.len() - dir_count);
+                let mut dirs = Vec::with_capacity(dir_count);
                 for o in entries.iter().map(|e| observation(e, unverified)) {
                     if o.attrs & 0x10 != 0 {
                         dirs.push(o);
@@ -1202,5 +1223,31 @@ mod recovery_tests {
         assert!(sink.settle(&root).unwrap().is_empty());
         sink.finish_run(&root, 42, &RunScope::FullRoot, false)
             .unwrap();
+    }
+
+    #[test]
+    fn unicode_extension_expansion_respects_32_char_limit() {
+        let name: Vec<u16> = format!("file.{}", "İ".repeat(32)).encode_utf16().collect();
+        let entry = Entry {
+            name,
+            file_id: None,
+            identity_eligible: false,
+            attributes: 0,
+            reparse_tag: None,
+            link: None,
+            logical: 1,
+            allocated: Some(4096),
+            creation: None,
+            last_write: None,
+            change: None,
+            last_access: None,
+            excluded: false,
+            traversal_error: None,
+        };
+        assert_eq!(
+            observation(&entry, false).extension,
+            None,
+            "lowercased extension expanding past 32 chars must be omitted"
+        );
     }
 }
