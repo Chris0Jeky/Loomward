@@ -1711,8 +1711,6 @@ fn incomplete(error: SourceError) -> ListOutcome {
 }
 /// Default 64 KiB aligned buffer reused per worker thread for directory enumeration.
 const ENUM_BUFFER_WORDS: usize = 8192;
-/// Maximum bytes zeroed before each kernel query (covers both 88-byte Extended and 104-byte Both headers).
-const ENUM_HEADER_WORDS: usize = 13;
 
 thread_local! {
     static ENUM_BUFFER: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1722,12 +1720,18 @@ struct EnumBuffer(Vec<u64>);
 
 impl EnumBuffer {
     fn checkout() -> Self {
-        let mut buf = ENUM_BUFFER.with(|slot| slot.borrow_mut().drain(..).collect::<Vec<_>>());
+        let mut buf = ENUM_BUFFER.with(|slot| std::mem::take(&mut *slot.borrow_mut()));
         if buf.len() < ENUM_BUFFER_WORDS {
-            buf = vec![0u64; ENUM_BUFFER_WORDS];
+            buf.resize(ENUM_BUFFER_WORDS, 0);
         }
         Self(buf)
     }
+}
+
+fn prepare_enum_buffer(buffer: &mut [u64]) {
+    // GetFileInformationByHandleEx returns no byte count, so clear the entire buffer
+    // before each query so a malformed response can never replay prior entries.
+    buffer.fill(0);
 }
 
 impl Drop for EnumBuffer {
@@ -1776,7 +1780,7 @@ impl NativeSource {
                 (Strategy::Both, false) => FileIdBothDirectoryInfo,
                 _ => return ListOutcome::Incomplete(IncompleteReason::Malformed),
             };
-            buffer[..ENUM_HEADER_WORDS].fill(0);
+            prepare_enum_buffer(buffer);
             let query = profile::ENUM_QUERY.start();
             let ok = unsafe {
                 GetFileInformationByHandleEx(
@@ -3067,5 +3071,28 @@ mod cancellation_tests {
             "cancellation missed the next synchronous call"
         );
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn enum_buffer_transfers_allocation_and_clears_entire_buffer_between_queries() {
+        let mut first = EnumBuffer::checkout();
+        let ptr = first.0.as_ptr();
+        // Plant a sentinel well past the first entry header (104 bytes = 13 u64 words).
+        let stale_word = 64;
+        first.0[stale_word] = 0xDEAD_BEEF_CAFE_BABE;
+        drop(first);
+
+        let mut second = EnumBuffer::checkout();
+        assert_eq!(
+            second.0.as_ptr(),
+            ptr,
+            "checkout must transfer the cached Vec allocation instead of copying"
+        );
+        prepare_enum_buffer(&mut second.0);
+        assert_eq!(
+            second.0[stale_word], 0,
+            "full-buffer clearing must erase stale bytes beyond the entry header"
+        );
+        assert!(second.0.iter().all(|&w| w == 0));
     }
 }

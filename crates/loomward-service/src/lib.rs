@@ -690,7 +690,7 @@ impl ReadWorkerPool {
                     if let Some((_, job)) = state.queue.pop_front() {
                         state.busy += 1;
                         drop(state);
-                        job();
+                        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
                         state = pool.state.lock().unwrap_or_else(|e| e.into_inner());
                         state.busy -= 1;
                         continue;
@@ -2087,5 +2087,29 @@ mod read_pool_tests {
         assert_eq!(id, 11);
         job();
         assert_eq!(ran_rx.recv().unwrap(), 11);
+    }
+
+    #[test]
+    fn panicking_job_does_not_leak_pool_capacity() {
+        let pool = ReadWorkerPool::new();
+        for _ in 0..(MAX_READS + 2) {
+            let (tx, rx) = mpsc::channel::<u32>();
+            pool.execute(Box::new(move || {
+                let _held = tx;
+                panic!("simulated read panic");
+            }))
+            .unwrap();
+            assert!(matches!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+        }
+        let (done_tx, done_rx) = mpsc::channel();
+        pool.execute(Box::new(move || {
+            done_tx.send(99u32).unwrap();
+        }))
+        .unwrap();
+        assert_eq!(done_rx.recv_timeout(Duration::from_secs(5)).unwrap(), 99);
+        pool.shutdown();
     }
 }
