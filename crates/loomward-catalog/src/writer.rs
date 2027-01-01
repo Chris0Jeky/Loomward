@@ -2066,13 +2066,25 @@ fn full_traversal(conn: &Connection, run: i64, root: i64) -> Result<bool> {
 /// Rows inside an excluded directory, transitively. Its contents were never observed after it
 /// became excluded, so their absence is unknown: neither `retire_pending` nor the EndRun delete
 /// may treat them as gone (invariant 4). Both statements use this same set.
-const SHIELDED: &str = "shielded(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='excluded' UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)";
+/// So are rows inside a folder that could not be read whole now, and inside one that is not gone for good yet (`unseen_since`,
+/// ?2): an excluded one may have moved.
+const SHIELDED: &str = "shielded(id) AS (SELECT id FROM dir WHERE root_id=?1 AND (listing_state NOT IN ('complete','absent_pending') OR listing_state='absent_pending' AND seen_run>=?2) UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)";
+/// Rows that a label, a collection or a decision stands on, or that hold such a row.
+const HELD: &str = "refs(kind,row_id) AS (SELECT kind,row_id FROM st.object_ref WHERE state='resolved' AND catalog_instance=(SELECT value FROM meta WHERE key='instance_id')), held(id) AS (SELECT row_id FROM refs WHERE kind='dir' UNION SELECT f.dir_id FROM refs o JOIN file f ON f.id=o.row_id WHERE o.kind='file' UNION SELECT d.parent_id FROM held h JOIN dir d ON d.id=h.id WHERE d.parent_id IS NOT NULL)";
+/// After a run that was no whole traversal: the run before which a hidden folder must have been read last to go for good.
+/// Where a folder may never be read (System Volume Information, another user's files) no traversal is ever whole, and what
+/// is hidden may only have moved in there, or to where a run that was stopped did not come. So nothing goes that a mark
+/// stands on (`HELD`), and the rest goes when an earlier traversal of the root, which ended too, had not read it either.
+/// (`seen_run` is the run that last read the folder itself.) One that comes back after all is a new row.
+fn unseen_since(conn: &Connection, run: i64, root: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT max(id) FROM scan_run WHERE root_id=?2 AND id<?1 AND state='completed' AND mode!='targeted' AND (SELECT mode!='targeted' FROM scan_run WHERE id=?1)",params![run,root],|r|r.get(0))?)
+}
 fn retire_pending(conn: &mut Connection, run: i64) -> Result<()> {
     let root = active_run(conn, LIVE, run, None)?;
     if !full_traversal(conn, run, root)? {
         return Ok(());
     }
-    retire_selected(conn,&format!("WITH RECURSIVE {SHIELDED}, removed(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded) UNION ALL SELECT d.id FROM dir d JOIN removed x ON d.parent_id=x.id) SELECT o.id FROM st.object_ref o WHERE o.state='resolved' AND o.catalog_instance=(SELECT value FROM meta WHERE key='instance_id') AND ((o.kind='dir' AND o.row_id IN (SELECT id FROM removed)) OR (o.kind='file' AND o.row_id IN (SELECT id FROM file WHERE dir_id IN (SELECT id FROM removed))))"),[root])
+    retire_selected(conn,&format!("WITH RECURSIVE {SHIELDED}, removed(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded) UNION ALL SELECT d.id FROM dir d JOIN removed x ON d.parent_id=x.id) SELECT o.id FROM st.object_ref o WHERE o.state='resolved' AND o.catalog_instance=(SELECT value FROM meta WHERE key='instance_id') AND ((o.kind='dir' AND o.row_id IN (SELECT id FROM removed)) OR (o.kind='file' AND o.row_id IN (SELECT id FROM file WHERE dir_id IN (SELECT id FROM removed))))"),[root, i64::MAX])
 }
 fn apply(
     conn: &Connection,
@@ -2242,9 +2254,17 @@ fn apply(
             if full {
                 conn.execute(
                     &format!("WITH RECURSIVE {SHIELDED} DELETE FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded)"),
-                    [root],
+                    [root, i64::MAX],
                 )?;
                 ctx.parents.clear();
+            } else if state == "completed" || partial {
+                if let Some(unseen_since) = unseen_since(conn, *run_id, root)? {
+                    conn.execute(
+                        &format!("WITH RECURSIVE {SHIELDED}, {HELD} DELETE FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND seen_run<?2 AND id NOT IN (SELECT id FROM shielded) AND id NOT IN (SELECT id FROM held)"),
+                        [root, unseen_since],
+                    )?;
+                    ctx.parents.clear();
+                }
             }
             if state == "completed" || partial {
                 crate::links::forget_unseen(conn, root, *run_id)?;
@@ -4009,13 +4029,13 @@ mod tests {
     #[test]
     fn nested_exclusions_shield_each_directory_once() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE dir(id INTEGER PRIMARY KEY,parent_id INTEGER,root_id INTEGER,listing_state TEXT);
-            INSERT INTO dir VALUES(1,NULL,1,'complete'),(2,1,1,'excluded'),(3,2,1,'excluded'),(4,3,1,'complete');")
+        conn.execute_batch("CREATE TABLE dir(id INTEGER PRIMARY KEY,parent_id INTEGER,root_id INTEGER,listing_state TEXT,seen_run INTEGER);
+            INSERT INTO dir VALUES(1,NULL,1,'complete',1),(2,1,1,'excluded',1),(3,2,1,'excluded',1),(4,3,1,'complete',1);")
             .unwrap();
         let count: i64 = conn
             .query_row(
                 &format!("WITH RECURSIVE {SHIELDED} SELECT count(*) FROM shielded"),
-                [1],
+                [1, i64::MAX],
                 |r| r.get(0),
             )
             .unwrap();

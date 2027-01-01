@@ -242,6 +242,14 @@ fn migrate(path: &Path, schema: &str, version: i64, dataset: &str, precious: boo
     }
     Ok(())
 }
+/// The last folder of a path. A drive (`D:\`) is told whole.
+fn leaf(path: &str) -> &str {
+    let named = |part: &&str| !part.is_empty() && !part.ends_with(':');
+    path.rsplit(['\\', '/'])
+        .next()
+        .filter(named)
+        .unwrap_or(path)
+}
 pub(crate) fn derive_root(
     conn: &Connection,
     grant: i64,
@@ -255,7 +263,9 @@ pub(crate) fn derive_root(
     if state != "active" && state != "identity_changed" {
         return Err(Error::NotFound);
     }
-    let name = observation.map_or(path.as_str(), |o| o.display_name.as_str());
+    // Without an observation, after a catalogue had to be started anew, the folder's name is the end of its path, as when it
+    // was granted.
+    let name = observation.map_or_else(|| leaf(&path), |o| o.display_name.as_str());
     let filesystem = observation
         .and_then(|o| o.filesystem.as_deref())
         .or(stored_filesystem.as_deref());
@@ -276,6 +286,13 @@ pub(crate) fn derive_root(
         )
         .optional()?;
     let dir = if let Some(dir) = dir {
+        if observation.is_none() && name != path {
+            // An older build named it by its whole path then.
+            conn.execute(
+                "UPDATE dir SET name=?2 WHERE id=?1 AND name=?3",
+                rusqlite::params![dir, name, path],
+            )?;
+        }
         dir
     } else {
         if mode == "unverified" {
@@ -452,6 +469,16 @@ pub(crate) fn open_pair_validated(
     tx.execute("DELETE FROM stage_entry", [])?;
     // Add the derived catch-up index to existing catalogues without migrating precious state.
     tx.execute_batch("CREATE INDEX IF NOT EXISTS dir_missing_identity ON dir(root_id) WHERE file_id IS NULL AND listing_state!='absent_pending'")?;
+    if cv == 0 {
+        // The catalogue is new. With folders already granted, it was damaged or lost: `health.get` says so until those are
+        // read again.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64);
+        tx.execute("INSERT OR REPLACE INTO main.meta(key,value) SELECT 'rebuilt_at_ns',?1 WHERE EXISTS(SELECT 1 FROM st.root_grant)", [now.to_string()])?;
+    }
+    // The newest scan of each root is asked for five times a second, and past scans stay.
+    tx.execute_batch("CREATE INDEX IF NOT EXISTS scan_run_ended ON scan_run(root_id,finished_at_ns) WHERE state='completed'")?;
     // Derived-layout migration (#386): retain the same covering/keyset plans with one rowid.
     for (index, key) in [
         ("file_by_logical", "logical"),

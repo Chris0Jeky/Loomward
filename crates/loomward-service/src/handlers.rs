@@ -164,6 +164,17 @@ fn backup_scrub_error(kind: &str) -> ErrorBody {
     error
 }
 
+/// Every size, comparison and past scan went with a damaged or lost catalogue. Said until the folders of that time are read again.
+fn rebuilt_error() -> ErrorBody {
+    with_reason(
+        fail(
+            ErrorCode::InternalError,
+            "Loomward's catalogue was damaged or missing, so a new, empty one was started. Scan your folders again to fill it. None of your files was touched",
+        ),
+        "catalogue_rebuilt",
+    )
+}
+
 fn live_scrub_error() -> ErrorBody {
     with_reason(fail(ErrorCode::InternalError,
         "the root was forgotten, but database cleanup is still pending; Loomward will retry automatically and at restart"),
@@ -899,6 +910,17 @@ impl Inner {
             .backup_scrub_pending()?
             .map(|kind| backup_scrub_error(&kind))
             .or_else(|| scrub_pending.then(live_scrub_error));
+        let unread_since_rebuilt: bool = self
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.meta m JOIN st.root_grant g ON g.granted_at_ns<CAST(m.value AS INTEGER)
+                 JOIN main.root r ON r.grant_id=g.id
+                 WHERE m.key='rebuilt_at_ns' AND g.state='active' AND r.generation IS NULL)",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(sql_error)?;
+        let last_error = last_error.or_else(|| unread_since_rebuilt.then(rebuilt_error));
         Ok(out(
             json!({
                 "observed_at": now(),

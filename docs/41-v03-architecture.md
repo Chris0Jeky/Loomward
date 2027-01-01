@@ -628,13 +628,16 @@ sequenceDiagram
    - **Completed run** (every listing in the root `Complete`): delete `absent_pending` directories (cascade),
      recompute depths of reparented subtrees, rebuild `multilink` from `file_identity`, publish the root
      `generation`, checkpoint the WAL, emit `tree.invalidated` scope `all`.
-   - **Cancelled, failed or with incomplete listings**: no absence is finalised; `absent_pending` directories
-     stay hidden tombstones until a later completed run resolves them; a writer-run **repair rollup** recomputes
+   - **Ended, with incomplete listings**: an `absent_pending` directory is deleted only if an earlier run of the
+     whole root has ended since it was itself last read and no label or other reference stands in it (ADR-V3-18, amended);
+     the rest as below.
+   - **Cancelled, failed or with incomplete listings**: no absence is finalised at once; `absent_pending` directories
+     stay hidden tombstones until a later run resolves them; a writer-run **repair rollup** recomputes
      inconsistent subtree sums bottom-up from own sums (`sub_complete = 0`); root coverage `partial`/`cancelled`.
    - The generation is a set of per-directory observations taken during the run window, not a point-in-time
      snapshot; changes during the run are caught by later runs or, from wave 3, by watchers (item 10).
 9. **Recovery.** At start, any `running` run becomes `failed`; its root becomes `repairing`; the repair rollup
-   runs before that root serves slices; `absent_pending` tombstones remain until a completed run.
+   runs before that root serves slices; `absent_pending` tombstones remain until a later run has ended.
 10. **Watchers (wave 3, L16).** `ReadDirectoryChangesW` is established on the root **before** a scan starts.
     Every notification dirties its directories with a dirty epoch; both overflow forms (`ERROR_NOTIFY_ENUM_DIR`
     and a successful zero-byte completion) dirty the whole root. A run is not declared complete until directories

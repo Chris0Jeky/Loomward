@@ -393,6 +393,14 @@ Targeted (watcher) refreshes reconcile both parents of a rename or leave a tombs
 **Consequences.** Good: order-independent moves, no data loss from partial listings, stable node IDs across
 moves. Bad: tombstones persist after cancelled runs; depth fix-ups at finalise. Neutral: directories without
 native IDs match by name only and cannot be reparented.
+**Amended (a folder nobody may read).** Under a root that holds one such folder (`System Volume Information`, another
+user's files) no run ever completes with every listing complete, so tombstones were never deleted: a build folder made
+anew every day left all its files in the catalogue, and a search spent its page on them. Now a run of the whole root
+that ended with gaps also deletes a tombstone, if an earlier run of the whole root has ended since the directory was
+itself last read. It may still exist, moved to where no run comes, so a directory with a label, a collection member or a
+decision anywhere in it stays hidden until a complete run, as before, and so do rows below a directory that is
+excluded or could not be read whole. For the rest a wrong guess is possible, and rare: a directory that comes
+back is a new row, so a comparison across that time lists it once as gone and once as new.
 **Alternatives.** Global mark-and-sweep at the end only, files included: rejected, files cannot be matched by ID
 (hard links share IDs) and a per-directory complete listing already proves their absence. Immediate deletion
 with re-insert on discovery: rejected (revision 1), loses subtrees and violates the unique index.

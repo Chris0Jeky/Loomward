@@ -3131,3 +3131,303 @@ fn refresh_root_adopts_legacy_null_guid_once_without_replacing_grant() {
         }
     }
 }
+
+/// A root with a folder nobody may read (System Volume Information, another user's profile) never has a run that
+/// ends `completed`: the engine ends it `partial` (#774). Each scan below finds the build folder of the time before
+/// deleted and another one in its place.
+fn churn(locked: bool, scans: i64, files: usize) -> (tempfile::TempDir, Catalog, i64, i64) {
+    let (temp, c, grant, root, mut run) = setup();
+    let w = c.writer();
+    let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+    for scan in 0..scans {
+        if scan > 0 {
+            let begin = WriteCommand::BeginRun {
+                grant_id: grant,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: scan * 10,
+            };
+            let WriteReply::Run(next) = w.call(begin).unwrap() else {
+                panic!()
+            };
+            run = next;
+        }
+        let mut dirs = vec![
+            identified("private", 9, 0),
+            identified("build", 100 + scan as u8, 0),
+        ];
+        dirs[1].created_ft = Some(scan);
+        w.call(listing(run, root, vec![], dirs)).unwrap();
+        let row = |name: &str| -> i64 {
+            let sql = "SELECT id FROM dir WHERE name=?1 AND listing_state!='absent_pending'";
+            db.query_row(sql, [name], |r| r.get(0)).unwrap()
+        };
+        let mut private = DirListing {
+            run_id: run,
+            dir_id: row("private"),
+            files: vec![],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        };
+        if locked {
+            (private.state, private.errors) = ("denied".into(), 1);
+        }
+        w.call(WriteCommand::DirListing(private)).unwrap();
+        let build = row("build");
+        let mut at = 0;
+        for seq in 0.. {
+            let chunk: Vec<_> = (at..files.min(at + 10_000))
+                .map(|n| Observation::file(format!("report-{n}.o"), 10, Some(10)))
+                .collect();
+            if chunk.is_empty() {
+                break;
+            }
+            at += chunk.len();
+            w.call(WriteCommand::StageChunk {
+                run_id: run,
+                dir_id: build,
+                seq,
+                files: chunk,
+                dirs: vec![],
+            })
+            .unwrap();
+        }
+        w.call(WriteCommand::ListingDone {
+            run_id: run,
+            dir_id: build,
+            outcome: ListingOutcome::Complete,
+            skipped: 0,
+            errors: 0,
+        })
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run,
+            state: if locked { "partial" } else { "completed" }.into(),
+            finished_at_ns: scan * 10 + 5,
+        })
+        .unwrap();
+    }
+    let kept = db
+        .query_row("SELECT count(*) FROM file", [], |r| r.get(0))
+        .unwrap();
+    let seen = "SELECT count(*) FROM file f JOIN dir d ON d.id=f.dir_id WHERE d.listing_state!='absent_pending'";
+    let seen = db.query_row(seen, [], |r| r.get(0)).unwrap();
+    (temp, c, kept, seen)
+}
+#[test]
+fn deleted_folders_leave_the_catalogue_also_where_one_folder_may_never_be_read() {
+    let (_temp, _c, kept, seen) = churn(false, 12, 500);
+    assert_eq!((kept, seen), (500, 500), "control: every folder readable");
+    let (_temp, _c, kept, seen) = churn(true, 12, 500);
+    assert_eq!(seen, 500, "control: only the newest build folder is told");
+    assert!(kept <= 1000, "{kept} file rows are kept for {seen} files");
+}
+
+/// A folder that is left out moves to where nobody may read. What lay in it was last seen long ago, but it is no more gone than
+/// the folder is: it goes with it, after one more scan, and comes back with it before that.
+#[test]
+fn what_lay_in_a_folder_that_is_left_out_goes_no_sooner_than_the_folder() {
+    for back in [false, true] {
+        let (temp, c, grant, root, mut run) = setup();
+        let w = c.writer();
+        let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+        let row = |id: u8| -> Option<i64> {
+            let sql = "SELECT id FROM dir WHERE file_id=?1";
+            db.query_row(sql, [vec![id; 16]], |r| r.get(0)).ok()
+        };
+        let mut inner = None;
+        // Read, left out twice, moved away, and then back or not.
+        for (scan, out) in ["read", "left out", "left out", "away", "last"]
+            .into_iter()
+            .enumerate()
+        {
+            if scan > 0 {
+                let begin = WriteCommand::BeginRun {
+                    grant_id: grant,
+                    mode: "full".into(),
+                    strategy: "fixture".into(),
+                    started_at_ns: scan as i64 * 10,
+                };
+                let WriteReply::Run(next) = w.call(begin).unwrap() else {
+                    panic!()
+                };
+                run = next;
+            }
+            let mut dirs = vec![identified("private", 9, 0)];
+            if out != "away" && (out != "last" || back) {
+                let mut o = identified("out", 2, 0);
+                if out == "left out" {
+                    o.flags = 1 << 4;
+                }
+                dirs.push(o);
+            }
+            w.call(listing(run, root, vec![], dirs)).unwrap();
+            if out == "read" || out == "last" && back {
+                let dirs = vec![identified("inner", 3, 0)];
+                w.call(listing(run, row(2).unwrap(), vec![], dirs)).unwrap();
+                w.call(listing(run, row(3).unwrap(), vec![], vec![]))
+                    .unwrap();
+                inner = inner.or(row(3));
+            }
+            w.call(WriteCommand::DirListing(DirListing {
+                run_id: run,
+                dir_id: row(9).unwrap(),
+                files: vec![],
+                dirs: vec![],
+                state: "denied".into(),
+                skipped: 0,
+                errors: 1,
+            }))
+            .unwrap();
+            w.call(WriteCommand::EndRun {
+                run_id: run,
+                state: "partial".into(),
+                finished_at_ns: scan as i64 * 10 + 5,
+            })
+            .unwrap();
+            if out == "last" && !back {
+                assert_eq!((row(2), row(3)), (None, None), "gone for good");
+            } else {
+                assert_eq!(row(3), inner, "scan {scan}: {out}");
+            }
+        }
+    }
+}
+
+/// Scans that see less than all, one after another, never prove that a hidden folder is gone: it can have moved to where
+/// they did not look. One with a label on it, or on a file in it, waits for a whole scan. One without goes.
+#[test]
+fn a_folder_with_a_label_waits_for_a_whole_scan() {
+    let (temp, c, grant, root, mut run) = setup();
+    let w = c.writer();
+    let db = Connection::open(temp.path().join("catalog.db")).unwrap();
+    let row = |id: u8| -> Option<i64> {
+        let sql = "SELECT id FROM dir WHERE file_id=?1";
+        db.query_row(sql, [vec![id; 16]], |r| r.get(0)).ok()
+    };
+    let begin = |scan: i64| -> i64 {
+        let begin = WriteCommand::BeginRun {
+            grant_id: grant,
+            mode: "full".into(),
+            strategy: "fixture".into(),
+            started_at_ns: scan * 10,
+        };
+        let WriteReply::Run(run) = w.call(begin).unwrap() else {
+            panic!()
+        };
+        run
+    };
+    let end = |run: i64, state: &str| {
+        let end = WriteCommand::EndRun {
+            run_id: run,
+            state: state.into(),
+            finished_at_ns: run * 10 + 5,
+        };
+        w.call(end).unwrap();
+    };
+    let (labelled, holds_one, plain, other) = (2, 3, 4, 5);
+    let all = |ids: &[u8]| -> Vec<Observation> {
+        ids.iter()
+            .map(|id| {
+                let mut o = identified(&format!("d{id}"), *id, 0);
+                o.created_ft = Some(1);
+                o
+            })
+            .collect()
+    };
+    // The one that holds a labelled file has it two folders down.
+    let everything = all(&[labelled, holds_one, plain, other]);
+    w.call(listing(run, root, vec![], everything)).unwrap();
+    for id in [labelled, plain, other] {
+        w.call(listing(run, row(id).unwrap(), vec![], vec![]))
+            .unwrap();
+    }
+    w.call(listing(run, row(holds_one).unwrap(), vec![], all(&[6])))
+        .unwrap();
+    let mut file = vec![identified("kept.txt", 7, 1)];
+    file[0].created_ft = Some(1);
+    w.call(listing(run, row(6).unwrap(), file, vec![])).unwrap();
+    end(run, "completed");
+    let file: i64 = db
+        .query_row("SELECT id FROM file", [], |r| r.get(0))
+        .unwrap();
+    let mark = |node: NodeKey| -> i64 {
+        let mark = WriteCommand::ObjectReference {
+            node,
+            observed_at_ns: 1,
+        };
+        let WriteReply::Reference(id) = w.call(mark).unwrap() else {
+            panic!()
+        };
+        id
+    };
+    let marks = [
+        mark(NodeKey::Dir(row(labelled).unwrap())),
+        mark(NodeKey::File(file)),
+    ];
+    let stands = || -> Vec<bool> {
+        let state = Connection::open(temp.path().join("state.db")).unwrap();
+        let sql = "SELECT state='resolved' AND retired=0 FROM object_ref WHERE id=?1";
+        marks
+            .iter()
+            .map(|m| state.query_row(sql, [m], |r| r.get(0)).unwrap())
+            .collect()
+    };
+    let before = (row(labelled), row(holds_one), row(6));
+    // They are all gone from the root, and the one other folder cannot be read.
+    for scan in 1..5 {
+        run = begin(scan);
+        w.call(listing(run, root, vec![], all(&[other]))).unwrap();
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id: row(other).unwrap(),
+            files: vec![],
+            dirs: vec![],
+            state: "denied".into(),
+            skipped: 0,
+            errors: 1,
+        }))
+        .unwrap();
+        end(run, "partial");
+        let now = (row(labelled), row(holds_one), row(6));
+        assert_eq!((now, stands()), (before, vec![true, true]), "scan {scan}");
+    }
+    assert_eq!(row(plain), None, "no label stands on it");
+    // It can be read again, and one of the two is in there. The other is gone.
+    run = begin(5);
+    w.call(listing(run, root, vec![], all(&[other]))).unwrap();
+    w.call(listing(run, row(other).unwrap(), vec![], all(&[labelled])))
+        .unwrap();
+    w.call(listing(run, row(labelled).unwrap(), vec![], vec![]))
+        .unwrap();
+    end(run, "completed");
+    let now = (row(labelled), row(holds_one), row(6));
+    assert_eq!((now, stands()), ((before.0, None, None), vec![true, false]));
+}
+
+/// Rows of deleted folders have the lower numbers, so a search meets them first and spends its page on them. (With the
+/// service's own bounds, 50 million steps and 250 ms, ten deleted builds of 100,000 files did the same. The newest
+/// of them may stay until the next scan, so there is room to pass over one.)
+#[test]
+fn a_search_page_is_not_spent_on_files_of_deleted_folders() {
+    for locked in [false, true] {
+        let (_temp, c, _, seen) = churn(locked, 10, 10_000);
+        assert_eq!(seen, 10_000);
+        let request = SearchRequest {
+            text: "report".into(),
+            kind: "any".into(),
+            limit: 50,
+            work_budget: 3_000_000,
+            ..Default::default()
+        };
+        let page = c.reader().unwrap().search(&request).unwrap();
+        let what = if locked {
+            "one folder locked"
+        } else {
+            "control: every folder readable"
+        };
+        assert_eq!((page.hits.len(), page.budget_hit), (50, false), "{what}");
+    }
+}
