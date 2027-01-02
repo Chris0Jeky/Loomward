@@ -18,7 +18,7 @@
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
-  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
+  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, outlook, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
   const JOBS_LIMIT = 50; // the most jobs.list answers
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
@@ -246,6 +246,7 @@
     {:else if open}
       <h2 id="today-say"><VisibleName name={open.name} />{statement(open)}</h2>
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
+      {#if open.online && outlook(open.id, alerts)}<p>{outlook(open.id, alerts)}</p>{/if}
       <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}<a class="go" href="#/gone">See what exists only once</a></p>
     {:else}
       <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>

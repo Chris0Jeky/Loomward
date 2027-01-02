@@ -1082,6 +1082,11 @@ mod live {
         assert_eq!(told["capacity_bytes"], "1000");
         assert_eq!(told["largest_drops"][0]["lost_bytes"], "750");
         assert_eq!(told["points"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            told["outlook"],
+            Value::Null,
+            "three hours say nothing about weeks"
+        );
         let roots = data(&mut server, &f.state, "roots", json!({}));
         let root = json!({"root_reference":roots["roots"][0]["reference"]});
         let growth = data(&mut server, &f.state, "growth", root);
@@ -1099,6 +1104,34 @@ mod live {
         let root = json!({"root_reference":roots["roots"][0]["reference"]});
         let growth = data(&mut server, &f.state, "growth", root);
         assert_eq!(growth["drive"]["free_change_bytes"], "-780", "{growth}");
+        drop(server);
+        // Ten days at a gigabyte a day, whatever time is asked about.
+        let db = rusqlite::Connection::open(f.state.join("state.db")).unwrap();
+        db.execute("DELETE FROM space_sample", []).unwrap();
+        for day in 0..11_i64 {
+            db.execute(
+                "INSERT INTO space_sample VALUES(?1,?2,?3,?4)",
+                rusqlite::params![
+                    key.as_str(),
+                    now - day * 86_400_000_000_000,
+                    (20 + day) << 30,
+                    500_i64 << 30
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        assert_eq!(volume(&mut server), key);
+        let args = json!({"volume":key,"days":1});
+        let told = data(&mut server, &f.state, "free_space", args);
+        let outlook = &told["outlook"];
+        assert_eq!(
+            outlook["full_in_days"],
+            json!({"soonest":20,"latest":20}),
+            "{told}"
+        );
+        assert_eq!(outlook["lost_bytes_per_day"], (1_u64 << 30).to_string());
         drop(server);
         // The other grant has no `volumes`.
         let mut server = Server::start(&f.state, true, &[]);

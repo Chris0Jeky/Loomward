@@ -5,6 +5,7 @@
 //! observes there anyway. A volume that does not answer is not noted, so there is a gap and never a zero.
 use crate::placement::Input;
 use crate::{fail, now_ns, sql_error, ts_ns, Inner, Service};
+use loomward_engine::space_outlook::{outlook, Outlook, SpacePoint};
 use loomward_protocol::{DatasetClass, ErrorBody, ErrorCode};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Weak;
@@ -15,6 +16,8 @@ const DAY: i64 = 24 * HOUR;
 /// Every sample stays for so long, then the last of each day.
 const EVERY: i64 = 14 * DAY;
 const KEPT: i64 = 182 * DAY;
+/// An outlook asks for no older ones.
+const AHEAD: i64 = 30 * DAY;
 /// Between two samples of a volume at least, so that the look after an hour finds it due.
 const DUE: i64 = HOUR / 12 * 11;
 /// Until the next look when nothing was due. After the disks were asked they are left alone for an hour, also when one
@@ -46,6 +49,18 @@ pub struct SpaceHistory {
     /// The largest first, from every sample kept.
     pub drops: Vec<SpaceDrop>,
     pub samples: usize,
+    /// When the volume will be full, by its newest samples whatever time was asked about.
+    pub outlook: Option<SpaceOutlook>,
+}
+/// See `loomward_engine::space_outlook`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpaceOutlook {
+    pub from: String,
+    pub to: String,
+    pub lost_per_day: Option<u64>,
+    /// The soonest and the latest day.
+    pub full_in_days: Option<(u32, u32)>,
+    pub text: String,
 }
 struct Row {
     at: i64,
@@ -243,7 +258,37 @@ fn history(rows: &[Row], since: i64, now: i64) -> SpaceHistory {
             })
             .collect(),
         samples: rows.len(),
+        outlook: None,
     }
+}
+
+/// When the volume with this key will be full. `free` and `capacity` are what was observed just now, if anything was.
+pub(crate) fn ahead(
+    conn: &Connection,
+    key: &str,
+    now: i64,
+    seen: Option<(u64, Option<u64>)>,
+) -> rusqlite::Result<Option<Outlook>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT at_ns,free_bytes,capacity_bytes FROM st.space_sample
+        WHERE volume_key=?1 AND at_ns BETWEEN ?2 AND ?3 ORDER BY at_ns",
+    )?;
+    let point = |r: &rusqlite::Row| {
+        row(r).map(|r| SpacePoint {
+            at_ns: r.at,
+            free: r.free,
+            capacity: r.capacity,
+        })
+    };
+    let mut points = stmt
+        .query_map(params![key, now.saturating_sub(AHEAD), now], point)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    points.extend(seen.map(|(free, capacity)| SpacePoint {
+        at_ns: now,
+        free,
+        capacity,
+    }));
+    Ok(outlook(&points, now))
 }
 
 impl Service {
@@ -289,7 +334,18 @@ impl Service {
                 rows.collect::<rusqlite::Result<Vec<_>>>()
             })
             .map_err(sql_error)?;
-        Ok(history(&rows, since, now))
+        Ok(SpaceHistory {
+            outlook: ahead(&conn, volume_key, now, None)
+                .map_err(sql_error)?
+                .map(|o| SpaceOutlook {
+                    from: ts_ns(o.from_ns).to_string(),
+                    to: ts_ns(o.to_ns).to_string(),
+                    lost_per_day: o.lost_per_day,
+                    full_in_days: o.full_in_days,
+                    text: o.text,
+                }),
+            ..history(&rows, since, now)
+        })
     }
 }
 

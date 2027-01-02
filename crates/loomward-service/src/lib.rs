@@ -80,7 +80,7 @@ pub use loomward_catalog::{Between, LeftoverKind, LinkPoint, SizeChangeKind};
 use loomward_catalog::{
     Catalog, CatalogOptions, NodeKey, RootObservation, WriteCommand, WriteReply,
 };
-pub use space_history::{SpaceDrop, SpaceHistory, SpaceSample};
+pub use space_history::{SpaceDrop, SpaceHistory, SpaceOutlook, SpaceSample};
 
 /// `features.federated_search`, and with it the catalogue's ranked token index (#520): the lane
 /// that serves ranked search flips this one constant, so the open-time backfill never runs for a

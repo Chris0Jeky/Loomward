@@ -212,3 +212,43 @@ fn a_real_volume_is_noted() {
     let real: i64 = real.free_bytes.parse().unwrap();
     assert!((kept[0].1 - real).abs() < 1 << 33, "{kept:?} {real}");
 }
+
+#[test]
+fn the_alerts_say_when_a_drive_will_be_full_and_only_while_it_is_there() {
+    const GIB: u64 = 1 << 30;
+    let tmp = temp_root();
+    let (svc, _) = session(&tmp);
+    let space = |free: u64| {
+        let space = json!({"space":{"capacity_bytes":(1000 * GIB).to_string(),"free_bytes":(free * GIB).to_string()}});
+        let sql = "UPDATE main.volume SET capabilities_json=?1";
+        svc.inner.db().execute(sql, [space.to_string()]).unwrap();
+    };
+    let low = || {
+        let (report, _) = ok("alerts.list", call(&svc, "alerts.list", json!({})));
+        report["items"][0].clone()
+    };
+    space(100);
+    assert_eq!(low()["window_start"], Value::Null);
+    assert_eq!(low()["note"], "Free space is at or above the threshold.");
+    // Six gigabytes a day for two weeks, and what is free now belongs to it.
+    let now = crate::now_ns();
+    for day in 1..15 {
+        let sql = "INSERT INTO st.space_sample VALUES('fixture',?1,?2,?3)";
+        let free = (100 + 6 * day) * GIB as i64;
+        let row = rusqlite::params![now - day * DAY, free, 1000 * GIB as i64];
+        svc.inner.db().execute(sql, row).unwrap();
+    }
+    let told = low();
+    assert_eq!(
+        told["note"],
+        "At the pace of the last 14 days it is full in about 2 weeks. It loses about 6.0 GiB a day."
+    );
+    assert_eq!(
+        (&told["kind"], &told["status"]),
+        (&json!("low_space"), &json!("ok"))
+    );
+    assert!(told["window_start"].is_string() && told["window_end"].is_string());
+    let offline = "UPDATE main.volume SET online=0";
+    svc.inner.db().execute(offline, []).unwrap();
+    assert_eq!(low()["window_start"], Value::Null);
+}

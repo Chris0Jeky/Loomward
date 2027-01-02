@@ -83,21 +83,39 @@ impl Inner {
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
-        let volumes: Vec<VolumeInput> = input
-            .volumes(deadline, true, false)?
-            .into_iter()
-            .filter_map(|o| {
-                let row: i64 = o.volume.volume_id.strip_prefix("vo_")?.parse().ok()?;
-                granted.contains(&row).then(|| VolumeInput {
-                    volume_id: VolumeId::new(self.volume_id(row)).expect("sealed volume id"),
-                    label: o.volume.display_name.to_string(),
-                    online: o.volume.online,
-                    capacity_bytes: o.volume.capacity_bytes.map(Bytes::get),
-                    free_bytes: o.volume.free_bytes.map(Bytes::get),
-                })
-            })
-            .collect();
         let now = now_ns();
+        let mut volumes: Vec<VolumeInput> = Vec::new();
+        for o in input.volumes(deadline, true, false)? {
+            let row = o.volume.volume_id.strip_prefix("vo_");
+            let Some(row) = row.and_then(|row| row.parse::<i64>().ok()) else {
+                continue;
+            };
+            if !granted.contains(&row) {
+                continue;
+            }
+            let free = o.volume.free_bytes.map(Bytes::get);
+            let capacity = o.volume.capacity_bytes.map(Bytes::get);
+            // Of a drive that is away nothing is said, so neither is when it will be full.
+            let outlook = match free {
+                Some(free) if o.volume.online => input
+                    .conn
+                    .prepare_cached("SELECT volume_key FROM main.volume WHERE id=?1")
+                    .and_then(|mut stmt| stmt.query_row([row], |r| r.get::<_, String>(0)))
+                    .and_then(|key| {
+                        crate::space_history::ahead(&input.conn, &key, now, Some((free, capacity)))
+                    })
+                    .map_err(sql_error)?,
+                _ => None,
+            };
+            volumes.push(VolumeInput {
+                volume_id: VolumeId::new(self.volume_id(row)).expect("sealed volume id"),
+                label: o.volume.display_name.to_string(),
+                online: o.volume.online,
+                capacity_bytes: capacity,
+                free_bytes: free,
+                outlook,
+            });
+        }
         let window = settings
             .growth_window_days
             .get()

@@ -6,6 +6,7 @@
 //! unobserved number is never treated as zero (AGENTS.md invariant 4). Alerts are advice only.
 
 use crate::events::timestamp_ns;
+use crate::space_outlook::Outlook;
 use loomward_protocol::*;
 
 const GIB: u64 = 1 << 30;
@@ -24,6 +25,8 @@ pub struct VolumeInput {
     pub capacity_bytes: Option<u64>,
     /// Observed free space; `None` is unknown.
     pub free_bytes: Option<u64>,
+    /// When it will be full, where its noted free space says something about that.
+    pub outlook: Option<Outlook>,
 }
 
 /// The size of a root at the end of one completed scan run.
@@ -108,6 +111,12 @@ fn low_space(s: &AlertSettings, v: &VolumeInput) -> AlertItem {
     } else {
         i.status = AlertStatus::Ok;
         i.note = note("Free space is at or above the threshold.");
+    }
+    // The free space and the threshold stand beside the note, so nothing is lost where it has more to say.
+    if let Some(o) = &v.outlook {
+        i.window_start = Some(timestamp_ns(o.from_ns));
+        i.window_end = Some(timestamp_ns(o.to_ns));
+        i.note = note(&o.text);
     }
     i
 }
@@ -216,6 +225,7 @@ mod tests {
             online,
             capacity_bytes: capacity,
             free_bytes: free,
+            outlook: None,
         }
     }
 
@@ -240,6 +250,33 @@ mod tests {
             .iter()
             .map(|i| i.status)
             .collect()
+    }
+
+    #[test]
+    fn an_outlook_takes_the_note_and_its_time_but_changes_no_status() {
+        let text = "At the pace of the last 14 days it is full in 2 to 3 weeks.";
+        let mut v = vol("vo_a", true, Some(1000 * GIB), Some(50 * GIB));
+        let plain = low_space(&default_settings(), &v);
+        v.outlook = Some(Outlook {
+            from_ns: DAY_NS,
+            to_ns: 15 * DAY_NS,
+            lost_per_day: Some(3 * GIB),
+            full_in_days: Some((14, 21)),
+            text: text.into(),
+        });
+        let told = low_space(&default_settings(), &v);
+        assert_eq!(&*told.note, text);
+        assert_eq!(told.window_end, Some(timestamp_ns(15 * DAY_NS)));
+        assert_eq!(
+            (told.status, plain.status),
+            (AlertStatus::Alert, AlertStatus::Alert)
+        );
+        assert_eq!(
+            (plain.window_start, told.measured_bytes),
+            (None, plain.measured_bytes)
+        );
+        v.online = false;
+        assert_eq!(low_space(&default_settings(), &v).window_start, None);
     }
 
     #[test]

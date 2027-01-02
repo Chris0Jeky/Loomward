@@ -98,6 +98,11 @@ note of the time asked about, at most 48 in between, and the three stretches bet
 most. While the app was closed or the drive was away there are none, so a stretch can be long. This host only reads
 them: it notes nothing itself, and neither does a session with synthetic data.
 
+`outlook` in that answer says when the drive will be full if it goes on as in the last weeks (LW-060). It goes by at
+most 28 days of notes, and only by those since the last large clean-up. It is a span, never a date. Where the notes are
+of less than a week or stop two days ago it is `null`, and where the room went at once or not steadily it says that
+instead of a time. Today and Alerts show the same sentence.
+
 `leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
 logs of 256 MiB or more, and folders whose names a program made up, such as thousands of leaked test folders. One line
 stands for all of a kind in one folder, from 64 MiB or a thousand folders up; dumps called `core.<number>` count from

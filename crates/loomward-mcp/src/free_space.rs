@@ -5,7 +5,7 @@ use serde_json::{json, Map, Value};
 use std::time::Instant;
 
 const WEEK: u32 = 7;
-const BASIS: &str = "Free space of the whole drive, noted about once an hour while the Loomward app ran, and kept hourly for two weeks, then one a day for half a year. Between two samples nothing is known: the app was closed or the drive away. largest_drops are the samples in a row between which most was lost, out of all samples; points are only some of them. It does not say what took the room: growth does, for a granted folder, and its drive figures show how much of the drive's change that folder is.";
+const BASIS: &str = "Free space of the whole drive, noted about once an hour while the Loomward app ran, and kept hourly for two weeks, then one a day for half a year. Between two samples nothing is known: the app was closed or the drive away. largest_drops are the samples in a row between which most was lost, out of all samples; points are only some of them. outlook is when the drive will be full if it goes on as in the last weeks since the last clean-up, by all samples of up to 28 days whatever days was asked; null where too little was noted. It is a guess from a few weeks, not a promise. None of this says what took the room: growth does, for a granted folder, and its drive figures show how much of the drive's change that folder is.";
 
 impl Host {
     pub(super) fn free_space(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
@@ -32,6 +32,11 @@ impl Host {
             "capacity_bytes":last.capacity.map(|n| n.to_string()),
             "largest_drops":drops.collect::<Vec<_>>(),
             "points":found.points.iter().map(told).collect::<Vec<_>>(), "basis":BASIS,
+            "outlook":found.outlook.as_ref().map(|o| json!({
+                "text":o.text, "from":o.from, "to":o.to,
+                "lost_bytes_per_day":o.lost_per_day.map(|n| n.to_string()),
+                "full_in_days":o.full_in_days.map(|(soon, late)| json!({"soonest":soon, "latest":late})),
+            })),
         }))
     }
 }
