@@ -767,9 +767,7 @@ fn observe(weak: &Weak<Inner>, job: &Observation, ctx: &JobContext) -> EngineRes
         return selection::observe(weak, job, members, ctx);
     }
     let deadline = Instant::now() + job.budget;
-    let conn = db::open(&weak.upgrade().ok_or_else(gone)?.state_dir).map_err(internal)?;
-    conn.execute_batch("PRAGMA query_only=ON")
-        .map_err(internal)?;
+    let conn = db::open_readonly(&weak.upgrade().ok_or_else(gone)?.state_dir).map_err(internal)?;
     let count = |n: usize| Count::new(n as u64).map_err(internal);
     let (mut done, mut names, mut complete) = (0, 0, true);
     let progress = |done: usize, names: usize| {

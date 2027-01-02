@@ -459,7 +459,7 @@ impl<'a> Input<'a> {
         work: Option<&ReadWork>,
     ) -> EngineResult<Self> {
         check(deadline)?;
-        let conn = db::open(&inner.state_dir).map_err(sql)?;
+        let conn = db::open_readonly(&inner.state_dir).map_err(sql)?;
         conn.busy_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(sql)?;
         conn.progress_handler(1000, Some(move || Instant::now() >= deadline))
@@ -468,8 +468,7 @@ impl<'a> Input<'a> {
             *w.interrupt.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(conn.get_interrupt_handle());
         }
-        conn.execute_batch("PRAGMA query_only=ON;BEGIN")
-            .map_err(sql)?;
+        conn.execute_batch("BEGIN").map_err(sql)?;
         let revisions = db::revisions(&conn).map_err(sql)?;
         Ok(Self {
             inner,

@@ -161,6 +161,7 @@ commands! {
     RestoreReport = "restore.report", RestoreCheckRef, RestoreCheck, [Tauri, Http], 3, [];
     RestoreStop = "restore.stop", RestoreCheckRef, RestoreCheck, [Tauri, Http], 3, [];
     RestorePreview = "restore.preview", RestorePreviewRequest, RestorePreview, [Tauri, Http], 3, [];
+    RestoreLast = "restore.last", EmptyRequest, RestoreLast, [Tauri, Http], 3, [];
     AskStatus = "ask.status", EmptyRequest, AskStatus, [Tauri, Http], 3, [];
     AskConfigure = "ask.configure", AskConfigureRequest, AskStatus, [Tauri], 3, [];
     AskGrant = "ask.grant", AskGrantRequest, AskStatus, [Tauri, Http], 3, [];

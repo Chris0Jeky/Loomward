@@ -1,6 +1,6 @@
 # Implementation backlog
 
-164 local, dependency-linked issue specifications: the original 64, 36 expansion tasks, 12 v3 tasks, 18 owner-decision tasks, 16 research-programme tasks (docs/51), 8 granular-storage tasks (docs/54) and 10 disk-cleanup tasks (docs/55). These are **not remote GitHub issue numbers**. This inventory is not an implementation-completion claim; consult each issue and the implementation status for its evidence and remaining gates. The runnable reference work is recorded separately in `docs/37-expansion-verification.md`.
+165 local, dependency-linked issue specifications: the original 64, 36 expansion tasks, 12 v3 tasks, 18 owner-decision tasks, 16 research-programme tasks (docs/51), 8 granular-storage tasks (docs/54), 10 disk-cleanup tasks (docs/55) and 1 approved-list task (HUMAN_TODO q-52). These are **not remote GitHub issue numbers**. This inventory is not an implementation-completion claim; consult each issue and the implementation status for its evidence and remaining gates. The runnable reference work is recorded separately in `docs/37-expansion-verification.md`.
 
 The first eight manifest entries preserve the original native critical path. Publishing helpers remain dry-run by default, at most eight unless explicitly expanded. `M1I` covers integration foundations, `M2I` advanced evidence/workload integration, and `MX` optional experiments; none bypass the original native safety milestones.
 
@@ -170,3 +170,4 @@ The first eight manifest entries preserve the original native critical path. Pub
 | [LW-162](issues/LW-162.md) | Account for space Windows holds | M5 | P2 | LW-131 |
 | [LW-163](issues/LW-163.md) | Refusals name the limit and the way forward | M2 | P2 | LW-016 |
 | [LW-164](issues/LW-164.md) | Link-aware sizes in archive previews | M3 | P1 | LW-147, LW-009 |
+| [LW-165](issues/LW-165.md) | Carry out an owner-approved clean-up list through the Recycle Bin | M5 | P1 | LW-131, LW-135 |

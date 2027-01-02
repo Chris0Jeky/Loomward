@@ -462,7 +462,7 @@ class FakeEngine:
                 res = engine.result(req)
                 base = {'protocol': 'loomward/3', 'request_id': req['request_id']}
                 if isinstance(res, tuple):
-                    out = {**base, 'ok': False, 'error': {'code': res[0], 'message': res[1], 'retryable': res[0] == 'stale_generation', 'detail': None}}
+                    out = {**base, 'ok': False, 'error': {'code': res[0], 'message': res[1], 'retryable': res[0] == 'stale_generation', 'detail': {'reason': res[2]} if len(res) > 2 else None}}
                 else:
                     out = {**base, 'ok': True, 'result': res, 'meta': {'served_at': '2026-10-01T00:00:00Z', 'elapsed_ms': 0, 'dataset_class': 'synthetic', 'budget_hit': False, 'catalog_rev': '1', 'state_rev': None}}
                 self._send(200, json.dumps(out).encode(), 'application/json')
@@ -2415,11 +2415,21 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     expect(status).to_contain_text('Added E:\\Picked After The Deadline')  # the late grant is worded as added, not left at the deadline text
     ok(len(engine.grant_calls) == 1, 'a grant that lands after the deadline shows up from roots.changed without a second request')
 
+    # Today, a first folder chosen after the deadline: it still leads to what it is for, and reading starts once
+    fresh()
+    page.evaluate("location.hash = '#/today'")
+    page.get_by_role('button', name='Choose a folder…', exact=True).click()
+    expect(page.locator('main')).to_contain_text('No folder was added yet')
+    engine.land('E:\\Picked Late')
+    expect(page.get_by_role('heading', name='Make room', level=1)).to_be_visible(timeout=5000)
+    wait_until(page, lambda: len(engine.scan_calls) > 0)
+    ok(len(engine.scan_calls) == 1 and len(engine.grant_calls) == 1, 'a first folder chosen after the deadline leads on and is read, without a second request')
+
     # Today, the first screen: it asks for the folder itself, and reading starts from there too
     engine.grant_mode, engine.grant_delay = 'granted', 0.3
     fresh()
     page.evaluate("location.hash = '#/today'")
-    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.get_by_role('heading', name='Is your disk full?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('It only reads.')
     choose = page.get_by_role('button', name='Choose a folder…', exact=True)
     box = choose.bounding_box()
@@ -2581,7 +2591,7 @@ def check_add_folder(page: Page, engine: FakeEngine) -> None:
     engine.roots[0]['grant_state'] = 'identity_changed'
     page.evaluate("location.hash = '#/today'")
     page.reload()
-    expect(page.get_by_role('heading', name='What fills your disk, and what could move?')).to_be_visible()
+    expect(page.get_by_role('heading', name='Is your disk full?')).to_be_visible()
     expect(page.locator('main')).to_contain_text('now looks like a different folder')
 
     # no picker: the button is gone and the page says where folders are added

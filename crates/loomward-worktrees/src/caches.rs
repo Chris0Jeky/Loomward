@@ -563,6 +563,56 @@ pub(crate) fn strangers(target: &Path) -> Vec<String> {
     out.iter().map(|n| n.chars().take(80).collect()).collect()
 }
 
+/// What lies beside the packages in `node_modules` or a Python environment and no install put there. Only the top is
+/// looked at: what a person changed inside a package cannot be told from the package.
+pub(crate) fn beside_packages(dir: &Path) -> Vec<String> {
+    const ENVIRONMENTS: [&str; 12] = [
+        "bin",
+        "cachedir.tag",
+        "doc",
+        "etc",
+        "include",
+        "lib",
+        "lib64",
+        "library",
+        "man",
+        "pyvenv.cfg",
+        "scripts",
+        "share",
+    ];
+    let holds = |p: &Path| std::fs::read_dir(p).map_or(true, |mut r| r.next().is_some());
+    let packages = dir.file_name() == Some(OsStr::new("node_modules"));
+    if !packages && !own(&dir.join("pyvenv.cfg")).is_some_and(|m| m.is_file()) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((at, before)) = stack.pop() {
+        for e in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let (p, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+            // The tools' own records have a dot in front. A link is told by the walk.
+            let Some(meta) = own(&p).filter(|_| !name.starts_with('.')) else {
+                continue;
+            };
+            if packages && meta.is_dir() && before.is_empty() && name.starts_with('@') {
+                stack.push((p, format!("{name}/")));
+                continue;
+            }
+            let installed = if packages {
+                meta.is_dir() && own(&p.join("package.json")).is_some()
+            } else {
+                ENVIRONMENTS.contains(&name.to_lowercase().as_str())
+            };
+            if !installed && (!meta.is_dir() || holds(&p)) {
+                out.push(format!("{before}{name}"));
+            }
+        }
+    }
+    out.sort();
+    cap(&mut out);
+    out.iter().map(|n| n.chars().take(80).collect()).collect()
+}
+
 fn programs(release: &Path) -> Vec<String> {
     if !own_dir(release) {
         return Vec::new();

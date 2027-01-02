@@ -756,6 +756,7 @@ fn chain_lengths_reuse_proven_seeds_but_count_the_unproven_prefix() {
         bulk_enabled: Arc::default(),
         active: HashMap::new(),
         sequences_shared: false,
+        bulk_seq_dirty: false,
     };
     let mut proven = HashMap::new();
     assert_eq!(
@@ -1802,6 +1803,7 @@ fn prepared_file_matches_survive_until_publication_without_recopied_or_rematched
         bulk_enabled: Arc::default(),
         active: HashMap::new(),
         sequences_shared: false,
+        bulk_seq_dirty: false,
     };
     let tx = conn.transaction().unwrap();
     tx.execute("UPDATE revision SET catalog_rev=catalog_rev+1", [])
@@ -2341,15 +2343,25 @@ fn rollup_scratch_disk_full_is_atomic_and_restart_recovers() {
         PRAGMA temp.max_page_count=2;",
     )
     .unwrap();
+    // In-memory postorder rollup needs zero temp scratch pages, so a full temp store succeeds.
+    {
+        let tx = conn.unchecked_transaction().unwrap();
+        rollup(&tx, 1, true).expect("in-memory rollup uses no temp scratch");
+        tx.rollback().unwrap();
+    }
+    // A write failure during rollup must still roll back atomically and let restart repair recover.
+    conn.execute_batch(
+        "INSERT INTO dir(id,root_id,parent_id,name,id_quality,id_basis,depth,attrs,listing_state,born_run,seen_run,own_files,own_logical)
+         VALUES(2,1,1,'child','path_observation','none',1,0,'complete',1,1,3,5);
+         CREATE TRIGGER fail_rollup_update BEFORE UPDATE OF sub_files ON dir WHEN NEW.id=2
+         BEGIN SELECT RAISE(ABORT,'synthetic rollup write failure'); END;",
+    )
+    .unwrap();
     let tx = conn.unchecked_transaction().unwrap();
-    let Err(Error::Sql(error)) = rollup(&tx, 1, true) else {
-        panic!("scratch should fill");
-    };
-    assert_eq!(
-        error.sqlite_error_code(),
-        Some(rusqlite::ErrorCode::DiskFull)
+    assert!(
+        matches!(rollup(&tx, 1, true), Err(Error::Sql(_))),
+        "injected rollup write failure must surface"
     );
-    // SQLITE_FULL may already have rolled the transaction back.
     drop(tx);
     assert_eq!(
         conn.query_row("SELECT sub_files FROM dir WHERE id=1", [], |r| r
@@ -2357,6 +2369,14 @@ fn rollup_scratch_disk_full_is_atomic_and_restart_recovers() {
             .unwrap(),
         0
     );
+    assert_eq!(
+        conn.query_row("SELECT sub_files FROM dir WHERE id=2", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    conn.execute_batch("DROP TRIGGER fail_rollup_update;")
+        .unwrap();
     drop(conn);
     let conn = crate::db::open_pair(temp.path(), "synthetic").unwrap();
     assert_eq!(
@@ -2370,7 +2390,7 @@ fn rollup_scratch_disk_full_is_atomic_and_restart_recovers() {
             ))
         )
         .unwrap(),
-        (7, 11, false)
+        (10, 16, false)
     );
     assert_eq!(
         conn.query_row("SELECT state FROM scan_run WHERE id=2", [], |r| r

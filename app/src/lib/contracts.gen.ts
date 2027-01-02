@@ -1451,6 +1451,14 @@ export interface LearningQueue {
     suggestion: Suggestion;
   }[];
   next_cursor: Cursor | null;
+  /** Null when every eligible file was ranked. */
+  sample: LearningQueueSample | null;
+}
+
+/** There were more eligible files than one queue ranks: only this many of them were looked at. */
+export interface LearningQueueSample {
+  ranked: Count;
+  eligible: Count;
 }
 
 /** Virtual membership in Loomward's own database. Never moves, links or renames a file. */
@@ -2787,6 +2795,19 @@ export interface RestorePreview {
   original_drive: RestoreOriginalDrive;
 }
 
+export interface RestoreLast {
+  last: RestoreBegun | null;
+}
+
+export interface RestoreBegun {
+  operation_id: CopyOperationId;
+  digest: Digest;
+  what: RestoreWhat;
+  archive_name: string;
+  destination_name: string;
+  folder_name: string;
+}
+
 export type RestoreAnswer = "whole" | "partly" | "not_confirmed" | "not_there" | "unknown";
 
 /** docs/58. whole only when every recorded entry is back and was read back equal to the record. */
@@ -2799,6 +2820,7 @@ export interface RestoreReceipt {
   stayed_out: RestoreStaysOut[];
   stayed_out_count: Count;
   not_as_recorded: string | null;
+  working_folder: string | null;
   explanation: string;
 }
 
@@ -3334,6 +3356,7 @@ export interface CommandMap {
   "restore.report": { request: RestoreCheckRef; result: RestoreCheck };
   "restore.stop": { request: RestoreCheckRef; result: RestoreCheck };
   "restore.preview": { request: RestorePreviewRequest; result: RestorePreview };
+  "restore.last": { request: EmptyRequest; result: RestoreLast };
   "ask.status": { request: EmptyRequest; result: AskStatus };
   "ask.configure": { request: AskConfigureRequest; result: AskStatus };
   "clients.grant": { request: ClientGrantRequest; result: ClientGrantResult };
@@ -3449,6 +3472,7 @@ export const COMMANDS = {
   "restore.report": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "restore.stop": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "restore.preview": { adapters: ["tauri", "http"], wave: 3, events: [] },
+  "restore.last": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.status": { adapters: ["tauri", "http"], wave: 3, events: [] },
   "ask.configure": { adapters: ["tauri"], wave: 3, events: [] },
   "clients.grant": { adapters: ["tauri"], wave: 3, events: [] },

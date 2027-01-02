@@ -110,27 +110,25 @@ const WHOLE: &str = "SELECT r.active_run IS NULL
 
 pub(crate) fn links(conn: &Connection, root: i64) -> Result<Links> {
     // Only a folder whose listing left something out can hold a link: no other folder's files are looked at.
-    let mut folders = conn.prepare(
+    let mut folders = conn.prepare_cached(
         "SELECT id FROM dir WHERE root_id=?1 AND (own_skipped>0 OR listing_state!='complete')
             AND listing_state IN ('complete','incomplete') ORDER BY id",
     )?;
-    let mut inside = conn.prepare(&format!(
+    let mut inside = conn.prepare_cached(&format!(
         "WITH p AS MATERIALIZED (SELECT CASE WHEN listing_state!='complete' THEN seen_run END run FROM dir WHERE id=?1)
          SELECT 0,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run,coalesce(seen_run!=p.run,0) FROM p CROSS JOIN dir WHERE parent_id=?1 AND listing_state!='absent_pending' AND {IS_LINK}
          UNION ALL SELECT 1,id,name,changed_ft,name_utf16 IS NOT NULL,seen_run,coalesce(seen_run!=p.run,0) FROM p CROSS JOIN file WHERE dir_id=?1 AND {IS_LINK} ORDER BY 1,3,2"
     ))?;
     // Without a change time only the scan that saw the link last can say that it is still the same.
-    let mut read = conn.prepare(
+    let mut read = conn.prepare_cached(
         "SELECT target FROM link_target WHERE root_id=?1 AND dir_id=?2 AND name=?3 AND changed_ft IS ?4
             AND (coalesce(?4,0)!=0 OR run=?5)",
     )?;
     let mut parents = Standing::default();
     let mut out = Links {
-        whole: conn.query_row(
-            &format!("{WHOLE}{IS_LINK}))) FROM root r WHERE r.id=?1"),
-            [root],
-            |r| r.get(0),
-        )?,
+        whole: conn
+            .prepare_cached(&format!("{WHOLE}{IS_LINK}))) FROM root r WHERE r.id=?1"))?
+            .query_row([root], |r| r.get(0))?,
         ..Links::default()
     };
     for dir_id in folders.query_map([root], |r| r.get(0))? {

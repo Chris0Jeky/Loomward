@@ -293,7 +293,7 @@ fn prepare_with_limit(
         unsupported_volume: destination_unsupported(
             &crate::volumes::classify(request.destination)?,
             request.synthetic_lab,
-        )?,
+        )? || space.read_only == Some(true),
         protected: request.protected,
         case_sensitive: dest.case_sensitive()?,
         existing_names,
@@ -713,7 +713,8 @@ impl std::error::Error for Stopped {}
 fn io_refusal(e: &io::Error) -> Stop {
     match e.raw_os_error() {
         Some(80 | 183) => Stop::Refused(Refusal::StagingNameTaken, None),
-        Some(5) => Stop::Refused(Refusal::AccessDenied, None),
+        // 19: the volume became read-only.
+        Some(5 | 19) => Stop::Refused(Refusal::AccessDenied, None),
         Some(32 | 33) => Stop::Refused(Refusal::StagingInUse, None),
         Some(39 | 112) => Stop::Refused(Refusal::InsufficientSpace, None),
         _ if e.get_ref().is_some_and(|r| r.is::<Stopped>()) => Stop::Cancel,

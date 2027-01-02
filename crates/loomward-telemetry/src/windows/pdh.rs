@@ -58,6 +58,7 @@ pub(crate) struct PdhSampler {
     expansions: u64,
     sample_sequence: u64,
     next_expansion: [u64; 13],
+    array_buf: Vec<PDH_FMT_COUNTERVALUE_ITEM_W>,
 }
 
 impl Drop for PdhSampler {
@@ -117,14 +118,23 @@ fn parse_array<T>(
     }
     let base = buffer.as_ptr() as usize;
     let mut result = CounterArray {
-        rows: vec![],
+        rows: Vec::with_capacity(count),
         malformed: 0,
     };
-    let mut seen = BTreeSet::new();
+    const TOTAL: &[u16] = &[
+        b'_' as u16,
+        b'T' as u16,
+        b'o' as u16,
+        b't' as u16,
+        b'a' as u16,
+        b'l' as u16,
+    ];
+    let mut seen: std::collections::HashSet<&[u16]> =
+        std::collections::HashSet::with_capacity(count);
     for item in &buffer[..count] {
         let address = item.szName as usize;
         let offset = address.checked_sub(base);
-        let name = offset
+        let units = offset
             .filter(|offset| *offset >= header_bytes && *offset < used_bytes && offset % 2 == 0)
             .and_then(|offset| {
                 let available = ((used_bytes - offset) / 2).min(MAX_NAME_UNITS);
@@ -134,22 +144,27 @@ fn parse_array<T>(
                 if end == 0 {
                     return None;
                 }
-                String::from_utf16(&units[..end]).ok()
+                Some(&units[..end])
             });
-        let Some(instance) = name else {
+        let Some(units) = units else {
             result.malformed += 1;
             continue;
         };
-        if !seen.insert(instance.clone()) {
+        if !seen.insert(units) {
             result.malformed += 1;
             continue;
         }
-        if instance != "_Total" {
-            result.rows.push(CounterRow {
-                instance,
-                value: decode(&item.FmtValue),
-            });
+        if units == TOTAL {
+            continue;
         }
+        let Ok(instance) = String::from_utf16(units) else {
+            result.malformed += 1;
+            continue;
+        };
+        result.rows.push(CounterRow {
+            instance,
+            value: decode(&item.FmtValue),
+        });
     }
     Ok(result)
 }
@@ -302,18 +317,19 @@ impl PdhSampler {
             if length == 0 || length > MAX_BUFFER_BYTES {
                 return Err("counter_buffer_budget_exceeded".into());
             }
-            let mut buffer = vec![
-                PDH_FMT_COUNTERVALUE_ITEM_W::default();
-                (length as usize)
-                    .div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())
-            ];
+            let needed = (length as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>());
+            if self.array_buf.len() < needed {
+                self.array_buf
+                    .resize(needed, PDH_FMT_COUNTERVALUE_ITEM_W::default());
+            }
+            let buf = &mut self.array_buf[..needed];
             let status = unsafe {
                 PdhGetFormattedCounterArrayW(
                     counter,
                     format,
                     &mut length,
                     &mut count,
-                    buffer.as_mut_ptr(),
+                    buf.as_mut_ptr(),
                 )
             };
             if status == PDH_MORE_DATA {
@@ -322,7 +338,7 @@ impl PdhSampler {
             if status != 0 {
                 return Err(format!("PdhGetFormattedCounterArrayW data: {status:#x}"));
             }
-            let mut array = parse_array(&buffer, length as usize, count as usize, decode)?;
+            let mut array = parse_array(buf, length as usize, count as usize, decode)?;
             if let Some(expanded) = expanded {
                 reconcile_instances(&mut array, expanded);
             }

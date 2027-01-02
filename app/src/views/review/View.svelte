@@ -10,6 +10,7 @@
   import { formatTime } from '../../lib/format/time';
   import { HistoryPanel } from './history.svelte';
   import { ReviewQueue } from './queue.svelte';
+  import { sampleText } from './sample';
   import type { FeedbackRequest, Job, LearningStatus } from '../../lib/contracts.gen';
 
   let status = $state<LearningStatus | null>(null);
@@ -141,6 +142,7 @@
       {#if !review.supported}<p class="note">Review deferral is unavailable in this service. Labels and history remain available.</p>{/if}
       {#if review.pending}<button class="btn" disabled={busy} onclick={() => void defer()}>Retry same review preference</button>{/if}
       {#if review.page}
+      {#if review.page.sample}<p class="note">{sampleText(review.page.sample, review.mode)}</p>{/if}
       <div class="tbl-wrap">
         <table class="tbl">
           <caption>{review.mode === 'deferred' ? 'Deferred review' : 'Review queue'} · relative scores, not probabilities</caption>
@@ -172,7 +174,7 @@
       {/if}
       {#if review.page.next_cursor}<div class="controls"><button class="btn" disabled={busy || pending !== null || review.pending !== null} onclick={() => void load(review.page?.next_cursor ?? null)}>Next review page</button></div>{/if}
       {/if}
-      <p class="muted small limits">{personal ? 'Advice only, never an approval.' : 'Synthetic smoke only.'} Limits: 10,000 eligible files and the latest labels for at most 10,000 resolved objects per refit. No teacher labels are trained here.</p>
+      <p class="muted small limits">{personal ? 'Advice only, never an approval.' : 'Synthetic smoke only.'} Limits: a review looks at no more than 10,000 files, and a refit at the latest labels of no more than 10,000. No teacher labels are trained here.</p>
     </section>
   {/if}
   <section class="panel history" aria-labelledby="history-title" aria-busy={history.loading}>

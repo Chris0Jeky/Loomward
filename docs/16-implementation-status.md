@@ -960,8 +960,20 @@ There is no restore of your files, and copying personal files stays closed. What
 - `restore-check --kept DIR` looks in both places. Copies that disagree, or a damaged one, stop it until one is named.
 - The plan of what could come back (#1349) and the copy that compares each file with an expected digest, lab folders
   only (#1350), are built. So are the restore of a whole archive (#1352) and that of what is still good of a damaged one,
-  lab folders only (#1353). A session with invented files can now check an archive and ask for either; every other one is
-  refused. The page is next. The order of the rest is in docs/58, section 4.
+  lab folders only (#1353). A session with invented files can check an archive and ask for either on the Restore page;
+  in every other one that page is closed. The order of the rest is in docs/58, section 4.
+- Page and engine ran together on Windows on 29 December, on invented files and virtual disks: damage, no record,
+  Cancel, a page loaded again, an engine killed half-way, and disks that were full, read-only or taken away. Nothing
+  unproven got the new name. The test is `scripts/test_app_restore_live.py`; no hosted check runs it yet.
 
 Not tried: a record on a real second disk (the tests run on one volume, through a switch that a release build does not
 have), and a power cut while a record is written.
+
+## A very large tree, 29 and 30 December 2026
+
+300,000 invented files in 28,000 folders, on a hosted Windows machine with a release build: the first scan took 24 s,
+the engine stayed under 250 MB, and every page but one opened. The Learning review refused more than 10,000 files, and
+ran into the page's limit of 5 s well before that. It now ranks at most 10,000 of them, taken at even steps through
+the folders, says so on the page, and answers in 0.3 s there (1.6 s for three million files, measured on Linux).
+
+Not tried: millions of files on a real disk, and a network drive.

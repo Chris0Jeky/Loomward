@@ -491,6 +491,7 @@ pub(crate) fn receipt_json(receipt: &loomward_operations::restore::RestoreReceip
         "stayed_out": receipt.stayed_out.iter().take(LISTED).map(out_line).collect::<Vec<_>>(),
         "stayed_out_count": receipt.stayed_out.len(),
         "not_as_recorded": receipt.not_as_recorded,
+        "working_folder": receipt.working_folder,
         "explanation": receipt.explanation,
     })
 }
@@ -743,6 +744,58 @@ impl Inner {
         let request: RestoreCheckRef = req.decode_payload()?;
         self.restores_here()?;
         Ok(self.restores.current(request.check_id.as_str())?.report())
+    }
+
+    /// The restore that began last, also in an earlier session or while it is still starting. Reads the journal and
+    /// nothing on a disk.
+    pub(crate) fn restore_last(&self) -> Result<Out, ErrorBody> {
+        self.restores_here()?;
+        #[cfg(windows)]
+        {
+            let store = self.copies_store()?;
+            // First, because a start leaves this list only once the journal has it.
+            if let Some(starting) = self.copies.starting_restore() {
+                return Ok(Out {
+                    result: json!({ "last": starting }),
+                    catalog_rev: None,
+                    state_rev: None,
+                });
+            }
+            let newest = store
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .newest_by_wire_prefix(crate::copy::RESTORE_ID)
+                .map_err(crate::sql_error)?;
+            let last = match newest {
+                Some((op, id)) => Some(self.begun(op, &id).ok_or_else(|| {
+                    // Not `null`: one began, and nobody may take it for none.
+                    fail(
+                        ErrorCode::InternalError,
+                        "what was written down of the last restore cannot be read",
+                    )
+                })?),
+                None => None,
+            };
+            Ok(Out {
+                result: json!({ "last": last }),
+                catalog_rev: None,
+                state_rev: None,
+            })
+        }
+        #[cfg(not(windows))]
+        Err(restore_lab_only())
+    }
+
+    #[cfg(windows)]
+    fn begun(&self, op: u64, id: &str) -> Option<Value> {
+        let plan = self.copy_plan(op)?;
+        let basis = plan.restore.as_ref()?;
+        let digest = {
+            let store = self.copies_store().ok()?;
+            let store = store.lock().unwrap_or_else(|e| e.into_inner());
+            store.replay(op).ok()?.ok()?.digest
+        };
+        crate::copy::begun_restore(id, digest, basis, &plan.manifest, &plan.destination)
     }
 
     pub(crate) fn restore_stop(&self, req: &RequestEnvelope) -> Result<Out, ErrorBody> {

@@ -51,6 +51,8 @@ from test_app_reserve import run_live_reserve
 from test_app_views import run_views, wait_until
 from test_app_new_since import run_new_since
 from test_app_copy import run_copy
+from test_app_restore import run_restore
+from test_app_restore_live import live_restore
 from test_app_inventory import run_inventory
 from test_app_ask import live_ask_isolated, run_ask
 from test_app_clutter import live_clutter, run_clutter
@@ -1133,6 +1135,7 @@ def run_live_serve(browser_path: str | None) -> None:
             live_personal_scan(browser, exe)
             live_placement(browser, exe)
             run_live_reserve(browser, exe, DIST, check, live_call)
+            live_restore(browser)
             live_learning_isolated(browser, exe)
             live_personal_learning_isolated(browser, exe)
             live_ask_isolated(browser, exe, DIST, check, live_call)
@@ -1554,6 +1557,7 @@ def main() -> None:
         run_reclaim_visible_selection(page.context.browser)
         run_inventory(page, base, check, shots=a.view_shots)
         run_copy(page, base, a.view_shots)
+        run_restore(page, base, a.view_shots)
         run_ask(page, base)
         run_clutter(page, base)
         run_agent_access(page, base, a.view_shots)

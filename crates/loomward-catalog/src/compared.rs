@@ -98,21 +98,61 @@ pub(crate) fn by_size(
     mut group: impl FnMut(u64, &[Row]),
 ) -> Result<()> {
     let roots = roots.map(|r| serde_json::to_string(r).expect("integers"));
-    let mut stmt = conn.prepare(
-        "WITH RECURSIVE shielded(id) AS (
-            SELECT id FROM dir WHERE listing_state='excluded' OR flags & ?1 != 0
+    let has_absent: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM dir WHERE listing_state='absent_pending' AND (?1 IS NULL OR root_id IN (SELECT value FROM json_each(?1))))",
+        )?
+        .query_row([&roots], |r| r.get(0))?;
+    let has_shielded: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM dir WHERE (listing_state='excluded' OR flags & ?1 != 0) AND (?2 IS NULL OR root_id IN (SELECT value FROM json_each(?2))))",
+        )?
+        .query_row(params![NEVER_READ, &roots], |r| r.get(0))?;
+    let sql = match (has_absent, has_shielded) {
+        (false, false) => "SELECT f.id, f.logical,
+            f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
+                AND f.changed_ft IS NOT NULL,
+            g.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
+            f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
+        FROM file f JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
+        LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
+            AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
+        WHERE g.state='active' AND (?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2)))
+        ORDER BY f.logical DESC, f.id",
+        (false, true) => "WITH RECURSIVE shielded(id) AS (
+            SELECT id FROM dir WHERE (listing_state='excluded' OR flags & ?1 != 0) AND (?2 IS NULL OR root_id IN (SELECT value FROM json_each(?2)))
             UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)
         SELECT f.id, f.logical,
             f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
                 AND f.changed_ft IS NOT NULL AND f.dir_id NOT IN (SELECT id FROM shielded),
             g.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
             f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
-        FROM file f JOIN visible_dir v ON v.id=f.dir_id JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
+        FROM file f JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
+        LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
+            AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
+        WHERE g.state='active' AND (?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2)))
+        ORDER BY f.logical DESC, f.id",
+        (true, _) => "WITH RECURSIVE visible(id) AS (
+            SELECT d.id FROM dir d JOIN root_grant g ON g.id=d.root_id
+            WHERE d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending'
+                AND (?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2)))
+            UNION ALL
+            SELECT d.id FROM dir d JOIN visible v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'),
+        shielded(id) AS (
+            SELECT id FROM dir WHERE (listing_state='excluded' OR flags & ?1 != 0) AND (?2 IS NULL OR root_id IN (SELECT value FROM json_each(?2)))
+            UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)
+        SELECT f.id, f.logical,
+            f.flags & ?1 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL AND f.modified_ft IS NOT NULL
+                AND f.changed_ft IS NOT NULL AND f.dir_id NOT IN (SELECT id FROM shielded),
+            g.volume_key, f.file_id, c.round, c.part, c.refusal, f.dir_id,
+            f.reparse_tag IS NOT NULL AND f.reparse_tag IN (0xA0000003,0xA000000C)
+        FROM file f JOIN visible v ON v.id=f.dir_id JOIN dir d ON d.id=f.dir_id JOIN root_grant g ON g.id=d.root_id
         LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
             AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
         WHERE ?2 IS NULL OR d.root_id IN (SELECT value FROM json_each(?2))
         ORDER BY f.logical DESC, f.id",
-    )?;
+    };
+    let mut stmt = conn.prepare_cached(sql)?;
     let mut rows = stmt.query(params![NEVER_READ, roots])?;
     let mut held: Vec<Row> = Vec::new();
     while let Some(r) = rows.next()? {
@@ -186,10 +226,10 @@ impl Reader {
                 "SELECT d.root_id, f.dir_id, f.name, f.logical, f.file_id, f.created_ft, f.modified_ft, f.changed_ft,
                     f.attrs, g.volume_key, c.round, c.part, f.id
                 FROM json_each(?1) j JOIN file f ON f.id=j.value JOIN dir d ON d.id=f.dir_id
-                JOIN visible_dir v ON v.id=d.id JOIN root_grant g ON g.id=d.root_id
+                JOIN root_grant g ON g.id=d.root_id
                 LEFT JOIN compared c ON c.root_id=d.root_id AND c.file_id=f.file_id AND c.size=f.logical
                     AND c.modified_ft=f.modified_ft AND c.changed_ft=f.changed_ft
-                WHERE f.flags & ?2 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL
+                WHERE g.state='active' AND d.listing_state!='absent_pending' AND f.flags & ?2 = 0 AND length(f.file_id) IS 16 AND f.created_ft IS NOT NULL
                     AND f.modified_ft IS NOT NULL AND f.changed_ft IS NOT NULL",
             )?;
             let found = stmt
@@ -221,11 +261,11 @@ impl Reader {
                     },
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            // The same shield as `by_size`: a scan may have left a folder above out since the work was listed.
+            // The same shield and absent-ancestor check as `by_size` without scanning the whole catalogue.
             let mut shield = conn.prepare_cached(
                 "WITH RECURSIVE a(id,parent_id,out) AS (
-                    SELECT id,parent_id,listing_state='excluded' OR flags & ?2 != 0 FROM dir WHERE id=?1
-                    UNION SELECT d.id,d.parent_id,d.listing_state='excluded' OR d.flags & ?2 != 0
+                    SELECT id,parent_id,listing_state IN ('excluded','absent_pending') OR flags & ?2 != 0 FROM dir WHERE id=?1
+                    UNION SELECT d.id,d.parent_id,d.listing_state IN ('excluded','absent_pending') OR d.flags & ?2 != 0
                         FROM dir d JOIN a ON d.id=a.parent_id)
                 SELECT EXISTS(SELECT 1 FROM a WHERE out)",
             )?;

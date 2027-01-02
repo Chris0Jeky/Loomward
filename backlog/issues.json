@@ -1983,5 +1983,17 @@
       "LW-009"
     ],
     "body_file": "backlog/issues/LW-164.md"
+  },
+  {
+    "id": "LW-165",
+    "title": "[LW-165] Carry out an owner-approved clean-up list through the Recycle Bin",
+    "milestone": "M5",
+    "priority": "P1",
+    "status": "planned",
+    "depends_on": [
+      "LW-131",
+      "LW-135"
+    ],
+    "body_file": "backlog/issues/LW-165.md"
   }
 ]

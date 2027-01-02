@@ -5,15 +5,152 @@ use crate::{
 use rusqlite::{params, types::Value, Connection, OpenFlags, OptionalExtension};
 use std::{
     collections::HashMap,
+    ops::{Deref, DerefMut},
     path::Path,
     sync::{
         atomic::{AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 
+const MAX_POOLED_READERS: usize = 8;
+
+struct ReaderPoolState {
+    idle: Vec<(Connection, i64)>,
+    generation: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct ReaderPool(Arc<Mutex<ReaderPoolState>>);
+
+impl Default for ReaderPool {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ReaderPool {
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(Mutex::new(ReaderPoolState {
+            idle: Vec::new(),
+            generation: 0,
+        })))
+    }
+
+    fn checkout(&self, dir: &Path) -> Result<(Connection, u64, i64)> {
+        let (cached, generation) = {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            (state.idle.pop(), state.generation)
+        };
+        if let Some((conn, schema_version)) = cached {
+            return Ok((conn, generation, schema_version));
+        }
+        let conn = open_reader_connection(dir)?;
+        Ok((conn, generation, -1))
+    }
+
+    fn checkin(&self, conn: Connection, generation: u64, schema_version: i64) {
+        if !conn.is_autocommit() {
+            return;
+        }
+        let _ = conn.progress_handler(0, None::<fn() -> bool>);
+        let _ = conn.authorizer(
+            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+        );
+        #[cfg(feature = "test-hooks")]
+        conn.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.generation == generation && state.idle.len() < MAX_POOLED_READERS {
+            state.idle.push((conn, schema_version));
+        }
+    }
+
+    pub(crate) fn invalidate_and_drain(&self) {
+        let drained = {
+            let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+            state.generation = state.generation.wrapping_add(1);
+            std::mem::take(&mut state.idle)
+        };
+        drop(drained);
+    }
+
+    #[cfg(test)]
+    fn idle_len(&self) -> usize {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).idle.len()
+    }
+}
+
+pub(crate) struct PooledConn {
+    conn: Option<Connection>,
+    pool: Option<(ReaderPool, u64)>,
+    pub(crate) schema_version: i64,
+    pub(crate) interrupt_issued: std::sync::atomic::AtomicBool,
+}
+
+impl PooledConn {
+    fn new(conn: Connection, pool: Option<(ReaderPool, u64)>, schema_version: i64) -> Self {
+        Self {
+            conn: Some(conn),
+            pool,
+            schema_version,
+            interrupt_issued: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+}
+
+impl Deref for PooledConn {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("pooled connection live")
+    }
+}
+
+impl DerefMut for PooledConn {
+    fn deref_mut(&mut self) -> &mut Connection {
+        self.conn.as_mut().expect("pooled connection live")
+    }
+}
+
+impl Drop for PooledConn {
+    fn drop(&mut self) {
+        if let (Some(conn), Some((pool, generation))) = (self.conn.take(), self.pool.take()) {
+            // An outstanding SQLite InterruptHandle could cancel a later checkout's query.
+            if !self.interrupt_issued.load(Ordering::Acquire) {
+                pool.checkin(conn, generation, self.schema_version);
+            }
+        }
+    }
+}
+
+pub(crate) fn sync_schema_version(conn: &Connection, cached: i64) -> Result<i64> {
+    let version: i64 = conn
+        .prepare_cached("PRAGMA main.schema_version")?
+        .query_row([], |r| r.get(0))?;
+    if cached != version {
+        conn.flush_prepared_statement_cache();
+    }
+    Ok(version)
+}
+
+fn open_reader_connection(dir: &Path) -> Result<Connection> {
+    let conn =
+        Connection::open_with_flags(dir.join("catalog.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS st",
+        [dir.join("state.db").to_string_lossy().as_ref()],
+    )?;
+    crate::db::grant_view(&conn)?;
+    conn.execute_batch(
+        "PRAGMA query_only=ON;PRAGMA foreign_keys=ON;PRAGMA cache_size=-16384;PRAGMA st.cache_size=-16384",
+    )?;
+    conn.set_prepared_statement_cache_capacity(128);
+    Ok(conn)
+}
+
 pub struct Reader {
-    pub(crate) conn: Connection,
+    pub(crate) conn: PooledConn,
     pub(crate) writer: Option<Arc<Writer>>,
     pub live_clamp_count: u64,
     /// Detail reads served, so a caller that owes one per node can prove it.
@@ -141,22 +278,36 @@ impl Raw {
                 || self.state == "excluded")
     }
 
-    pub(crate) fn coverage(&self) -> String {
+    pub(crate) fn coverage_cow(&self) -> std::borrow::Cow<'static, str> {
+        use std::borrow::Cow;
         if self.flags & (1 << 6) != 0 {
-            "denied".into()
+            Cow::Borrowed("denied")
         } else if self.flags & ((1 << 1) | (1 << 3) | (1 << 4) | (1 << 5)) != 0 {
-            "excluded".into()
+            Cow::Borrowed("excluded")
         } else if !self.valid && self.state != "unknown" {
-            "stale".into()
+            Cow::Borrowed("stale")
         } else if self.state == "complete" && !self.totals.complete {
-            "partial".into()
+            Cow::Borrowed("partial")
         } else if matches!(self.key, NodeKey::File(_))
             && !matches!(self.state.as_str(), "stale" | "excluded")
         {
-            "complete".into()
+            Cow::Borrowed("complete")
         } else {
-            self.state.clone()
+            match self.state.as_str() {
+                "complete" => Cow::Borrowed("complete"),
+                "partial" => Cow::Borrowed("partial"),
+                "denied" => Cow::Borrowed("denied"),
+                "excluded" => Cow::Borrowed("excluded"),
+                "cancelled" => Cow::Borrowed("cancelled"),
+                "unscanned" => Cow::Borrowed("unscanned"),
+                "stale" => Cow::Borrowed("stale"),
+                "unknown" => Cow::Borrowed("unknown"),
+                other => Cow::Owned(other.to_string()),
+            }
         }
+    }
+    pub(crate) fn coverage(&self) -> String {
+        self.coverage_cow().into_owned()
     }
     pub(crate) fn size(&self, basis: Basis) -> u64 {
         match basis {
@@ -218,7 +369,8 @@ pub(crate) fn get(conn: &Connection, key: NodeKey) -> Result<Raw> {
         _ => unreachable!(),
     };
     let row = conn
-        .query_row(&sql, [id], raw)
+        .prepare_cached(&sql)?
+        .query_row([id], raw)
         .optional()?
         .ok_or(Error::NotFound)?;
     let directory = match row.key {
@@ -226,14 +378,16 @@ pub(crate) fn get(conn: &Connection, key: NodeKey) -> Result<Raw> {
         NodeKey::File(_) => row.parent.ok_or(Error::NotFound)?,
         _ => return Err(Error::NotFound),
     };
-    let hidden:bool=conn.query_row("WITH RECURSIVE a(id,parent_id,listing_state) AS (SELECT id,parent_id,listing_state FROM dir WHERE id=?1 UNION ALL SELECT d.id,d.parent_id,d.listing_state FROM dir d JOIN a ON d.id=a.parent_id) SELECT EXISTS(SELECT 1 FROM a WHERE listing_state='absent_pending')",[directory],|r|r.get(0))?;
+    let hidden: bool = conn
+        .prepare_cached("WITH RECURSIVE a(id,parent_id,listing_state) AS (SELECT id,parent_id,listing_state FROM dir WHERE id=?1 UNION ALL SELECT d.id,d.parent_id,d.listing_state FROM dir d JOIN a ON d.id=a.parent_id) SELECT EXISTS(SELECT 1 FROM a WHERE listing_state='absent_pending')")?
+        .query_row([directory], |r| r.get(0))?;
     if hidden {
         return Err(Error::NotFound);
     }
     Ok(row)
 }
 pub(crate) fn revisions(conn: &Connection, grant: Option<i64>) -> Result<Vec<(i64, Option<i64>)>> {
-    let mut stmt=conn.prepare("SELECT d.root_id,r.generation FROM dir d JOIN root_grant g ON g.id=d.root_id JOIN root r ON r.id=d.root_id WHERE d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending' AND (?1 IS NULL OR d.root_id=?1) ORDER BY d.root_id LIMIT 65")?;
+    let mut stmt = conn.prepare_cached("SELECT d.root_id,r.generation FROM dir d JOIN root_grant g ON g.id=d.root_id JOIN root r ON r.id=d.root_id WHERE d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending' AND (?1 IS NULL OR d.root_id=?1) ORDER BY d.root_id LIMIT 65")?;
     let rows = stmt
         .query_map([grant], |r| Ok((r.get(0)?, r.get::<_, Option<i64>>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -246,16 +400,21 @@ pub(crate) fn revisions(conn: &Connection, grant: Option<i64>) -> Result<Vec<(i6
     Ok(rows)
 }
 pub(crate) fn live(conn: &Connection, grant: i64) -> Result<bool> {
-    Ok(conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM scan_run WHERE root_id=?1 AND state='running')",
-        [grant],
-        |r| r.get(0),
-    )?)
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM scan_run WHERE root_id=?1 AND state='running')",
+        )?
+        .query_row([grant], |r| r.get(0))?)
 }
 pub(crate) fn threads(conn: &Connection, grant: i64, coverage: &str, bits: u32) -> Result<Threads> {
-    let (volume,key):(Option<i64>,Option<String>)=conn.query_row("SELECT g.volume_id,v.volume_key FROM root_grant g LEFT JOIN volume v ON v.id=g.volume_id WHERE g.id=?1",[grant],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (volume, key): (Option<i64>, Option<String>) = conn
+        .prepare_cached("SELECT g.volume_id,v.volume_key FROM root_grant g LEFT JOIN volume v ON v.id=g.volume_id WHERE g.id=?1")?
+        .query_row([grant], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let tier: Option<u8> = if let Some(key) = key {
-        conn.query_row("SELECT tier FROM st.tier_declaration WHERE volume_key=?1 ORDER BY declared_at_ns DESC,id DESC LIMIT 1",[key],|r|r.get::<_,Option<u8>>(0)).optional()?.flatten()
+        conn.prepare_cached("SELECT tier FROM st.tier_declaration WHERE volume_key=?1 ORDER BY declared_at_ns DESC,id DESC LIMIT 1")?
+            .query_row([key], |r| r.get::<_, Option<u8>>(0))
+            .optional()?
+            .flatten()
     } else {
         None
     };
@@ -547,17 +706,23 @@ impl Reader {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn open(dir: &Path) -> Result<Self> {
-        let conn =
-            Connection::open_with_flags(dir.join("catalog.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        conn.execute(
-            "ATTACH DATABASE ?1 AS st",
-            [dir.join("state.db").to_string_lossy().as_ref()],
-        )?;
-        crate::db::grant_view(&conn)?;
-        conn.execute_batch("PRAGMA query_only=ON;PRAGMA foreign_keys=ON;PRAGMA cache_size=-16384;PRAGMA st.cache_size=-16384")?;
-        Ok(Self {
+        let conn = open_reader_connection(dir)?;
+        Ok(Self::from_conn(PooledConn::new(conn, None, -1)))
+    }
+
+    pub(crate) fn open_pooled(dir: &Path, pool: ReaderPool) -> Result<Self> {
+        let (conn, generation, schema_version) = pool.checkout(dir)?;
+        Ok(Self::from_conn(PooledConn::new(
+            conn,
+            Some((pool, generation)),
+            schema_version,
+        )))
+    }
+
+    fn from_conn(conn: PooledConn) -> Self {
+        Self {
             conn,
             writer: None,
             live_clamp_count: 0,
@@ -570,7 +735,7 @@ impl Reader {
             expected_generation: None,
             held: false,
             space_cache: None,
-        })
+        }
     }
     /// Bind CPU work to the service request's wall-clock deadline.
     pub fn set_deadline(&mut self, deadline: std::time::Instant) {
@@ -584,18 +749,19 @@ impl Reader {
     }
 
     pub fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.interrupt_issued.store(true, Ordering::Release);
         self.conn.get_interrupt_handle()
     }
 
     /// None while a scan of the root runs or its totals await a rollup: nothing read then is worth calling current later.
     pub fn root_stamp(&self, root: i64) -> Result<Option<RootStamp>> {
-        let (valid, subtree_rev, complete, state): (bool, i64, bool, String) =
-            self.conn.query_row(
+        let (valid, subtree_rev, complete, state): (bool, i64, bool, String) = self
+            .conn
+            .prepare_cached(
                 "SELECT d.agg_valid_rev>=d.dirty_rev,d.subtree_rev,d.sub_complete,r.state
              FROM dir d JOIN root r ON r.id=d.root_id WHERE d.root_id=?1 AND d.parent_id IS NULL",
-                [root],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )?;
+            )?
+            .query_row([root], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
         if !valid || live(&self.conn, root)? {
             return Ok(None);
         }
@@ -644,6 +810,19 @@ impl Reader {
         )?)
     }
 
+    /// One read of the caller's own, in one snapshot and under this reader's deadline: for a question that joins the
+    /// catalogue with state only the caller knows. It repairs nothing, and the connection cannot write.
+    pub fn read_with<T>(
+        &mut self,
+        f: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let deadline = self.deadline;
+        self.read_observations(|conn| {
+            let _guard = WorkGuard::new(conn, u64::MAX, deadline)?;
+            Ok(f(conn)?)
+        })
+    }
+
     pub(crate) fn read<T>(&mut self, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         if !self.held {
             self.repair_committed()?;
@@ -672,7 +851,7 @@ impl Reader {
         let repair_on_read = self.writer.is_some();
         self.read(|conn| {
             let parent=get(conn,NodeKey::Dir(req.dir_id))?;
-            let rev:i64=conn.query_row("SELECT subtree_rev FROM dir WHERE id=?1",[req.dir_id],|r|r.get(0))?;
+            let rev:i64=conn.prepare_cached("SELECT subtree_rev FROM dir WHERE id=?1")?.query_row([req.dir_id],|r|r.get(0))?;
             let instance=instance(conn)?;
             if let Some(c)=&req.cursor {
                 if c.dir_id!=req.dir_id||c.sort!=req.sort||c.basis!=req.basis{return Err(Error::Invalid("cursor binding"));}
@@ -680,7 +859,7 @@ impl Reader {
             }
             if repair_on_read && !parent.valid {return Err(Error::RepairRequired);}
             let bounded=req.sort!=Sort::SizeDesc;
-            if bounded && conn.query_row("SELECT (SELECT count(*) FROM file WHERE dir_id=?1)+(SELECT count(*) FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending')",[req.dir_id],|r|r.get::<_,i64>(0))?>10_000{return Err(Error::Invalid("sort exceeds 10000 children"));}
+            if bounded && conn.prepare_cached("SELECT (SELECT count(*) FROM file WHERE dir_id=?1)+(SELECT count(*) FROM dir WHERE parent_id=?1 AND listing_state!='absent_pending')")?.query_row([req.dir_id],|r|r.get::<_,i64>(0))?>10_000{return Err(Error::Invalid("sort exceeds 10000 children"));}
             let mut rows=Vec::new();
             for (kind,columns,from,owner,key) in [(0,DIR_COLUMNS,"dir d","d.parent_id",if req.basis==Basis::Logical{"d.sub_logical"}else{"d.sub_allocated"}),(1,FILE_COLUMNS,FILE_FROM,"f.dir_id",if req.basis==Basis::Logical{"f.logical"}else{"f.allocated"})] {
                 if req.cursor.as_ref().is_some_and(|c|matches!(c.value,CursorValue::Unknown))&&kind==0&&!bounded{continue;}
@@ -727,7 +906,7 @@ impl Reader {
         );
         self.read(|conn|{
             let r=get(conn,key)?;if repair_on_read && !r.valid{return Err(Error::RepairRequired);}let path=node_path(conn,key)?;
-            let (display,volume,volume_key):(String,Option<i64>,Option<String>)=conn.query_row("SELECT g.display_path,g.volume_id,v.volume_key FROM root_grant g LEFT JOIN volume v ON v.id=g.volume_id WHERE g.id=?1",[r.grant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+            let (display,volume,volume_key):(String,Option<i64>,Option<String>)=conn.prepare_cached("SELECT g.display_path,g.volume_id,v.volume_key FROM root_grant g LEFT JOIN volume v ON v.id=g.volume_id WHERE g.id=?1")?.query_row([r.grant],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             let mut display_path=display;
             for p in path.ancestors.iter().skip(1) {display_path.push('\\');display_path.push_str(&p.name);}
             if display_path.chars().count()>32768 {return Err(Error::Invalid("display path limit"));}
@@ -735,10 +914,10 @@ impl Reader {
             let identity=IdentityObservation{quality:if r.flags&crate::IDENTITY_UNVERIFIED!=0{"unverified"}else{match r.file_id.as_ref().map(Vec::len){Some(16)=>"native_file_id_128",Some(8)=>"native_file_id_64",_=>"path_observation"}}.into(),volume_key:volume_key.clone(),file_id_hex:r.file_id.as_ref().map(|id|id.iter().map(|v|format!("{v:02x}")).collect()),observed_generation:generation,authorises_effects:false,durable_reference:durable_quality(conn,&r)?};
             let mut memberships=Vec::new();
             if let (Some(v),Some(id))=(&volume_key,&r.file_id) {
-                let mut s=conn.prepare("SELECT c.id,c.name FROM st.collection c JOIN st.collection_member m ON m.collection_id=c.id JOIN st.object_ref o ON o.id=m.object_ref_id LEFT JOIN st.pending_reference p ON p.object_ref_id=o.id AND p.catalog_instance=?3 AND p.publication_token=(SELECT value FROM meta WHERE key='reference_publication') WHERE o.volume_key=?1 AND o.file_id=?2 AND o.state='resolved' AND o.retired=0 AND o.catalog_instance=?3 AND ((o.row_id=?4 AND o.born_run=?5) OR (p.row_id=?4 AND p.born_run=?5)) AND o.kind=?6 LIMIT 32")?;
+                let mut s=conn.prepare_cached("SELECT c.id,c.name FROM st.collection c JOIN st.collection_member m ON m.collection_id=c.id JOIN st.object_ref o ON o.id=m.object_ref_id LEFT JOIN st.pending_reference p ON p.object_ref_id=o.id AND p.catalog_instance=?3 AND p.publication_token=(SELECT value FROM meta WHERE key='reference_publication') WHERE o.volume_key=?1 AND o.file_id=?2 AND o.state='resolved' AND o.retired=0 AND o.catalog_instance=?3 AND ((o.row_id=?4 AND o.born_run=?5) OR (p.row_id=?4 AND p.born_run=?5)) AND o.kind=?6 LIMIT 32")?;
                 memberships=s.query_map(params![v,id,instance(conn)?,match r.key{NodeKey::Dir(id)|NodeKey::File(id)=>id,_=>0},r.born_run,if matches!(r.key,NodeKey::Dir(_)){"dir"}else{"file"}],|r|Ok(CollectionRef{collection_id:format!("cl_{}",r.get::<_,i64>(0)?),name:r.get(1)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
             }
-            let subtree=if matches!(key,NodeKey::Dir(_)) && r.totals_known() {let (skipped_raw,failed_raw):(i64,i64)=conn.query_row("SELECT sub_skipped,sub_errors FROM dir WHERE id=?1",[match key{NodeKey::Dir(id)=>id,_=>unreachable!()}],|r|Ok((r.get(0)?,r.get(1)?)))?;let skipped=u64::try_from(skipped_raw).map_err(|e|rusqlite::Error::FromSqlConversionFailure(0,rusqlite::types::Type::Integer,Box::new(e)))?;let failed=u64::try_from(failed_raw).map_err(|e|rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Integer,Box::new(e)))?;let(unique_objects,unique_allocated_bytes,multi_link_entries)=unique_totals(conn,&r,steps,cut,hard)?;Some(SubtreeTotals{files:r.totals.files,dirs:r.totals.dirs,logical_bytes:r.totals.logical.to_string(),allocated_bytes:r.entry().allocated_bytes,allocation_unknown_files:r.totals.allocation_unknown,skipped,failed,complete:r.totals.complete,stream_coverage:"default_stream_only".into(),unique_objects,unique_allocated_bytes,multi_link_entries})}else{None};
+            let subtree=if matches!(key,NodeKey::Dir(_)) && r.totals_known() {let (skipped_raw,failed_raw):(i64,i64)=conn.prepare_cached("SELECT sub_skipped,sub_errors FROM dir WHERE id=?1")?.query_row([match key{NodeKey::Dir(id)=>id,_=>unreachable!()}],|r|Ok((r.get(0)?,r.get(1)?)))?;let skipped=u64::try_from(skipped_raw).map_err(|e|rusqlite::Error::FromSqlConversionFailure(0,rusqlite::types::Type::Integer,Box::new(e)))?;let failed=u64::try_from(failed_raw).map_err(|e|rusqlite::Error::FromSqlConversionFailure(1,rusqlite::types::Type::Integer,Box::new(e)))?;let(unique_objects,unique_allocated_bytes,multi_link_entries)=unique_totals(conn,&r,steps,cut,hard)?;Some(SubtreeTotals{files:r.totals.files,dirs:r.totals.dirs,logical_bytes:r.totals.logical.to_string(),allocated_bytes:r.entry().allocated_bytes,allocation_unknown_files:r.totals.allocation_unknown,skipped,failed,complete:r.totals.complete,stream_coverage:"default_stream_only".into(),unique_objects,unique_allocated_bytes,multi_link_entries})}else{None};
             let exclusions=flags(r.flags).into_iter().filter(|s|s!="hardlink_suspected").map(|code|Exclusion{explanation:code.replace('_'," "),code}).collect();
             let denied_capabilities=["file_move","file_delete","file_rename","content_read","teacher_disclosure","training"].into_iter().map(|capability|DeniedCapability{capability:capability.into(),reason:if r.flags&1!=0 && matches!(capability,"teacher_disclosure"|"training"){"sensitive_name"}else{"not_implemented_in_v03"}.into()}).collect();
             Ok(NodeDetail{row:r.entry(),root_id:format!("rt_{}",r.grant),volume_id:volume.map(|v|format!("vo_{v}")),display_path:DisplayPath::bounded(display_path,path.truncated),identity,timestamps:Timestamps{created_at:timestamp(r.created),modified_at:timestamp(r.modified),changed_at:timestamp(r.changed),accessed_at:timestamp(r.accessed),accessed_note:"Last access may be disabled or delayed; it is not usage evidence.".into()},subtree,threads:threads(conn,r.grant,&r.coverage(),r.flags)?,exclusions,denied_capabilities,memberships,suggestion:None})
@@ -769,10 +948,9 @@ impl Reader {
         let generation = revisions(conn, Some(root.grant))?[0]
             .1
             .map(|g| g.to_string());
-        let subtree_rev: i64 =
-            conn.query_row("SELECT subtree_rev FROM dir WHERE id=?1", [dir], |r| {
-                r.get(0)
-            })?;
+        let subtree_rev: i64 = conn
+            .prepare_cached("SELECT subtree_rev FROM dir WHERE id=?1")?
+            .query_row([dir], |r| r.get(0))?;
         if self.writer.is_some() && !root.valid {
             return Err(Error::RepairRequired);
         }
@@ -786,68 +964,29 @@ impl Reader {
         }
         let now_ft = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 100
             + 116_444_736_000_000_000) as i64;
-        let group=match by {"ext_family"=>"coalesce(e.family,'none')","extension"=>"coalesce(e.ext,'none')",_=>"CASE WHEN f.modified_ft IS NULL THEN 'unknown' WHEN f.modified_ft>=?2 THEN 'recent_30d' WHEN f.modified_ft>=?3 THEN 'within_year' ELSE 'older' END"};
-        let bytes = if basis == Basis::Logical {
-            "f.logical"
-        } else {
-            "coalesce(f.allocated,0)"
-        };
-        let unknown = if basis == Basis::Allocated {
-            "f.allocated IS NULL OR "
-        } else {
-            ""
-        };
-        let sql=format!("WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')) SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM file f JOIN tree t ON t.id=f.dir_id LEFT JOIN ext e ON e.id=f.ext_id WHERE f.flags & {EXCLUDED_FLAGS} = 0 GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC");
         let guard = WorkGuard::new(conn, work_budget, self.deadline)?;
-        let mut buckets = Vec::new();
-        let mut unknown_bytes = 0_u64;
-        let mut unknown_files = 0_u64;
-        let mut other_bytes = 0_u64;
-        let mut other_files = 0_u64;
+        let mut acc = BreakdownAcc::default();
         let result = (|| -> Result<()> {
-            let mut stmt = conn.prepare_cached(&sql)?;
-            let mut iter = if by == "age_band" {
-                stmt.query(params![
-                    dir,
-                    now_ft - 30 * 86400 * 10_000_000_i64,
-                    now_ft - 365 * 86400 * 10_000_000_i64
-                ])?
-            } else {
-                stmt.query([dir])?
-            };
-            while let Some(row) = iter.next()? {
-                let key: String = row.get(0)?;
-                let bytes = u64::try_from(row.get::<_, i64>(1)?).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Integer,
-                        Box::new(e),
-                    )
-                })?;
-                let files = u64::try_from(row.get::<_, i64>(2)?).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        2,
-                        rusqlite::types::Type::Integer,
-                        Box::new(e),
-                    )
-                })?;
-                let unknown: bool = row.get(3)?;
-                if unknown {
-                    unknown_bytes += bytes;
-                    unknown_files += files;
-                } else if buckets.len() < limit {
-                    buckets.push(Bucket {
-                        label: key.clone(),
-                        key,
-                        bytes: bytes.to_string(),
-                        files,
-                    });
-                } else {
-                    other_bytes += bytes;
-                    other_files += files;
+            if root.parent.is_none() {
+                // Prepare uncached first so schema errors (e.g. missing `file`) surface at
+                // zero VM steps before the exclusion probe can hit a tiny work_budget.
+                let clean_sql = breakdown_sql(by, basis, true);
+                let mut clean_stmt = conn.prepare(&clean_sql)?;
+                if !root_has_excluded_or_absent(conn, root.grant)? {
+                    return run_breakdown_stmt(
+                        &mut clean_stmt,
+                        by,
+                        root.grant,
+                        now_ft,
+                        limit,
+                        &mut acc,
+                    );
                 }
+                drop(clean_stmt);
             }
-            Ok(())
+            let shielded_sql = breakdown_sql(by, basis, false);
+            let mut stmt = conn.prepare_cached(&shielded_sql)?;
+            run_breakdown_stmt(&mut stmt, by, dir, now_ft, limit, &mut acc)
         })();
         let hit = guard.hit();
         drop(guard);
@@ -856,6 +995,13 @@ impl Reader {
                 return Err(e);
             }
         }
+        let BreakdownAcc {
+            buckets,
+            mut unknown_bytes,
+            mut unknown_files,
+            other_bytes,
+            other_files,
+        } = acc;
         if hit {
             let seen_bytes = buckets
                 .iter()
@@ -893,6 +1039,118 @@ impl Reader {
         }
         Ok(breakdown)
     }
+}
+
+#[derive(Default)]
+struct BreakdownAcc {
+    buckets: Vec<Bucket>,
+    unknown_bytes: u64,
+    unknown_files: u64,
+    other_bytes: u64,
+    other_files: u64,
+}
+
+fn breakdown_sql(by: &str, basis: Basis, clean_root: bool) -> String {
+    let (cte, source, where_clause) = if clean_root {
+        (
+            "",
+            "dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id",
+            format!("d.root_id=?1 AND f.flags & {EXCLUDED_FLAGS} = 0"),
+        )
+    } else {
+        (
+            "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded'))",
+            "tree t CROSS JOIN file f ON f.dir_id=t.id",
+            format!("f.flags & {EXCLUDED_FLAGS} = 0"),
+        )
+    };
+    let bytes = if basis == Basis::Logical {
+        "f.logical"
+    } else {
+        "coalesce(f.allocated,0)"
+    };
+    if by == "age_band" {
+        let group = "CASE WHEN f.modified_ft IS NULL THEN 'unknown' WHEN f.modified_ft>=?2 THEN 'recent_30d' WHEN f.modified_ft>=?3 THEN 'within_year' ELSE 'older' END";
+        let unknown = if basis == Basis::Allocated {
+            "f.allocated IS NULL OR "
+        } else {
+            ""
+        };
+        if cte.is_empty() {
+            format!("SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM {source} WHERE {where_clause} GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC")
+        } else {
+            format!("{cte} SELECT {group} bucket,sum({bytes}),count(*),({unknown}({group})='unknown') unknown FROM {source} WHERE {where_clause} GROUP BY bucket,unknown ORDER BY sum({bytes}) DESC")
+        }
+    } else {
+        let group = if by == "ext_family" {
+            "coalesce(e.family,'none')"
+        } else {
+            "coalesce(e.ext,'none')"
+        };
+        let unknown = if basis == Basis::Allocated {
+            "f.allocated IS NULL"
+        } else {
+            "0"
+        };
+        let prefix = if cte.is_empty() {
+            "WITH".to_string()
+        } else {
+            format!("{cte},")
+        };
+        format!("{prefix} by_ext AS (SELECT f.ext_id,sum({bytes}) b,count(*) c,({unknown}) u FROM {source} WHERE {where_clause} GROUP BY f.ext_id,u) SELECT {group} bucket,sum(by_ext.b),sum(by_ext.c),(by_ext.u OR ({group})='unknown') unknown FROM by_ext LEFT JOIN ext e ON e.id=by_ext.ext_id GROUP BY bucket,unknown ORDER BY sum(by_ext.b) DESC")
+    }
+}
+
+fn run_breakdown_stmt(
+    stmt: &mut rusqlite::Statement<'_>,
+    by: &str,
+    target_id: i64,
+    now_ft: i64,
+    limit: usize,
+    acc: &mut BreakdownAcc,
+) -> Result<()> {
+    let mut iter = if by == "age_band" {
+        stmt.query(params![
+            target_id,
+            now_ft - 30 * 86400 * 10_000_000_i64,
+            now_ft - 365 * 86400 * 10_000_000_i64
+        ])?
+    } else {
+        stmt.query([target_id])?
+    };
+    while let Some(row) = iter.next()? {
+        let key: String = row.get(0)?;
+        let bytes = u64::try_from(row.get::<_, i64>(1)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                1,
+                rusqlite::types::Type::Integer,
+                Box::new(e),
+            )
+        })?;
+        let files = u64::try_from(row.get::<_, i64>(2)?).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(
+                2,
+                rusqlite::types::Type::Integer,
+                Box::new(e),
+            )
+        })?;
+        let unknown: bool = row.get(3)?;
+        if unknown {
+            acc.unknown_bytes += bytes;
+            acc.unknown_files += files;
+        } else if acc.buckets.len() < limit {
+            acc.buckets.push(Bucket {
+                label: key.clone(),
+                key,
+                bytes: bytes.to_string(),
+                files,
+            });
+        } else {
+            acc.other_bytes += bytes;
+            acc.other_files += files;
+        }
+    }
+    Ok(())
 }
 
 fn check_generation(conn: &Connection, expected: Option<(NodeKey, u64)>) -> Result<()> {
@@ -993,18 +1251,14 @@ fn after_cursor(r: &Raw, c: &ChildrenCursor) -> bool {
     order.is_gt() || (order.is_eq() && row_key(r) > (c.kind, c.row_id))
 }
 pub(crate) fn instance(conn: &Connection) -> Result<String> {
-    Ok(
-        conn.query_row("SELECT value FROM meta WHERE key='instance_id'", [], |r| {
-            r.get(0)
-        })?,
-    )
+    Ok(conn
+        .prepare_cached("SELECT value FROM meta WHERE key='instance_id'")?
+        .query_row([], |r| r.get(0))?)
 }
 fn durable_quality(conn: &Connection, r: &Raw) -> Result<String> {
-    let fs: Option<String> = conn.query_row(
-        "SELECT v.filesystem FROM root rt LEFT JOIN volume v ON v.id=rt.volume_id WHERE rt.id=?1",
-        [r.grant],
-        |r| r.get(0),
-    )?;
+    let fs: Option<String> = conn
+        .prepare_cached("SELECT v.filesystem FROM root rt LEFT JOIN volume v ON v.id=rt.volume_id WHERE rt.id=?1")?
+        .query_row([r.grant], |r| r.get(0))?;
     Ok(if !matches!(fs.as_deref(), Some("NTFS" | "ReFS")) {
         "unavailable_filesystem"
     } else if r.created.is_none()
@@ -1025,6 +1279,12 @@ const UNIQUE_TOTALS_STEPS: u64 = 32_000_000;
 /// refused roots from a few thousand folders up. A caller without a reader deadline must lower this:
 /// nothing else bounds its wall clock.
 const DETECTOR_STEPS: u64 = 32_000_000;
+fn root_has_excluded_or_absent(conn: &Connection, root: i64) -> rusqlite::Result<bool> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM dir INDEXED BY dir_by_root WHERE root_id=?1 AND listing_state IN ('absent_pending','excluded'))",
+    )?
+    .query_row([root], |r| r.get(0))
+}
 fn unique_totals(
     conn: &Connection,
     r: &Raw,
@@ -1039,7 +1299,32 @@ fn unique_totals(
     };
     // This guard replaces the read's own, so it carries the request's hard deadline too.
     let guard = WorkGuard::with_soft_deadline(conn, steps, hard, cut, None)?;
-    let result=conn.query_row("WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT file_id,max(allocated) allocated,sum(allocated IS NULL) unknown,sum((flags & ?2)!=0 OR coalesce(link_count,0)>1) links,count(*) names FROM file WHERE dir_id IN (SELECT id FROM tree) AND flags & ?3 = 0 GROUP BY file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects",params![id,HARDLINK_SUSPECTED,EXCLUDED_FLAGS],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?)));
+    let result = (|| -> rusqlite::Result<_> {
+        let clean_root = r.parent.is_none() && !root_has_excluded_or_absent(conn, r.grant)?;
+        let (sql, target_id) = if clean_root {
+            (
+                "SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id WHERE d.root_id=?1 AND f.flags & ?3 = 0 GROUP BY f.file_id)",
+                r.grant,
+            )
+        } else {
+            (
+                "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM tree t CROSS JOIN file f ON f.dir_id=t.id WHERE f.flags & ?3 = 0 GROUP BY f.file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects",
+                id,
+            )
+        };
+        conn.prepare_cached(sql)?.query_row(
+            params![target_id, HARDLINK_SUSPECTED, EXCLUDED_FLAGS],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                ))
+            },
+        )
+    })();
     match result {
         Ok((count, bytes, unknown, noid, links)) => Ok((
             (noid == 0).then_some(count as u64),
@@ -1065,7 +1350,7 @@ impl Reader {
         let roots = {
             // A restart repair that hit the tree-depth limit needs a rescan or explicit repair;
             // retrying it before every read would deny reads of unrelated, healthy roots too.
-            let mut s=self.conn.prepare("SELECT DISTINCT d.root_id FROM dir d JOIN root r ON r.id=d.root_id WHERE d.agg_valid_rev<d.dirty_rev AND r.active_run IS NULL AND r.state!='repairing' AND d.parent_id IS NULL")?;
+            let mut s=self.conn.prepare_cached("SELECT DISTINCT d.root_id FROM dir d JOIN root r ON r.id=d.root_id WHERE d.agg_valid_rev<d.dirty_rev AND r.active_run IS NULL AND r.state!='repairing' AND d.parent_id IS NULL")?;
             let rows = s
                 .query_map([], |r| r.get::<_, i64>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1200,6 +1485,364 @@ mod hardening_tests {
             conn.query_row("SELECT 7", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
             7
+        );
+    }
+
+    #[test]
+    fn breakdown_clean_and_shielded_roots_match_and_avoid_sibling_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let register = |key: u8| match w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: format!("v-{key}"),
+                display_name: format!("R{key}"),
+                display_path: format!(r"X:\R{key}"),
+                root_file_id: Some(vec![key; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        {
+            WriteReply::Root {
+                grant_id,
+                root_id,
+                dir_id,
+            } => (grant_id, root_id, dir_id),
+            _ => unreachable!(),
+        };
+        let (g_small, _r_small, d_small) = register(1);
+        let (g_big, _r_big, d_big) = register(2);
+        let begin = |g| match w
+            .call(WriteCommand::BeginRun {
+                grant_id: g,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        {
+            WriteReply::Run(run) => run,
+            _ => unreachable!(),
+        };
+        // Populate a large sibling root (5,000 files).
+        let run_big = begin(g_big);
+        let mut big_files = Vec::with_capacity(5_000);
+        for i in 0..5_000 {
+            let mut f = Observation::file(format!("big-{i}.bin"), 100, Some(4096));
+            f.extension = Some("bin".into());
+            f.family = "data".into();
+            big_files.push(f);
+        }
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_big,
+            dir_id: d_big,
+            files: big_files,
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run_big,
+            state: "completed".into(),
+            finished_at_ns: 1,
+        })
+        .unwrap();
+
+        // Populate small root with known/unknown allocation and literal "unknown" extension.
+        let run_small = begin(g_small);
+        let mut f1 = Observation::file("a.txt", 10, Some(4096));
+        f1.extension = Some("txt".into());
+        f1.family = "document".into();
+        f1.modified_ft = Some(134_000_000_000_000_000);
+        let mut f2 = Observation::file("b.unknown", 20, None);
+        f2.extension = Some("unknown".into());
+        f2.family = "other".into();
+        let mut f3 = Observation::file("c.txt", 30, Some(4096));
+        f3.extension = Some("txt".into());
+        f3.family = "document".into();
+        let mut sub = Observation::file("shielded", 0, None);
+        sub.attrs = 0x10;
+        sub.file_id = Some(vec![9; 16]);
+        sub.created_ft = Some(1);
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_small,
+            dir_id: d_small,
+            files: vec![f1, f2, f3],
+            dirs: vec![sub],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        let db = Connection::open(tmp.path().join("catalog.db")).unwrap();
+        let sub_id: i64 = db
+            .query_row("SELECT id FROM dir WHERE parent_id=?1", [d_small], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let mut inside = Observation::file("inside.bin", 500, Some(16384));
+        inside.extension = Some("bin".into());
+        inside.family = "data".into();
+        inside.modified_ft = Some(134_000_000_000_000_000);
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run_small,
+            dir_id: sub_id,
+            files: vec![inside],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run_small,
+            state: "completed".into(),
+            finished_at_ns: 2,
+        })
+        .unwrap();
+
+        fn buckets_of(b: &Breakdown) -> Vec<(&str, &str, &str, u64)> {
+            b.buckets
+                .iter()
+                .map(|x| (x.key.as_str(), x.label.as_str(), x.bytes.as_str(), x.files))
+                .collect()
+        }
+        let mut reader = catalog.reader().unwrap();
+        // Tight budget proves the small root never scans the 5,000-row sibling root.
+        let ext_logical = reader
+            .breakdown(d_small, "extension", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert!(ext_logical.complete);
+        assert_eq!(
+            buckets_of(&ext_logical),
+            vec![("bin", "bin", "500", 1), ("txt", "txt", "40", 2)]
+        );
+        assert_eq!(ext_logical.unknown.bytes, "20");
+        assert_eq!(ext_logical.unknown.files, 1);
+
+        let fam_alloc = reader
+            .breakdown(d_small, "ext_family", Basis::Allocated, 10, 50_000)
+            .unwrap();
+        assert!(fam_alloc.complete);
+        assert_eq!(
+            buckets_of(&fam_alloc),
+            vec![
+                ("data", "data", "16384", 1),
+                ("document", "document", "8192", 2)
+            ]
+        );
+        assert_eq!(fam_alloc.unknown.files, 1);
+
+        let age = reader
+            .breakdown(d_small, "age_band", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert!(age.complete);
+        assert_eq!(age.unknown.files, 2);
+        assert_eq!(age.buckets.iter().map(|b| b.files).sum::<u64>(), 2);
+
+        // Exclude the child dir directly and open a fresh reader so cached breakdowns cannot mask
+        // recursive CTE bugs; `inside.bin` must disappear from every breakdown.
+        db.execute(
+            "UPDATE dir SET listing_state='excluded' WHERE id=?1",
+            [sub_id],
+        )
+        .unwrap();
+        let mut shielded_reader = catalog.reader().unwrap();
+        let ext_shielded = shielded_reader
+            .breakdown(d_small, "extension", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert_eq!(buckets_of(&ext_shielded), vec![("txt", "txt", "40", 2)]);
+        assert_eq!(ext_shielded.unknown.bytes, "20");
+        assert_eq!(ext_shielded.unknown.files, 1);
+        let fam_shielded = shielded_reader
+            .breakdown(d_small, "ext_family", Basis::Allocated, 10, 50_000)
+            .unwrap();
+        assert_eq!(
+            buckets_of(&fam_shielded),
+            vec![("document", "document", "8192", 2)]
+        );
+        assert_eq!(fam_shielded.unknown.files, 1);
+        let age_shielded = shielded_reader
+            .breakdown(d_small, "age_band", Basis::Logical, 10, 50_000)
+            .unwrap();
+        assert_eq!(age_shielded.unknown.files, 2);
+        assert_eq!(age_shielded.buckets.iter().map(|b| b.files).sum::<u64>(), 1);
+    }
+
+    #[test]
+    fn breakdown_probe_respects_work_budget_on_many_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "bd-budget".into(),
+                display_name: "Root".into(),
+                display_path: r"X:\BD".into(),
+                root_file_id: Some(vec![8; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let dirs: Vec<Observation> = (0..200u64)
+            .map(|i| {
+                let mut d = Observation::file(format!("d{i}"), 0, None);
+                d.attrs = 0x10;
+                let mut fid = [0u8; 16];
+                fid[..8].copy_from_slice(&(i + 100).to_le_bytes());
+                d.file_id = Some(fid.to_vec());
+                d.created_ft = Some(1);
+                d
+            })
+            .collect();
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id,
+            files: vec![],
+            dirs,
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        let conn = Connection::open(tmp.path().join("catalog.db")).unwrap();
+        let child_ids: Vec<i64> = conn
+            .prepare("SELECT id FROM dir WHERE parent_id=?1 ORDER BY id")
+            .unwrap()
+            .query_map([dir_id], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for cid in child_ids {
+            w.call(WriteCommand::DirListing(DirListing {
+                run_id: run,
+                dir_id: cid,
+                files: vec![],
+                dirs: vec![],
+                state: "complete".into(),
+                skipped: 0,
+                errors: 0,
+            }))
+            .unwrap();
+        }
+        w.call(WriteCommand::EndRun {
+            run_id: run,
+            state: "completed".into(),
+            finished_at_ns: 1,
+        })
+        .unwrap();
+
+        let guard = WorkGuard::new(&conn, 10, None).unwrap();
+        let probe = root_has_excluded_or_absent(&conn, grant_id);
+        let hit = guard.hit();
+        drop(guard);
+        assert!(hit);
+        assert!(
+            matches!(probe, Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::OperationInterrupted),
+            "probe must interrupt under tiny budget: {probe:?}"
+        );
+
+        let mut reader = catalog.reader().unwrap();
+        let cut = reader
+            .breakdown(dir_id, "extension", Basis::Logical, 10, 10)
+            .unwrap();
+        assert!(!cut.complete);
+        let full = reader
+            .breakdown(dir_id, "extension", Basis::Logical, 10, 100_000)
+            .unwrap();
+        assert!(full.complete);
+    }
+
+    #[test]
+    fn unique_totals_budget_one_on_clean_root_returns_unknown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
+        let w = catalog.writer();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = w
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "ut-clean".into(),
+                display_name: "Root".into(),
+                display_path: r"X:\UT".into(),
+                root_file_id: Some(vec![7; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let WriteReply::Run(run) = w
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        w.call(WriteCommand::DirListing(DirListing {
+            run_id: run,
+            dir_id,
+            files: vec![],
+            dirs: vec![],
+            state: "complete".into(),
+            skipped: 0,
+            errors: 0,
+        }))
+        .unwrap();
+        w.call(WriteCommand::EndRun {
+            run_id: run,
+            state: "completed".into(),
+            finished_at_ns: 1,
+        })
+        .unwrap();
+
+        let mut reader = catalog.reader().unwrap();
+        reader.unique_totals_steps = 1;
+        let totals = reader
+            .inspect(NodeKey::Dir(dir_id))
+            .unwrap()
+            .subtree
+            .unwrap();
+        assert_eq!(
+            (
+                totals.unique_objects,
+                totals.unique_allocated_bytes,
+                totals.multi_link_entries
+            ),
+            (None, None, None)
         );
     }
 }
@@ -1348,5 +1991,181 @@ mod wal_reader_tests {
         // Past MAX_PATH the verbatim form is the only one that opens.
         let long = format!(r"\\?\C:\{}", "a".repeat(240));
         assert_eq!(sqlite_dir(Path::new(&long)), PathBuf::from(&long));
+    }
+
+    #[test]
+    fn pooled_readers_reuse_connections_and_clear_guards() {
+        use crate::query::WorkGuard;
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let r1 = catalog.reader().unwrap();
+        // Prepare a statement so the pooled connection holds warmed state.
+        r1.conn
+            .prepare_cached("SELECT count(*) FROM main.root")
+            .unwrap()
+            .query_row([], |r| r.get::<_, i64>(0))
+            .unwrap();
+        // Mark the connection-local busy_timeout so reuse is proven without unsafe code.
+        r1.conn
+            .busy_timeout(std::time::Duration::from_millis(2345))
+            .unwrap();
+        // Attach a work guard and drop it before returning to the pool.
+        {
+            let _guard = WorkGuard::new(&r1.conn, 1, None).unwrap();
+        }
+        drop(r1);
+        assert_eq!(catalog.reader_pool.idle_len(), 1);
+        let r2 = catalog.reader().unwrap();
+        let timeout: i64 = r2
+            .conn
+            .pragma_query_value(None, "busy_timeout", |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            timeout, 2345,
+            "sequential readers must reuse the pooled connection"
+        );
+        r2.conn
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        // No leaked progress handler from r1.
+        let rows: i64 = r2
+            .conn
+            .query_row(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<5000) SELECT count(*) FROM c",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 5000);
+        drop(r2);
+        assert_eq!(catalog.reader_pool.idle_len(), 1);
+    }
+
+    #[test]
+    fn non_autocommit_and_invalidated_readers_are_not_returned_to_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let mut held = catalog.reader().unwrap();
+        held.hold().unwrap();
+        drop(held);
+        assert_eq!(
+            catalog.reader_pool.idle_len(),
+            0,
+            "reader dropped inside a transaction must not re-enter the pool"
+        );
+
+        let r1 = catalog.reader().unwrap();
+        let r2 = catalog.reader().unwrap();
+        drop(r1);
+        assert_eq!(catalog.reader_pool.idle_len(), 1);
+        catalog.reader_pool.invalidate_and_drain();
+        assert_eq!(catalog.reader_pool.idle_len(), 0);
+        // r2 came from the previous generation and must not re-enter after invalidation.
+        drop(r2);
+        assert_eq!(catalog.reader_pool.idle_len(), 0);
+    }
+
+    #[test]
+    fn reader_with_issued_interrupt_handle_is_not_returned_to_pool() {
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let r1 = catalog.reader().unwrap();
+        let handle = r1.interrupt_handle();
+        drop(r1);
+        assert_eq!(
+            catalog.reader_pool.idle_len(),
+            0,
+            "connection with an outstanding interrupt handle must not re-enter the pool"
+        );
+        let r2 = catalog.reader().unwrap();
+        handle.interrupt();
+        let rows: i64 = r2
+            .conn
+            .query_row(
+                "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<5000) SELECT count(*) FROM c",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 5000);
+    }
+
+    #[test]
+    fn pooled_reader_survives_forget_and_vacuum() {
+        use crate::{DirListing, Observation, RootObservation, WriteCommand, WriteReply};
+        let temp = tempfile::tempdir().unwrap();
+        let catalog = Catalog::open(temp.path(), "synthetic").unwrap();
+        let WriteReply::Root {
+            grant_id, dir_id, ..
+        } = catalog
+            .writer()
+            .call(WriteCommand::RegisterRoot(RootObservation {
+                volume_guid: None,
+                volume_key: "fixture".into(),
+                display_name: "Root".into(),
+                display_path: "Synthetic root".into(),
+                root_file_id: Some(vec![9; 16]),
+                filesystem: Some("NTFS".into()),
+                origin: "fixture".into(),
+                granted_via: "fixture".into(),
+                observed_at_ns: 0,
+            }))
+            .unwrap()
+        else {
+            panic!()
+        };
+        let WriteReply::Run(run_id) = catalog
+            .writer()
+            .call(WriteCommand::BeginRun {
+                grant_id,
+                mode: "full".into(),
+                strategy: "fixture".into(),
+                started_at_ns: 0,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        catalog
+            .writer()
+            .call(WriteCommand::DirListing(DirListing {
+                run_id,
+                dir_id,
+                files: vec![Observation::file("secret-temp.txt", 12, Some(4096))],
+                dirs: vec![],
+                state: "complete".into(),
+                skipped: 0,
+                errors: 0,
+            }))
+            .unwrap();
+        catalog
+            .writer()
+            .call(WriteCommand::EndRun {
+                run_id,
+                state: "completed".into(),
+                finished_at_ns: 1,
+            })
+            .unwrap();
+        // Warm the pool with an idle reader before revoking and forgetting.
+        drop(catalog.reader().unwrap());
+        assert_eq!(catalog.reader_pool.idle_len(), 1);
+        catalog
+            .writer()
+            .call(WriteCommand::RevokeGrant {
+                grant_id,
+                revoked_at_ns: 2,
+            })
+            .unwrap();
+        catalog
+            .writer()
+            .call(WriteCommand::ForgetGrant {
+                grant_id,
+                forgotten_at_ns: 3,
+                expected_state_rev: None,
+            })
+            .unwrap();
+        assert_eq!(catalog.reader_pool.idle_len(), 0);
+        let counts = catalog.reader().unwrap().entry_counts().unwrap();
+        assert_eq!(counts, (0, 0));
     }
 }

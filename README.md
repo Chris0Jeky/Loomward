@@ -2,7 +2,7 @@
 
 <p align="center"><img src="docs/assets/Loomward-loop.svg" alt="Loomward workflow, animated" width="100%"></p>
 
-Loomward is a local-first Windows workspace memory that keeps what your files mean apart from where they live and what is allowed to act on them. You pick the folders. It shows what fills a drive, which files have the same content, and what you would lose if a folder were gone.
+Is your disk full? Loomward is a local-first Windows app that shows what fills a drive. You pick the folders. It shows which folders take the room and what could move to another drive, which files have the same content, and what you would lose if a folder were gone. You move things yourself: Loomward does not move or delete your files. It also keeps what your files mean apart from where they live and what is allowed to act on them.
 
 [![CI](https://github.com/Chris0Jeky/Loomward/actions/workflows/ci.yml/badge.svg)](https://github.com/Chris0Jeky/Loomward/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/Chris0Jeky/Loomward)](LICENSE)
@@ -55,7 +55,7 @@ Research prototype. Not a file manager, not a system optimiser, not a backup too
 |---|---|---|
 | Python reference (`python/loomward/`) | Frozen since owner decision q-40 (2026-10-12). Synthetic demo, bounded metadata scan of one explicit folder, a small student model, a tier simulator, and a read-only MCP reference. Its legacy browser UI is retired. | [docs/30](docs/30-interface-and-workspace-spec.md#legacy-browser-ui-retired) |
 | Rust engine (`crates/`) | First compiled and tested on Windows 11 on 2026-10-09. [docs/16](docs/16-implementation-status.md) last recorded a full qualification on 2026-11-05: 2,700 workspace tests passed on Windows (10 ignored) and 1,967 on Linux (4 ignored). On 2026-12-27 the full local gate passed on Windows 11 at `82de2682`, with 3,132 Rust tests (23 ignored) and 578 Python tests (3 skipped). Counts move with every merge; the command output is the authority. Windows-only paths run only on Windows. | [Architecture](#architecture) |
-| Svelte app (`app/`) | Twenty-two views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Duplicates, Make room, If it were gone, Developer clutter, Reclaim, Folder map, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
+| Svelte app (`app/`) | Twenty-three views, discovered from `app/src/views/*/View.svelte`: Today, Explorer, Ask, Collections, Copy & verify, Restore, Duplicates, Make room, If it were gone, Developer clutter, Reclaim, Folder map, Observatory, Learning review, Tiers, Applications, Desktop, Companion, Backups, Alerts, Grants & health, Agent access, Updates. Mock transport, HTTP to `loomward-serve`, or Tauri IPC. With no engine it shows "unavailable", not demo data. | [app/src/views](app/src/views) |
 | Desktop shell (`native/`) | Tauri 2 on WebView2, with a strict CSP and a headless `--self-test`. Hosted CI builds it, tests it and runs the self-test on `windows-latest`. | [native/README.md](native/README.md) |
 | Preview release | [`v0.3.0-preview.1`](https://github.com/Chris0Jeky/Loomward/releases/tag/v0.3.0-preview.1) is an unsigned Windows pre-release of 12 October 2026. Much of what this page describes is newer than it. | [RELEASING.md](RELEASING.md) |
 | Nightly channel | [`nightly`](https://github.com/Chris0Jeky/Loomward/releases/tag/nightly) is an unsigned Windows installer, published after a green CI run when a merge to `main` changes the installed app. Nobody tests it by hand first. The build before it stays on `nightly-previous`. | [RELEASING.md](RELEASING.md#nightly) |
@@ -374,7 +374,7 @@ The four strategies agreed exactly on 23 of 24 final-build sweeps. The exception
 - Quiet-host runs for the bulk-load A/B ([#148](https://github.com/Chris0Jeky/Loomward/issues/148)) and the 10-minute telemetry overhead run ([#160](https://github.com/Chris0Jeky/Loomward/issues/160)).
 - Performance of the bulk-load path after the P14 regression ([#386](https://github.com/Chris0Jeky/Loomward/issues/386)).
 
-The backlog is [`backlog/issues.json`](backlog/issues.json), with 164 `LW-*` items. Its `status` field records 10 done, 9 in progress and 145 planned; it lags the GitHub issues. `LW-*` IDs are not GitHub issue numbers. [`backlog/github-issues.json`](backlog/github-issues.json) maps them.
+The backlog is [`backlog/issues.json`](backlog/issues.json), with 165 `LW-*` items. Its `status` field records 10 done, 9 in progress and 146 planned; it lags the GitHub issues. `LW-*` IDs are not GitHub issue numbers. [`backlog/github-issues.json`](backlog/github-issues.json) maps them.
 
 ## Links
 

@@ -5,9 +5,51 @@ use crate::{
 };
 use rusqlite::Connection;
 use std::{
-    cmp::Reverse,
+    borrow::Cow,
+    cmp::{Ordering, Reverse},
     collections::{hash_map::Entry, BinaryHeap, HashMap, HashSet},
 };
+
+fn format_node_key_ref(key: NodeKey, buf: &mut [u8; 32]) -> &[u8] {
+    let (prefix, id): (&[u8], Option<i64>) = match key {
+        NodeKey::Atlas => (b"nd_atlas", None),
+        NodeKey::Volume(id) => (b"nd_volume_", Some(id)),
+        NodeKey::Dir(id) => (b"nd_dir_", Some(id)),
+        NodeKey::File(id) => (b"nd_file_", Some(id)),
+        NodeKey::Other(id) => (b"nd_other_", Some(id)),
+    };
+    let mut len = prefix.len();
+    buf[..len].copy_from_slice(prefix);
+    if let Some(id) = id {
+        let mut mag = if id < 0 {
+            buf[len] = b'-';
+            len += 1;
+            id.unsigned_abs()
+        } else {
+            id as u64
+        };
+        let mut digits = [0u8; 20];
+        let mut pos = 20;
+        loop {
+            pos -= 1;
+            digits[pos] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+            if mag == 0 {
+                break;
+            }
+        }
+        let d = &digits[pos..];
+        buf[len..len + d.len()].copy_from_slice(d);
+        len += d.len();
+    }
+    &buf[..len]
+}
+
+fn cmp_node_key_ref(a: NodeKey, b: NodeKey) -> Ordering {
+    let mut ab = [0u8; 32];
+    let mut bb = [0u8; 32];
+    format_node_key_ref(a, &mut ab).cmp(format_node_key_ref(b, &mut bb))
+}
 
 struct Node {
     row: Raw,
@@ -139,11 +181,11 @@ impl Reader {
         }
         let (slice, clamps) = self.read(|conn| {
             for run in runs {
-                let running: bool = conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM scan_run WHERE id=?1 AND state='running')",
-                    [run],
-                    |r| r.get(0),
-                )?;
+                let running: bool = conn
+                    .prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM scan_run WHERE id=?1 AND state='running')",
+                    )?
+                    .query_row([run], |r| r.get(0))?;
                 if !running {
                     return slice(conn, req, &HashMap::new());
                 }
@@ -164,7 +206,7 @@ fn slice(
     let mut roots = Vec::new();
     let mut atlas = virtual_row(NodeKey::Atlas, "Atlas".into());
     if matches!(req.anchor, NodeKey::Atlas | NodeKey::Volume(_)) {
-        let mut stmt=conn.prepare("SELECT d.id,g.volume_id FROM dir d JOIN root_grant g ON g.id=d.root_id WHERE d.parent_id IS NULL AND g.state='active' ORDER BY g.id LIMIT 65")?;
+        let mut stmt = conn.prepare_cached("SELECT d.id,g.volume_id FROM dir d JOIN root_grant g ON g.id=d.root_id WHERE d.parent_id IS NULL AND g.state='active' ORDER BY g.id LIMIT 65")?;
         let root_ids = stmt
             .query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?))
@@ -187,10 +229,9 @@ fn slice(
         let mut volumes = Vec::new();
         for (key, children) in &virtual_children {
             if let NodeKey::Volume(id) = key {
-                let name: String =
-                    conn.query_row("SELECT display_name FROM volume WHERE id=?1", [id], |r| {
-                        r.get(0)
-                    })?;
+                let name: String = conn
+                    .prepare_cached("SELECT display_name FROM volume WHERE id=?1")?
+                    .query_row([id], |r| r.get(0))?;
                 let mut volume = virtual_row(*key, name);
                 for child in children {
                     sum_into(&mut volume, child)?;
@@ -243,18 +284,15 @@ fn slice(
     let mut building = HashSet::new();
     for (g, rev) in &root_revs {
         if rev.is_none() && live_grants[g] {
-            let root: i64 = conn.query_row(
-                "SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL",
-                [g],
-                |r| r.get(0),
-            )?;
+            let root: i64 = conn
+                .prepare_cached("SELECT id FROM dir WHERE root_id=?1 AND parent_id IS NULL")?
+                .query_row([g], |r| r.get(0))?;
             if overlay.contains_key(&root) {
                 first.insert(*g);
-                if conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM bulk_dir WHERE id=?1)",
-                    [root],
-                    |r| r.get(0),
-                )? {
+                if conn
+                    .prepare_cached("SELECT EXISTS(SELECT 1 FROM bulk_dir WHERE id=?1)")?
+                    .query_row([root], |r| r.get(0))?
+                {
                     building.insert(*g);
                 }
             }
@@ -264,7 +302,7 @@ fn slice(
     if any_live {
         for (g, is_live) in &live_grants {
             if *is_live && !first.contains(g) {
-                let mut stmt = conn.prepare(
+                let mut stmt = conn.prepare_cached(
                     "SELECT id FROM dir WHERE root_id=?1 AND listing_state!='absent_pending'",
                 )?;
                 let ids = stmt
@@ -330,7 +368,7 @@ fn slice(
         children.sort_by(|a, b| {
             b.size(req.basis)
                 .cmp(&a.size(req.basis))
-                .then_with(|| a.key.reference().cmp(&b.key.reference()))
+                .then_with(|| cmp_node_key_ref(a.key, b.key))
         });
         let known_count = if matches!(parent.row.key, NodeKey::Dir(_)) {
             if parent.row.totals.dirs == 0 {
@@ -357,7 +395,12 @@ fn slice(
         let folded_known = all_read && before == unestablished(&children);
         let parent_depth = parent.depth;
         let parent_live = parent.live;
-        let parent_row = parent.row.clone();
+        let parent_flags = parent.row.flags;
+        let parent_key = parent.row.key;
+        let parent_totals = parent.row.totals.clone();
+        let parent_grant = parent.row.grant;
+        let parent_state = parent.row.state.clone();
+        let parent_empty_established = parent.row.empty_established;
         let mut logical = 0_u64;
         let mut allocated = 0_u64;
         let mut files = 0_u64;
@@ -366,7 +409,7 @@ fn slice(
         let mut counted = 0_u64;
         for child in children {
             // An excluded entry, or anything left inside one, is shown but never counted.
-            if (child.flags | parent_row.flags) & EXCLUDED_FLAGS == 0 {
+            if (child.flags | parent_flags) & EXCLUDED_FLAGS == 0 {
                 counted += 1;
                 logical = add(logical, child.totals.logical)?;
                 allocated = add(allocated, child.totals.allocated)?;
@@ -378,7 +421,7 @@ fn slice(
                         child.totals.dirs,
                         u64::from(
                             matches!(child.key, NodeKey::Dir(_))
-                                && matches!(parent_row.key, NodeKey::Dir(_)),
+                                && matches!(parent_key, NodeKey::Dir(_)),
                         ),
                     )?,
                 )?;
@@ -403,22 +446,17 @@ fn slice(
         }
         let omitted = known_count.map(|n| n.saturating_sub(counted));
         let remainder = Totals {
-            logical: difference(parent_row.totals.logical, logical, parent_live, &mut clamps)?,
-            allocated: difference(
-                parent_row.totals.allocated,
-                allocated,
-                parent_live,
-                &mut clamps,
-            )?,
-            files: difference(parent_row.totals.files, files, parent_live, &mut clamps)?,
-            dirs: difference(parent_row.totals.dirs, dirs, parent_live, &mut clamps)?,
+            logical: difference(parent_totals.logical, logical, parent_live, &mut clamps)?,
+            allocated: difference(parent_totals.allocated, allocated, parent_live, &mut clamps)?,
+            files: difference(parent_totals.files, files, parent_live, &mut clamps)?,
+            dirs: difference(parent_totals.dirs, dirs, parent_live, &mut clamps)?,
             allocation_unknown: difference(
-                parent_row.totals.allocation_unknown,
+                parent_totals.allocation_unknown,
                 unknown,
                 parent_live,
                 &mut clamps,
             )?,
-            complete: parent_row.totals.complete,
+            complete: parent_totals.complete,
             ..Totals::default()
         };
         if omitted.is_some_and(|n| n > 0)
@@ -430,9 +468,9 @@ fn slice(
             truncated = true;
             let mut other = virtual_row(NodeKey::Other(index as i64), "Other".into());
             other.totals = remainder;
-            other.grant = parent_row.grant;
-            other.state = parent_row.state;
-            other.empty_established = parent_row.empty_established || folded_known;
+            other.grant = parent_grant;
+            other.state = parent_state;
+            other.empty_established = parent_empty_established || folded_known;
             let i = nodes.len();
             nodes.push(Node {
                 row: other,
@@ -445,7 +483,7 @@ fn slice(
             nodes[index].children.push(i);
         }
     }
-    let mut output = Vec::new();
+    let mut output = Vec::with_capacity(nodes.len());
     flatten(
         conn,
         &nodes,
@@ -493,16 +531,18 @@ fn flatten(
     parent: Option<usize>,
     basis: Basis,
     out: &mut Vec<SliceNode>,
-    thread_cache: &mut HashMap<(i64, String, u32), Threads>,
+    thread_cache: &mut HashMap<(i64, Cow<'static, str>, u32), Threads>,
 ) -> Result<()> {
     let n = &nodes[i];
     let r = &n.row;
     let index = out.len();
+    let coverage = r.coverage_cow();
     let node_threads = if r.grant != 0 {
-        match thread_cache.entry((r.grant, r.coverage(), r.flags)) {
+        let key = (r.grant, coverage.clone(), r.flags);
+        match thread_cache.entry(key) {
             Entry::Occupied(entry) => entry.get().clone(),
             Entry::Vacant(entry) => entry
-                .insert(threads(conn, r.grant, &r.coverage(), r.flags)?)
+                .insert(threads(conn, r.grant, coverage.as_ref(), r.flags)?)
                 .clone(),
         }
     } else {
@@ -561,7 +601,7 @@ fn flatten(
         coverage: if r.grant == 0 && !r.totals.complete {
             "partial".into()
         } else {
-            r.coverage()
+            coverage.into_owned()
         },
         live: n.live,
         ext_family: r.family.clone(),
@@ -650,24 +690,59 @@ mod tests {
             Authorization::Allow
         }))
         .unwrap();
+        // `prepare_cached` compiles the lookup once, so count executions via `trace_v2` rather
+        // than authorizer preparations.
+        thread_local! {
+            static TIER_EXECS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        TIER_EXECS.with(|c| c.set(0));
+        conn.trace_v2(
+            rusqlite::trace::TraceEventCodes::SQLITE_TRACE_STMT,
+            Some(|event| {
+                if let rusqlite::trace::TraceEvent::Stmt(_, sql) = event {
+                    if sql.contains("FROM st.tier_declaration") {
+                        TIER_EXECS.with(|c| c.set(c.get() + 1));
+                    }
+                }
+            }),
+        );
         let mut out = Vec::new();
-        flatten(
-            &conn,
-            &nodes,
-            0,
-            None,
-            Basis::Logical,
-            &mut out,
-            &mut HashMap::new(),
-        )
-        .unwrap();
+        let mut cache = HashMap::new();
+        flatten(&conn, &nodes, 0, None, Basis::Logical, &mut out, &mut cache).unwrap();
+        conn.trace_v2(rusqlite::trace::TraceEventCodes::empty(), None);
         for (node, expected) in out.iter().skip(1).zip(expected) {
             assert_eq!(serde_json::to_vec(&node.threads).unwrap(), expected);
         }
+        assert_eq!(cache.len(), 4);
         assert_eq!(
-            tier_reads.load(Ordering::Relaxed),
+            TIER_EXECS.with(|c| c.get()),
             4,
             "one lookup per distinct root/coverage/flags tuple"
         );
+        assert!(
+            tier_reads.load(Ordering::Relaxed) <= 4,
+            "cached statement must not re-prepare per node"
+        );
+    }
+
+    #[test]
+    fn cmp_node_key_ref_matches_string_reference_order() {
+        let ids = [-1i64, 0, 1, 2, 9, 10, 19, 20, 100, i64::MAX];
+        let mut keys = vec![NodeKey::Atlas];
+        for id in ids {
+            keys.push(NodeKey::Volume(id));
+            keys.push(NodeKey::Dir(id));
+            keys.push(NodeKey::File(id));
+            keys.push(NodeKey::Other(id));
+        }
+        for &a in &keys {
+            for &b in &keys {
+                assert_eq!(
+                    cmp_node_key_ref(a, b),
+                    a.reference().cmp(&b.reference()),
+                    "a={a:?}, b={b:?}"
+                );
+            }
+        }
     }
 }
