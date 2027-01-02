@@ -4,6 +4,7 @@
 
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
+  import { Follow } from '../../lib/stores/follow';
   import { session } from '../../lib/stores/session.svelte';
   import VisibleName from '../../lib/ui/VisibleName.svelte';
   import { LoomwardError } from '../../lib/transport/client';
@@ -15,7 +16,10 @@
 
   let status = $state<LearningStatus | null>(null);
   const review = new ReviewQueue();
+  /** What the reader did went wrong: it stays until the next step. */
   let error = $state('');
+  /** The counts could not be read: it goes with the next reading that could. */
+  let unread = $state('');
   let message = $state('');
   let working = $state(false);
   let selected = $state('');
@@ -32,32 +36,32 @@
   const active = $derived(job !== null && ['queued', 'running', 'cancel_requested'].includes(job.state));
   const busy = $derived(working || review.loading || review.saving);
 
-  async function load(cursor: string | null = null, restarted = false): Promise<void> {
+  async function load(cursor: string | null = null, restarted = false, quiet = false): Promise<void> {
     const client = session.client;
     if (!client) return;
     const mine = ++generation;
-    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor)]);
+    let [s, q] = await Promise.allSettled([client.call('learning.status', {}), review.load(client, handle, cursor, undefined, quiet, () => !quiet || !selected)]);
     if (!alive || mine !== generation) return;
     if (q.status === 'fulfilled' && q.value) {
       [s] = await Promise.allSettled([client.call('learning.status', {})]);
       if (!alive || mine !== generation) return;
     }
     status = s.status === 'fulfilled' ? s.value.result : null;
-    if (!pending) selected = '';
+    if (!pending && !review.page?.items.some(i => i.row.node_id === selected)) selected = '';
     const failures = [s].filter(r => r.status === 'rejected');
     // A concurrent label or root change invalidates the queue's revision-bound snapshot.
     if (!restarted && failures.some(r => r.reason instanceof LoomwardError && r.reason.code === 'stale_generation')) return await load(null, true);
-    error = failures.map(r => session.handle(r.reason)).join(' ');
+    unread = failures.map(r => session.handle(r.reason)).join(' ');
   }
   async function record(retract = false): Promise<void> {
     const client = session.client;
     if (!client || !selected || working || gated) return;
     pending ??= { node_id: selected, label: retract ? null : label, retract, client_event_id: `ce_${crypto.randomUUID().replaceAll('-', '')}` };
-    working = true;
+    working = true; error = '';
     history.clear();
     try {
       const response = await client.call('feedback.record', pending);
-      pending = null;
+      pending = null; selected = '';
       message = `Human feedback recorded, revision ${response.result.revision}. Refit when ready.`;
       await load();
       if (alive) await history.load(session.client, handle);
@@ -75,35 +79,71 @@
       if (!alive) return;
       job = result.result.job;
       if (['queued', 'running', 'cancel_requested'].includes(job.state)) timer = setTimeout(() => void poll(), 250);
-      else { message = `Refit ${job.state}.`; await load(); }
-    } catch (e) { if (alive) error = session.handle(e); }
+      else { error = ''; message = `Refit ${job.state}.`; await load(); }
+    } catch (e) {
+      if (!alive) return;
+      error = session.handle(e);
+      // One poll that was not answered says nothing about the refit. Only an engine that no longer knows it ends the wait.
+      if (e instanceof LoomwardError && e.code === 'not_found') job = null;
+      else timer = setTimeout(() => void poll(), 1000);
+    }
   }
   async function refit(): Promise<void> {
     const client = session.client;
     if (!client || working || active || gated) return;
-    working = true;
+    working = true; error = '';
     try { job = (await client.call('learning.refit', {})).result.job; await poll(); }
     catch (e) { error = session.handle(e); }
     finally { working = false; }
   }
   async function cancel(): Promise<void> {
     if (!session.client || !job) return;
+    error = '';
     try { job = (await session.client.call('jobs.cancel', { job_id: job.job_id })).result.job; }
     catch (e) { error = session.handle(e); }
   }
-  function refresh(): void { void load(); void history.load(session.client, handle); }
+  /** The catalogue changed while the queue that the reader asked for was on its way: it is read again after it. */
+  let missed = false;
+  async function step(run: Promise<unknown>): Promise<void> {
+    await run;
+    if (missed && !review.loading) { missed = false; follow.changed(); }
+  }
+  function refresh(): Promise<unknown> { return Promise.all([load(), history.load(session.client, handle)]); }
+  /**
+   * The catalogue changed. An item that is open for a label, a later page and older records stay as they are: they are
+   * read again when the reader moves on. The rest is read again behind what is on show.
+   */
+  async function look(afresh: boolean): Promise<void> {
+    if (afresh) return void await refresh();
+    if (review.loading) { missed = true; return; }
+    const still = !selected && !pending && !working && !review.later;
+    await Promise.all([still ? load(null, false, true) : standing(), history.older ? null : history.load(session.client, handle, null, true)]);
+  }
+  /** The counts alone. */
+  async function standing(): Promise<void> {
+    const client = session.client, mine = generation;
+    if (!client) return;
+    try {
+      const { result } = await client.call('learning.status', {});
+      if (alive && mine === generation) { status = result; unread = ''; }
+    } catch (e) {
+      const why = session.handle(e);
+      if (alive && mine === generation) unread = why; // what is on show stays
+    }
+  }
+  const follow = new Follow(() => session.connectionEpoch, look);
   async function defer(node?: string, deferred?: boolean): Promise<void> {
     selected = '';
     await review.choose(session.client, handle, node, deferred);
   }
-  $effect(() => { void session.epoch; untrack(refresh); });
-  onDestroy(() => { alive = false; generation++; clearTimeout(timer); history.clear(); review.clear(); });
+  $effect(() => { void session.epoch; untrack(() => follow.changed()); });
+  onDestroy(() => { alive = false; follow.stop(); generation++; clearTimeout(timer); history.clear(); review.clear(); });
 </script>
 
 <section aria-labelledby="review-title">
   <h1 id="review-title">Learning review</h1>
   <p class="note">Human labels teach organisation. They never grant permission to move or delete.</p>
-  <p class="bad live" class:has={!!error} role="alert">{error}</p>
+  <p class="bad live" class:has={!!(error || unread)} role="alert">{[error, unread].filter(Boolean).join(' ')}</p>
   <p class="live" class:has={!!message} role="status">{message}</p>
   {#if status}
     <div class="panel status-panel">
@@ -119,22 +159,22 @@
       {/if}
       <div class="controls">
         <button class="btn primary" disabled={busy || active || gated || review.pending !== null} onclick={() => void refit()}>Refit from human labels</button>
-        <button class="btn" disabled={busy} onclick={refresh}>Refresh review</button>
+        <button class="btn" disabled={busy} onclick={() => { error = ''; void step(refresh()); }}>Refresh review</button>
         {#if active}<button class="btn" onclick={() => void cancel()}>Cancel refit</button>{/if}
       </div>
       {#if job}<p role="status">Refit {job.state}{#if job.error}: {job.error.message}{/if}</p>{/if}
     </div>
   {:else}
     <div class="empty">
-      <p>Learning status unknown{error ? '.' : ' — loading…'}</p>
-      <button class="btn" onclick={() => void load()}>Retry learning status</button>
+      <p>Learning status unknown{unread ? '.' : ' — loading…'}</p>
+      <button class="btn" onclick={() => void step(load())}>Retry learning status</button>
     </div>
   {/if}
   {#if status && !gated}
     <section class="panel" aria-label="Learning review queue" aria-busy={review.loading || review.saving}>
       <div class="controls" aria-label="Review queue choice">
-        <button class="btn" aria-pressed={review.mode === 'review'} disabled={busy || pending !== null || review.pending !== null} onclick={() => { selected = ''; void review.load(session.client, handle, null, 'review'); }}>Review now</button>
-        <button class="btn" aria-pressed={review.mode === 'deferred'} disabled={busy || pending !== null || review.pending !== null || !review.supported} onclick={() => { selected = ''; void review.load(session.client, handle, null, 'deferred'); }}>Deferred</button>
+        <button class="btn" aria-pressed={review.mode === 'review'} disabled={busy || pending !== null || review.pending !== null} onclick={() => { selected = ''; void step(review.load(session.client, handle, null, 'review')); }}>Review now</button>
+        <button class="btn" aria-pressed={review.mode === 'deferred'} disabled={busy || pending !== null || review.pending !== null || !review.supported} onclick={() => { selected = ''; void step(review.load(session.client, handle, null, 'deferred')); }}>Deferred</button>
       </div>
       <p class="note">Not now keeps an item here until you bring it back. It records no label and has no automatic expiry.</p>
       <p class="bad live" class:has={!!review.problem} role="alert">{review.problem}</p>
@@ -172,7 +212,7 @@
           {:else}<button class="btn primary" disabled={working} onclick={() => void record()}>Record human label</button><button class="btn" disabled={working} onclick={() => void record(true)}>Withdraw human label</button>{/if}
         </div>
       {/if}
-      {#if review.page.next_cursor}<div class="controls"><button class="btn" disabled={busy || pending !== null || review.pending !== null} onclick={() => void load(review.page?.next_cursor ?? null)}>Next review page</button></div>{/if}
+      {#if review.page.next_cursor}<div class="controls"><button class="btn" disabled={busy || pending !== null || review.pending !== null} onclick={() => void step(load(review.page?.next_cursor ?? null))}>Next review page</button></div>{/if}
       {/if}
       <p class="muted small limits">{personal ? 'Advice only, never an approval.' : 'Synthetic smoke only.'} Limits: a review looks at no more than 10,000 files, and a refit at the latest labels of no more than 10,000. No teacher labels are trained here.</p>
     </section>

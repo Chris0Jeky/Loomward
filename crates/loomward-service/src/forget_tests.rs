@@ -1927,3 +1927,51 @@ fn retained_privacy_response_waits_for_a_durable_forget_decision() {
 fn retained_privacy_unreadable_marker_retires_the_pending_response() {
     response_waits_for_forget_decision(ResponseForgetOutcome::Unknown);
 }
+
+/// Every size, comparison and history is gone, and every label and collection member with them.
+#[test]
+fn the_owner_is_told_that_a_damaged_catalogue_was_replaced() {
+    let dir = temp_root();
+    let svc = open(dir.path(), DatasetClass::Synthetic);
+    fixture(&svc, 1);
+    let sql = "SELECT generation FROM main.root";
+    let scanned =
+        |svc: &Service| -> Option<i64> { svc.inner.db().query_row(sql, [], |r| r.get(0)).unwrap() };
+    assert!(scanned(&svc).is_some(), "control: scanned");
+    drop(svc);
+    damage_data_page(&dir.path().join("catalog.db"));
+    let svc = open(dir.path(), DatasetClass::Synthetic);
+    assert!(scanned(&svc).is_none(), "control: the scan is gone");
+    let (health, _) = ok("health.get", call(&svc, "health.get", json!({})));
+    assert_ne!(
+        (&health["warnings"], &health["last_error"]),
+        (&json!([]), &Value::Null),
+        "nothing says why every folder is unread again"
+    );
+    // The folder has the name it was granted under, not its whole path.
+    let name = "SELECT name FROM main.dir WHERE parent_id IS NULL";
+    let name: String = svc.inner.db().query_row(name, [], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Synthetic root");
+    // Scanned again, there is nothing left to say.
+    let grant = svc
+        .inner
+        .db()
+        .query_row("SELECT grant_id FROM main.root", [], |r| r.get(0));
+    let begin = WriteCommand::BeginRun {
+        grant_id: grant.unwrap(),
+        mode: "full".into(),
+        strategy: "fixture".into(),
+        started_at_ns: 0,
+    };
+    let WriteReply::Run(run_id) = svc.inner.catalog.writer().call(begin).unwrap() else {
+        panic!("a run")
+    };
+    let end = WriteCommand::EndRun {
+        run_id,
+        state: "partial".into(),
+        finished_at_ns: 1,
+    };
+    svc.inner.catalog.writer().call(end).unwrap();
+    let (health, _) = ok("health.get", call(&svc, "health.get", json!({})));
+    assert_eq!(health["last_error"], Value::Null);
+}

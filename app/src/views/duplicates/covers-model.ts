@@ -84,7 +84,7 @@ export function headline(report: CoverageReport): Headline {
     return {
       tone: 'complete',
       heading: `${files(not_covered.files)} of the first folder ${not_covered.files === 1 ? 'was' : 'were'} not found in the second.`,
-      detail: `${bytesText(not_covered.bytes, not_covered.size_unknown)} without an equal-content file there. ${files(covered.files)} ${covered.files === 1 ? 'was' : 'were'} covered by content.`,
+      detail: `${bytesText(not_covered.bytes, not_covered.size_unknown)} without an equal-content file there, not counting its Recycle Bin. ${files(covered.files)} ${covered.files === 1 ? 'was' : 'were'} covered by content.`,
     };
   }
   return covered.files === 0

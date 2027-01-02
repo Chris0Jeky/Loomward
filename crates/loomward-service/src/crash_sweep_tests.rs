@@ -312,6 +312,9 @@ fn structural(store: &Path) -> Vec<String> {
         ("pending reference intent left behind", "SELECT count(*) FROM st.pending_reference"),
         // Cross-file: a state.db reference resolved into catalog.db names a live row of this catalogue.
         ("resolved reference bound to a missing catalogue row", "SELECT count(*) FROM st.object_ref o WHERE o.state='resolved' AND NOT ((o.kind='file' AND EXISTS(SELECT 1 FROM main.file f WHERE f.id=o.row_id AND f.born_run=o.born_run)) OR (o.kind='dir' AND EXISTS(SELECT 1 FROM main.dir d WHERE d.id=o.row_id AND d.born_run=o.born_run)))"),
+        // Opening releases such a reference and gives it the row that its object has now, so one without an object shows
+        // here. Nothing of these scenarios replaces a file.
+        ("label or member whose reference let go of its row", "SELECT count(*) FROM st.object_ref o WHERE o.state!='resolved' AND (o.id IN (SELECT object_ref_id FROM st.human_feedback) OR o.id IN (SELECT object_ref_id FROM st.collection_member))"),
         ("resolved reference from another catalogue", "SELECT count(*) FROM st.object_ref o WHERE o.state='resolved' AND o.catalog_instance!=(SELECT value FROM main.meta WHERE key='instance_id')"),
         ("more than one candidate model", "SELECT count(*)>1 FROM st.student_model WHERE status='candidate'"),
     ] {
@@ -584,7 +587,7 @@ fn the_service_verifier_catches_planted_damage() {
         ("meaning", "an orphan membership", "PRAGMA foreign_keys=OFF; INSERT INTO st.collection_member VALUES((SELECT id FROM st.collection WHERE name='Crash keep'),999999,0)", "member without its reference"),
         ("meaning", "a lost acknowledged collection", "DELETE FROM st.collection WHERE name='Crash keep'", "create: the collection"),
         ("meaning", "a lost replay receipt", "DELETE FROM st.learning_receipt", "label without its replay receipt"),
-        ("meaning", "a reference bound across catalogues", "UPDATE st.object_ref SET born_run=born_run+1000", "resolved reference bound to a missing catalogue row"),
+        ("meaning", "a reference that lost its object", "UPDATE st.object_ref SET born_run=born_run+1000,creation_ft=creation_ft+1", "label or member whose reference let go of its row"),
         ("backup", "a resurrected forgotten record", "INSERT INTO st.backup_evidence(repository_label,evidence_json,snapshot_observed_ns,imported_at_ns) VALUES('synthetic-crash-nas','{}',0,0)", "forget: the evidence is gone"),
     ] {
         let work = root.path().join(format!("{scenario}-{}", what.len()));

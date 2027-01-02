@@ -1,6 +1,6 @@
 # loomward-mcp
 
-Native, local stdio MCP host over the live Loomward catalogue. Twelve read-only tools are
+Native, local stdio MCP host over the live Loomward catalogue. Thirteen read-only tools are
 advertised and accepted. Each read calls the service as the launch-fixed `mcp:NAME` principal; the
 owner must already have issued that client a root/field disclosure grant. A client cannot grant
 itself access. Metadata returned to an MCP host may be forwarded to that host's model.
@@ -31,6 +31,7 @@ Tools take strict objects; unknown fields and tool names are refused:
 | `clutter` | `root_reference`, optional `limit` (1..50) | `clutter.developer` |
 | `copies` | optional `limit` (1..15) | `Service::client_copies` over every granted root |
 | `growth` | `root_reference`, optional `days` (1..180) and `limit` (1..50) | `Service::client_growth` |
+| `free_space` | `volume` (a `volume_key` from `volumes`), optional `days` (1..180, 7 unless given) | `Service::client_free_space` |
 | `leftovers` | `root_reference`, optional `limit` (1..50) | `Service::client_leftovers` |
 | `links` | folder `reference`, optional `limit` (1..50, for each list) | `Service::client_links` over every granted root |
 | `plan_archive` | distinct `references` (1..64), `destination_volume` (a `volume_key` from `volumes`), optional `folder_name` | composition of the reads above |
@@ -87,7 +88,15 @@ one before the newest. It reads the sizes that such scans left behind and scans 
 (`at_least`, `at_most`). Where a scan did not read a folder whole its bytes are null, never smaller, and
 `folders_not_compared` counts it. The names of folders deleted since are among the answers, up to half a year back or
 as far as the newest eight scans go,
-also for a grant that is younger than that.
+also for a grant that is younger than that. With `volumes`, `drive` says what the whole drive had free when that was
+noted nearest to each of the two scans, at most a day away: what it lost beyond the root's change went elsewhere.
+
+`free_space` says when a drive filled up (LW-159). The Loomward app notes the free space of every volume with a granted
+folder about once an hour while it runs, in its own `state.db`, and deletes the notes of a volume with its last grant.
+Every note stays for two weeks, then the last of each day for half a year. The answer has the first and the newest
+note of the time asked about, at most 48 in between, and the three stretches between two notes in a row that lost
+most. While the app was closed or the drive was away there are none, so a stretch can be long. This host only reads
+them: it notes nothing itself, and neither does a session with synthetic data.
 
 `leftovers` names what programs left behind under one root (LW-161): crash dumps, downloads that were never finished,
 logs of 256 MiB or more, and folders whose names a program made up, such as thousands of leaked test folders. One line
@@ -121,12 +130,14 @@ several links, and opens nothing. Links are noted from the first scan with a bui
   and nothing more is said), `missing`, `not_read`, `circle` or `unknown`.
 - **None seen is not none.** `links_unknown` may lead here: they could not be read, were made by Linux tools, or are
   written with a short name such as `PROGRA~1`, a device name, a drive letter that stands for more than one granted
-  disk, or, where the top folder of an NTFS disk mounted in a folder is granted, a letter that may be that disk's. `too_many_links` says that more than 200,000 links stand in the grant. `roots_not_whole` counts granted roots
-  with a part that no scan has read, cloud folders included, or whose newest scan was stopped. Links made or moved
-  after `oldest_whole_scan` may be missing; when it is null some root was never read whole, so any may.
+  disk, or a letter that may be that of a disk mounted in a folder. `too_many_links` says that more than 200,000 links
+  stand in the grant. `roots_not_whole` counts granted roots with a part that no scan has read, cloud folders
+  included, or whose newest scan was stopped. Links made or moved after `oldest_whole_scan` may be missing; when it is
+  null some root was never read whole, so any may.
 - **Not seen at all:** links outside the grant, links that go on through one outside it, network shares, substituted
-  drive letters, disks whose letter was changed since they were granted, hard links, shortcuts, settings and programs
-  that know the path.
+  drive letters, disks whose letter was changed since they were granted, the letter of a disk that is also mounted in a
+  folder (seen only when its top folder is granted and it is NTFS, or when something else on the drive around it is
+  granted beside it), hard links, shortcuts, settings and programs that know the path.
 
 `plan_archive` reports observed bytes/files, coverage and freshness, the destination identity,
 reserve and fit, and catalogue warnings. It uses the manifest's `MIN_RESERVE` and 1% rule;

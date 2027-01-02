@@ -40,6 +40,8 @@ mod desktop;
 mod diagnostics;
 mod duplicates;
 mod feedback_history;
+#[cfg(feature = "test-support")]
+pub mod fixture_catalogue;
 mod freshness;
 mod gone;
 mod handlers;
@@ -59,6 +61,7 @@ mod projects;
 mod reclaim;
 mod restore;
 mod sink;
+mod space_history;
 #[cfg(test)]
 mod tests;
 mod web_notes;
@@ -77,6 +80,7 @@ pub use loomward_catalog::{Between, LeftoverKind, LinkPoint, SizeChangeKind};
 use loomward_catalog::{
     Catalog, CatalogOptions, NodeKey, RootObservation, WriteCommand, WriteReply,
 };
+pub use space_history::{SpaceDrop, SpaceHistory, SpaceSample};
 
 /// `features.federated_search`, and with it the catalogue's ranked token index (#520): the lane
 /// that serves ranked search flips this one constant, so the open-time backfill never runs for a
@@ -394,11 +398,15 @@ impl Service {
             .then(|| client_refs::OpenWitness::read(&sqlite_destination))
             .flatten();
         // The ranked token index exists only where ranked search is served (#520).
-        let catalog = stores
-            .open(&CatalogOptions {
-                ranked_index: FEDERATED_SEARCH,
-            })
-            .map_err(|e| format!("catalogue refused to open: {e}"))?;
+        let options = CatalogOptions {
+            ranked_index: FEDERATED_SEARCH,
+        };
+        let catalog = if client_only {
+            stores.open_for_client(&options)
+        } else {
+            stores.open(&options)
+        };
+        let catalog = catalog.map_err(|e| format!("catalogue refused to open: {e}"))?;
         // A root's first full scan publishes once, atomically, with its file indexes built once (#148).
         catalog.writer().set_bulk_first_scan(true);
         let engine = Engine::open(EngineConfig::new(state_dir.clone(), config.dataset))
@@ -491,6 +499,7 @@ impl Service {
         if !client_only {
             spawn_telemetry_pump(Arc::downgrade(&inner));
             spawn_backup_scrub_retry(Arc::downgrade(&inner));
+            space_history::spawn_pump(Arc::downgrade(&inner));
         }
         Ok(Service {
             inner: OwnedInner(Some(inner)),

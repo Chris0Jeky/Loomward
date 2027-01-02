@@ -216,9 +216,18 @@ fn walk(
             budget_hit = true;
             break;
         }
-        if excluded(&fs::symlink_metadata(&dir).map_err(|e| e.to_string())?) {
-            skipped += 1;
-            continue;
+        match fs::symlink_metadata(&dir) {
+            Ok(found) if excluded(&found) => {
+                skipped += 1;
+                continue;
+            }
+            Ok(_) => {}
+            // A folder that went while the walk was elsewhere costs its own part, not the whole answer.
+            Err(_) if depth > 0 => {
+                errors += 1;
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
         }
         let entries = match fs::read_dir(&dir) {
             Ok(x) => x,
@@ -406,6 +415,33 @@ mod tests {
         assert_eq!(s["coverage"]["complete_under_policy"], true);
         assert_eq!(s["coverage"]["budget_seconds"], 600.0);
         assert_eq!(s["summary"]["file_count"], 3);
+    }
+
+    /// A build clears one of its folders while the walk is elsewhere, as on any PC in use.
+    #[test]
+    fn a_folder_that_goes_during_the_walk_does_not_cost_the_whole_answer() {
+        let walk_while = |gone: bool| {
+            let t = tree(3);
+            for name in ["a", "b"] {
+                std::fs::create_dir(t.path().join(name)).unwrap();
+            }
+            let mut checks = 0;
+            let budget = Some(Duration::from_secs(600));
+            walk(t.path(), 1000, 64, None, budget, &mut || {
+                checks += 1;
+                // The root and its five entries are six checks. The seventh comes before the first folder in it.
+                if gone && checks == 7 {
+                    std::fs::remove_dir(t.path().join("a")).unwrap();
+                    std::fs::remove_dir(t.path().join("b")).unwrap();
+                }
+                false
+            })
+        };
+        // Control: left alone, the three files are told.
+        assert_eq!(walk_while(false).unwrap()["summary"]["file_count"], 3);
+        let told = walk_while(true).expect("the three files are still there");
+        assert_eq!(told["summary"]["file_count"], 3);
+        assert_eq!(told["coverage"]["error_count"], 2);
     }
 
     #[test]

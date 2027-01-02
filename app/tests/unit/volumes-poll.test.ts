@@ -4,7 +4,8 @@ import { session } from '../../src/lib/stores/session.svelte';
 import { volumes } from '../../src/lib/stores/volumes.svelte';
 import type { Client } from '../../src/lib/transport/client';
 
-const volume = (online: boolean) => ({ volume_id: 'vo_1', online, mount_points: [] as string[] }) as Volume;
+const unseen = { bus_type: 'unknown', seek_penalty: null, multiple_disks: null, basis: 'unavailable' };
+const volume = (online: boolean) => ({ volume_id: 'vo_1', online, mount_points: [] as string[], capacity_bytes: null, free_bytes: null, device: unseen }) as unknown as Volume;
 const client = (call: () => Promise<unknown>) => ({ call: vi.fn(call) }) as unknown as Client;
 
 describe('a drive that is unplugged is noticed', () => {
@@ -51,6 +52,20 @@ describe('a drive that is unplugged is noticed', () => {
     expect(volumes.items![0]!.mount_points).toEqual([]);
     volumes.changed([volume(true)]);
     expect(volumes.items![0]!.mount_points).toEqual([]);
+  });
+  it('keeps its size, free space and kind over a notice, which never has them, and reads them again', async () => {
+    // As the engine sends it after a tier or a reserve was saved.
+    const seen = { ...volume(true), capacity_bytes: '1000', free_bytes: '250', device: { ...unseen, bus_type: 'usb', basis: 'ioctl_storage_query_property' } } as unknown as Volume;
+    volumes.items = [seen];
+    session.client = client(() => Promise.resolve({ result: { volumes: [{ ...seen, free_bytes: '200' }] } }));
+    volumes.changed([volume(true)]);
+    expect(volumes.items![0]).toMatchObject({ capacity_bytes: '1000', free_bytes: '250', device: { bus_type: 'usb' } });
+    await vi.waitFor(() => expect(volumes.items![0]!.free_bytes).toBe('200'));
+    // Nothing is carried onto a drive that went, nor from one onto the next that has its letter.
+    volumes.changed([volume(false)]);
+    expect(volumes.items![0]).toMatchObject({ capacity_bytes: null, free_bytes: null, device: { bus_type: 'unknown' } });
+    volumes.changed([volume(true)]);
+    expect(volumes.items![0]!.capacity_bytes).toBeNull();
   });
   it('a newer list wins, and a hidden window asks for nothing', async () => {
     let answer!: (v: unknown) => void;

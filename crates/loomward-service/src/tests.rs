@@ -866,7 +866,7 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
             let totals = &root["totals"];
             assert_eq!(totals["files"], files, "stored aggregates stay exact");
             match totals["unique_objects"].as_u64() {
-                Some(n) => assert_eq!(n, files),
+                Some(n) => assert_eq!(n, files / 2),
                 None => {
                     cut += 1;
                     assert!(totals["unique_allocated_bytes"].is_null());
@@ -874,7 +874,7 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
             }
         }
         assert!(cut >= 1, "at least one large root must exceed its share");
-        small_is_exact = roots[0]["totals"]["unique_objects"] == 200;
+        small_is_exact = roots[0]["totals"]["unique_objects"] == 100;
         if small_is_exact {
             break;
         }
@@ -882,8 +882,8 @@ fn roots_list_degrades_slow_roots_to_unknown_totals_inside_the_deadline() {
     assert!(small_is_exact, "the small root is exact");
 }
 
-/// One registered root per size, scanned with that many files carrying file IDs, so unique totals
-/// are measurable.
+/// One registered root per size, scanned with that many files. Every two are names of one object:
+/// only those have to be read for the unique totals, so these take time to measure.
 fn seed_measured_roots(svc: &Service, sizes: &[u64]) {
     for (i, &files) in sizes.iter().enumerate() {
         let (root, grant) = register(svc, i as u8 + 1);
@@ -942,7 +942,7 @@ fn seed_measured_roots(svc: &Service, sizes: &[u64]) {
             let listed = (d as u64 * 1000..files.min((d as u64 + 1) * 1000))
                 .map(|n| {
                     let mut o = file(&format!("report-{n}.txt"), 1000);
-                    o.file_id = Some(((n + 1) as u128).to_le_bytes().to_vec());
+                    o.file_id = Some(((n / 2 + 1) as u128).to_le_bytes().to_vec());
                     o
                 })
                 .collect();
@@ -975,7 +975,7 @@ fn post_mutation_listing_bounds_unique_totals_and_completes() {
     seed_measured_roots(&svc, &[200]);
     let presence = svc.inner.cached_root_presence();
     let listed = svc.inner.root_list_observed(&presence).unwrap();
-    assert_eq!(listed["roots"][0]["totals"]["unique_objects"], 200);
+    assert_eq!(listed["roots"][0]["totals"]["unique_objects"], 100);
     *svc.inner.hooks.post_mutation_totals.lock().unwrap() = Some(Duration::ZERO);
     let listed = svc.inner.root_list_observed(&presence).unwrap();
     let totals = &listed["roots"][0]["totals"];
@@ -9717,6 +9717,8 @@ mod gone_tests;
 mod learning_tests;
 #[path = "links_tests.rs"]
 mod links_tests;
+#[path = "space_history_tests.rs"]
+mod space_history_tests;
 #[path = "worktrees_tests.rs"]
 mod worktrees_tests;
 
@@ -10646,4 +10648,53 @@ fn state_store_error_carries_its_sqlite_codes() {
     assert_eq!(body["detail"]["sqlite_extended_code"], 517);
     let other = serde_json::to_value(crate::sql_error(rusqlite::Error::InvalidQuery)).unwrap();
     assert!(other["detail"].is_null());
+}
+
+/// `freshness::ensure_roots` and `freshness::refresh` each read the list of roots five times a second for as long as the
+/// app runs, under the one connection every command waits for. The folder watch writes one `scan_run` row for every
+/// refresh (at most one a minute for each root, at least one in fifteen minutes in a busy folder), and none ever goes.
+#[test]
+fn the_five_times_a_second_look_at_the_roots_does_not_grow_with_every_past_scan() {
+    let dir = temp_root();
+    let svc = open(dir.path(), DatasetClass::Synthetic);
+    let (root, _) = fixture(&svc, 3);
+    let conn = svc.inner.db();
+    let steps = || {
+        let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let count = ticks.clone();
+        conn.progress_handler(
+            100,
+            Some(move || {
+                count.fetch_add(100, std::sync::atomic::Ordering::Relaxed);
+                false
+            }),
+        )
+        .unwrap();
+        let rows = crate::db::roots(&conn, None).unwrap();
+        conn.progress_handler(100, None::<fn() -> bool>).unwrap();
+        assert_eq!(rows.len(), 1);
+        (
+            rows[0].finished_at_ns,
+            ticks.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    };
+    let past = |runs: i64| {
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+             INSERT INTO main.scan_run(root_id,mode,strategy,state,started_at_ns,finished_at_ns,counters_json,budget_json)
+             SELECT ?1,'targeted','native','completed',i,i,'{}','{}' FROM n",
+            rusqlite::params![root, runs],
+        )
+        .unwrap()
+    };
+    past(10);
+    let (newest, few) = steps();
+    assert_eq!(newest, Some(10), "control: the newest scan is told");
+    past(20_000); // seven months of one refresh in fifteen minutes
+    let (newest, many) = steps();
+    assert_eq!(newest, Some(20_000), "control: the newest scan is told");
+    assert!(
+        many < few + 1_000,
+        "{few} SQLite steps after ten scans, {many} after twenty thousand"
+    );
 }

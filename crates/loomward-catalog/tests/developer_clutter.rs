@@ -141,6 +141,140 @@ fn only_manifest_and_adjacent_output_pairs_qualify_and_sizes_rank() {
     assert!(lab.report(2).truncated);
 }
 
+/// What somebody keeps in an output folder does not come back with a rebuild, so such a folder is no advice.
+#[test]
+fn an_output_folder_with_things_of_ones_own_in_it_is_no_candidate() {
+    let lab = Lab::new();
+    let ext = |name: &str| -> i64 {
+        lab.db
+            .execute(
+                "INSERT OR IGNORE INTO ext(ext,family) VALUES(?1,'other')",
+                [name],
+            )
+            .unwrap();
+        lab.db
+            .query_row("SELECT id FROM ext WHERE ext=?1", [name], |r| r.get(0))
+            .unwrap()
+    };
+    // The output folder, what lies in it (a folder ends in a slash), and whether it is still advice.
+    let cases: [(&str, &str, &str, bool); 32] = [
+        ("pyproject.toml", ".venv", "src/tool/.git/", false),
+        ("pyproject.toml", ".venv", "src/tool/setup.cfg", true),
+        ("requirements.txt", "venv", "Lib/site-packages/pip/", true),
+        ("requirements.txt", "venv", "Scripts/activate.bat", true),
+        ("requirements.txt", "venv", "pyvenv.cfg", true),
+        ("requirements.txt", "venv", "my app/main.py", false),
+        ("requirements.txt", "venv", "my app/icon.ico", true),
+        ("requirements.txt", "venv", "Menu/python.json", true),
+        ("requirements.txt", "venv", "sbin/tool.py", true),
+        ("requirements.txt", "venv", "lib64/six.py", true),
+        ("requirements.txt", "venv", "README.md", true),
+        ("requirements.txt", "venv", "notes.ipynb", false),
+        ("Cargo.toml", "target", "debug/build/", true),
+        ("Cargo.toml", "target", "CACHEDIR.TAG", true),
+        ("Cargo.toml", "target", "other checkout/.git/", false),
+        ("Cargo.toml", "target", "worktree/.git", false),
+        ("Cargo.toml", "target", "results.csv", false),
+        ("package.json", "node_modules", "left-pad/index.js", true),
+        ("package.json", "node_modules", "left-pad/README.md", true),
+        ("package.json", "node_modules", "left-pad/.git/", false),
+        ("package.json", "node_modules", "@scope/part/.git/", false),
+        ("demo.sln", "bin", "Debug/demo.dll", true),
+        ("demo.sln", "bin", "release.ps1", false),
+        ("demo.sln", "bin", "playwright.ps1", true),
+        ("Cargo.toml", "target", "semver-checks/git-main/.git/", true),
+        ("Cargo.toml", "target", "a/b/c/d/.git/", true),
+        (
+            "package.json",
+            "node_modules",
+            "left-pad/vendor/.git/",
+            true,
+        ),
+        ("demo.csproj", "obj", "project.assets.json", true),
+        ("build.gradle", "build", "classes/java/", true),
+        ("build.gradle", "build", "deploy.sh", false),
+        ("pyproject.toml", "__pycache__", "app.cpython-313.pyc", true),
+        ("pyproject.toml", "__pycache__", "app.py", true),
+    ];
+    for (n, (manifest, output, inside, advice)) in cases.into_iter().enumerate() {
+        let project = lab.directory(lab.dir, &format!("project {n}"), 0);
+        lab.manifest(project, manifest);
+        let candidate = lab.directory(project, output, 1000);
+        let mut at = candidate;
+        let mut parts: Vec<_> = inside.split('/').collect();
+        let file = parts.pop().unwrap();
+        for part in parts {
+            at = lab.directory(at, part, 10);
+        }
+        if !file.is_empty() {
+            let id = lab.manifest(at, file);
+            let kind = ext(file.rsplit('.').next().unwrap());
+            lab.db
+                .execute("UPDATE file SET ext_id=?2 WHERE id=?1", [id, kind])
+                .unwrap();
+        }
+        let found = lab.report(200).candidates;
+        assert_eq!(
+            found.iter().any(|c| c.directory == NodeKey::Dir(candidate)),
+            advice,
+            "{output}/{inside}"
+        );
+    }
+    // The ones left out take no place of the others.
+    let few = lab.report(5);
+    assert_eq!((few.candidates.len(), few.truncated), (5, true));
+    let advised = cases.iter().filter(|c| c.3).count();
+    assert_eq!(lab.report(200).candidates.len(), advised);
+    assert!(!lab.report(200).truncated);
+}
+
+/// Installs of 300,000 packages are more than are looked through for somebody's own things. All stay listed.
+#[test]
+fn two_hundred_large_installs_are_still_listed() {
+    let lab = Lab::new();
+    for project in 0..200 {
+        let project = lab.directory(lab.dir, &format!("project {project}"), 0);
+        lab.manifest(project, "package.json");
+        let modules = lab.directory(project, "node_modules", 1000);
+        lab.db
+            .execute(
+                "INSERT INTO dir(root_id,parent_id,name,id_quality,id_basis,depth,attrs,flags,listing_state,born_run,seen_run,sub_complete)
+                WITH n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500)
+                SELECT ?1,?2,'package '||i,'path_observation','none',3,16,0,'complete',1,1,1 FROM n",
+                params![lab.root, modules],
+            )
+            .unwrap();
+    }
+    let report = lab.report(200);
+    assert_eq!(
+        (report.candidates.len(), report.partial, report.budget_hit),
+        (200, false, false)
+    );
+    // The smallest is looked into last. A script in another output is found whatever is left for the packages.
+    let project = lab.directory(lab.dir, "with a script", 0);
+    lab.manifest(project, "demo.sln");
+    let bin = lab.directory(project, "bin", 1);
+    lab.db
+        .execute_batch("INSERT OR IGNORE INTO ext(ext,family) VALUES('ps1','other')")
+        .unwrap();
+    let script = lab.manifest(bin, "deploy.ps1");
+    lab.db
+        .execute(
+            "UPDATE file SET ext_id=(SELECT id FROM ext WHERE ext='ps1') WHERE id=?1",
+            [script],
+        )
+        .unwrap();
+    let mut reader = lab.catalog.reader().unwrap();
+    let soon = std::time::Instant::now() + std::time::Duration::from_millis(60);
+    reader.set_deadline(soon);
+    if let Ok(report) = reader.developer_clutter_so_far(lab.root, 200) {
+        assert!(!report
+            .candidates
+            .iter()
+            .any(|c| c.directory == NodeKey::Dir(bin)));
+    }
+}
+
 #[test]
 fn incomplete_and_unknown_allocations_do_not_become_exact_or_zero() {
     let lab = Lab::new();

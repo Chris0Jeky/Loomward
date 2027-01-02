@@ -1,5 +1,6 @@
 use crate::{query, Error, NodeKey, Reader, Result};
 use rusqlite::params;
+use std::collections::HashSet;
 
 /// Advice from recorded names only, never permission or a claim of safe disposability.
 #[derive(Clone, Debug)]
@@ -30,6 +31,54 @@ pub struct DeveloperClutter {
     pub truncated: bool,
     /// The walk was cut: the candidates are those it had found, the largest folders first.
     pub budget_hit: bool,
+}
+
+/// What looking for somebody's own things among installed packages may cost one root: some hundred thousand of them.
+const OWN_STEPS: u64 = 8_000_000;
+/// A file of somebody's own, and not one that a tool or a package puts there.
+const KEPT: &str = "e.ext IN ('ps1','psm1','cmd','bat','sh','py','ipynb','rs','c','cpp','h','hpp','cs','fs','vb','java','kt','go',
+    'rb','php','sql','md','csv','doc','docx','xls','xlsx','ppt','pptx','pdf')
+    AND lower(f.name) NOT GLOB 'readme*' AND lower(f.name)!='playwright.ps1'";
+
+/// Whether somebody keeps things of their own in a folder with the name of an output: a repository or a working tree
+/// (`pip install -e git+...` puts one in the environment, edits included), a script, source or document directly in it, or,
+/// in an environment, one in a folder that no environment has. From recorded names, as everything here, so it can miss some.
+struct OwnThings<'a> {
+    repository: rusqlite::Statement<'a>,
+    kept: rusqlite::Statement<'a>,
+}
+impl<'a> OwnThings<'a> {
+    fn new(conn: &'a rusqlite::Connection) -> Result<Self> {
+        Ok(Self {
+            // Packages stand one level down, or two in a scope, and are many: no file of theirs is read.
+            repository: conn.prepare(
+                "WITH RECURSIVE t(id,n,packages) AS (
+                    SELECT id,0,name='node_modules' FROM dir WHERE id=?1
+                    UNION ALL SELECT d.id,t.n+1,t.packages FROM t CROSS JOIN dir d ON d.parent_id=t.id
+                        WHERE d.listing_state!='absent_pending' AND d.name!='semver-checks'
+                            AND t.n<CASE WHEN t.packages THEN 1+(t.n=1 AND (SELECT name GLOB '@*' FROM dir WHERE id=t.id)) ELSE 2 END)
+                SELECT EXISTS(SELECT 1 FROM t CROSS JOIN dir d ON d.parent_id=t.id
+                        WHERE d.listing_state!='absent_pending' AND d.name IN ('.git','.hg','.svn','.jj'))
+                    OR EXISTS(SELECT 1 FROM t CROSS JOIN file f ON f.dir_id=t.id
+                        WHERE NOT t.packages AND f.name='.git')",
+            )?,
+            kept: conn.prepare(&format!(
+                "SELECT d.name NOT IN ('node_modules','__pycache__') AND EXISTS(
+                        SELECT 1 FROM file f JOIN ext e ON e.id=f.ext_id WHERE f.dir_id=d.id AND {KEPT})
+                    OR d.name IN ('.venv','venv') AND EXISTS(
+                        SELECT 1 FROM dir c WHERE c.parent_id=d.id AND c.listing_state!='absent_pending'
+                            AND lower(c.name) NOT IN ('bin','sbin','scripts','lib','lib64','libs','libexec','include','share','etc',
+                                'man','doc','docs','var','tcl','dlls','src','conda-meta','library','tools','condabin','local',
+                                'site-packages','lib_pypy','lib-python','__pycache__')
+                            AND EXISTS(SELECT 1 FROM file f JOIN ext e ON e.id=f.ext_id WHERE f.dir_id=c.id AND {KEPT}))
+                FROM dir d WHERE d.id=?1",
+            ))?,
+        })
+    }
+    fn lie_in(&mut self, dir: i64) -> Result<bool> {
+        Ok(self.kept.query_row([dir], |r| r.get(0))?
+            || self.repository.query_row([dir], |r| r.get(0))?)
+    }
 }
 
 impl Reader {
@@ -110,10 +159,41 @@ impl Reader {
                 &guard,
             )?;
             drop(guard);
-            let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
             rows.sort_by_key(|r| (std::cmp::Reverse(r.4), r.0));
             report.budget_hit = cut;
             report.partial |= cut;
+            // Not advice at all: no rebuild brings back what somebody keeps in there. Few rows tell that of most folders, so
+            // it is asked whatever cut the walk. Installed packages are many: the largest installs are looked into first,
+            // and what the allowance does not reach stays listed, under the caution that all of them have.
+            let mut own = HashSet::new();
+            for packages in [false, true] {
+                let guard = if packages {
+                    let steps = OWN_STEPS.min(steps);
+                    query::WorkGuard::with_soft_deadline(conn, steps, None, deadline, None)?
+                } else {
+                    query::WorkGuard::new(conn, query::LISTING_STEPS, None)?
+                };
+                let look = || -> Result<()> {
+                    let mut things = OwnThings::new(conn)?;
+                    let mut kept = 0;
+                    for row in &rows {
+                        if kept > cap {
+                            break;
+                        }
+                        if (row.3 == "npm") == packages && things.lie_in(row.0)? {
+                            own.insert(row.0);
+                        }
+                        kept += usize::from(packages && !own.contains(&row.0));
+                    }
+                    Ok(())
+                };
+                match { look }() {
+                    Err(e) if query::is_budget_interrupt(&e) && guard.hit() => {}
+                    looked => looked?,
+                }
+            }
+            rows.retain(|row| !own.contains(&row.0));
+            let _guard = query::WorkGuard::new(conn, query::LISTING_STEPS, None)?;
             report.truncated = rows.len() > cap;
             for (id, anchor, anchor_name, provider, _) in rows.into_iter().take(cap) {
                 if crate::projects::project_provider(&anchor_name) != Some(provider.as_str()) {
