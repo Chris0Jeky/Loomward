@@ -107,6 +107,57 @@ pub fn open(dir: &Path) -> Sql<Connection> {
     Ok(conn)
 }
 
+/// Read-only connection over `catalog.db` + attached `state.db` without DDL, cleanup DELETEs,
+/// or `synchronous=FULL` write locks. Safe to open while a writer holds a transaction on `state.db`.
+/// Callers must initialize the store via `db::open` first so `state.db` tables exist.
+pub(crate) fn open_readonly(dir: &Path) -> Sql<Connection> {
+    let dir = &loomward_catalog::sqlite_dir(dir);
+    let conn = Connection::open_with_flags(
+        dir.join("catalog.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.execute(
+        "ATTACH DATABASE ?1 AS st",
+        [dir.join("state.db").to_string_lossy().as_ref()],
+    )?;
+    conn.execute_batch(
+        "PRAGMA query_only=ON;PRAGMA foreign_keys=ON;PRAGMA cache_size=-16384;PRAGMA st.cache_size=-2000",
+    )?;
+    conn.set_prepared_statement_cache_capacity(128);
+    Ok(conn)
+}
+
+#[cfg(test)]
+mod readonly_tests {
+    use super::*;
+
+    #[test]
+    fn open_readonly_refuses_writes_and_reads_under_active_state_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = loomward_catalog::Catalog::open(dir.path(), "synthetic").unwrap();
+        let mut writer = open(dir.path()).unwrap();
+        let tx = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        tx.execute(
+            "INSERT INTO st.reserve_declaration(volume_key,reserve_bytes,declared_at_ns) VALUES('v','1',0)",
+            [],
+        )
+        .unwrap();
+        let ro = open_readonly(dir.path()).unwrap();
+        assert!(revisions(&ro).unwrap().0 >= 0);
+        assert!(ro
+            .execute(
+                "INSERT INTO st.reserve_declaration(volume_key,reserve_bytes,declared_at_ns) VALUES('v','2',1)",
+                [],
+            )
+            .is_err());
+        tx.rollback().unwrap();
+        drop(catalog);
+    }
+}
+
 /// `(catalog_rev, state_rev)`, read in one statement.
 pub fn revisions(conn: &Connection) -> Sql<(i64, i64)> {
     conn.query_row(

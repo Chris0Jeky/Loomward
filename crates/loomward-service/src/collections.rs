@@ -77,9 +77,8 @@ impl Inner {
         now + ahead >= deadline
     }
     pub(crate) fn collection_read(&self, work: Option<&ReadWork>) -> Result<Connection, ErrorBody> {
-        let conn = db::open(&self.state_dir).map_err(sql_error)?;
-        conn.execute_batch("PRAGMA query_only=ON; BEGIN")
-            .map_err(sql_error)?;
+        let conn = db::open_readonly(&self.state_dir).map_err(sql_error)?;
+        conn.execute_batch("BEGIN").map_err(sql_error)?;
         if let Some(work) = work {
             let mut handle = work.interrupt.lock().unwrap_or_else(|e| e.into_inner());
             if std::time::Instant::now() >= work.deadline {

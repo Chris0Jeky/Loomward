@@ -40,6 +40,7 @@ mod db;
 pub use db::take_integrity_checks;
 mod duplicates;
 mod family;
+mod fast_hash;
 mod folder_copies;
 mod generated_names;
 mod leftovers;

@@ -164,6 +164,7 @@ fn non_forced_progress_skips_a_busy_sampler_without_publishing() {
         progress: Some(&context),
         started: Instant::now(),
         last_progress: Mutex::new(None),
+        last_progress_ms: AtomicU64::new(u64::MAX),
         writer_queue: Arc::new(AtomicUsize::new(0)),
         root_identity: identity(1),
         round: AtomicU32::new(1),
@@ -303,6 +304,7 @@ fn directory_limit_releases_pending_identity_before_parent_relist() {
         progress: None,
         started: Instant::now(),
         last_progress: Mutex::new(None),
+        last_progress_ms: AtomicU64::new(u64::MAX),
         writer_queue: Arc::new(AtomicUsize::new(0)),
         root_identity: identity(1),
         round: AtomicU32::new(1),
@@ -464,6 +466,7 @@ struct Shared<'a, S: DirSource> {
     progress: Option<&'a crate::jobs::JobContext>,
     started: Instant,
     last_progress: Mutex<Option<Instant>>,
+    last_progress_ms: AtomicU64,
     writer_queue: Arc<AtomicUsize>,
     root_identity: OpenedIdentity,
     round: AtomicU32,
@@ -730,6 +733,14 @@ impl<S: DirSource> Shared<'_, S> {
         let Some(job) = self.progress else {
             return Ok(());
         };
+        if !force {
+            let prev = self.last_progress_ms.load(Ordering::Relaxed);
+            if prev != u64::MAX
+                && (self.started.elapsed().as_millis() as u64).saturating_sub(prev) < 100
+            {
+                return Ok(());
+            }
+        }
         let mut last = if force {
             self.last_progress.lock().unwrap()
         } else {
@@ -789,6 +800,8 @@ impl<S: DirSource> Shared<'_, S> {
         job.set_scan_progress(serde_json::from_value(progress).expect("bounded scan progress"))?;
         if !force {
             *last = Some(Instant::now());
+            self.last_progress_ms
+                .store(self.started.elapsed().as_millis() as u64, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -869,6 +882,7 @@ impl<S: DirSource> Shared<'_, S> {
         let mut children = Vec::new();
         let start = Instant::now();
 
+        let is_refs = self.source.is_refs(&task.dir);
         let outcome = self.source.list(&task.dir, &mut |raw| {
             if self.stopping() {
                 return Flow::Stop;
@@ -934,9 +948,9 @@ impl<S: DirSource> Shared<'_, S> {
                 identity_eligible: child.as_ref().map_or_else(
                     || {
                         raw.file_id.is_some()
-                            && !raw.file_id.is_some_and(|id| {
-                                matches!(id, FileIdObs::Id64(_)) && self.source.is_refs(&task.dir)
-                            })
+                            && !raw
+                                .file_id
+                                .is_some_and(|id| matches!(id, FileIdObs::Id64(_)) && is_refs)
                     },
                     |(_, id)| matches!(id.basis, IdBasis::Listed | IdBasis::PostOpen),
                 ),
@@ -1617,6 +1631,7 @@ fn run_scan_inner<S: DirSource>(
         progress,
         started: start,
         last_progress: Mutex::new(None),
+        last_progress_ms: AtomicU64::new(u64::MAX),
         writer_queue: Arc::new(AtomicUsize::new(0)),
         root_identity: identity,
         round: AtomicU32::new(1),

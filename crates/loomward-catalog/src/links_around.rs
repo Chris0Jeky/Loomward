@@ -115,6 +115,9 @@ type Folded = String;
 /// many there are, so neither does this. It keeps a few letters apart that Unicode puts together: a dotless `ı` is no
 /// `I` on a disk.
 fn fold(text: &str) -> Folded {
+    if text.is_ascii() {
+        return text.to_ascii_uppercase();
+    }
     text.chars()
         .map(|c| {
             let mut upper = c.to_uppercase();
@@ -393,6 +396,7 @@ impl Paths<'_> {
             .prepare_cached("SELECT parent_id,name FROM dir WHERE id=?1")?;
         let (mut below, mut at) = (Vec::new(), dir);
         while !self.known.contains_key(&at) {
+            self.clock.check()?;
             let (parent, name): (Option<i64>, String) =
                 up.query_row([at], |r| Ok((r.get(0)?, r.get(1)?)))?;
             below.push((at, name));
@@ -713,8 +717,10 @@ impl<'a> Inside<'a> {
                     None => {}
                 }
             }
-            let whole = "SELECT listing_state='complete' FROM dir WHERE id=?1";
-            let whole: bool = self.conn.query_row(whole, [dir], |r| r.get(0))?;
+            let whole: bool = self
+                .conn
+                .prepare_cached("SELECT listing_state='complete' FROM dir WHERE id=?1")?
+                .query_row([dir], |r| r.get(0))?;
             return Ok(if whole {
                 LinkEnd::Missing
             } else {
@@ -722,12 +728,13 @@ impl<'a> Inside<'a> {
             });
         }
         // Unknown while its sums are to be made up, or when it was left out itself, as the state folder is.
-        let (bytes, complete, whole): (Option<i64>, bool, bool) = self.conn.query_row(
-            "SELECT CASE WHEN agg_valid_rev>=dirty_rev AND listing_state IN ('complete','incomplete') THEN sub_logical END,
-                agg_valid_rev>=dirty_rev AND sub_complete,listing_state='complete' FROM dir WHERE id=?1",
-            [dir],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
+        let (bytes, complete, whole): (Option<i64>, bool, bool) = self
+            .conn
+            .prepare_cached(
+                "SELECT CASE WHEN agg_valid_rev>=dirty_rev AND listing_state IN ('complete','incomplete') THEN sub_logical END,
+                    agg_valid_rev>=dirty_rev AND sub_complete,listing_state='complete' FROM dir WHERE id=?1",
+            )?
+            .query_row([dir], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         // Nothing seen in a folder that could not be read is no size.
         let bytes = bytes.filter(|bytes| *bytes != 0 || whole);
         Ok(LinkEnd::Folder {
@@ -779,6 +786,12 @@ mod tests {
             volumes.root(path, *guid);
         }
         volumes
+    }
+
+    #[test]
+    fn fold_ascii_fast_path_matches_unicode_rules() {
+        assert_eq!(fold("c:\\Users\\Foo"), "C:\\USERS\\FOO");
+        assert_eq!(fold("café\\µ\\ı"), "CAFÉ\\µ\\ı");
     }
 
     #[test]
