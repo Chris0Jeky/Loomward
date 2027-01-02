@@ -234,14 +234,25 @@ fn size(v: &Value) -> String {
     let Some(n) = bytes(v) else {
         return "unknown size".into();
     };
-    let (unit, label) = if n >= 1_000_000_000 {
-        (1e9, "GB")
-    } else if n >= 1_000_000 {
-        (1e6, "MB")
-    } else {
-        (1e3, "KB")
+    // As the app's `formatBytes` writes it, so that one folder has one size on every page.
+    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    let unit = (n.max(1).ilog2() / 10) as usize;
+    if unit == 0 {
+        return format!("{n} B");
+    }
+    let scaled = n as f64 / 1024f64.powi(unit as i32);
+    let digits = match scaled {
+        s if s >= 100.0 => 0,
+        s if s >= 10.0 => 1,
+        _ => 2,
     };
-    format!("{:.1} {label}", n as f64 / unit)
+    // A tie goes up, as `toFixed` has it.
+    let tens = 10f64.powi(digits as i32);
+    format!(
+        "{:.digits$} {}",
+        (scaled * tens + 0.5).floor() / tens,
+        UNITS[unit]
+    )
 }
 
 fn name(v: &Value) -> String {
@@ -460,6 +471,25 @@ fn render(roots: &mut [Value], notes: &[Value]) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The same table stands in app/tests/unit/bytes.test.ts.
+    #[test]
+    fn a_size_reads_as_on_the_other_pages() {
+        for (bytes, text) in [
+            ("0", "0 B"),
+            ("1023", "1023 B"),
+            ("1024", "1.00 KiB"),
+            ("10240", "10.0 KiB"),
+            ("104857600", "100 MiB"),
+            ("1179648", "1.13 MiB"),
+            ("105381888", "101 MiB"),
+            ("2000000000", "1.86 GiB"),
+            ("18446744073709551615", "16.0 EiB"),
+        ] {
+            assert_eq!(size(&json!({"allocated_bytes": bytes})), text);
+        }
+        assert_eq!(size(&json!({"allocated_bytes": null})), "unknown size");
+    }
 
     #[test]
     fn ask_summary_truncates_only_between_cited_lines() {

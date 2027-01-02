@@ -46,6 +46,38 @@ fn inspection_error(error: rusqlite::Error) -> Error {
     }
 }
 
+pub(crate) fn is_corrupt(error: &Error) -> bool {
+    matches!(error, Error::Sql(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt))
+}
+
+/// `quick_check` reads the rows and not the entries of an index: with damage there every open passes it, and then every
+/// open or every publication fails. After such a failure the whole of the catalogue is checked, and a damaged one is
+/// marked for the next open to put aside and rebuild. Damage in `state.db` never marks it.
+pub(crate) fn mark_if_damaged(conn: &Connection) {
+    let check: rusqlite::Result<String> =
+        conn.query_row("PRAGMA main.integrity_check(1)", [], |r| r.get(0));
+    let damaged = match check {
+        Ok(answer) => answer != "ok",
+        Err(e) => e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseCorrupt),
+    };
+    if damaged {
+        // Failing here, it is found again at the next failure.
+        let _ = conn.execute(
+            "INSERT INTO main.meta(key,value) VALUES('damaged','1') ON CONFLICT(key) DO NOTHING",
+            [],
+        );
+    }
+}
+/// Looks at the catalogue when an open does not get to its end.
+struct Opening(Option<std::path::PathBuf>);
+impl Drop for Opening {
+    fn drop(&mut self) {
+        if let Some(Ok(conn)) = self.0.take().map(Connection::open) {
+            mark_if_damaged(&conn);
+        }
+    }
+}
+
 pub(crate) fn inspect(path: &Path, dataset: &str, integrity: bool) -> Result<i64> {
     if !path.exists() {
         return Ok(0);
@@ -94,6 +126,17 @@ fn inspect_read_only(path: &Path, dataset: &str, integrity: bool) -> Result<i64>
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(inspection_error)?;
         if check != "ok" {
+            return Err(Error::CorruptDatabase);
+        }
+        if version > 0
+            && conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM meta WHERE key='damaged')",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(inspection_error)?
+        {
             return Err(Error::CorruptDatabase);
         }
     }
@@ -288,6 +331,77 @@ pub(crate) fn derive_root(
     };
     Ok((root, dir))
 }
+/// The two stores can come from different times: the owner restores a kept copy of `state.db`, and grant numbers given out
+/// after that copy are given out again. A root whose grant is unknown, or names another folder, would lend its files to
+/// the wrong one. It leaves its number here, and its rows go at the end of the open, as those of a forgotten root do.
+fn set_strays_aside(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "UPDATE root SET grant_id=-id WHERE grant_id>0 AND NOT EXISTS(
+            SELECT 1 FROM st.root_grant g LEFT JOIN volume v ON v.id=root.volume_id WHERE g.id=root.grant_id
+                AND (g.volume_key='forgotten' OR (v.volume_key IS NULL OR v.volume_key=g.volume_key)
+                    AND (root.root_file_id IS NULL OR root.root_file_id=g.root_file_id)))",
+        [],
+    )?;
+    Ok(())
+}
+/// A power cut can take the catalogue's last commits and leave a mark that was given to a row in them. The numbers of
+/// that row and its scan are given out again, so a mark that does not find its own object now lets go of the place. It
+/// is given back at a later open, once a scan has seen the same object again: the key is the one of docs/41 6.3.
+fn settle_references(tx: &Connection, instance: &str) -> Result<()> {
+    // `n` is the row of a file or a folder, and `o` the mark.
+    let own = "FROM dir d JOIN root r ON r.id=d.root_id JOIN volume v ON v.id=r.volume_id WHERE r.grant_id>0 AND v.volume_key=o.volume_key";
+    let kinds = [("file", "file", "n.dir_id"), ("dir", "dir", "n.id")];
+    let mut changed = 0;
+    for (kind, table, dir) in kinds {
+        changed += tx.execute(
+            &format!(
+                "UPDATE st.object_ref AS o SET state='unresolved',retired=1,row_id=NULL,born_run=NULL
+                WHERE o.state='resolved' AND o.kind='{kind}' AND NOT EXISTS(SELECT 1 FROM {table} n
+                    WHERE n.id=o.row_id AND n.born_run=o.born_run AND n.file_id=o.file_id
+                    AND coalesce(n.created_ft,o.creation_ft)=o.creation_ft AND EXISTS(SELECT 1 {own} AND d.id={dir}))"
+            ),
+            [],
+        )?;
+    }
+    let released = {
+        let mut s = tx.prepare(
+            "SELECT id,kind FROM st.object_ref WHERE state='unresolved' AND retired=1 AND row_id IS NULL
+                AND catalog_instance=?1 ORDER BY id",
+        )?;
+        let rows = s
+            .query_map([instance], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (id, kind) in released {
+        // Every folder's identity stands in an index by root.
+        let found = if kind == "file" {
+            "file n WHERE n.file_id=o.file_id AND EXISTS(SELECT 1 {own} AND d.id=n.dir_id)"
+        } else {
+            "root g CROSS JOIN dir n WHERE n.root_id=g.id AND n.file_id=o.file_id AND n.listing_state!='absent_pending'
+                AND EXISTS(SELECT 1 {own} AND d.id=n.id)"
+        }
+        .replace("{own}", own);
+        // Given to the object anew meanwhile, it is not given back: one place has one mark.
+        changed += tx.execute(
+            &format!(
+                "UPDATE st.object_ref SET state='resolved',retired=0,row_id=again.id,born_run=again.born_run FROM (
+                    SELECT n.id,n.born_run FROM st.object_ref o CROSS JOIN {found} AND o.id=?1
+                        AND n.created_ft=o.creation_ft AND NOT EXISTS(SELECT 1 FROM st.object_ref other
+                            WHERE other.state='resolved' AND other.catalog_instance=?2 AND other.kind=o.kind
+                            AND other.row_id=n.id AND other.born_run=n.born_run)
+                    ORDER BY n.id LIMIT 1) again WHERE st.object_ref.id=?1"
+            ),
+            rusqlite::params![id, instance],
+        )?;
+    }
+    if changed > 0 {
+        tx.execute("UPDATE st.revision SET state_rev=state_rev+1", [])?;
+    }
+    Ok(())
+}
 fn preserve_catalog(dir: &Path, label: &str) -> Result<()> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -353,6 +467,7 @@ pub(crate) fn open_pair_validated(
         dataset,
         false,
     )?;
+    let mut opening = Opening(Some(catalog.clone()));
     let mut conn = Connection::open(catalog)?;
     crate::crashpoint::arm(&conn);
     conn.busy_timeout(Duration::from_secs(5))?;
@@ -388,6 +503,7 @@ pub(crate) fn open_pair_validated(
     conn.execute_batch(include_str!("link-target.sql"))?;
     conn.execute_batch(include_str!("compared.sql"))?;
     conn.execute_batch(include_str!("size-history.sql"))?;
+    set_strays_aside(&conn)?;
     if cv >= 2 {
         // Also retries an interrupted migration's backfill; NULL stays unknown without an observation.
         let tx = conn.transaction()?;
@@ -403,7 +519,8 @@ pub(crate) fn open_pair_validated(
         })?;
     {
         let tx = conn.transaction()?;
-        if tx.execute("UPDATE st.object_ref SET state='unresolved',retired=1 WHERE state='resolved' AND catalog_instance IS NOT ?1",[instance])?>0{tx.execute("UPDATE st.revision SET state_rev=state_rev+1",[])?;}
+        if tx.execute("UPDATE st.object_ref SET state='unresolved',retired=1 WHERE state='resolved' AND catalog_instance IS NOT ?1",[&instance])?>0{tx.execute("UPDATE st.revision SET state_rev=state_rev+1",[])?;}
+        settle_references(&tx, &instance)?;
         tx.commit()?;
     }
     let mut tx = conn.transaction()?;
@@ -494,8 +611,9 @@ pub(crate) fn open_pair_validated(
     // A forget committed its state half and stopped before the catalogue half: finish it.
     let tx = conn.transaction()?;
     let forgotten = {
+        // Those that were set aside go too.
         let mut s = tx
-            .prepare("SELECT r.id FROM root r JOIN st.root_forgotten f ON f.grant_id=r.grant_id")?;
+            .prepare("SELECT r.id FROM root r JOIN st.root_forgotten f ON f.grant_id=r.grant_id UNION SELECT id FROM root WHERE grant_id<0")?;
         let rows = s
             .query_map([], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -542,6 +660,7 @@ pub(crate) fn open_pair_validated(
     if !forgotten.is_empty() || crate::writer::scrub_pending(&conn)? {
         crate::writer::wal_cut(&conn, Duration::from_millis(750), &mut true);
     }
+    opening.0 = None;
     Ok(conn)
 }
 /// The name search indexes: the trigram table (q-34) always, the ranked-search token table (F2)

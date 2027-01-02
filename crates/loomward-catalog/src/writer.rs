@@ -739,6 +739,7 @@ fn serve_pooled(
     // a lock that outlasted open) leaves the marker in state.db: finish it here.
     let mut cut_pending = scrub_pending(&conn).unwrap_or(true);
     let mut vacuum_pending = cut_pending;
+    let mut looked_at = false;
     let mut retry_delay = Duration::from_millis(500);
     let mut next_retry = Instant::now() + retry_delay;
     // A store that has just opted into the ranked token index is backfilled here, one bounded
@@ -1320,6 +1321,11 @@ fn serve_pooled(
             cut_pending = !wal_cut(&conn, Duration::from_millis(750), &mut vacuum_pending);
             retry_delay = Duration::from_millis(500);
             next_retry = Instant::now() + retry_delay;
+        }
+        let corrupt = |r: &Result<WriteReply>| r.as_ref().is_err_and(crate::db::is_corrupt);
+        if !looked_at && results.iter().any(corrupt) {
+            looked_at = true;
+            crate::db::mark_if_damaged(&conn);
         }
         for (p, result) in batch.into_iter().zip(results) {
             let Pending { reply, _permit, .. } = p;

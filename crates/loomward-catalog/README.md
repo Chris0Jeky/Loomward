@@ -1,7 +1,7 @@
 ﻿# loomward-catalog
 
 Rust v0.3 catalogue for L2 (LW-005, LW-009, LW-011), architecture revision 2 and
-the L2 errata in issue #117. Requires Rust 1.88; tested with Rust 1.97.1 on Windows.
+the L2 errata in issue #117. Requires Rust 1.88.
 
 `Catalog::open(state_dir, "synthetic" | "personal")` opens the dataset's two STRICT
 databases, checks ownership, dataset class, supported version and `quick_check`, and
@@ -121,6 +121,12 @@ are omitted to avoid double counting. Excluded, denied, tombstoned, protected,
 lossy and reparse observations (including ancestors) cannot anchor candidates.
 Retained files missing from an incomplete relisting cannot anchor them either.
 
+A folder in which somebody keeps things of their own is no candidate, whatever its name: a repository or a working
+tree in one of its first folders (`pip install -e git+...` puts one in the environment, edits included), a script,
+source file or document directly in it, or, in an environment, one directly in a folder that no environment has. This
+goes by names too and can miss some. Installed packages have an allowance of their own, the largest installs first;
+what it does not reach stays listed, under the caution that every candidate has.
+
 Each candidate carries its manifest, provider, explanation and regeneration hint.
 The cost class is `unknown`: metadata does not establish dependency/toolchain
 availability, offline rebuilds, active builds or unique contents. These are
@@ -130,9 +136,7 @@ partial/unscanned/stale or currently scanning sizes stay `None`. Unknown allocat
 also stays `None`; a known empty directory remains zero. Bytes are observed sizes,
 not a promise of reclaimable space.
 
-This slice is a library API only. A service command requires coordinated routing,
-DTO/schema/example, TypeScript generation and mock-transport work; no wire
-contract or capability flag is changed here. Follow-ups are that service surface,
+`clutter.developer` and the reclaim planner (docs/52) serve it. Follow-ups are
 measured regeneration costs (LW-087), model lifecycle (LW-086) and stale worktrees
 with lease and dirty-state evidence (LW-076). No file/process effect is opened.
 

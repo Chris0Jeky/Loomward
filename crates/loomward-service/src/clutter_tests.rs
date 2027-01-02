@@ -482,7 +482,7 @@ fn ask_summary_ranks_allocations_and_only_reviews_measured_manifest_outputs() {
     assert_eq!(candidates[0]["verdict"], "review_candidate");
     assert_eq!(candidates[1]["name"], "node_modules");
     let answer = v["answer"].as_str().unwrap();
-    assert!(answer.contains("cargo build output, 8.0 KB): review candidate."));
+    assert!(answer.contains("cargo build output, 7.81 KiB): review candidate."));
     assert_eq!(answer.matches("Stale worktrees:").count(), 1);
     assert!(!answer.contains("safe to") && !answer.contains("safely"));
     assert!(answer.contains("Synthetic 1 [h5]: unknown size"));

@@ -27,6 +27,12 @@ describe('bytes', () => {
     expect(formatBytes('1023')).toBe('1023 B');
     expect(formatBytes('1024')).toBe('1.00 KiB');
     expect(formatBytes(String(5n * 1024n ** 3n))).toBe('5.00 GiB');
+    // Ask's own words for a size keep to this table too (crates/loomward-service/src/ask_summary.rs).
+    expect(formatBytes('10240')).toBe('10.0 KiB');
+    expect(formatBytes('104857600')).toBe('100 MiB');
+    expect(formatBytes('1179648')).toBe('1.13 MiB');
+    expect(formatBytes('105381888')).toBe('101 MiB');
+    expect(formatBytes('2000000000')).toBe('1.86 GiB');
     expect(formatBytes('18446744073709551615')).toBe('16.0 EiB');
   });
   it('formats time and counts with unknown for null', () => {
