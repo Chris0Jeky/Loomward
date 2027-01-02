@@ -146,24 +146,29 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
+/// The soonest day is told in its own unit: "3 months at most" would hide that it can be this week.
 fn time_text(soon: f64, late: f64) -> String {
     if late < 1.5 {
         return "about a day".into();
     }
-    let (unit, one) = match late {
-        n if n < 14.0 => ("days", 1.0),
-        n if n < 70.0 => ("weeks", 7.0),
-        _ => ("months", 30.4),
+    let told = |days: f64| -> (u32, &str) {
+        let (unit, one) = match days {
+            n if n < 14.0 => ("day", 1.0),
+            n if n < 70.0 => ("week", 7.0),
+            _ => ("month", 30.4),
+        };
+        (((days / one).round() as u32).max(1), unit)
     };
-    let (a, b) = ((soon / one).round() as u32, (late / one).round() as u32);
-    match (a, b) {
-        _ if late > FAR => match (soon / 30.4).round() as u32 {
-            0 | 1 => "a month or more".into(),
-            n => format!("{n} months or more"),
-        },
-        (0, b) => format!("{b} {unit} at most"),
-        (a, b) if a == b => format!("about {b} {unit}"),
-        (a, b) => format!("{a} to {b} {unit}"),
+    let text = |(n, unit): (u32, &str)| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let (a, b) = (told(soon), told(late));
+    if late > FAR {
+        format!("{} or more", text(a))
+    } else if a == b {
+        format!("about {}", text(b))
+    } else if a.1 == b.1 {
+        format!("{} to {}", a.0, text(b))
+    } else {
+        format!("{} to {}", text(a), text(b))
     }
 }
 
@@ -276,6 +281,22 @@ mod tests {
         ] {
             assert!(time_text(soon, late).len() < 30);
         }
-        assert_eq!(time_text(40.0, 900.0), "a month or more");
+        // A time that is near is never told as one that is far.
+        assert_eq!(time_text(8.0, 800.0), "8 days or more");
+        assert_eq!(time_text(3.0, 100.0), "3 days to 3 months");
+        assert_eq!(time_text(0.4, 60.0), "1 day to 9 weeks");
+        assert_eq!(time_text(40.0, 900.0), "6 weeks or more");
+        assert_eq!(time_text(13.4, 13.9), "13 to 14 days");
+        // A week of 51 MiB a day, then one of 5 GiB a day, and 40 GiB are left.
+        let mut points = days(&[75, 75, 75, 75, 75, 75, 75, 75, 70, 65, 60, 55, 50, 45, 40]);
+        for (d, p) in (0..8).zip(&mut points) {
+            p.free += (7 - d) * (51 << 20);
+        }
+        let o = outlook(&points, NOW).unwrap();
+        assert!(
+            o.text.contains("it is full in 8 days or more"),
+            "{}",
+            o.text
+        );
     }
 }
