@@ -378,8 +378,17 @@ its own transaction (for example a grant), then `catalog.db` derived rows that c
 Open refuses a foreign `application_id`, a newer `user_version`, a `meta.dataset_class` different from the
 session's class, or a network path. `PRAGMA quick_check` runs at open. A corrupt `catalog.db` is renamed aside and
 rebuilt by rescanning the **active grants in `state.db`**; catalogue recovery never creates, reactivates or alters
-a grant. `state.db` is backed up with `VACUUM INTO` at every start (keeping 7) and before each migration; a corrupt
-`state.db` refuses that dataset class until the owner restores a backup.
+a grant. `quick_check` does not read index entries, so when an open or a write then meets corruption, a full
+`integrity_check` of `catalog.db` decides whether the next open puts it aside too. `state.db` is backed up with `VACUUM INTO` at every start (keeping 7) and before each migration; a corrupt
+`state.db` refuses that dataset class until the owner restores a backup. The owner does so with Loomward closed, and
+moves `state.db-wal` and `state.db-shm` away with the corrupt file: SQLite would play that log back into the copy.
+
+The two files can then come from different times, and AUTOINCREMENT gives grant numbers out again after the copy. A
+root in `catalog.db` whose grant is unknown to `state.db`, or names another folder, is purged at open like a forgotten
+one, so no folder ever shows another's files. A power cut can turn it round and take the last commits of `catalog.db`:
+a resolved reference that no longer finds its own object at its row and run becomes `unresolved` at open and lets go of
+both numbers, before they are given to another file. Once a scan has seen that exact key again, the next open resolves
+it to the row found.
 
 Wire values are decimal strings; storage is `INTEGER` (signed 64-bit; observed sizes above 2^63-1 are rejected
 as invalid observations, which no NTFS file reaches). Timestamps are FILETIME ticks (`*_ft`), `NULL` when the
@@ -628,13 +637,16 @@ sequenceDiagram
    - **Completed run** (every listing in the root `Complete`): delete `absent_pending` directories (cascade),
      recompute depths of reparented subtrees, rebuild `multilink` from `file_identity`, publish the root
      `generation`, checkpoint the WAL, emit `tree.invalidated` scope `all`.
-   - **Cancelled, failed or with incomplete listings**: no absence is finalised; `absent_pending` directories
-     stay hidden tombstones until a later completed run resolves them; a writer-run **repair rollup** recomputes
+   - **Ended, with incomplete listings**: an `absent_pending` directory is deleted only if an earlier run of the
+     whole root has ended since it was itself last read and no label or other reference stands in it (ADR-V3-18, amended);
+     the rest as below.
+   - **Cancelled, failed or with incomplete listings**: no absence is finalised at once; `absent_pending` directories
+     stay hidden tombstones until a later run resolves them; a writer-run **repair rollup** recomputes
      inconsistent subtree sums bottom-up from own sums (`sub_complete = 0`); root coverage `partial`/`cancelled`.
    - The generation is a set of per-directory observations taken during the run window, not a point-in-time
      snapshot; changes during the run are caught by later runs or, from wave 3, by watchers (item 10).
 9. **Recovery.** At start, any `running` run becomes `failed`; its root becomes `repairing`; the repair rollup
-   runs before that root serves slices; `absent_pending` tombstones remain until a completed run.
+   runs before that root serves slices; `absent_pending` tombstones remain until a later run has ended.
 10. **Watchers (wave 3, L16).** `ReadDirectoryChangesW` is established on the root **before** a scan starts.
     Every notification dirties its directories with a dirty epoch; both overflow forms (`ERROR_NOTIFY_ENUM_DIR`
     and a successful zero-byte completion) dirty the whole root. A run is not declared complete until directories

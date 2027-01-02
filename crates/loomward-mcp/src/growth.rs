@@ -8,13 +8,12 @@ pub(super) const GROWN: u64 = 50;
 pub(super) const DAYS: u64 = 180;
 /// As in `copies`: what the lines may take in the response, twice over.
 const ROOM: usize = 200_000;
-const BASIS: &str = "File sizes as recorded by two scans of this whole root; nothing was read again. No byte is told twice: a folder's change leaves out the folders that have a line of their own, besides_listed says so, and that line may be among the ones counted in more. unexplained_bytes is what neither these lines nor those account for. at_least and at_most differ where a folder was too small to be kept at one scan. bytes null: that scan had a gap in the folder, so only the files directly in it were compared. new, gone: first seen, no longer seen. moved_in, moved_out: within the root. now_read, no_longer_read: the folder was left out at one scan, as a cloud folder is, and its size there is unknown, so this may be growth on the disk or not. left_out_differs: the same may hold for a folder or a file inside, such as one kept only in the cloud from then on. disk_bytes is less for sparse or compressed files. Every name of a hard-linked file counts, so a new name looks like growth and takes no room.";
+const BASIS: &str = "File sizes as recorded by two scans of this whole root; nothing was read again. No byte is told twice: a folder's change leaves out the folders that have a line of their own, besides_listed says so, and that line may be among the ones counted in more. unexplained_bytes is what neither these lines nor those account for. at_least and at_most differ where a folder was too small to be kept at one scan. bytes null: that scan had a gap in the folder, so only the files directly in it were compared. new, gone: first seen, no longer seen. moved_in, moved_out: within the root. now_read, no_longer_read: the folder was left out at one scan, as a cloud folder is, and its size there is unknown, so this may be growth on the disk or not. left_out_differs: the same may hold for a folder or a file inside, such as one kept only in the cloud from then on. disk_bytes is less for sparse or compressed files. Every name of a hard-linked file counts, so a new name looks like growth and takes no room. drive, where given, is what the whole drive had free when it was noted nearest to the two scans: what it lost beyond this root's change went elsewhere on it, or between those times and the scans.";
 
 impl Host {
     pub(super) fn growth(&mut self, args: &Map<String, Value>) -> Result<Value, String> {
         let reference = args["root_reference"].as_str().expect("checked");
-        let root = self.resolve(reference)?.root_id;
-        let root = root.ok_or("expected a root reference")?;
+        let root = self.whole_root(reference)?;
         let days = days(args)?;
         let limit = limit(args, GROWN)? as usize;
         let service = self.service();
@@ -39,7 +38,7 @@ impl Host {
         }
         self.check_stamp()?;
         let scan = |scan: &loomward_service::ScanSize| json!({"scanned_at":scan.scanned_at, "bytes":scan.bytes.map(|n| n.to_string())});
-        Ok(json!({
+        let mut out = json!({
             "root_reference":reference, "compared":true,
             "earlier":scan(&found.before), "newest":scan(&found.after),
             "change_bytes":found.total.map(|n| n.to_string()),
@@ -48,7 +47,11 @@ impl Host {
             "unexplained_bytes":found.unexplained.map(between),
             "folders_not_compared":found.not_compared,
             "smallest_change_bytes":GROWTH_FLOOR.to_string(), "basis":BASIS,
-        }))
+        });
+        if let Some(drive) = &found.drive {
+            out["drive"] = super::free_space::drive(drive);
+        }
+        Ok(out)
     }
 
     fn grown(&mut self, folder: &FolderGrowth) -> Result<Value, String> {

@@ -165,6 +165,11 @@ export function nearlyFull(v: Volume, s: AlertSettings): boolean {
   return free < (byPercent > bySize ? byPercent : bySize);
 }
 
+/** When the volume will be full at its pace, or why nobody can say, in the engine's words. Only a check that went by notes of free space has a time span. */
+export function outlook(id: string, alerts: AlertReport | null): string {
+  return alerts?.items.find((i) => i.kind === 'low_space' && i.volume_id === id && i.window_start)?.note ?? '';
+}
+
 /** The volumes Today asks reclaim.plan about: nearly full, with an active granted folder (without one the plan is refused). */
 export function reclaimTargets(volumes: Volume[], roots: Root[], alerts: AlertReport): string[] {
   return volumes.filter((v) => nearlyFull(v, alerts.settings) && activeRoots(roots).some((r) => r.volume_id === v.volume_id)).map((v) => v.volume_id);

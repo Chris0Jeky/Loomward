@@ -12,6 +12,10 @@ export interface Change { rootId: string; text: string; n: number }
  * outcome; this store only holds and words it. The tree itself refreshes through `session.epoch`, which
  * `tree.invalidated` and `roots.changed` already bump.
  */
+/** What is wrong with a folder's reading, as one sentence. A cancel or a look at a scan that failed is not a start that did. */
+export const stuckLine = (problem: string): string =>
+  /^(The scan could not be cancelled|Could not )/.test(problem) ? problem : `Reading did not start. ${problem}`;
+
 class Scans {
   book = $state<Book>({});
   /** Plain-language reason the last start or cancel for a root was refused, until the next try. */
@@ -244,7 +248,11 @@ class Scans {
     for (const [rootId, job] of Object.entries(next)) {
       const was = before[rootId] ? viewOf(before[rootId], 0) : null;
       const now = viewOf(job, 0);
-      if (!now.active) this.dropStaleBusy(rootId);
+      if (!now.active) {
+        this.dropStaleBusy(rootId);
+        // What could not be cancelled has ended by now.
+        if (/^(The scan could not be cancelled|Could not cancel this scan):/.test(this.problems[rootId] ?? '')) this.setProblem(rootId, null);
+      }
       if (was?.activity === now.activity && before[rootId]?.job_id === job.job_id) continue;
       if (was && !now.active && (was.active || before[rootId]?.job_id !== job.job_id)) this.settled++;
       if (was || now.active) this.change = { rootId, text: announcement(now), n: ++this.n };

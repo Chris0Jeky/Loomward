@@ -12,6 +12,13 @@ export function createAlertMock(now: () => Date, fail: (code: ErrorCode, message
   let settings = structuredClone(reportFixture.settings) as AlertSettings;
   const report = (): AlertReport => {
     const base = structuredClone(reportFixture) as unknown as AlertReport;
+    const low = base.items.find((i) => i.kind === 'low_space' && i.status === 'alert');
+    if (low) {
+      const end = now();
+      low.window_start = new Date(end.getTime() - 14 * 86_400_000).toISOString();
+      low.window_end = end.toISOString();
+      low.note = 'At the pace of the last 14 days it is full in 2 to 3 weeks. It loses about 240 MiB a day.';
+    }
     return {
       ...base, evaluated_at: now().toISOString(), settings: structuredClone(settings),
       notifications_note: settings.notifications_enabled

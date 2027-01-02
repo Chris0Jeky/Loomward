@@ -59,7 +59,7 @@ export function createSunburst(canvas, options) {
   let depthOf = new Map();
   let provisional = false;
   let v = { x0: 0, x1: 1, d: 0 };
-  /** @type {{ from: typeof v, to: typeof v, start: number, dur: number, th0: number, th1: number, swap: null | (() => void) } | null} */
+  /** @type {{ from: typeof v, to: typeof v, start: number, dur: number, th0: number, th1: number, swap: null | (() => void), into?: string } | null} */
   let anim = null;
   let theta = 0, spin = 0, raf = 0, rot = 0, palVersion = 0, sliceVersion = 0;
   /** @type {VNode | null} */
@@ -510,12 +510,20 @@ export function createSunburst(canvas, options) {
       cursorHints = [prevRoot?.id, prevRoot?.children[cursor]?.id];
       hover = null; labels = new WeakMap();
       const animate = prevRoot && opts.animate !== false && !reduced();
+      // The same folder read again while the zoom into it runs: the zoom goes on and ends in the newer slice. Started
+      // afresh for each, it would never end while a scan has the folder read again and again.
+      const handOver = () => { adopt(next.root, next.byId); v = { x0: 0, x1: 1, d: 0 }; schedule(); };
+      if (animate && anim?.into === next.root.id) { anim.swap = handOver; return; }
       const inward = animate && next.root.id !== prevRoot.id ? prevIds.get(next.root.id) : undefined;
       if (inward && part.get(inward)) {
         // zoom the old cloth into the arc, then hand over to the new slice
         const [x0, x1] = /** @type {[number, number]} */ (part.get(inward));
         anim = { from: { ...v }, to: { x0, x1, d: depthOf.get(inward) ?? 1 }, start: performance.now(), dur: 650, th0: theta, th1: Math.round(theta / TAU) * TAU,
-          swap: () => { adopt(next.root, next.byId); v = { x0: 0, x1: 1, d: 0 }; schedule(); } };
+          swap: handOver, into: next.root.id };
+      } else if (next.root.id === prevRoot?.id) {
+        // The same folder read again: a zoom out of the one below goes on, and otherwise nothing moves.
+        adopt(next.root, next.byId);
+        if (!anim || anim.swap) { v = { x0: 0, x1: 1, d: 0 }; anim = null; }
       } else {
         adopt(next.root, next.byId);
         const back = animate && prevRoot ? next.byId.get(prevRoot.id) : undefined;

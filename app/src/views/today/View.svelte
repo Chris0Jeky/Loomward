@@ -18,7 +18,7 @@
   import type { AlertReport, ChangesNewSince, Job, ReclaimPlan, Root } from '../../lib/contracts.gen';
   import { escapedName } from '../../lib/format/names';
   import { findHref, PRESETS } from '../../lib/search/find';
-  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
+  import { leadVolume, linkName, missingSources, moreViews, nameDrives, nearlyFull, needsEmptyText, needsYou, newSinceLines, nextSteps, outlook, percentFull, reclaimTargets, SECTION_TITLES, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, volumeRows, type Sources } from './model';
 
   const JOBS_LIMIT = 50; // the most jobs.list answers
   const SHOWN = 5; // per section; the rest is a link to each view that lists them
@@ -93,13 +93,12 @@
     if (!c || !ids.length) { planning = null; reclaim = new Map(); failedReclaim = 0; reclaimProblems = []; return; }
     const mine = (planning = { key, again: false, wanted: (): boolean => alive && mine === planning && c === session.client && epoch === session.connectionEpoch });
     const settled = await turns.read(ids, (id) => c.call('reclaim.plan', { volume_id: id, limit: 20 }), mine.wanted);
-    if (!settled) return;
+    if (!settled || !mine.wanted()) return; // a newer round can start between the last answer and here
     reclaim = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
     failedReclaim = settled.filter((s) => s.status === 'rejected').length;
     reclaimProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : [])); // each round replaces the last round's errors, they do not pile up
-    const more = mine.again && mine.wanted();
     planning = null;
-    if (more) void loadReclaim(ids);
+    if (mine.again) void loadReclaim(ids);
   }
 
   // One bounded read per active granted folder: what first appeared since its previous scan. Asked again only when a folder's
@@ -111,9 +110,9 @@
     newSinceProblems = [];
     if (!c || !ids.length) { newSince = new Map(); newSinceRead = true; failedNewSince = 0; return; }
     newSinceRead = false;
-    const settled = await turns.read(ids, (id) => c.call('changes.new_since', { root_id: id, baseline_run: null, limit: 1 }),
-      () => alive && mine === newSinceTicket && c === session.client && epoch === session.connectionEpoch);
-    if (!settled) return;
+    const wanted = () => alive && mine === newSinceTicket && c === session.client && epoch === session.connectionEpoch;
+    const settled = await turns.read(ids, (id) => c.call('changes.new_since', { root_id: id, baseline_run: null, limit: 1 }), wanted);
+    if (!settled || !wanted()) return;
     newSince = new Map(settled.map((s, i) => [ids[i]!, s.status === 'fulfilled' ? s.value.result : null] as const));
     failedNewSince = settled.filter((s) => s.status === 'rejected').length;
     newSinceProblems = settled.flatMap((s) => (s.status === 'rejected' ? [session.handle(s.reason)] : []));
@@ -247,6 +246,7 @@
     {:else if open}
       <h2 id="today-say"><VisibleName name={open.name} />{statement(open)}</h2>
       <p>{open.space}.{#if low}{' '}<strong class="low">Below your low-space limit.</strong>{/if}</p>
+      {#if open.online && outlook(open.id, alerts)}<p>{outlook(open.id, alerts)}</p>{/if}
       <p class="acts">{#each steps as step, n (step.href)}<a class="go" class:first={n === 0} href={step.href}>{step.text}</a>{/each}<a class="go" href="#/gone">See what exists only once</a></p>
     {:else}
       <h2 id="today-say">{!settled ? 'Reading your disks' : volumes.items ? 'No volume was observed' : 'Your disks could not be read'}</h2>

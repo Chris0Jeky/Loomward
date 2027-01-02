@@ -681,6 +681,12 @@ fn verify(store: &Path, acks: &[String], scenario: &str) -> Vec<String> {
             one(&db, "SELECT count(*) FROM st.object_ref").map(|n| n >= 1),
             "ref-a: the object reference",
         );
+        // Opening releases a reference that lost its row, which only a power cut may take from it.
+        want(
+            one(&db, &format!("SELECT (o.state='resolved' AND EXISTS(SELECT 1 FROM file f WHERE f.id=o.row_id AND f.born_run=o.born_run AND f.name='{A_DEEP}'))
+                OR ({power_cut} AND o.state='unresolved' AND NOT EXISTS(SELECT 1 FROM file WHERE id=o.row_id)) FROM st.object_ref o WHERE o.id=1")).map(|n| n == 1),
+            "ref-a: the reference leads to its file",
+        );
     }
     if acked("labels-a") && !forgotten {
         want(

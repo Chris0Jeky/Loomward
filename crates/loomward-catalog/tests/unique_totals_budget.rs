@@ -3,6 +3,10 @@
 use loomward_catalog::*;
 
 fn big_root(n: usize) -> (tempfile::TempDir, Catalog, i64) {
+    root_of(n, 0)
+}
+/// Of the first `shared` names every two are one object.
+fn root_of(n: usize, shared: usize) -> (tempfile::TempDir, Catalog, i64) {
     let tmp = tempfile::tempdir().unwrap();
     let catalog = Catalog::open(tmp.path(), "synthetic").unwrap();
     let w = catalog.writer();
@@ -73,7 +77,9 @@ fn big_root(n: usize) -> (tempfile::TempDir, Catalog, i64) {
             .map(|i| {
                 let mut o = Observation::file(format!("f{i}.bin"), 10, Some(4096));
                 let mut id = [0u8; 16];
-                id[..8].copy_from_slice(&((d * PER_DIR + i) as u64 + 1).to_le_bytes());
+                let n = d * PER_DIR + i;
+                let object = if n < shared { n / 2 } else { n };
+                id[..8].copy_from_slice(&(object as u64 + 1).to_le_bytes());
                 o.file_id = Some(id.to_vec());
                 o
             })
@@ -115,50 +121,69 @@ fn ordinary_large_root_has_exact_unique_totals() {
     assert_eq!(totals.multi_link_entries, Some(0));
 }
 
+/// Only names that share their object are read: without one, the size of the root costs nothing,
+/// and neither a small budget nor a cut that has passed keeps the answer back.
+#[test]
+fn a_root_without_second_names_needs_no_budget() {
+    let (_t, c, dir) = big_root(3_000);
+    let mut reader = c.reader().unwrap();
+    reader.unique_totals_steps = 1_000;
+    let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
+    assert_eq!(totals.unique_objects, Some(3_000));
+    assert_eq!(totals.unique_allocated_bytes.as_deref(), Some("12288000"));
+    assert_eq!(totals.multi_link_entries, Some(0));
+}
+
 /// Over budget, the unique totals are unknown (never zero, never an error) and every stored
 /// aggregate stays exact.
 #[test]
 fn over_budget_unique_totals_are_unknown_and_the_rest_stays_exact() {
-    let (_t, c, dir) = big_root(3_000);
-    let mut reader = c.reader().unwrap();
-    reader.unique_totals_steps = 10_000;
-    let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
-    assert_eq!(totals.files, 3_000);
-    assert_eq!(totals.logical_bytes, "30000");
-    assert!(totals.complete);
-    assert_eq!(
-        (
-            totals.unique_objects,
-            totals.unique_allocated_bytes,
-            totals.multi_link_entries
-        ),
-        (None, None, None)
-    );
-    // The same reader recovers once the budget allows the work; the interrupt left no residue.
-    reader.unique_totals_steps = 32_000_000;
-    let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
-    assert_eq!(totals.unique_objects, Some(3_000));
+    // Read file by file, and name by name.
+    for shared in [3_000, 1_400] {
+        let (_t, c, dir) = root_of(3_000, shared);
+        let mut reader = c.reader().unwrap();
+        reader.unique_totals_steps = 10_000;
+        let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
+        assert_eq!(totals.files, 3_000);
+        assert_eq!(totals.logical_bytes, "30000");
+        assert!(totals.complete);
+        assert_eq!(
+            (
+                totals.unique_objects,
+                totals.unique_allocated_bytes,
+                totals.multi_link_entries
+            ),
+            (None, None, None)
+        );
+        // The same reader recovers once the budget allows the work; the interrupt left no residue.
+        reader.unique_totals_steps = 32_000_000;
+        let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
+        assert_eq!(totals.unique_objects, Some(3_000 - shared as u64 / 2));
+    }
 }
 
 /// #722: past its wall-clock cut the unique totals are unknown too, and a later read is exact.
 #[test]
 fn unique_totals_past_the_wall_clock_cut_are_unknown() {
-    let (_t, c, dir) = big_root(3_000);
-    let mut reader = c.reader().unwrap();
-    reader.unique_totals_cut = Some(std::time::Instant::now());
-    let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
-    assert_eq!(totals.files, 3_000);
-    assert_eq!(
-        (
-            totals.unique_objects,
-            totals.unique_allocated_bytes,
-            totals.multi_link_entries
-        ),
-        (None, None, None)
-    );
-    reader.unique_totals_cut = None;
-    let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
-    assert_eq!(totals.unique_objects, Some(3_000));
+    // Read file by file, and name by name.
+    for shared in [3_000, 1_400] {
+        let (_t, c, dir) = root_of(3_000, shared);
+        let mut reader = c.reader().unwrap();
+        reader.unique_totals_cut = Some(std::time::Instant::now());
+        let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
+        assert_eq!(totals.files, 3_000);
+        assert_eq!(
+            (
+                totals.unique_objects,
+                totals.unique_allocated_bytes,
+                totals.multi_link_entries
+            ),
+            (None, None, None)
+        );
+        reader.unique_totals_cut = None;
+        let totals = reader.inspect(NodeKey::Dir(dir)).unwrap().subtree.unwrap();
+        assert_eq!(totals.unique_objects, Some(3_000 - shared as u64 / 2));
+    }
 }
 
 #[test]

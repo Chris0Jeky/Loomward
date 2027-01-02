@@ -9,7 +9,7 @@
   import { escapedName } from '../../lib/format/names';
   import { formatCount, formatTime } from '../../lib/format/time';
   import { Compare } from '../../lib/stores/compare.svelte';
-  import { scans } from '../../lib/stores/scan.svelte';
+  import { scans, stuckLine } from '../../lib/stores/scan.svelte';
   import { session } from '../../lib/stores/session.svelte';
   import { volumes } from '../../lib/stores/volumes.svelte';
   import { LoomwardError } from '../../lib/transport/client';
@@ -261,7 +261,7 @@
       </h2>
       <p class="sr-only" role="status">{spoken}</p>
       <div role="status">{#if away.length}<p class="bad">{#each away as r, i (r.root_id)}{i ? ', ' : ''}<VisibleName name={r.display_path.text} />{/each} cannot be reached. {UNREACHED}</p>{/if}</div>
-      {#if stuck}<p class="bad" role="alert">Reading did not start. {stuck}</p>{/if}
+      {#if stuck}<p class="bad" role="alert">{stuckLine(stuck)}</p>{/if}
       {#if problem}<p class="bad" role="alert">{problem}</p>{/if}
       {#if said}
         <ul class="notes" class:old={asking}>{#each said.notes as n (n)}<li>{n}</li>{/each}</ul>

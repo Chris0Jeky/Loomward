@@ -1,4 +1,4 @@
--- Rules v6 (v5 plus Unreal Engine caches, cooked output and Epic's vault; v5 is v4 plus ComfyUI children that skip known-empty folders and defer to Hugging Face caches; v4 is v3 plus Windows leftovers; v3 is v2 plus ComfyUI, A1111 and Steam): safe rows are inlined into indexed lookups, never materialised across the catalogue.
+-- Rules v7 (v6 plus pip's `cache` folder, and Cargo's and Gradle's caches granted by themselves; v6 is v5 plus Unreal Engine caches, cooked output and Epic's vault; v5 is v4 plus ComfyUI children that skip known-empty folders and defer to Hugging Face caches; v4 is v3 plus Windows leftovers; v3 is v2 plus ComfyUI, A1111 and Steam): safe rows are inlined into indexed lookups, never materialised across the catalogue.
 -- The top-down walk stops at stores, dependency/git directories and v1 project outputs.
 WITH RECURSIVE
 safe AS NOT MATERIALIZED (
@@ -133,11 +133,28 @@ rules AS NOT MATERIALIZED (
           AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='index-v5') THEN 'npm'
         WHEN d.name='pip'
           AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name IN ('http-v2','http','wheels')) THEN 'pip'
-        WHEN d.name='caches' AND p.name='.gradle'
+        -- On Windows pip keeps the same folders one level down, in `pip\cache` (`Cache` in older versions). A root has no
+        -- folder above it to ask, so there it must hold pip's folders and no others: other tools may share it.
+        WHEN d.name COLLATE NOCASE='cache' AND p.name COLLATE NOCASE='pip'
+          AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name IN ('http-v2','http','wheels')) THEN 'pip'
+        WHEN d.id=?1 AND d.name COLLATE NOCASE='cache'
+          AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='http-v2')
+          AND NOT EXISTS(SELECT 1 FROM dir c WHERE c.parent_id=d.id
+            AND c.name NOT IN ('http-v2','http','wheels','selfcheck')) THEN 'pip'
+        WHEN d.name='caches' AND (p.name='.gradle' OR d.id=?1)
           AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='modules-2') THEN 'gradle'
         WHEN p.name='.cargo' AND (
           (d.name='registry' AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='cache')) OR
           (d.name='git' AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='db'))
+        ) THEN 'cargo-cache'
+        -- Granted by itself, as the app proposes: with no folder above, both of Cargo's own folders are asked for, and in
+        -- the index the name that Cargo gives a registry: its host and 16 hexadecimal digits.
+        WHEN d.id=?1 AND (
+          (d.name='registry' AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='cache')
+            AND EXISTS(SELECT 1 FROM safe c JOIN safe r ON r.parent_id=c.id WHERE c.parent_id=d.id AND c.name='index'
+              AND r.name GLOB '?*-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]')) OR
+          (d.name='git' AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='db')
+            AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='checkouts'))
         ) THEN 'cargo-cache'
         WHEN d.name='models'
           AND EXISTS(SELECT 1 FROM safe c WHERE c.parent_id=d.id AND c.name='blobs')

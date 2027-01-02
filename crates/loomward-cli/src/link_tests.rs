@@ -17,6 +17,12 @@ impl Write for Heard {
 }
 
 impl Heard {
+    /// For a look at it while it is being written: the last line can be half there.
+    fn so_far(&self) -> Vec<Value> {
+        let mut told = self.0.lock().unwrap().clone();
+        told.truncate(told.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        Heard(Arc::new(Mutex::new(told))).lines()
+    }
     fn lines(&self) -> Vec<Value> {
         String::from_utf8(self.0.lock().unwrap().clone())
             .unwrap()
@@ -353,7 +359,7 @@ fn one_look_runs_four_wait_and_the_next_is_refused() {
         heard.clone(),
         Duration::from_secs(30),
         move |look, tell| {
-            until(|| seen.lines().iter().any(|l| code(l) == "busy"));
+            until(|| seen.so_far().iter().any(|l| code(l) == "busy"));
             tell(json!({"re": look.id, "answer": {}}))
         },
     );

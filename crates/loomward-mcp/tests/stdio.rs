@@ -109,7 +109,7 @@ impl Drop for Server {
 }
 
 #[test]
-fn both_eras_discover_and_list_twelve_read_tools_without_opening_state() {
+fn both_eras_discover_and_list_thirteen_read_tools_without_opening_state() {
     let tmp = tempfile::tempdir().unwrap();
     for modern in [false, true] {
         let state = tmp.path().join(if modern { "modern" } else { "legacy" });
@@ -134,6 +134,7 @@ fn both_eras_discover_and_list_twelve_read_tools_without_opening_state() {
                 "clutter",
                 "copies",
                 "growth",
+                "free_space",
                 "leftovers",
                 "links",
                 "plan_archive"
@@ -588,7 +589,7 @@ mod live {
         assert_eq!(busy["result"]["isError"], true, "{busy}");
         assert_eq!(
             busy["result"]["content"][0]["text"],
-            "busy: Loomward is open on this machine; try again after it closes"
+            "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again"
         );
         drop(lock);
         let find = server.tool("find", json!({"text":"report"}));
@@ -701,9 +702,16 @@ mod live {
 
     fn data(server: &mut Server, state: &Path, name: &str, args: Value) -> Value {
         let before = dump(&state.join("state.db"));
-        let catalog = ["copies", "growth", "leftovers", "links", "plan_archive"]
-            .contains(&name)
-            .then(|| dump(&state.join("catalog.db")));
+        let catalog = [
+            "copies",
+            "growth",
+            "free_space",
+            "leftovers",
+            "links",
+            "plan_archive",
+        ]
+        .contains(&name)
+        .then(|| dump(&state.join("catalog.db")));
         let value = server.tool(name, args);
         assert_eq!(
             dump(&state.join("state.db")),
@@ -1028,6 +1036,107 @@ mod live {
         let mut server = Server::start(&f.state, true, &[]);
         let growth = ask(&mut server);
         assert!(growth["folders"][0].get("path").is_none());
+    }
+
+    /// LW-159: what the owner's sessions noted of the lab's drive, beside two real scans.
+    #[test]
+    fn free_space_tells_what_was_noted_and_growth_sets_it_beside_the_scans() {
+        if loomward_windows::enumerate::skip_elevated_test() {
+            return;
+        }
+        let f = fixture_with(|_| {});
+        std::fs::write(f.lab.join("more.bin"), [1; 5_000]).unwrap();
+        rescan(&f.state);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let volume = |server: &mut Server| {
+            data(server, &f.state, "volumes", json!({}))["volumes"][0]["volume_key"].clone()
+        };
+        let key = volume(&mut server);
+        let none = data(&mut server, &f.state, "free_space", json!({"volume":key}));
+        assert_eq!(none["samples"], 0, "{none}");
+        assert!(none["reason"].is_string());
+        let unknown = server.tool("free_space", json!({"volume":"elsewhere"}));
+        assert_eq!(unknown["result"]["isError"], true);
+        drop(server);
+        // The host notes nothing itself, so the notes are set here: three hours before now, two and one.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = now.unwrap().as_nanos() as i64;
+        let db = rusqlite::Connection::open(f.state.join("state.db")).unwrap();
+        for (hours, free) in [(3, 900), (2, 850), (1, 100), (0, 120)] {
+            db.execute(
+                "INSERT INTO space_sample VALUES(?1,?2,?3,1000)",
+                rusqlite::params![key.as_str(), now - hours * 3_600_000_000_000, free],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        // Opening the store counts as a change of its own, so another tool comes first.
+        assert_eq!(volume(&mut server), key);
+        let args = json!({"volume":key,"days":1});
+        let told = data(&mut server, &f.state, "free_space", args);
+        assert_eq!(told["samples"], 4, "{told}");
+        assert_eq!(told["earliest"]["free_bytes"], "900");
+        assert_eq!(told["newest"]["free_bytes"], "120");
+        assert_eq!(told["change_bytes"], "-780");
+        assert_eq!(told["capacity_bytes"], "1000");
+        assert_eq!(told["largest_drops"][0]["lost_bytes"], "750");
+        assert_eq!(told["points"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            told["outlook"],
+            Value::Null,
+            "three hours say nothing about weeks"
+        );
+        let roots = data(&mut server, &f.state, "roots", json!({}));
+        let root = json!({"root_reference":roots["roots"][0]["reference"]});
+        let growth = data(&mut server, &f.state, "growth", root);
+        // Both scans ran within the last minutes, beside one and the same note.
+        assert_eq!(growth["compared"], true, "{growth}");
+        assert!(growth.get("drive").is_none(), "{growth}");
+        drop(server);
+        // The first scan ran three hours ago.
+        let db = rusqlite::Connection::open(f.state.join("catalog.db")).unwrap();
+        let sql = "UPDATE size_sample SET finished_at_ns=?1 WHERE run_id=(SELECT min(run_id) FROM size_sample)";
+        db.execute(sql, [now - 3 * 3_600_000_000_000]).unwrap();
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        let roots = data(&mut server, &f.state, "roots", json!({}));
+        let root = json!({"root_reference":roots["roots"][0]["reference"]});
+        let growth = data(&mut server, &f.state, "growth", root);
+        assert_eq!(growth["drive"]["free_change_bytes"], "-780", "{growth}");
+        drop(server);
+        // Ten days at a gigabyte a day, whatever time is asked about.
+        let db = rusqlite::Connection::open(f.state.join("state.db")).unwrap();
+        db.execute("DELETE FROM space_sample", []).unwrap();
+        for day in 0..11_i64 {
+            db.execute(
+                "INSERT INTO space_sample VALUES(?1,?2,?3,?4)",
+                rusqlite::params![
+                    key.as_str(),
+                    now - day * 86_400_000_000_000,
+                    (20 + day) << 30,
+                    500_i64 << 30
+                ],
+            )
+            .unwrap();
+        }
+        drop(db);
+        let mut server = Server::start_client(&f.state, true, "all", &[]);
+        assert_eq!(volume(&mut server), key);
+        let args = json!({"volume":key,"days":1});
+        let told = data(&mut server, &f.state, "free_space", args);
+        let outlook = &told["outlook"];
+        assert_eq!(
+            outlook["full_in_days"],
+            json!({"soonest":20,"latest":20}),
+            "{told}"
+        );
+        assert_eq!(outlook["lost_bytes_per_day"], (1_u64 << 30).to_string());
+        drop(server);
+        // The other grant has no `volumes`.
+        let mut server = Server::start(&f.state, true, &[]);
+        let refused = server.tool("free_space", json!({"volume":key}));
+        assert_eq!(refused["result"]["isError"], true);
     }
 
     /// LW-157: a real junction in one place of the lab to a folder in another, and one out of the lab.
@@ -1853,7 +1962,7 @@ mod live {
         let v = server.tool("find", json!({"text":"report"}));
         assert_eq!(
             v["result"]["content"][0]["text"],
-            "busy: Loomward is open on this machine; try again after it closes",
+            "busy: another Loomward process is using Loomward's data: the app, until it closes, or another agent's tools, mostly for some seconds. Try again",
             "{v}"
         );
     }
@@ -2182,6 +2291,7 @@ mod live {
                 "clutter" => vec![json!({"root_reference":root,"limit":50})],
                 "copies" => vec![json!({}), json!({"limit":1})],
                 "growth" | "leftovers" => vec![json!({"root_reference":root})],
+                "free_space" => vec![json!({"volume":volume}), json!({"volume":"x\u{202e}rm"})],
                 "links" => vec![json!({"reference":target}), json!({"reference":root})],
                 "plan_archive" => vec![
                     json!({"references":mine[..8],"destination_volume":volume}),
@@ -2230,5 +2340,330 @@ mod live {
             "closing wrote catalog.db"
         );
         assert!(!f.state.join("ask.db").exists());
+    }
+}
+
+/// A synthetic catalogue written without a disk, so that these run everywhere.
+mod everywhere {
+    use super::*;
+    use loomward_protocol::{
+        CallContext, DatasetClass, RequestEnvelope, ResponseEnvelope, RootId, ViewService,
+    };
+    use loomward_service::{Config, Service};
+    use std::path::Path;
+
+    const MIB: u64 = 1 << 20;
+    const ALL: [&str; 5] = ["path", "size", "modified", "attributes", "volumes"];
+
+    use loomward_service::fixture_catalogue::{scanned, Dir};
+
+    fn owner(state: &Path) -> Service {
+        Service::open(Config {
+            state_dir: state.into(),
+            dataset: DatasetClass::Synthetic,
+            allow_personal: false,
+            allow_identity_unverified: false,
+            grant_roots: vec![],
+        })
+        .unwrap()
+    }
+
+    fn grant(state: &Path, clients: &[&str]) {
+        let service = owner(state);
+        let request: RequestEnvelope = serde_json::from_value(json!({
+            "protocol":"loomward/3", "request_id":"fixture", "command":"roots.list",
+            "payload":{}, "deadline_ms":60_000
+        }))
+        .unwrap();
+        let ResponseEnvelope::Ok(roots) = service.call(request, &CallContext::http()) else {
+            panic!("roots")
+        };
+        let roots: Vec<RootId> = roots.result["roots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|root| RootId::new(root["root_id"].as_str().unwrap()).unwrap())
+            .collect();
+        for client in clients {
+            service
+                .grant_client(&format!("mcp:{client}"), &roots, &ALL, None)
+                .unwrap();
+        }
+    }
+
+    fn state() -> (tempfile::TempDir, std::path::PathBuf) {
+        let base = loomward_service::paths::test_roots_base();
+        let tmp = tempfile::tempdir_in(base).unwrap();
+        let state = tmp.path().join("state");
+        (tmp, state)
+    }
+
+    fn told(reply: &Value) -> &Value {
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        &reply["result"]["structuredContent"]
+    }
+
+    fn names(rows: &Value) -> Vec<String> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["row"]["name"].as_str().unwrap().into())
+            .collect()
+    }
+
+    /// The reference of a folder directly in the only root, as an agent gets it: from `largest`.
+    fn folder(server: &mut Server, name: &str) -> (Value, Value) {
+        let roots = server.tool("roots", json!({}));
+        let root = told(&roots)["roots"][0]["reference"].clone();
+        let rows = server.tool("largest", json!({"reference":root}));
+        let rows = told(&rows)["rows"].as_array().unwrap().clone();
+        let row = rows.iter().find(|row| row["row"]["name"] == name);
+        (root, row.expect("the folder")["reference"].clone())
+    }
+
+    /// The agent asks about one project and is told of another, under the reference of the first.
+    #[test]
+    fn a_folder_reference_does_not_get_the_answer_for_its_whole_root() {
+        let (_tmp, state) = state();
+        let tree = |other: u64, quiet: u64| {
+            Dir(
+                "dev",
+                vec![],
+                vec![
+                    Dir(
+                        "quiet",
+                        vec![("notes.txt", quiet)],
+                        vec![Dir("src", vec![("main.rs", 10)], vec![])],
+                    ),
+                    Dir(
+                        "other",
+                        vec![("Cargo.toml", 1), ("crash.dmp", other)],
+                        vec![Dir("target", vec![("a.bin", 5 * MIB)], vec![])],
+                    ),
+                ],
+            )
+        };
+        const HOUR: i64 = 3_600_000_000_000;
+        scanned(
+            &state,
+            1,
+            &[(HOUR, tree(MIB, 1)), (3 * HOUR, tree(500 * MIB, 1))],
+        );
+        grant(&state, &["test"]);
+        let mut server = Server::start(&state, true, &[]);
+        let (root, quiet) = folder(&mut server, "quiet");
+        // Control: asked about the root, each tool speaks of the folder `other`.
+        for (tool, list) in [
+            ("growth", "folders"),
+            ("leftovers", "leftovers"),
+            ("clutter", "candidates"),
+        ] {
+            let reply = server.tool(tool, json!({"root_reference":root}));
+            let found = told(&reply)[list].as_array().unwrap().len();
+            assert_eq!(found, 1, "{tool} of the root: {reply}");
+        }
+        let mut wrong = Vec::new();
+        for (tool, list) in [
+            ("growth", "folders"),
+            ("leftovers", "leftovers"),
+            ("clutter", "candidates"),
+        ] {
+            let reply = server.tool(tool, json!({"root_reference":quiet}));
+            let data = &reply["result"]["structuredContent"];
+            // A refusal is as good as an answer for this folder alone, which has nothing to tell.
+            if reply["result"]["isError"] == false && data[list] != json!([]) {
+                wrong.push(format!("{tool}: {}", data[list]));
+            }
+        }
+        assert!(wrong.is_empty(), "told of `quiet`: {wrong:#?}");
+    }
+
+    /// Two agents, one after the other, and nothing changed in between.
+    #[test]
+    fn another_agents_look_does_not_cost_the_references() {
+        let (_tmp, state) = state();
+        scanned(&state, 1, &[(9, Dir("dev", vec![("a.bin", MIB)], vec![]))]);
+        grant(&state, &["one", "two"]);
+        let idle = ["--idle-release-secs", "1"];
+        let pause = || std::thread::sleep(Duration::from_millis(2500));
+        let mut one = Server::start_client(&state, true, "one", &idle);
+        let roots = one.tool("roots", json!({}));
+        let root = told(&roots)["roots"][0]["reference"].clone();
+        // Control: the reference outlives a rest of its own.
+        pause();
+        told(&one.tool("largest", json!({"reference":root})));
+        pause();
+        let mut two = Server::start_client(&state, true, "two", &idle);
+        told(&two.tool("roots", json!({})));
+        pause();
+        let reply = one.tool("largest", json!({"reference":root}));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    /// What another agent finds changed when it opens the catalogue is another view, and so is all that the owner does.
+    #[test]
+    fn what_changed_between_two_looks_costs_the_references() {
+        type Between = fn(&Path);
+        let sql = |state: &Path, sql: &str| {
+            let db = rusqlite::Connection::open(state.join("catalog.db")).unwrap();
+            db.execute_batch(sql).unwrap();
+        };
+        let tree = |name| Dir("dev", vec![], vec![Dir(name, vec![("a.bin", MIB)], vec![])]);
+        let cases: [(&str, Between); 7] = [
+            ("nothing", |_| {}),
+            ("the owner looked", |s| drop(owner(s))),
+            ("granted again", |s| grant(s, &["one"])),
+            ("revoked", |s| {
+                owner(s).revoke_client("mcp:one").unwrap();
+            }),
+            ("scanned again", |s| {
+                scanned(
+                    s,
+                    1,
+                    &[(99, Dir("dev", vec![], vec![Dir("sub", vec![], vec![])]))],
+                )
+            }),
+            ("a scan was cut", |_| {}),
+            ("a drive's file system", |_| {}),
+        ];
+        let idle = ["--idle-release-secs", "1"];
+        let pause = || std::thread::sleep(Duration::from_millis(2500));
+        for (what, between) in cases {
+            let (_tmp, state) = state();
+            scanned(&state, 1, &[(9, tree("sub"))]);
+            grant(&state, &["one", "two"]);
+            let mut one = Server::start_client(&state, true, "one", &idle);
+            let (_, sub) = folder(&mut one, "sub");
+            pause();
+            between(&state);
+            match what {
+                "a scan was cut" => sql(&state, "UPDATE scan_run SET state='running'"),
+                "a drive's file system" => sql(&state, "UPDATE volume SET filesystem='FAT'"),
+                _ => {}
+            }
+            let mut two = Server::start_client(&state, true, "two", &idle);
+            two.tool("roots", json!({}));
+            pause();
+            let reply = one.tool("describe", json!({"reference":sub}));
+            assert_eq!(
+                reply["result"]["isError"],
+                what != "nothing",
+                "{what}: {reply}"
+            );
+        }
+    }
+
+    /// The other process is an agent that asked a moment ago. The app is closed.
+    #[test]
+    fn a_lock_held_by_another_agent_is_not_called_the_open_app() {
+        let (_tmp, state) = state();
+        scanned(&state, 1, &[(9, Dir("dev", vec![("a.bin", MIB)], vec![]))]);
+        grant(&state, &["one", "two"]);
+        let mut one = Server::start_client(&state, true, "one", &["--idle-release-secs", "2"]);
+        told(&one.tool("roots", json!({})));
+        let mut two = Server::start_client(&state, true, "two", &[]);
+        let reply = two.tool("roots", json!({}));
+        let first = reply["result"]["content"][0]["text"].to_string();
+        // Control: nothing was closed, and a few seconds later it works.
+        std::thread::sleep(Duration::from_secs(4));
+        told(&two.tool("roots", json!({})));
+        assert!(
+            !first.contains("Loomward is open") && !first.contains("after it closes"),
+            "{first}"
+        );
+    }
+
+    /// `copies` takes no reference, so a view that moved on is no reason to refuse it.
+    #[test]
+    fn copies_after_a_change_does_not_complain_of_a_reference() {
+        let (_tmp, state) = state();
+        scanned(&state, 1, &[(9, Dir("dev", vec![("a.bin", MIB)], vec![]))]);
+        grant(&state, &["test"]);
+        let mut server = Server::start(&state, true, &["--idle-release-secs", "1"]);
+        told(&server.tool("roots", json!({})));
+        std::thread::sleep(Duration::from_millis(2500));
+        drop(owner(&state));
+        // Control: the other tool without a reference answers after the same change.
+        told(&server.tool("roots", json!({})));
+        std::thread::sleep(Duration::from_millis(2500));
+        drop(owner(&state));
+        let reply = server.tool("copies", json!({}));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+
+    /// The person says "who uses S:\Synthetic\dev\web\api?" and the agent looks for it.
+    #[test]
+    fn find_with_a_path_or_a_wildcard_finds_it_or_says_that_it_looks_at_names() {
+        let (_tmp, state) = state();
+        let api = Dir("api", vec![("disk.vhdx", MIB)], vec![]);
+        let web = Dir("web", vec![], vec![api]);
+        scanned(&state, 1, &[(9, Dir("dev", vec![], vec![web]))]);
+        grant(&state, &["test"]);
+        let mut server = Server::start(&state, true, &[]);
+        // Control: both are there by name, and `describe` gives the path that is looked for below.
+        let api = server.tool("find", json!({"text":"api"}));
+        assert_eq!(names(&told(&api)["rows"]), ["api"]);
+        let described = json!({"reference":told(&api)["rows"][0]["reference"]});
+        let described = server.tool("describe", described);
+        let path = told(&described)["display_path"]["text"].clone();
+        assert_eq!(path, r"dev\\web\\api");
+        let disk = server.tool("find", json!({"text":".vhdx"}));
+        assert_eq!(names(&told(&disk)["rows"]), ["disk.vhdx"]);
+        let mut silent = Vec::new();
+        for text in [
+            r"dev\web\api",
+            r"S:\Synthetic\dev\web\api",
+            "dev/web/api",
+            "*.vhdx",
+        ] {
+            let reply = server.tool("find", json!({"text":text}));
+            let data = &reply["result"]["structuredContent"];
+            if reply["result"]["isError"] == false && data["rows"] == json!([]) {
+                silent.push(format!("{text}: {data}"));
+            }
+        }
+        assert!(silent.is_empty(), "{silent:#?}");
+    }
+
+    /// A folder `dev\\big` with this many files, each a megabyte and five years old, beside a small one.
+    fn crowded(state: &Path, files: u64) {
+        let small = Dir("small", vec![("a.bin", MIB), ("b.txt", MIB)], vec![]);
+        let big = Dir("big", vec![("c.bin", MIB)], vec![]);
+        scanned(state, 1, &[(9, Dir("dev", vec![], vec![small, big]))]);
+        let db = rusqlite::Connection::open(state.join("catalog.db")).unwrap();
+        let sql = "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<?1)
+            INSERT INTO file(dir_id,name,ext_id,logical,allocated,modified_ft,attrs,flags,born_run,seen_run)
+            SELECT f.dir_id,'f'||i||'.bin',f.ext_id,f.logical,f.logical,f.modified_ft,32,0,f.born_run,f.seen_run
+            FROM n JOIN file f ON f.name='c.bin'";
+        db.execute(sql, [files as i64]).unwrap();
+        for (folder, more) in [("big", 0), ("dev", 2)] {
+            let count = (files + more) as i64;
+            let sql = "UPDATE dir SET sub_files=?1,sub_logical=?2,sub_allocated=?2 WHERE name=?3";
+            let sums = rusqlite::params![count, count * MIB as i64, folder];
+            assert_eq!(db.execute(sql, sums).unwrap(), 1);
+        }
+    }
+
+    /// Ages of the files on a disk with a little over a million of them. Every date is known.
+    #[test]
+    #[ignore = "writes a million rows, some twenty seconds"]
+    fn ages_of_a_million_files_are_told_or_said_not_to_be_counted() {
+        let (_tmp, state) = state();
+        crowded(&state, 1_100_000);
+        grant(&state, &["test"]);
+        let mut server = Server::start(&state, true, &["--idle-release-secs", "600"]);
+        let (root, small) = folder(&mut server, "small");
+        // Control: in the small folder beside it all are old, and none is unknown.
+        let ages = |reference: &Value| json!({"reference":reference,"by":"age_band"});
+        let reply = server.tool("breakdown", ages(&small));
+        assert_eq!(told(&reply)["buckets"][0]["key"], "older", "{reply}");
+        assert_eq!(told(&reply)["buckets"][0]["files"], 2);
+        assert_eq!(told(&reply)["unknown"]["files"], 0);
+        let reply = server.tool("breakdown", ages(&root));
+        let whole = &reply["result"]["structuredContent"];
+        assert!(
+            reply["result"]["isError"] == true
+                || whole["budget_hit"] == true
+                || whole["buckets"][0]["key"] == "older",
+            "a budget ran out, and the answer says that nobody knows the dates: {whole}"
+        );
     }
 }

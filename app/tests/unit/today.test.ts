@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Client } from '../../src/lib/transport/client';
 import { createMockTransport } from '../../src/lib/transport/mock';
 import type { AlertItem, AlertReport, ChangesNewSince, Job, ReclaimPlan, Root, Volume } from '../../src/lib/contracts.gen';
-import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, nameDrives, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
+import { ageText, healthReading, jobNeed, largestGroup, leadVolume, linkName, missingSources, moreViews, nameDrives, needsEmptyText, nearlyFull, needsYou, newSinceLines, nextSteps, outlook, percentFull, reclaimTargets, rootNeed, statement, unevaluatedAlerts, unevaluatedLine, unplacedRoots, usedFraction, volumeRows, type NewSinceReads, type Sources } from '../../src/views/today/model';
 
 const NOW = Date.parse('2026-10-30T12:00:00Z');
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
@@ -509,6 +509,16 @@ describe('the disk on show', () => {
     expect(statement({ online: true, used: 0.6 })).toBe(' is 60% full');
     expect(statement({ online: true, used: null })).toBe(' did not say how full it is');
     expect(statement({ online: false, used: null })).toBe(' is offline');
+  });
+
+  it('passes on when a disk will be full, and only for a check that went by notes of its free space', async () => {
+    const report = (await client().call('alerts.list', {})).result;
+    const low = report.items.find((i) => i.kind === 'low_space' && i.status === 'alert')!;
+    expect(outlook(low.volume_id!, report)).toMatch(/^At the pace of the last 14 days it is full in 2 to 3 weeks\./);
+    expect(outlook(low.volume_id!, { ...report, items: [{ ...low, window_start: null, note: 'Free space is below the threshold.' }] })).toBe('');
+    expect(outlook(low.volume_id!, { ...report, items: [{ ...low, kind: 'fast_growth' }] })).toBe('');
+    expect(outlook('vo_other', report)).toBe('');
+    expect(outlook(low.volume_id!, null)).toBe('');
   });
 
   it('opens on the disk below its low-space limit, then on the fullest one', async () => {

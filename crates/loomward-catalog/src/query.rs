@@ -1228,6 +1228,13 @@ fn cursor_value(r: &Raw, sort: Sort, basis: Basis) -> CursorValue {
 fn unknown_file(r: &Raw) -> bool {
     matches!(r.key, NodeKey::File(_)) && r.totals.allocation_unknown > 0
 }
+/// As a reader looks a name up: capitals and small letters together. Names that differ in nothing else keep one order.
+fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+    let (one, other) = (a.chars(), b.chars());
+    one.flat_map(char::to_lowercase)
+        .cmp(other.flat_map(char::to_lowercase))
+        .then_with(|| a.cmp(b))
+}
 fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
     let unknown = if sort == Sort::SizeDesc && basis == Basis::Allocated {
         unknown_file(a).cmp(&unknown_file(b))
@@ -1237,7 +1244,7 @@ fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
     unknown
         .then_with(|| match sort {
             Sort::SizeDesc => b.size(basis).cmp(&a.size(basis)),
-            Sort::NameAsc => a.name.cmp(&b.name),
+            Sort::NameAsc => by_name(&a.name, &b.name),
             Sort::ModifiedDesc => b.modified.unwrap_or(-1).cmp(&a.modified.unwrap_or(-1)),
         })
         .then_with(|| row_key(a).cmp(&row_key(b)))
@@ -1245,7 +1252,7 @@ fn compare(a: &Raw, b: &Raw, sort: Sort, basis: Basis) -> std::cmp::Ordering {
 fn after_cursor(r: &Raw, c: &ChildrenCursor) -> bool {
     let order = match (cursor_value(r, c.sort, c.basis), &c.value) {
         (CursorValue::Number(a), CursorValue::Number(b)) => b.cmp(&a),
-        (CursorValue::Text(a), CursorValue::Text(b)) => a.cmp(b),
+        (CursorValue::Text(a), CursorValue::Text(b)) => by_name(&a, b),
         _ => return false,
     };
     order.is_gt() || (order.is_eq() && row_key(r) > (c.kind, c.row_id))
@@ -1271,19 +1278,110 @@ fn durable_quality(conn: &Connection, r: &Raw) -> Result<String> {
     }
     .into())
 }
-/// Work budget for one subtree's unique totals: about 77 SQLite steps per file, so roughly
-/// 400k files stay exact. A root past it, or past its wall-clock cut (#722), reports the unique
+/// Work budget for one subtree's unique totals. Only names that share their object are read, so an
+/// ordinary disk needs next to none of it; a tree that has to be walked takes about 77 SQLite
+/// steps per file, so roughly 400k files stay exact. A root past it, or past its wall-clock cut (#722), reports the unique
 /// totals as unknown (#715).
 const UNIQUE_TOTALS_STEPS: u64 = 32_000_000;
 /// The advice detectors need about 100 to 600 steps per directory on real catalogues, so 2,000,000
 /// refused roots from a few thousand folders up. A caller without a reader deadline must lower this:
 /// nothing else bounds its wall clock.
 const DETECTOR_STEPS: u64 = 32_000_000;
+/// The objects of a tree, each counted once however many names it has there.
+struct Unique {
+    objects: i64,
+    allocated: i64,
+    /// Names whose allocation is unknown.
+    unknown: i64,
+    /// Not zero: some file has no ID, so nobody can tell what it shares.
+    no_id: i64,
+    /// Names of an object that has more than one.
+    links: i64,
+}
+/// `unique_walk` from the stored sums. They count every name, so only objects with a second name on
+/// the volume set the two apart, and the end of the last run listed those: no other file is read.
+/// None when a change awaits the end of its run or a repair, or when the walk is the shorter read.
+fn unique_sums(conn: &Connection, r: &Raw, id: i64) -> rusqlite::Result<Option<Unique>> {
+    // A run marks the root with its first change, and what it brings back into view is not listed yet.
+    let (settled, volume, no_id): (bool, Option<i64>, i64) = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM dir WHERE root_id=?1 AND parent_id IS NULL AND agg_valid_rev>=dirty_rev),
+            (SELECT volume_id FROM root WHERE id=?1),sub_noid FROM dir WHERE id=?2",
+        [r.grant, id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    if !settled || !r.valid {
+        return Ok(None);
+    }
+    let names: i64 = conn.query_row(
+        "SELECT coalesce(sum(names),0) FROM multilink WHERE volume_id=?1",
+        [volume],
+        |r| r.get(0),
+    )?;
+    // A name looked up by its ID costs about twice a file read in its folder.
+    if names > r.totals.files as i64 / 2 {
+        return Ok(None);
+    }
+    // The flag stands on visible names only, so the root itself needs no walk to tell its own.
+    let (tree, within) = if r.parent.is_none() {
+        ("", "")
+    } else {
+        ("WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded'))", "AND f.dir_id IN (SELECT id FROM tree)")
+    };
+    let (links, extra, repeated): (i64, i64, i64) = if names == 0 {
+        (0, 0, 0)
+    } else {
+        conn.prepare(&format!(
+            "{tree} SELECT coalesce(sum(names),0),coalesce(sum(names-1),0),coalesce(sum(repeated),0) FROM
+             (SELECT count(*) names,coalesce(sum(f.allocated)-max(f.allocated),0) repeated
+              FROM multilink m CROSS JOIN file f INDEXED BY file_identity ON f.file_id=m.file_id CROSS JOIN dir d ON d.id=f.dir_id
+              WHERE ?1=?1 AND m.volume_id=?5 AND d.root_id=?2 AND f.flags & ?3 != 0 AND f.flags & ?4 = 0 {within}
+              GROUP BY m.file_id)"
+        ))?
+        .query_row(
+            params![id, r.grant, HARDLINK_SUSPECTED, EXCLUDED_FLAGS, volume],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
+    };
+    Ok(Some(Unique {
+        objects: (r.totals.files as i64).saturating_sub(extra),
+        allocated: (r.totals.allocated as i64).saturating_sub(repeated),
+        unknown: r.totals.allocation_unknown as i64,
+        no_id,
+        links,
+    }))
+}
 fn root_has_excluded_or_absent(conn: &Connection, root: i64) -> rusqlite::Result<bool> {
     conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM dir INDEXED BY dir_by_root WHERE root_id=?1 AND listing_state IN ('absent_pending','excluded'))",
     )?
     .query_row([root], |r| r.get(0))
+}
+/// From every file of the tree.
+fn unique_walk(conn: &Connection, r: &Raw, id: i64) -> rusqlite::Result<Unique> {
+    let clean_root = r.parent.is_none() && !root_has_excluded_or_absent(conn, r.grant)?;
+    let (sql, target_id) = if clean_root {
+        (
+                "SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id WHERE d.root_id=?1 AND f.flags & ?3 = 0 GROUP BY f.file_id)",
+                r.grant,
+            )
+    } else {
+        (
+                "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM tree t CROSS JOIN file f ON f.dir_id=t.id WHERE f.flags & ?3 = 0 GROUP BY f.file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects",
+                id,
+            )
+    };
+    conn.prepare_cached(sql)?.query_row(
+        params![target_id, HARDLINK_SUSPECTED, EXCLUDED_FLAGS],
+        |r| {
+            Ok(Unique {
+                objects: r.get(0)?,
+                allocated: r.get(1)?,
+                unknown: r.get(2)?,
+                no_id: r.get(3)?,
+                links: r.get(4)?,
+            })
+        },
+    )
 }
 fn unique_totals(
     conn: &Connection,
@@ -1299,37 +1397,13 @@ fn unique_totals(
     };
     // This guard replaces the read's own, so it carries the request's hard deadline too.
     let guard = WorkGuard::with_soft_deadline(conn, steps, hard, cut, None)?;
-    let result = (|| -> rusqlite::Result<_> {
-        let clean_root = r.parent.is_none() && !root_has_excluded_or_absent(conn, r.grant)?;
-        let (sql, target_id) = if clean_root {
-            (
-                "SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM dir d INDEXED BY dir_by_root CROSS JOIN file f ON f.dir_id=d.id WHERE d.root_id=?1 AND f.flags & ?3 = 0 GROUP BY f.file_id)",
-                r.grant,
-            )
-        } else {
-            (
-                "WITH RECURSIVE tree(id) AS (SELECT id FROM dir WHERE id=?1 AND listing_state!='excluded' UNION ALL SELECT d.id FROM dir d JOIN tree t ON d.parent_id=t.id WHERE d.listing_state NOT IN ('absent_pending','excluded')), objects AS (SELECT f.file_id,max(f.allocated) allocated,sum(f.allocated IS NULL) unknown,sum((f.flags & ?2)!=0 OR coalesce(f.link_count,0)>1) links FROM tree t CROSS JOIN file f ON f.dir_id=t.id WHERE f.flags & ?3 = 0 GROUP BY f.file_id) SELECT count(file_id),coalesce(sum(allocated),0),coalesce(sum(unknown),0),coalesce(sum(file_id IS NULL),0),coalesce(sum(links),0) FROM objects",
-                id,
-            )
-        };
-        conn.prepare_cached(sql)?.query_row(
-            params![target_id, HARDLINK_SUSPECTED, EXCLUDED_FLAGS],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, i64>(4)?,
-                ))
-            },
-        )
-    })();
+    let result =
+        unique_sums(conn, r, id).and_then(|sums| sums.map_or_else(|| unique_walk(conn, r, id), Ok));
     match result {
-        Ok((count, bytes, unknown, noid, links)) => Ok((
-            (noid == 0).then_some(count as u64),
-            (noid == 0 && unknown == 0).then(|| bytes.to_string()),
-            Some(links as u64),
+        Ok(u) => Ok((
+            (u.no_id == 0).then_some(u.objects as u64),
+            (u.no_id == 0 && u.unknown == 0).then(|| u.allocated.to_string()),
+            Some(u.links as u64),
         )),
         // Over budget: unique totals and the link count are unknown, never zero or an error
         // that fails a whole listing (invariant 4). Every other aggregate is stored and exact.

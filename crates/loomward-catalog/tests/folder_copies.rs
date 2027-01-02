@@ -1131,3 +1131,27 @@ fn what_the_last_look_did_not_come_by_is_no_copy() {
     assert_eq!(bytes, [20 * MB]);
     assert_eq!(found.files, []);
 }
+
+/// The copy was deleted: Windows keeps it in the Recycle Bin until that is emptied.
+#[test]
+fn a_folder_in_the_recycle_bin_is_no_copy() {
+    let lab = Lab::new();
+    let a = lab.plain(
+        "Photos",
+        "one",
+        &[
+            ("Trip/x/a.raw", 40 * MB, None),
+            ("Trip/x/b.raw", 30 * MB, None),
+        ],
+    );
+    let d = lab.plain(
+        "D",
+        "two",
+        &[
+            ("$Recycle.Bin/S-1-5-21-1/$R1A2B3C/x/a.raw", 40 * MB, None),
+            ("$Recycle.Bin/S-1-5-21-1/$R1A2B3C/x/b.raw", 30 * MB, None),
+        ],
+    );
+    let copies = lab.copies(&[a, d]);
+    assert_eq!(lab.told(&copies), [""; 0]);
+}

@@ -26,6 +26,7 @@ pub mod learning;
 pub mod placement;
 pub mod reclaim;
 pub mod scan;
+pub mod space_outlook;
 pub mod teacher;
 pub mod telemetry;
 

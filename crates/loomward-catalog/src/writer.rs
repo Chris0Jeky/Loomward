@@ -739,6 +739,7 @@ fn serve_pooled(
     // a lock that outlasted open) leaves the marker in state.db: finish it here.
     let mut cut_pending = scrub_pending(&conn).unwrap_or(true);
     let mut vacuum_pending = cut_pending;
+    let mut looked_at = false;
     let mut retry_delay = Duration::from_millis(500);
     let mut next_retry = Instant::now() + retry_delay;
     // A store that has just opted into the ranked token index is backfilled here, one bounded
@@ -1320,6 +1321,11 @@ fn serve_pooled(
             cut_pending = !wal_cut(&conn, Duration::from_millis(750), &mut vacuum_pending);
             retry_delay = Duration::from_millis(500);
             next_retry = Instant::now() + retry_delay;
+        }
+        let corrupt = |r: &Result<WriteReply>| r.as_ref().is_err_and(crate::db::is_corrupt);
+        if !looked_at && results.iter().any(corrupt) {
+            looked_at = true;
+            crate::db::mark_if_damaged(&conn);
         }
         for (p, result) in batch.into_iter().zip(results) {
             let Pending { reply, _permit, .. } = p;
@@ -2066,13 +2072,25 @@ fn full_traversal(conn: &Connection, run: i64, root: i64) -> Result<bool> {
 /// Rows inside an excluded directory, transitively. Its contents were never observed after it
 /// became excluded, so their absence is unknown: neither `retire_pending` nor the EndRun delete
 /// may treat them as gone (invariant 4). Both statements use this same set.
-const SHIELDED: &str = "shielded(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='excluded' UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)";
+/// So are rows inside a folder that could not be read whole now, and inside one that is not gone for good yet (`unseen_since`,
+/// ?2): an excluded one may have moved.
+const SHIELDED: &str = "shielded(id) AS (SELECT id FROM dir WHERE root_id=?1 AND (listing_state NOT IN ('complete','absent_pending') OR listing_state='absent_pending' AND seen_run>=?2) UNION SELECT d.id FROM dir d JOIN shielded s ON d.parent_id=s.id)";
+/// Rows that a label, a collection or a decision stands on, or that hold such a row.
+const HELD: &str = "refs(kind,row_id) AS (SELECT kind,row_id FROM st.object_ref WHERE state='resolved' AND catalog_instance=(SELECT value FROM meta WHERE key='instance_id')), held(id) AS (SELECT row_id FROM refs WHERE kind='dir' UNION SELECT f.dir_id FROM refs o JOIN file f ON f.id=o.row_id WHERE o.kind='file' UNION SELECT d.parent_id FROM held h JOIN dir d ON d.id=h.id WHERE d.parent_id IS NOT NULL)";
+/// After a run that was no whole traversal: the run before which a hidden folder must have been read last to go for good.
+/// Where a folder may never be read (System Volume Information, another user's files) no traversal is ever whole, and what
+/// is hidden may only have moved in there, or to where a run that was stopped did not come. So nothing goes that a mark
+/// stands on (`HELD`), and the rest goes when an earlier traversal of the root, which ended too, had not read it either.
+/// (`seen_run` is the run that last read the folder itself.) One that comes back after all is a new row.
+fn unseen_since(conn: &Connection, run: i64, root: i64) -> Result<Option<i64>> {
+    Ok(conn.query_row("SELECT max(id) FROM scan_run WHERE root_id=?2 AND id<?1 AND state='completed' AND mode!='targeted' AND (SELECT mode!='targeted' FROM scan_run WHERE id=?1)",params![run,root],|r|r.get(0))?)
+}
 fn retire_pending(conn: &mut Connection, run: i64) -> Result<()> {
     let root = active_run(conn, LIVE, run, None)?;
     if !full_traversal(conn, run, root)? {
         return Ok(());
     }
-    retire_selected(conn,&format!("WITH RECURSIVE {SHIELDED}, removed(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded) UNION ALL SELECT d.id FROM dir d JOIN removed x ON d.parent_id=x.id) SELECT o.id FROM st.object_ref o WHERE o.state='resolved' AND o.catalog_instance=(SELECT value FROM meta WHERE key='instance_id') AND ((o.kind='dir' AND o.row_id IN (SELECT id FROM removed)) OR (o.kind='file' AND o.row_id IN (SELECT id FROM file WHERE dir_id IN (SELECT id FROM removed))))"),[root])
+    retire_selected(conn,&format!("WITH RECURSIVE {SHIELDED}, removed(id) AS (SELECT id FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded) UNION ALL SELECT d.id FROM dir d JOIN removed x ON d.parent_id=x.id) SELECT o.id FROM st.object_ref o WHERE o.state='resolved' AND o.catalog_instance=(SELECT value FROM meta WHERE key='instance_id') AND ((o.kind='dir' AND o.row_id IN (SELECT id FROM removed)) OR (o.kind='file' AND o.row_id IN (SELECT id FROM file WHERE dir_id IN (SELECT id FROM removed))))"),[root, i64::MAX])
 }
 fn apply(
     conn: &Connection,
@@ -2242,9 +2260,17 @@ fn apply(
             if full {
                 conn.execute(
                     &format!("WITH RECURSIVE {SHIELDED} DELETE FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND id NOT IN (SELECT id FROM shielded)"),
-                    [root],
+                    [root, i64::MAX],
                 )?;
                 ctx.parents.clear();
+            } else if state == "completed" || partial {
+                if let Some(unseen_since) = unseen_since(conn, *run_id, root)? {
+                    conn.execute(
+                        &format!("WITH RECURSIVE {SHIELDED}, {HELD} DELETE FROM dir WHERE root_id=?1 AND listing_state='absent_pending' AND seen_run<?2 AND id NOT IN (SELECT id FROM shielded) AND id NOT IN (SELECT id FROM held)"),
+                        [root, unseen_since],
+                    )?;
+                    ctx.parents.clear();
+                }
             }
             if state == "completed" || partial {
                 crate::links::forget_unseen(conn, root, *run_id)?;
@@ -2258,7 +2284,11 @@ fn apply(
                 ctx.timings.lock().expect("timing lock").multilink_seconds +=
                     started.elapsed().as_secs_f64();
                 let started = Instant::now();
-                rollup(conn, root, full)?;
+                if full {
+                    rollup(conn, root, true)?;
+                } else {
+                    rollup_changed(conn, root)?;
+                }
                 ctx.timings.lock().expect("timing lock").rollup_calls += 1;
                 ctx.timings.lock().expect("timing lock").rollup_seconds +=
                     started.elapsed().as_secs_f64();
@@ -2339,6 +2369,8 @@ fn apply(
             Ok(WriteReply::Done)
         }
         WriteCommand::Repair { root_id } => {
+            // What a failed run listed is counted now, its second names included.
+            rebuild_multilink(conn, *root_id)?;
             match rollup(conn, *root_id, false) {
                 Ok(()) => {
                     conn.execute(
@@ -3158,6 +3190,10 @@ fn publish(
                 if parent != Some(dir) || state == "absent_pending" {
                     revealed.push(id);
                 }
+                // Its own files count again from now on, as last seen, until it is listed.
+                if state == "absent_pending" || state == "excluded" && !excluded {
+                    ctx.dirty(id, run);
+                }
                 if parent != Some(dir) {
                     let parent = parent.ok_or(Error::Invalid("cannot reparent root"))?;
                     let cycle:bool=conn.query_row(&format!("WITH RECURSIVE a(id) AS (SELECT ?1 UNION ALL SELECT d.parent_id FROM {d} d JOIN a ON d.id=a.id WHERE d.parent_id IS NOT NULL) SELECT EXISTS(SELECT 1 FROM a WHERE id=?2)"),params![dir,id],|r|r.get(0))?;
@@ -3475,87 +3511,53 @@ fn swap_bulk(conn: &Connection, root: i64) -> Result<()> {
     conn.execute("DELETE FROM bulk_dir WHERE root_id=?1", [root])?;
     Ok(())
 }
-fn rebuild_multilink(conn: &Connection, root: i64) -> Result<()> {
-    let volume: i64 = conn.query_row("SELECT volume_id FROM root WHERE id=?1", [root], |r| {
+/// Objects with more than one visible name on the root's volume, and the flag on each of those names.
+/// Only names that share an ID, or did at the last rebuild, are read and only the ones that changed
+/// are written: a small refresh must not visit every file of the disk.
+pub(crate) fn rebuild_multilink(conn: &Connection, root: i64) -> Result<()> {
+    let volume: Option<i64> =
+        conn.query_row("SELECT volume_id FROM root WHERE id=?1", [root], |r| {
+            r.get(0)
+        })?;
+    volume.map_or(Ok(()), |volume| shared_names(conn, volume))
+}
+pub(crate) fn shared_names(conn: &Connection, volume: i64) -> Result<()> {
+    scratch(conn, &["CREATE TEMP TABLE IF NOT EXISTS shared_name(id INTEGER PRIMARY KEY,file_id BLOB NOT NULL,allocated INTEGER,flagged INTEGER NOT NULL,shown INTEGER NOT NULL)", "DELETE FROM shared_name"])?;
+    // The identity index alone names every shared ID. A flagged name whose twin has gone is found
+    // through the previous rebuild's rows: the flag is only ever set together with them.
+    conn.execute(
+        "INSERT INTO shared_name SELECT f.id,f.file_id,f.allocated,f.flags & ?2 != 0,0
+         FROM (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1
+               UNION SELECT file_id FROM multilink WHERE volume_id=?1) shared
+         CROSS JOIN file f INDEXED BY file_identity ON f.file_id=shared.file_id
+         CROSS JOIN dir d ON d.id=f.dir_id CROSS JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1",
+        params![volume, HARDLINK_SUSPECTED],
+    )?;
+    let none: bool = conn.query_row("SELECT NOT EXISTS(SELECT 1 FROM shared_name)", [], |r| {
         r.get(0)
     })?;
-    let had_multilinks: bool = conn
-        .prepare_cached("SELECT EXISTS(SELECT 1 FROM multilink WHERE volume_id=?1)")?
-        .query_row([volume], |r| r.get(0))?;
-    let has_prior_run: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM scan_run s JOIN root r ON r.id=s.root_id WHERE r.volume_id=?1 AND s.state IN ('completed','cancelled','failed'))",
-        )?
-        .query_row([volume], |r| r.get(0))?;
-    let has_absent: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM dir d JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1 AND d.listing_state='absent_pending')",
-        )?
-        .query_row([volume], |r| r.get(0))?;
-    if had_multilinks {
-        conn.execute("DELETE FROM multilink WHERE volume_id=?1", [volume])?;
+    if !none {
+        conn.execute("UPDATE shared_name SET shown=1 WHERE id IN (SELECT s.id FROM shared_name s JOIN file f ON f.id=s.id JOIN dir d ON d.id=f.dir_id JOIN visible_dir v ON v.id=d.id WHERE d.listing_state!='excluded')", [])?;
     }
-    // The identity index rejects singletons before volume/visibility grouping needs scratch.
-    // Scope visibility to this volume (avoiding the whole-DB visible_dir CTE).
-    let inserted = if has_absent {
-        conn.execute(
-            "WITH RECURSIVE vol_vis(id) AS (
-                SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
-                WHERE r.volume_id=?1 AND d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending'
-                UNION ALL
-                SELECT d.id FROM dir d JOIN vol_vis v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'
-            )
-            INSERT INTO multilink
-            SELECT ?1,f.file_id,count(*),max(f.allocated)
-            FROM file f JOIN dir d ON d.id=f.dir_id JOIN vol_vis v ON v.id=d.id
-            WHERE f.file_id IN (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1)
-            AND d.listing_state!='excluded'
-            GROUP BY f.file_id HAVING count(*)>1",
-            [volume],
-        )?
-    } else {
-        conn.execute(
-            "INSERT INTO multilink
-            SELECT ?1,f.file_id,count(*),max(f.allocated)
-            FROM file f JOIN dir d ON d.id=f.dir_id JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
-            WHERE r.volume_id=?1 AND g.state='active'
-            AND f.file_id IN (SELECT file_id FROM file WHERE file_id IS NOT NULL GROUP BY file_id HAVING count(*)>1)
-            AND d.listing_state!='excluded'
-            GROUP BY f.file_id HAVING count(*)>1",
-            [volume],
-        )?
-    };
-    if had_multilinks || has_prior_run {
-        conn.execute(
-            "UPDATE file SET flags=flags & ~?2 WHERE dir_id IN (SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id WHERE r.volume_id=?1) AND flags & ?2 != 0",
-            params![volume, HARDLINK_SUSPECTED],
-        )?;
-    }
-    // Only visible rows carry the flag; hidden copies were cleared above and are not counted.
-    if inserted > 0 {
-        if has_absent {
-            conn.execute(
-                "WITH RECURSIVE vol_vis(id) AS (
-                    SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id
-                    WHERE r.volume_id=?1 AND d.parent_id IS NULL AND g.state='active' AND d.listing_state!='absent_pending'
-                    UNION ALL
-                    SELECT d.id FROM dir d JOIN vol_vis v ON d.parent_id=v.id WHERE d.listing_state!='absent_pending'
-                )
-                UPDATE file SET flags=flags | ?2
-                WHERE dir_id IN (SELECT d.id FROM dir d JOIN vol_vis v ON v.id=d.id WHERE d.listing_state!='excluded')
-                AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)",
-                params![volume, HARDLINK_SUSPECTED],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE file SET flags=flags | ?2
-                WHERE dir_id IN (SELECT d.id FROM dir d JOIN root r ON r.id=d.root_id JOIN root_grant g ON g.id=r.id WHERE r.volume_id=?1 AND g.state='active' AND d.listing_state!='excluded')
-                AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)",
-                params![volume, HARDLINK_SUSPECTED],
-            )?;
-        }
-    }
-    Ok(())
+    conn.execute(
+        "DELETE FROM multilink WHERE volume_id=?1 AND file_id NOT IN (SELECT file_id FROM shared_name WHERE shown GROUP BY file_id HAVING count(*)>1)",
+        [volume],
+    )?;
+    conn.execute(
+        "INSERT INTO multilink SELECT ?1,file_id,count(*),max(allocated) FROM shared_name WHERE shown GROUP BY file_id HAVING count(*)>1
+         ON CONFLICT(volume_id,file_id) DO UPDATE SET names=excluded.names,allocated=excluded.allocated WHERE names!=excluded.names OR allocated IS NOT excluded.allocated",
+        [volume],
+    )?;
+    // Only visible rows carry the flag; hidden copies lose it and are not counted.
+    conn.execute(
+        "UPDATE file SET flags=flags & ~?2 WHERE id IN (SELECT id FROM shared_name WHERE flagged AND NOT (shown AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1)))",
+        params![volume, HARDLINK_SUSPECTED],
+    )?;
+    conn.execute(
+        "UPDATE file SET flags=flags | ?2 WHERE id IN (SELECT id FROM shared_name WHERE shown AND NOT flagged AND file_id IN (SELECT file_id FROM multilink WHERE volume_id=?1))",
+        params![volume, HARDLINK_SUSPECTED],
+    )?;
+    scratch(conn, &["DELETE FROM shared_name"])
 }
 /// Single-query in-memory postorder rollup with flat linked-list adjacency (no temp tables or per-dir SQL).
 pub(crate) fn rollup(conn: &Connection, root: i64, clean: bool) -> Result<()> {
@@ -3754,6 +3756,110 @@ pub(crate) fn rollup(conn: &Connection, root: i64, clean: bool) -> Result<()> {
             ])?;
         }
     }
+    Ok(())
+}
+/// The sums at the end of any other run. Every change left its mark up to the root, and a folder
+/// that moved is not at its stored depth: whatever has neither keeps its sums, and its tree is not
+/// read. Coverage is certified by a whole traversal only, so it is taken back everywhere.
+fn rollup_changed(conn: &Connection, root: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE dir SET sub_complete=0 WHERE root_id=?1 AND sub_complete=1",
+        [root],
+    )?;
+    roll_changed(conn, root)
+}
+/// File-backed postorder, with at most one batch of directory IDs on the heap.
+fn roll_changed(conn: &Connection, root: i64) -> Result<()> {
+    conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS rollup_work(id INTEGER PRIMARY KEY,depth INTEGER NOT NULL) STRICT;
+        CREATE INDEX IF NOT EXISTS rollup_postorder ON rollup_work(depth DESC,id DESC); DELETE FROM rollup_work")?;
+    // Child lookups must use parent_id; the root_id index scans the whole root per directory.
+    conn.execute("WITH RECURSIVE walk(id,depth) AS (
+        SELECT id,0 FROM dir WHERE root_id=?1 AND parent_id IS NULL AND listing_state!='absent_pending'
+        UNION ALL SELECT d.id,w.depth+1 FROM walk w JOIN dir d INDEXED BY dir_by_logical ON d.parent_id=w.id
+            WHERE d.root_id=?1 AND d.listing_state!='absent_pending' AND w.depth<512
+            AND (d.agg_valid_rev<d.dirty_rev OR d.depth!=w.depth+1))
+        INSERT INTO rollup_work SELECT id,depth FROM walk", [root])?;
+    let max_depth: Option<i64> =
+        conn.query_row("SELECT max(depth) FROM rollup_work", [], |r| r.get(0))?;
+    match max_depth {
+        None => return Err(Error::NotFound),
+        Some(512..) => return Err(Error::Invalid("tree depth limit")),
+        _ => {}
+    }
+    let mut batch = conn.prepare("SELECT id,depth FROM rollup_work WHERE (depth,id)<(?1,?2) ORDER BY depth DESC,id DESC LIMIT 1024")?;
+    let mut own = conn.prepare("SELECT own_files,own_logical,own_allocated,own_alloc_unknown,own_skipped,own_errors,own_newest_ft,own_noid,listing_state FROM dir WHERE id=?1")?;
+    let mut children = conn.prepare("SELECT sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_skipped,sub_errors,sub_newest_ft,sub_complete,sub_noid,listing_state FROM dir INDEXED BY dir_by_logical WHERE parent_id=?1 AND root_id=?2 AND listing_state!='absent_pending'")?;
+    // A folder whose sums did not change is not written: most of a root is as it was.
+    let mut update=conn.prepare_cached("UPDATE dir SET depth=?2,sub_files=?3,sub_dirs=?4,sub_logical=?5,sub_allocated=?6,sub_alloc_unknown=?7,sub_skipped=?8,sub_errors=?9,sub_newest_ft=?10,sub_complete=?11,sub_noid=?12,agg_valid_rev=dirty_rev WHERE id=?1
+        AND (agg_valid_rev,depth,sub_files,sub_dirs,sub_logical,sub_allocated,sub_alloc_unknown,sub_skipped,sub_errors,sub_newest_ft,sub_complete,sub_noid) IS NOT (dirty_rev,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)")?;
+    let mut after = (512, i64::MAX);
+    loop {
+        let ids = batch
+            .query_map(params![after.0, after.1], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if ids.is_empty() {
+            break;
+        }
+        for (id, depth) in ids {
+            let (mut t, mut noid) = own.query_row([id], |r| {
+                let state: String = r.get(8)?;
+                if state == "excluded" {
+                    return Ok((Totals::default(), 0u64));
+                }
+                Ok((
+                    Totals {
+                        files: r.get::<_, i64>(0)? as u64,
+                        logical: r.get::<_, i64>(1)? as u64,
+                        allocated: r.get::<_, i64>(2)? as u64,
+                        allocation_unknown: r.get::<_, i64>(3)? as u64,
+                        skipped: r.get::<_, i64>(4)? as u64,
+                        errors: r.get::<_, i64>(5)? as u64,
+                        newest_ft: r.get(6)?,
+                        complete: false,
+                        ..Totals::default()
+                    },
+                    r.get::<_, i64>(7)? as u64,
+                ))
+            })?;
+            let mut rows = children.query(params![id, root])?;
+            while let Some(r) = rows.next()? {
+                t.files = checked(t.files, r.get::<_, i64>(0)? as u64)?;
+                t.dirs = checked(
+                    t.dirs,
+                    checked(
+                        r.get::<_, i64>(1)? as u64,
+                        u64::from(r.get::<_, String>(10)? != "excluded"),
+                    )?,
+                )?;
+                t.logical = checked(t.logical, r.get::<_, i64>(2)? as u64)?;
+                t.allocated = checked(t.allocated, r.get::<_, i64>(3)? as u64)?;
+                t.allocation_unknown = checked(t.allocation_unknown, r.get::<_, i64>(4)? as u64)?;
+                t.skipped = checked(t.skipped, r.get::<_, i64>(5)? as u64)?;
+                t.errors = checked(t.errors, r.get::<_, i64>(6)? as u64)?;
+                t.newest_ft = t.newest_ft.max(r.get(7)?);
+                t.complete &= r.get::<_, bool>(8)?;
+                noid = checked(noid, r.get::<_, i64>(9)? as u64)?;
+            }
+            update.execute(params![
+                id,
+                depth,
+                t.files as i64,
+                t.dirs as i64,
+                t.logical as i64,
+                t.allocated as i64,
+                t.allocation_unknown as i64,
+                t.skipped as i64,
+                t.errors as i64,
+                t.newest_ft,
+                t.complete,
+                noid as i64
+            ])?;
+            after = (depth, id);
+        }
+    }
+    conn.execute_batch("DROP TABLE rollup_work")?;
     Ok(())
 }
 #[cfg(test)]
@@ -4009,13 +4115,13 @@ mod tests {
     #[test]
     fn nested_exclusions_shield_each_directory_once() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch("CREATE TABLE dir(id INTEGER PRIMARY KEY,parent_id INTEGER,root_id INTEGER,listing_state TEXT);
-            INSERT INTO dir VALUES(1,NULL,1,'complete'),(2,1,1,'excluded'),(3,2,1,'excluded'),(4,3,1,'complete');")
+        conn.execute_batch("CREATE TABLE dir(id INTEGER PRIMARY KEY,parent_id INTEGER,root_id INTEGER,listing_state TEXT,seen_run INTEGER);
+            INSERT INTO dir VALUES(1,NULL,1,'complete',1),(2,1,1,'excluded',1),(3,2,1,'excluded',1),(4,3,1,'complete',1);")
             .unwrap();
         let count: i64 = conn
             .query_row(
                 &format!("WITH RECURSIVE {SHIELDED} SELECT count(*) FROM shielded"),
-                [1],
+                [1, i64::MAX],
                 |r| r.get(0),
             )
             .unwrap();

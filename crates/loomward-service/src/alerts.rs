@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 type Handled = Result<Out, ErrorBody>;
 
-/// Newest completed runs read per root; far more than any window of weekly or daily scans needs.
+/// Newest completed scans read per root. The oldest complete one of the window is read beside them, because a busy
+/// folder is scanned every few minutes.
 const MAX_SAMPLES: i64 = 64;
 
 fn settings(conn: &Connection) -> Result<AlertSettings, ErrorBody> {
@@ -23,18 +24,24 @@ fn settings(conn: &Connection) -> Result<AlertSettings, ErrorBody> {
         .unwrap_or_else(alerts::default_settings))
 }
 
-/// Completed runs of `root` that recorded a size, oldest first. A run without the counters
-/// (an older row, or a catalogue rebuilt since) is not a sample: unknown, never zero.
-fn samples(conn: &Connection, root: i64) -> Result<Vec<Sample>, ErrorBody> {
+/// Completed scans of `root` that recorded a size, oldest first. A run without the counters
+/// (an older row, or a catalogue rebuilt since) is not a sample: unknown, never zero. Nor is a `targeted` run: the
+/// folder watch reads only what changed by it, so it never covers the root and says nothing about the scans before.
+fn samples(conn: &Connection, root: i64, from_ns: i64) -> Result<Vec<Sample>, ErrorBody> {
     let mut stmt = conn
         .prepare_cached(
-            "SELECT finished_at_ns,counters_json FROM main.scan_run
-             WHERE root_id=?1 AND state='completed' AND finished_at_ns IS NOT NULL
-             ORDER BY finished_at_ns DESC,id DESC LIMIT ?2",
+            "WITH scans AS (SELECT id,finished_at_ns,counters_json FROM main.scan_run
+                WHERE root_id=?1 AND state='completed' AND finished_at_ns IS NOT NULL AND mode!='targeted')
+             SELECT finished_at_ns,counters_json,id FROM (SELECT * FROM scans ORDER BY finished_at_ns DESC,id DESC LIMIT ?2)
+             UNION SELECT * FROM (SELECT finished_at_ns,counters_json,id FROM scans
+                WHERE finished_at_ns>=?3 AND CASE WHEN json_valid(counters_json) THEN
+                    json_extract(counters_json,'$.complete')=1 AND json_extract(counters_json,'$.logical_bytes')>=0 END
+                ORDER BY finished_at_ns,id LIMIT 1)
+             ORDER BY 1 DESC,3 DESC",
         )
         .map_err(sql_error)?;
     let rows = stmt
-        .query_map(rusqlite::params![root, MAX_SAMPLES], |r| {
+        .query_map(rusqlite::params![root, MAX_SAMPLES, from_ns], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })
         .map_err(sql_error)?
@@ -76,20 +83,43 @@ impl Inner {
             .map_err(sql_error)?
             .collect::<rusqlite::Result<_>>()
             .map_err(sql_error)?;
-        let volumes: Vec<VolumeInput> = input
-            .volumes(deadline, true, false)?
-            .into_iter()
-            .filter_map(|o| {
-                let row: i64 = o.volume.volume_id.strip_prefix("vo_")?.parse().ok()?;
-                granted.contains(&row).then(|| VolumeInput {
-                    volume_id: VolumeId::new(self.volume_id(row)).expect("sealed volume id"),
-                    label: o.volume.display_name.to_string(),
-                    online: o.volume.online,
-                    capacity_bytes: o.volume.capacity_bytes.map(Bytes::get),
-                    free_bytes: o.volume.free_bytes.map(Bytes::get),
-                })
-            })
-            .collect();
+        let now = now_ns();
+        let mut volumes: Vec<VolumeInput> = Vec::new();
+        for o in input.volumes(deadline, true, false)? {
+            let row = o.volume.volume_id.strip_prefix("vo_");
+            let Some(row) = row.and_then(|row| row.parse::<i64>().ok()) else {
+                continue;
+            };
+            if !granted.contains(&row) {
+                continue;
+            }
+            let free = o.volume.free_bytes.map(Bytes::get);
+            let capacity = o.volume.capacity_bytes.map(Bytes::get);
+            // Of a drive that is away nothing is said, so neither is when it will be full.
+            let outlook = match free {
+                Some(free) if o.volume.online => input
+                    .conn
+                    .prepare_cached("SELECT volume_key FROM main.volume WHERE id=?1")
+                    .and_then(|mut stmt| stmt.query_row([row], |r| r.get::<_, String>(0)))
+                    .and_then(|key| {
+                        crate::space_history::ahead(&input.conn, &key, now, Some((free, capacity)))
+                    })
+                    .map_err(sql_error)?,
+                _ => None,
+            };
+            volumes.push(VolumeInput {
+                volume_id: VolumeId::new(self.volume_id(row)).expect("sealed volume id"),
+                label: o.volume.display_name.to_string(),
+                online: o.volume.online,
+                capacity_bytes: capacity,
+                free_bytes: free,
+                outlook,
+            });
+        }
+        let window = settings
+            .growth_window_days
+            .get()
+            .saturating_mul(86_400_000_000_000);
         let mut roots = Vec::new();
         for r in db::roots(&input.conn, None)
             .map_err(sql_error)?
@@ -99,11 +129,11 @@ impl Inner {
             roots.push(RootInput {
                 root_id: RootId::new(self.root_id(r.root)).expect("sealed root id"),
                 label: r.display_path.chars().take(64).collect(),
-                samples: samples(&input.conn, r.root)?,
+                samples: samples(&input.conn, r.root, now.saturating_sub(window))?,
             });
         }
         Ok((
-            alerts::evaluate(&settings, &volumes, &roots, now_ns()),
+            alerts::evaluate(&settings, &volumes, &roots, now),
             input.revisions,
         ))
     }

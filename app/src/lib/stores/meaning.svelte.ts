@@ -46,15 +46,13 @@ export class Meaning {
     this.timer = setTimeout(() => { this.timer = null; void this.load(client, ids); }, ms);
   }
 
-  /** The previous items stay until the replacement arrives: no flash of pending, no relayout. */
+  /** What was said before stays until the answer arrives: no flash of pending, no relayout, nothing announced twice. */
   async load(client: Client, ids: string[]) {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     if (!ids.length) return this.clear();
     this.abort?.abort();
     const ctl = this.abort = new AbortController();
-    this.message = '';
-    this.untaught = false;
     this.loaded = false;
     this.busy = true;
     const visible = [...new Set(ids)];
@@ -69,6 +67,7 @@ export class Meaning {
     } catch (e) {
       if (!ctl.signal.aborted) {
         this.items = {};
+        this.untaught = false;
         this.message = `Could not find out what things are${e instanceof Error ? `: ${e.message}` : ''}.`;
       }
     } finally {

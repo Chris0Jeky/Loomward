@@ -182,12 +182,13 @@
     };
   });
 
-  // A new session (or stale data) restarts the slice. Telemetry is not made stale by tree or root events,
-  // so the poller is left alone here: it re-polls on its own interval and a fresh connection kicks it below.
+  // Stale data reads the slice again, in the folder on show. Telemetry is not made stale by tree or root events, so the
+  // sample stays and the poller is left alone: only another connection drops the one and kicks the other (below).
+  let sampled = session.connectionEpoch;
   $effect(() => {
     void session.epoch;
-    untrack(() => { tel = null; });
-    if (session.client) untrack(() => void nav.start());
+    untrack(() => { if (sampled !== session.connectionEpoch) { sampled = session.connectionEpoch; tel = null; } });
+    if (session.client) untrack(() => void nav.refresh());
   });
   $effect(() => {
     if (session.state === 'connected') untrack(() => poller?.kick());
